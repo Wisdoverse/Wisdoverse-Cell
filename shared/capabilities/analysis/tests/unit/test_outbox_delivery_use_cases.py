@@ -60,8 +60,10 @@ def _use_case(*, outbox_store=None, bus=None, publisher=None):
 
 
 @pytest.mark.asyncio
-async def test_publish_event_via_outbox_stages_before_publish() -> None:
+@pytest.mark.parametrize("broker_accepts", [False, True])
+async def test_publish_event_via_outbox_stages_before_publish(broker_accepts) -> None:
     use_case, outbox_store, bus, publisher = _use_case()
+    publisher.publish.return_value = broker_accepts
     event = _event()
 
     ok = await use_case.publish_event_via_outbox(event)
@@ -70,8 +72,14 @@ async def test_publish_event_via_outbox_stages_before_publish() -> None:
     outbox_store.add.assert_awaited_once_with(event)
     bus.connect.assert_awaited_once()
     publisher.publish.assert_awaited_once_with(event)
-    outbox_store.mark_published.assert_awaited_once_with(event.event_id)
-    outbox_store.mark_failed.assert_not_awaited()
+    if broker_accepts:
+        outbox_store.mark_published.assert_awaited_once_with(event.event_id)
+        outbox_store.mark_failed.assert_not_awaited()
+    else:
+        outbox_store.mark_published.assert_not_awaited()
+        outbox_store.mark_failed.assert_awaited_once_with(
+            event.event_id, "event_bus_publish_returned_false"
+        )
 
 
 @pytest.mark.asyncio

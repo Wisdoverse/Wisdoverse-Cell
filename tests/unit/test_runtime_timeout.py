@@ -1,7 +1,9 @@
 import asyncio
+from unittest.mock import AsyncMock, call
 
 import pytest
 
+from shared.app.runtime import AgentRuntime
 from shared.schemas.agent import BaseAgent
 from shared.schemas.event import Event
 
@@ -53,3 +55,45 @@ async def test_fast_handler_completes_within_timeout(event):
     async with asyncio.timeout(5):
         result = await agent.handle_event(event)
     assert result == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_outbox", [False, True])
+async def test_runtime_retries_only_the_failed_result(event, use_outbox):
+    acknowledged = asyncio.Event()
+    results = [
+        Event.create(event_type="test.result", source_agent="test", payload={"index": index})
+        for index in range(2)
+    ]
+    publish_results = AsyncMock(side_effect=[True, False, True])
+
+    class Bus:
+        publish = publish_results if not use_outbox else AsyncMock(return_value=True)
+
+        async def subscribe(self, event_types, group):
+            yield event
+            acknowledged.set()
+            await asyncio.Event().wait()
+
+    class ResultAgent(FastAgent):
+        handle_event = AsyncMock(return_value=results)
+
+    if use_outbox:
+        ResultAgent.publish_event_via_outbox = publish_results
+    agent = ResultAgent(
+        agent_id="test-retry",
+        agent_name="Result Agent",
+        subscribed_events=[event.event_type],
+    )
+    agent._event_bus = Bus()
+    runtime = AgentRuntime(agent)
+    runtime.start_event_loop()
+    try:
+        await asyncio.wait_for(acknowledged.wait(), timeout=3)
+    finally:
+        await runtime.shutdown()
+
+    agent.handle_event.assert_awaited_once_with(event)
+    assert publish_results.await_args_list == [call(results[0]), call(results[1]), call(results[1])]
+    if use_outbox:
+        agent._event_bus.publish.assert_not_awaited()

@@ -252,6 +252,50 @@ class TestNATSEventBusPublish:
 
 class TestNATSEventBusSubscribe:
     @pytest.mark.asyncio
+    async def test_cancelling_idle_fetch_unsubscribes_pull_inbox(self, connected_bus):
+        fetching = asyncio.Event()
+
+        async def idle_fetch(**kwargs):
+            fetching.set()
+            await asyncio.Event().wait()
+
+        sub = AsyncMock()
+        sub.fetch.side_effect = idle_fetch
+        connected_bus._js.pull_subscribe.return_value = sub
+        events = connected_bus.subscribe(["requirement.confirmed"])
+        task = asyncio.create_task(anext(events))
+        try:
+            await asyncio.wait_for(fetching.wait(), timeout=1)
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+        sub.unsubscribe.assert_awaited_once()
+        connected_bus._js.delete_consumer.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_closing_at_yield_leaves_messages_unacked_and_unsubscribes(self, connected_bus):
+        event = Event.create(
+            event_type="requirement.confirmed", source_agent="test-agent", payload={}
+        )
+        msg = MagicMock(data=event.model_dump_json().encode())
+        msg.ack = AsyncMock()
+        msg.nak = AsyncMock()
+        sub = AsyncMock()
+        sub.fetch.return_value = [msg]
+        connected_bus._js.pull_subscribe.return_value = sub
+
+        events = connected_bus.subscribe([event.event_type])
+        assert await anext(events) == event
+        await events.aclose()
+
+        sub.unsubscribe.assert_awaited_once()
+        msg.ack.assert_not_awaited()
+        msg.nak.assert_not_awaited()
+        connected_bus._js.delete_consumer.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_subscribe_yields_parsed_events(self, connected_bus):
         event = Event(
             event_id="evt_sub1",

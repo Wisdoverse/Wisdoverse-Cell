@@ -61,9 +61,12 @@ class ChannelGatewayOutboxDeliveryUseCase:
         )
         return {"total": len(rows), "published": published, "failed": failed}
 
+    async def stage_event(self, event: Event) -> None:
+        await self._outbox_store.add(event)
+
     async def publish_event_via_outbox(self, event: Event) -> bool:
         try:
-            await self._outbox_store.add(event)
+            await self.stage_event(event)
         except Exception as exc:
             logger.error(
                 "channel_outbox_stage_failed",

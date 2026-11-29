@@ -53,8 +53,11 @@ class SyncOutboxDeliveryUseCase:
         )
         return {"total": len(rows), "published": published, "failed": failed}
 
-    async def publish_event_via_outbox(self, event: Event) -> None:
+    async def stage_event(self, event: Event) -> None:
         await self._outbox_store.add(event)
+
+    async def publish_event_via_outbox(self, event: Event) -> None:
+        await self.stage_event(event)
         await self.publish_staged_event(event)
 
     def event_from_outbox(self, row: Any) -> Event:
