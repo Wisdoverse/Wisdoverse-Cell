@@ -662,7 +662,7 @@ services:
       CONTROL_PLANE_OPERATOR_TOKEN: ${CONTROL_PLANE_OPERATOR_TOKEN:-}
       CONTROL_PLANE_INTERNAL_KEY: ${CONTROL_PLANE_INTERNAL_KEY:-${INTERNAL_SERVICE_KEY:-}}
       AUTH_SECRET: ${AUTH_SECRET:?AUTH_SECRET is required}
-      NEXTAUTH_URL: ${NEXTAUTH_URL:-http://localhost:3000}
+      NEXTAUTH_URL: ${NEXTAUTH_URL:-http://localhost:${HTTP_PORT:-80}}
       WEBUI_ADMIN_STORE_PATH: ${WEBUI_ADMIN_STORE_PATH:-/app/data/webui-admin.json}
       ENABLE_DEV_AUTH: ${ENABLE_DEV_AUTH:-false}
       DEV_AUTH_USERNAME: ${DEV_AUTH_USERNAME:-}
@@ -694,7 +694,7 @@ services:
     labels:
       - "traefik.enable=true"
       - "traefik.docker.network=${COMPOSE_PROJECT_NAME:-wisdoverse-cell}_frontend"
-      - "traefik.http.routers.web-auth.rule=PathPrefix(`/api/auth`)"
+      - "traefik.http.routers.web-auth.rule=PathPrefix(`/api/auth`) || Path(`/api/operator/control-plane`) || PathPrefix(`/api/operator/control-plane/`)"
       - "traefik.http.routers.web-auth.entrypoints=web"
       - "traefik.http.routers.web-auth.priority=300"
       - "traefik.http.routers.web-auth.service=web"

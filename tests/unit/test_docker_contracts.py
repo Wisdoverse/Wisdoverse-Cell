@@ -2,6 +2,9 @@
 
 import ast
 from pathlib import Path
+from runpy import run_path
+
+import pytest
 
 RUNTIME_REQUIREMENTS = {
     Path("agents/requirement_manager"): Path("agents/requirement_manager/requirements.txt"),
@@ -144,6 +147,66 @@ def test_default_compose_exposes_cell_runtime_instead_of_split_agents() -> None:
             f"{role} must not start in the default Cell compose topology"
         )
         assert "ports:" not in block, f"{role} must not publish host ports"
+
+
+@pytest.mark.parametrize(
+    ("compose_path", "upstream", "owners"),
+    [
+        ("docker-compose.yml", "cell", ("cell", "ai-core")),
+        ("docker/compose/docker-compose.app.yml", "ai-core", ("ai-core",)),
+    ],
+)
+def test_operator_proxy_compose_contract(
+    compose_path: str, upstream: str, owners: tuple[str, ...]
+) -> None:
+    compose = Path(compose_path).read_text(encoding="utf-8")
+    web = _compose_service_block(compose, "web")
+    router = "traefik.http.routers.web-auth"
+    assert (
+        f'{router}.rule=PathPrefix(`/api/auth`) || Path(`/api/operator/control-plane`) || '
+        'PathPrefix(`/api/operator/control-plane/`)"'
+    ) in web
+    assert f"{router}.entrypoints=web" in web
+    assert f"{router}.priority=300" in web
+    assert f"{router}.service=web" in web
+    assert (
+        f"CONTROL_PLANE_API_BASE_URL: ${{CONTROL_PLANE_API_BASE_URL:-http://{upstream}:8000/api/v1}}"
+        in web
+    )
+    assert "NEXTAUTH_URL: ${NEXTAUTH_URL:-http://localhost:${HTTP_PORT:-80}}" in web
+    assert "CONTROL_PLANE_OPERATOR_TOKEN: ${CONTROL_PLANE_OPERATOR_TOKEN:-}" in web
+    assert "CONTROL_PLANE_INTERNAL_KEY: ${CONTROL_PLANE_INTERNAL_KEY:-${INTERNAL_SERVICE_KEY:-}}" in web
+    assert compose.count("CONTROL_PLANE_OPERATOR_TOKEN: ") == 1
+    assert compose.count("CONTROL_PLANE_INTERNAL_KEY: ") == 1
+
+    grant_env = "CONTROL_PLANE_OPERATORS_JSON: "
+    assert compose.count(grant_env) == len(owners)
+    for owner in owners:
+        assert f"{grant_env}${{CONTROL_PLANE_OPERATORS_JSON:-}}" in _compose_service_block(compose, owner)
+
+
+def test_example_leaves_operator_settings_empty() -> None:
+    env_example = Path(".env.example").read_text(encoding="utf-8").splitlines()
+    for name in (
+        "CONTROL_PLANE_API_BASE_URL",
+        "CONTROL_PLANE_OPERATOR_TOKEN",
+        "CONTROL_PLANE_INTERNAL_KEY",
+        "CONTROL_PLANE_OPERATORS_JSON",
+        "NEXTAUTH_URL",
+    ):
+        assert f"{name}=" in env_example
+
+
+def test_bundled_operator_grant_only_reaches_ai_core(monkeypatch: pytest.MonkeyPatch) -> None:
+    supervisor = run_path("docker/cell-supervisor.py")
+    operator_grants = "synthetic-server-grants"
+    monkeypatch.setenv("CONTROL_PLANE_OPERATORS_JSON", operator_grants)
+    for service in supervisor["SERVICES"]:
+        env = supervisor["service_env"](service)
+        if service["name"] == "ai-core":
+            assert env["CONTROL_PLANE_OPERATORS_JSON"] == operator_grants
+        else:
+            assert "CONTROL_PLANE_OPERATORS_JSON" not in env
 
 
 def test_development_override_only_publishes_infrastructure_ports() -> None:
