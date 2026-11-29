@@ -50,6 +50,8 @@ async function proxyControlPlane(request: NextRequest, context: RouteContext): P
   headers.set("accept", request.headers.get("accept") ?? "application/json");
   headers.set("X-Control-Plane-Operator-Token", operatorToken);
   headers.set("X-Internal-Key", internalKey);
+  const apiKey = process.env.PM_API_KEY?.trim();
+  if (apiKey) headers.set("X-API-Key", apiKey);
   const contentType = request.headers.get("content-type");
   if (contentType) headers.set("content-type", contentType);
 

@@ -815,6 +815,10 @@ the Control Plane API. Set `INTERNAL_SERVICE_KEY` on the API. The web server's
 `CONTROL_PLANE_API_BASE_URL` empty to use `http://cell:8000/api/v1` in bundled
 Compose or `http://ai-core:8000/api/v1` in split Compose.
 
+Set the same private `PM_API_KEY` for the API and the web server in production.
+Compose passes it to both services. The operator proxy forwards it to the
+configured API. Development without an API key keeps the existing behavior.
+
 Before signing in, confirm that `/api/auth/session` returns 200 and
 `/api/operator/control-plane/work-items` returns 401 on the workbench origin.
 Sign in as an administrator and open `/en/workflows`. Check the work-item

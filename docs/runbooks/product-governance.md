@@ -108,7 +108,9 @@ retention enforcement remain pending.
 The Next.js operator proxy is a board surface: every request requires an
 authenticated administrator. Configure both its server-only operator token and
 `CONTROL_PLANE_INTERNAL_KEY` (Compose defaults this to `INTERNAL_SERVICE_KEY`).
-The proxy forwards both backend credentials and exposes neither to browsers.
+Use the same server-only `PM_API_KEY` on the web and API services when the API
+requires it. The proxy sends these credentials to the configured API and keeps
+them on the server.
 Deploy a company-scoped operator grant appropriate to this board; the proxy
 does not infer individual tenant membership from an application session.
 

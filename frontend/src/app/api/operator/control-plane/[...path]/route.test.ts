@@ -12,6 +12,7 @@ describe("operator control plane proxy", () => {
   beforeEach(() => {
     vi.stubEnv("CONTROL_PLANE_OPERATOR_TOKEN", "server-secret");
     vi.stubEnv("CONTROL_PLANE_INTERNAL_KEY", "internal-secret");
+    vi.stubEnv("PM_API_KEY", "server-api-key");
     vi.stubEnv("CONTROL_PLANE_API_BASE_URL", "http://control-plane.test/api/v1");
     vi.stubEnv("AUTH_URL", undefined);
     vi.stubEnv("NEXTAUTH_URL", undefined);
@@ -21,15 +22,22 @@ describe("operator control plane proxy", () => {
       headers: {
         "X-Control-Plane-Operator-Token": "upstream-secret",
         "X-Internal-Key": "upstream-internal-secret",
+        "X-API-Key": "upstream-api-key",
       },
     })));
   });
 
-  it("forwards authenticated operations using only the server-held operator credential", async () => {
+  it("forwards authenticated operations using server-held credentials", async () => {
     authMock.mockResolvedValue({ user: { role: "admin" } });
     const request = new NextRequest("http://localhost/api/operator/control-plane/executions/run-1/control", {
       method: "POST",
-      headers: { "content-type": "application/json", origin: "http://localhost", "X-Control-Plane-Operator-Token": "attacker-value" },
+      headers: {
+        "content-type": "application/json",
+        origin: "http://localhost",
+        "X-Control-Plane-Operator-Token": "attacker-value",
+        "X-Internal-Key": "untrusted-internal-key",
+        "X-API-Key": "untrusted-api-key",
+      },
       body: JSON.stringify({ company_id: "co-1", action: "pause", reason: "review" }),
     });
     const response = await POST(request, context);
@@ -40,7 +48,20 @@ describe("operator control plane proxy", () => {
     expect(new Headers(init.headers).get("X-Control-Plane-Operator-Token")).not.toBe("attacker-value");
     expect(new Headers(init.headers).get("X-Internal-Key")).toBe("internal-secret");
     expect(response.headers.get("X-Control-Plane-Operator-Token")).toBeNull();
+    expect(new Headers(init.headers).get("X-API-Key")).toBe("server-api-key");
     expect(response.headers.get("X-Internal-Key")).toBeNull();
+    expect(response.headers.get("X-API-Key")).toBeNull();
+  });
+
+  it("omits the API key when no server key is configured", async () => {
+    authMock.mockResolvedValue({ user: { role: "admin" } });
+    vi.stubEnv("PM_API_KEY", "");
+    const request = new NextRequest("http://localhost/api/operator/control-plane/executions", {
+      headers: { "X-API-Key": "untrusted-api-key" },
+    });
+    expect((await GET(request, context)).status).toBe(200);
+    const init = vi.mocked(fetch).mock.calls[0][1] as RequestInit;
+    expect(new Headers(init.headers).get("X-API-Key")).toBeNull();
   });
 
   it("denies reads and writes to non-admin users before contacting the backend", async () => {

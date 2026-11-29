@@ -21,6 +21,7 @@ from shared.control_plane.api import create_control_plane_router
 from shared.control_plane.models import AgentRole, BudgetPolicy, CompanyContext, Goal, GoalStatus
 from shared.control_plane.store_factory import ControlPlaneStores
 from shared.control_plane.tables import control_plane_metadata
+from shared.middleware import APIKeyMiddleware
 from shared.middleware.internal_auth import verify_internal_key
 
 COMPANY_ID = "cmp_roadmap_browser"
@@ -29,6 +30,9 @@ if not DATABASE_URL.startswith("postgresql+asyncpg://"):
     raise RuntimeError("Disposable TEST_DATABASE_URL PostgreSQL is required")
 
 settings.app_env = "development"
+settings.pm_api_key = os.environ.get("PM_API_KEY", "").strip()
+if not settings.pm_api_key:
+    raise RuntimeError("Synthetic PM_API_KEY is required for browser acceptance")
 settings.internal_service_key = "synthetic-browser-internal"
 settings.control_plane_company_id = COMPANY_ID
 settings.control_plane_local_adapter_enabled = True
@@ -117,6 +121,7 @@ async def lifespan(app):
 
 
 app = FastAPI(lifespan=lifespan)
+app.add_middleware(APIKeyMiddleware)
 app.include_router(
     create_control_plane_router(session_provider=session_provider),
     dependencies=[Depends(verify_internal_key)],

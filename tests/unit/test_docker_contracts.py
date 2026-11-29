@@ -176,6 +176,7 @@ def test_operator_proxy_compose_contract(
     assert "NEXTAUTH_URL: ${NEXTAUTH_URL:-http://localhost:${HTTP_PORT:-80}}" in web
     assert "CONTROL_PLANE_OPERATOR_TOKEN: ${CONTROL_PLANE_OPERATOR_TOKEN:-}" in web
     assert "CONTROL_PLANE_INTERNAL_KEY: ${CONTROL_PLANE_INTERNAL_KEY:-${INTERNAL_SERVICE_KEY:-}}" in web
+    assert "PM_API_KEY: ${PM_API_KEY:-}" in web
     assert compose.count("CONTROL_PLANE_OPERATOR_TOKEN: ") == 1
     assert compose.count("CONTROL_PLANE_INTERNAL_KEY: ") == 1
 
