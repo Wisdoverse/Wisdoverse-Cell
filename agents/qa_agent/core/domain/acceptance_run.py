@@ -91,10 +91,10 @@ class AcceptanceRun:
         gitlab_project_id: int | None,
         trigger: str,
         level: str,
+        target: str = "",
         requested_at: datetime | None = None,
     ) -> AcceptanceRun:
         """Create a requested run aggregate before external checks start."""
-        target = f"agents/{agent_name}"
         _validate_run_identity(
             run_id=run_id,
             agent_name=agent_name,
@@ -130,6 +130,7 @@ class AcceptanceRun:
         findings: Sequence[Mapping[str, Any]],
         duration_seconds: float,
         report_markdown: str | None,
+        target: str = "",
         completed_at: datetime | None = None,
     ) -> AcceptanceRun:
         """Create a completed run through the explicit lifecycle transitions."""
@@ -142,6 +143,7 @@ class AcceptanceRun:
             gitlab_project_id=gitlab_project_id,
             trigger=trigger,
             level=level,
+            target=target,
             requested_at=completed_time,
         )
         run.start(started_at=completed_time)
@@ -234,8 +236,8 @@ def _validate_run_identity(
         raise InvalidAcceptanceRunError("acceptance run requires run_id")
     if not agent_name:
         raise InvalidAcceptanceRunError("acceptance run requires agent_name")
-    if not target.startswith("agents/"):
-        raise InvalidAcceptanceRunError("acceptance run target must be agent-scoped")
+    if target.startswith("/") or ".." in target.split("/"):
+        raise InvalidAcceptanceRunError("acceptance run target must be repository-relative")
     if not trigger:
         raise InvalidAcceptanceRunError("acceptance run requires trigger")
     if not level:
