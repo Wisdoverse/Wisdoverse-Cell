@@ -14,6 +14,7 @@ from agents.qa_agent.models.schemas import (
     QARunRequest,
 )
 from shared.core.identifiers import AcceptanceRunId
+from shared.core.qa_acceptance import is_qa_acceptance_passed
 from shared.schemas.event import EventTypes
 
 
@@ -84,6 +85,8 @@ def _report(l0_gate: str = "PASS") -> dict:
         if l0_gate == "FAIL"
         else [],
         "duration_seconds": 3.0,
+        "target": "agents/dev_agent",
+        "markdown": "## Acceptance Report",
         "exit_code": 1 if l0_gate == "FAIL" else 0,
     }
 
@@ -104,6 +107,8 @@ def _run_record(**overrides):
         "agent_name": "dev_agent",
         "commit_sha": None,
         "mr_iid": None,
+        "gitlab_project_id": None,
+        "branch": None,
         "trigger": "api",
         "level": "all",
         "files_changed": [],
@@ -139,7 +144,6 @@ def _use_case(
     if runner is None:
         runner = AsyncMock()
         runner.run_json = AsyncMock(return_value=_report())
-        runner.run_markdown = AsyncMock(return_value="## Report")
     if notifier is None:
         notifier = AsyncMock()
         notifier.notify_all = AsyncMock(return_value={"eventbus": {"sent": True}})
@@ -195,17 +199,18 @@ def _use_case(
 async def test_run_acceptance_persists_stages_publishes_and_notifies() -> None:
     runner = AsyncMock()
     runner.run_json = AsyncMock(return_value=_report("FAIL"))
-    runner.run_markdown = AsyncMock(return_value="## Failing report")
     use_case, context = _use_case(runner=runner)
 
     result = await use_case.run_acceptance(
-        _request(mr_iid=12, gitlab_project_id=34),
+        _request(diff_ref="HEAD~1"),
         trace_id="trace-qa",
         trigger_event_id="evt_qa",
     )
 
     assert result.run_id == "run_1"
     assert result.summary.l0_gate == "FAIL"
+    assert result.report_markdown == result.raw_report["markdown"]
+    runner.run_json.assert_awaited_once_with("dev_agent", level="all", diff_ref="HEAD~1")
     context.run_store.get_by_trigger_event_id.assert_awaited_once_with("evt_qa")
     context.report_store.save_execution_result.assert_awaited_once()
     save_kwargs = context.report_store.save_execution_result.await_args.kwargs
@@ -218,6 +223,8 @@ async def test_run_acceptance_persists_stages_publishes_and_notifies() -> None:
         EventTypes.QA_ACCEPTANCE_COMPLETED,
         EventTypes.QA_GATE_FAILED,
     ]
+    assert staged_events[0].payload["target"] == "agents/dev_agent"
+    assert staged_events[0].payload["report_markdown"] == result.report_markdown
     context.publish_staged.assert_awaited_once_with(staged_events, run_id="run_1")
     context.notifier.notify_all.assert_awaited_once()
     assert context.notifier.notify_all.await_args.kwargs["eventbus_summary"] == {
@@ -227,6 +234,37 @@ async def test_run_acceptance_persists_stages_publishes_and_notifies() -> None:
     }
     context.run_store.update_notification_summary.assert_awaited_once()
     context.record_metrics.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"mr_iid": 12, "gitlab_project_id": 34},
+        {"mr_iid": 12, "gitlab_project_id": 34, "commit_sha": "a" * 40, "diff_ref": "HEAD"},
+        {"commit_sha": "b" * 40},
+        {"files_changed": ["shared/capabilities/sync/__init__.py"]},
+    ],
+)
+@pytest.mark.asyncio
+async def test_unverified_delivery_reports_nonpassing_completion_for_dev(metadata) -> None:
+    use_case, context = _use_case()
+
+    result = await use_case.run_acceptance(
+        _request(agent_name="dev-agent", trigger="event", requested_by="dev-agent", **metadata),
+        trigger_event_id="evt_dev_qa",
+    )
+
+    context.runner.run_json.assert_not_awaited()
+    assert result.success is False
+    assert result.summary.l0_gate == "ERROR"
+    assert "immutable source" in result.error
+    assert result.error in result.report_markdown
+    [event] = context.uow.outbox.staged
+    assert event.event_type == EventTypes.QA_ACCEPTANCE_COMPLETED
+    assert not is_qa_acceptance_passed(event.payload["summary"])
+    assert event.payload["findings"][0]["check"] == "source_binding"
+    assert event.payload["report_markdown"] == result.report_markdown
+    assert context.notifier.notify_all.await_args.kwargs["report_markdown"] is None
 
 
 @pytest.mark.asyncio
@@ -244,6 +282,29 @@ async def test_replayed_event_returns_existing_run_without_side_effects() -> Non
     assert context.uow_factory.calls == 0
     context.runner.run_json.assert_not_awaited()
     context.report_store.save_execution_result.assert_not_awaited()
+    context.notifier.notify_all.assert_not_awaited()
+
+
+@pytest.mark.parametrize("record_mr", [None, 12])
+@pytest.mark.asyncio
+async def test_replayed_unbound_historical_pass_cannot_pass_delivery(record_mr) -> None:
+    historical = _run_record(mr_iid=record_mr)
+    run_store = AsyncMock()
+    run_store.get_by_trigger_event_id = AsyncMock(return_value=historical)
+    use_case, context = _use_case(run_store=run_store)
+    request = _request(mr_iid=12 if record_mr is None else None)
+
+    result = await use_case.run_acceptance(request, trigger_event_id="evt_old_delivery")
+
+    assert result.run_id == historical.id
+    assert not result.success
+    assert result.summary.l0_gate == "ERROR"
+    assert result.raw_report["target"] == ""
+    assert "immutable source" in result.report_markdown
+    assert historical.l0_status == "PASS"
+    context.runner.run_json.assert_not_awaited()
+    context.report_store.save_execution_result.assert_not_awaited()
+    context.publish_staged.assert_not_awaited()
     context.notifier.notify_all.assert_not_awaited()
 
 

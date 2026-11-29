@@ -422,6 +422,12 @@ downstream contexts such as Dev classify QA results without importing QA Agent
 internals. The QA runtime outbox dispatcher retries pending rows if immediate
 post-commit publish fails.
 
+Delivery requests with unverified source currently produce an L0 `ERROR` in
+`qa.acceptance-completed`. The event records the source diagnostic. Dev marks
+the task complete only after an L0 `PASS`. An L0 `ERROR` leaves the task in
+review without a code rework attempt. See the
+[QA run scope](../../agents/qa_agent/README.md#run-scope-and-verdicts).
+
 The dev agent publishes workflow-created, merge-request-created, task-completed,
 and task-failed evidence, and may request QA with `qa.run-requested` after
 creating a merge request. The QA agent consumes `qa.run-requested` and

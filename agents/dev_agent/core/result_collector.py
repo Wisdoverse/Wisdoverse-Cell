@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from shared.core import GitLabMergeRequestPort, is_qa_acceptance_passed
+from shared.core import (
+    GitLabMergeRequestPort,
+    is_qa_acceptance_failed,
+    is_qa_acceptance_passed,
+)
 from shared.core.identifiers import DevTaskId, WorkPackageId
 from shared.schemas.event import Event, EventTypes
 from shared.utils.logger import get_logger
@@ -165,7 +169,13 @@ class ResultCollector:
         events: list[Event] = []
         summary = qa_payload.get("summary", {})
         task_id = DevTaskId(str(task.id))
+        if not isinstance(summary, dict):
+            summary = {}
         passed = is_qa_acceptance_passed(summary)
+        if not passed and not is_qa_acceptance_failed(summary):
+            logger.info("qa_verdict_unavailable", task_id=task_id)
+            return events
+
         trace_id = await self._workflow_trace_id(task_id)
 
         if passed:

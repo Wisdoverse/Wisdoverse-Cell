@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from agents.dev_agent.core.config import DevCoreConfig
-from agents.dev_agent.core.domain.lifecycle.task_lifecycle import FAILED, PLANNING
+from agents.dev_agent.core.domain.lifecycle.task_lifecycle import COMPLETED, FAILED, PLANNING
 from agents.dev_agent.core.result_collector import ResultCollector
 from agents.dev_agent.models.schemas import VALID_TRANSITIONS
 from shared.schemas.event import EventTypes
@@ -175,7 +175,7 @@ async def test_result_collector_uses_shared_qa_gate_contract_for_retry():
 
     events = await collector.handle_qa_result(
         task,
-        {"summary": {"l0_gate": "ERROR"}},
+        {"summary": {"l0_gate": "FAIL"}},
     )
 
     assert events == []
@@ -186,4 +186,22 @@ async def test_result_collector_uses_shared_qa_gate_contract_for_retry():
         failed_step="qa",
     )
     repo.update_status.assert_any_await("dev-1", PLANNING, retry_count=1)
+    assert all(call.args[1] != COMPLETED for call in repo.update_status.await_args_list)
     notifier.notify_task_completed.assert_not_awaited()
+
+
+
+@pytest.mark.parametrize("summary", [{"l0_gate": "ERROR"}, {}, None])
+@pytest.mark.asyncio
+async def test_unavailable_qa_verdict_leaves_dev_in_review_without_rework(summary):
+    task = SimpleNamespace(id="dev-1", wp_id=123, retry_count=0)
+    repo = AsyncMock()
+    notifier = AsyncMock()
+    collector = ResultCollector(repo=repo, log_repo=AsyncMock(), gitlab=AsyncMock(), notifier=notifier)
+
+    events = await collector.handle_qa_result(task, {"summary": summary})
+
+    assert events == []
+    repo.update_status.assert_not_awaited()
+    notifier.notify_task_completed.assert_not_awaited()
+    notifier.notify_task_failed.assert_not_awaited()

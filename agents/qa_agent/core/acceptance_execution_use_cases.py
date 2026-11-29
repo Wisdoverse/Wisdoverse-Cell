@@ -21,6 +21,10 @@ from .domain.acceptance_verdict import AcceptanceVerdict
 from .domain.acceptance_vocabulary import (
     FINDING_LEVEL_L0,
     FINDING_SKIP,
+    GATE_ERROR,
+    GATE_PASS,
+    L1_ERROR,
+    L2_INFO,
     is_blocking_finding,
     is_informational_finding,
     is_warning_finding,
@@ -48,9 +52,6 @@ class QAAcceptanceRunnerPort(Protocol):
         mr_id: str = "",
     ) -> dict[str, Any]:
         """Run acceptance and return a JSON-compatible report."""
-
-    async def run_markdown(self, agent_name: str, *, level: str) -> str | None:
-        """Run acceptance and return markdown output for comments."""
 
 
 class QANotifierPort(Protocol):
@@ -124,7 +125,7 @@ class QAAcceptanceExecutionUseCase:
                 run_id=existing_run.id,
                 agent_name=existing_run.agent_name,
             )
-            return result_from_run(existing_run)
+            return result_from_run(existing_run, request)
 
         result, summary_data, findings_data, report_md = await self._run_checks(
             request,
@@ -151,7 +152,7 @@ class QAAcceptanceExecutionUseCase:
                     run_id=existing_run.id,
                     agent_name=existing_run.agent_name,
                 )
-                return result_from_run(existing_run)
+                return result_from_run(existing_run, request)
             logger.error(
                 "persist_failed",
                 error=str(exc),
@@ -196,59 +197,16 @@ class QAAcceptanceExecutionUseCase:
         request: QARunRequest,
         agent_name: str,
     ) -> tuple[AcceptanceExecutionResult, dict[str, Any], list[dict[str, Any]], str | None]:
-        mr_id_str = f"!{request.mr_iid}" if request.mr_iid else ""
-        report = await self._runner.run_json(
-            agent_name,
-            level=request.level,
-            diff_ref=request.diff_ref,
-            mr_id=mr_id_str,
-        )
-
-        report_md = None
-        if request.mr_iid:
-            report_md = await self._runner.run_markdown(
+        if _claims_delivery_source(request):
+            report = _unverified_delivery_report()
+        else:
+            report = await self._runner.run_json(
                 agent_name,
                 level=request.level,
+                diff_ref=request.diff_ref,
             )
-
-        summary_data = report.get("summary", {})
-        findings_data = report.get("results", [])
-        verdict = AcceptanceVerdict.from_summary(summary_data)
-        result = AcceptanceExecutionResult(
-            success=not verdict.is_blocking,
-            exit_code=report.get("exit_code", -1),
-            summary=AcceptanceSummary(
-                l0_gate=verdict.l0_gate,
-                l1_check=verdict.l1_status,
-                l2_report=verdict.l2_status,
-                total_checks=summary_data.get("total_checks", 0),
-                l0_failures=verdict.l0_failure_count,
-                l1_warnings=verdict.l1_warning_count,
-            ),
-            findings=[
-                AcceptanceFinding(
-                    level=f.get("level", FINDING_LEVEL_L0),
-                    category=f.get("category", ""),
-                    check=f.get("check", ""),
-                    status=f.get("status", FINDING_SKIP),
-                    details=f.get("details"),
-                    file=f.get("file"),
-                    line=f.get("line"),
-                    severity=derive_severity(f),
-                    is_blocking=is_blocking_finding(
-                        level=f.get("level", FINDING_LEVEL_L0),
-                        status=f.get("status", FINDING_SKIP),
-                    ),
-                )
-                for f in findings_data
-            ],
-            raw_report=report,
-            stdout=report.get("stdout"),
-            stderr=report.get("stderr"),
-            duration_seconds=report.get("duration_seconds", 0),
-            report_markdown=report_md,
-        )
-        return result, summary_data, findings_data, report_md
+        result = _result_from_report(report)
+        return result, report.get("summary", {}), report.get("results", []), result.report_markdown
 
     async def _persist_result(
         self,
@@ -328,8 +286,8 @@ class QAAcceptanceExecutionUseCase:
                 gitlab_project_id=request.gitlab_project_id,
                 trigger=request.trigger,
                 level=request.level,
-                target=f"agents/{agent_name}",
-                report_markdown=report_md,
+                target=result.raw_report.get("target", ""),
+                report_markdown=report_md if result.summary.l0_gate != GATE_ERROR else None,
                 trace_id=trace_id,
                 eventbus_summary=eventbus_summary,
             )
@@ -415,6 +373,7 @@ def build_acceptance_run(
         gitlab_project_id=request.gitlab_project_id,
         trigger=request.trigger,
         level=request.level,
+        target=result.raw_report.get("target", ""),
     )
     aggregate.start()
     aggregate.record_completion(
@@ -486,8 +445,96 @@ def _gate_failed_payload(event: AcceptanceRunCompleted) -> dict[str, Any]:
     }
 
 
-def result_from_run(run: QAAcceptanceRunRecord) -> AcceptanceExecutionResult:
-    """Rebuild an execution result from a persisted run."""
+def _claims_delivery_source(request: QARunRequest | QAAcceptanceRunRecord) -> bool:
+    return (
+        request.mr_iid is not None
+        or request.gitlab_project_id is not None
+        or request.commit_sha is not None
+        or request.branch is not None
+        or bool(request.files_changed)
+    )
+
+
+def _unverified_delivery_report() -> dict[str, Any]:
+    error = "QA could not verify the immutable source for this delivery."
+    return {
+        "target": "",
+        "summary": {
+            "l0_gate": GATE_ERROR,
+            "l1_check": L1_ERROR,
+            "l2_report": L2_INFO,
+            "total_checks": 1,
+            "l0_failures": 0,
+            "l1_warnings": 0,
+        },
+        "results": [
+            {
+                "level": FINDING_LEVEL_L0,
+                "category": "meta",
+                "check": "source_binding",
+                "status": FINDING_SKIP,
+                "details": error,
+            }
+        ],
+        "error": error,
+        "exit_code": 2,
+        "markdown": f"## Acceptance Report\n\n**L0 GATE**: {GATE_ERROR}\n\n{error}",
+    }
+
+
+def _result_from_report(report: dict[str, Any]) -> AcceptanceExecutionResult:
+    report_md = report.get("markdown")
+    summary_data = report.get("summary", {})
+    findings_data = report.get("results", [])
+    verdict = AcceptanceVerdict.from_summary(summary_data)
+    return AcceptanceExecutionResult(
+        success=verdict.l0_gate == GATE_PASS,
+        exit_code=report.get("exit_code", -1),
+        summary=AcceptanceSummary(
+            l0_gate=verdict.l0_gate,
+            l1_check=verdict.l1_status,
+            l2_report=verdict.l2_status,
+            total_checks=summary_data.get("total_checks", 0),
+            l0_failures=verdict.l0_failure_count,
+            l1_warnings=verdict.l1_warning_count,
+        ),
+        findings=[
+            AcceptanceFinding(
+                level=f.get("level", FINDING_LEVEL_L0),
+                category=f.get("category", ""),
+                check=f.get("check", ""),
+                status=f.get("status", FINDING_SKIP),
+                details=f.get("details"),
+                file=f.get("file"),
+                line=f.get("line"),
+                severity=derive_severity(f),
+                is_blocking=is_blocking_finding(
+                    level=f.get("level", FINDING_LEVEL_L0),
+                    status=f.get("status", FINDING_SKIP),
+                ),
+            )
+            for f in findings_data
+        ],
+        raw_report=report,
+        error=report.get("error"),
+        stdout=report.get("stdout"),
+        stderr=report.get("stderr"),
+        duration_seconds=report.get("duration_seconds", 0),
+        report_markdown=report_md,
+    )
+
+
+def result_from_run(
+    run: QAAcceptanceRunRecord, request: QARunRequest
+) -> AcceptanceExecutionResult:
+    """Return persisted results and guard unverified delivery replays."""
+    if run.l0_status == GATE_PASS and (
+        _claims_delivery_source(request) or _claims_delivery_source(run)
+    ):
+        result = _result_from_report(_unverified_delivery_report())
+        result.run_id = str(run.id)
+        return result
+
     raw_report = run.raw_report or {}
     findings = []
     for finding in raw_report.get("results", []) or []:
@@ -521,7 +568,7 @@ def result_from_run(run: QAAcceptanceRunRecord) -> AcceptanceExecutionResult:
     )
 
     return AcceptanceExecutionResult(
-        success=not verdict.is_blocking,
+        success=verdict.l0_gate == GATE_PASS,
         exit_code=run.runner_exit_code,
         summary=AcceptanceSummary(
             l0_gate=verdict.l0_gate,
@@ -533,6 +580,7 @@ def result_from_run(run: QAAcceptanceRunRecord) -> AcceptanceExecutionResult:
         ),
         findings=findings,
         raw_report=raw_report,
+        error=raw_report.get("error"),
         duration_seconds=run.duration_seconds,
         report_markdown=run.report_markdown,
         run_id=run.id,

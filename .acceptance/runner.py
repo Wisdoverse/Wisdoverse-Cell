@@ -5,7 +5,7 @@ Acceptance Framework Runner
 Orchestrates L0/L1/L2 checks and produces a unified JSON report.
 
 Usage:
-    python .acceptance/runner.py [--target agents/capabilities/project_management] [--level l0] [--format json|markdown]
+    python .acceptance/runner.py [--target agents/qa_agent] [--level l0] [--format json|markdown|both]
     python .acceptance/runner.py --diff HEAD~1   # Only check changed files
 """
 
@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -48,20 +49,33 @@ class AcceptanceReport:
     summary: dict = field(default_factory=dict)
     results: list[dict] = field(default_factory=list)
     duration_seconds: float = 0.0
+    error: str | None = None
 
     def add(self, result: CheckResult) -> None:
         self.results.append(asdict(result))
 
     def finalize(self) -> None:
-        l0_fails = [r for r in self.results if r["level"] == "L0" and r["status"] == "FAIL"]
-        l1_warns = [r for r in self.results if r["level"] == "L1" and r["status"] == "WARN"]
+        l0_results = [r for r in self.results if r["level"] == "L0"]
+        l0_failures = sum(r["status"] == "FAIL" for r in l0_results)
+        l0_checked_source = any(
+            r["status"] == "PASS" and r["check"] != "test_exists" for r in l0_results
+        )
+        if l0_failures:
+            l0_gate = "FAIL"
+        elif self.error or not l0_checked_source:
+            l0_gate = "ERROR"
+        else:
+            l0_gate = "PASS"
+        l1_results = [r for r in self.results if r["level"] == "L1"]
+        l1_warnings = sum(r["status"] == "WARN" for r in l1_results)
+        l1_check = "PASS" if any(r["status"] == "PASS" for r in l1_results) else "ERROR"
         self.summary = {
-            "l0_gate": "FAIL" if l0_fails else "PASS",
-            "l1_check": "WARN" if l1_warns else "PASS",
+            "l0_gate": l0_gate,
+            "l1_check": "WARN" if l1_warnings else l1_check,
             "l2_report": "INFO",
             "total_checks": len(self.results),
-            "l0_failures": len(l0_fails),
-            "l1_warnings": len(l1_warns),
+            "l0_failures": l0_failures,
+            "l1_warnings": l1_warnings,
         }
 
 
@@ -88,30 +102,56 @@ def _load_config() -> dict:
         sys.exit(2)
 
 
-def _get_changed_files(diff_ref: str | None) -> list[Path]:
-    """Get list of changed .py files from git diff."""
-    if not diff_ref:
-        return []
-    try:
-        out = subprocess.check_output(
-            ["git", "diff", "--name-only", "--diff-filter=ACMR", diff_ref],
-            cwd=ROOT,
-            text=True,
-        )
-        return [ROOT / f for f in out.strip().splitlines() if f.endswith(".py")]
-    except (subprocess.CalledProcessError, OSError) as e:
-        print(f"WARNING: git diff failed for ref '{diff_ref}': {e}", file=sys.stderr)
-        return []
+def _git(*args: str) -> bytes:
+    return subprocess.run(
+        ["git", *args], cwd=ROOT, capture_output=True, check=True, timeout=15
+    ).stdout
 
 
-def _get_python_files(target: str) -> list[Path]:
-    """Collect all .py files under target directory."""
+def _commit_id(ref: str) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./-]*(?:[~^][0-9]*)*", ref):
+        raise ValueError("Invalid Git revision syntax.")
+    return _git("rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}").decode().strip()
+
+
+def _get_changed_files(diff_ref: str, target: Path) -> list[Path]:
+    """Select changed Python files under the target in this working tree."""
+    revisions = re.split(r"(\.{2,3})", diff_ref)
+    if len(revisions) not in (1, 3):
+        raise ValueError("Invalid Git revision syntax.")
+
+    base = _commit_id(revisions[0])
+    if len(revisions) == 3:
+        head = _commit_id(revisions[2])
+        if head != _commit_id("HEAD"):
+            raise ValueError("The Git range must end at the checked-out commit.")
+        if revisions[1] == "...":
+            base = _git("merge-base", base, head).decode().strip()
+
+    names = _git(
+        "--literal-pathspecs", "diff", "--name-only", "--diff-filter=ACMR",
+        "--no-ext-diff", "--no-textconv", "--no-relative", "-z",
+        base, "--", target.relative_to(ROOT).as_posix(),
+    )
+    return sorted(ROOT / os.fsdecode(name) for name in names.split(b"\0") if name.endswith(b".py"))
+
+
+def _collect_python_files(target: str, diff_ref: str | None) -> tuple[Path, list[Path]]:
     target_path = ROOT / target
-    if not target_path.exists():
-        return []
-    if target_path.is_file():
-        return [target_path]
-    return sorted(target_path.rglob("*.py"))
+    if not target_path.is_relative_to(ROOT) or target_path.resolve() != target_path:
+        raise ValueError("Use a path inside the repository without symbolic links.")
+    if not target_path.is_file() and not target_path.is_dir():
+        raise ValueError("The acceptance target does not exist.")
+    if diff_ref is not None:
+        files = _get_changed_files(diff_ref, target_path)
+    elif target_path.is_dir():
+        files = sorted(target_path.rglob("*.py"))
+    else:
+        files = [target_path] if target_path.suffix == ".py" else []
+
+    if any(not f.is_file() or f.resolve() != f for f in files):
+        raise ValueError("The target contains a Python path that is not a regular file.")
+    return target_path, [f for f in files if f.stat().st_size > 0]
 
 
 def _get_agent_coverage_threshold(agent_name: str, config: dict) -> int:
@@ -138,15 +178,17 @@ def check_hardcoded_secrets(files: list[Path], config: dict) -> list[CheckResult
     patterns = [re.compile(p) for p in sec_conf.get("patterns", [])]
     exclude = sec_conf.get("exclude_files", [])
 
+    if not patterns:
+        return [CheckResult("L0", "security", "hardcoded_secrets", "SKIP")]
+
     found = False
+    checked = False
     for f in files:
         rel = str(f.relative_to(ROOT))
         if any(_match_glob(rel, ex) for ex in exclude):
             continue
-        try:
-            content = f.read_text(errors="ignore")
-        except OSError:
-            continue
+        content = f.read_text(errors="ignore")
+        checked = True
         for i, line in enumerate(content.splitlines(), 1):
             if line.strip().startswith("#"):
                 continue
@@ -165,7 +207,7 @@ def check_hardcoded_secrets(files: list[Path], config: dict) -> list[CheckResult
                     )
                     found = True
     if not found:
-        results.append(CheckResult("L0", "security", "hardcoded_secrets", "PASS"))
+        results.append(CheckResult("L0", "security", "hardcoded_secrets", "PASS" if checked else "SKIP"))
     return results
 
 
@@ -179,15 +221,17 @@ def check_sql_injection(files: list[Path], config: dict) -> list[CheckResult]:
     patterns = [re.compile(p) for p in sec_conf.get("patterns", [])]
     exclude = sec_conf.get("exclude_files", [])
 
+    if not patterns:
+        return [CheckResult("L0", "security", "sql_injection", "SKIP")]
+
     found = False
+    checked = False
     for f in files:
         rel = str(f.relative_to(ROOT))
         if any(_match_glob(rel, ex) for ex in exclude):
             continue
-        try:
-            content = f.read_text(errors="ignore")
-        except OSError:
-            continue
+        content = f.read_text(errors="ignore")
+        checked = True
         for i, line in enumerate(content.splitlines(), 1):
             for pat in patterns:
                 if pat.search(line):
@@ -197,14 +241,14 @@ def check_sql_injection(files: list[Path], config: dict) -> list[CheckResult]:
                             "security",
                             "sql_injection",
                             "FAIL",
-                            details=f"Potential SQL injection: {line.strip()[:80]}",
+                            details="Potential SQL construction with unbound parameters.",
                             file=rel,
                             line=i,
                         )
                     )
                     found = True
     if not found:
-        results.append(CheckResult("L0", "security", "sql_injection", "PASS"))
+        results.append(CheckResult("L0", "security", "sql_injection", "PASS" if checked else "SKIP"))
     return results
 
 
@@ -219,15 +263,17 @@ def check_pii_in_logs(files: list[Path], config: dict) -> list[CheckResult]:
     safe_patterns = [re.compile(p) for p in sec_conf.get("safe_patterns", [])]
     exclude = sec_conf.get("exclude_files", [])
 
+    if not patterns:
+        return [CheckResult("L0", "security", "pii_in_logs", "SKIP")]
+
     found = False
+    checked = False
     for f in files:
         rel = str(f.relative_to(ROOT))
         if any(_match_glob(rel, ex) for ex in exclude):
             continue
-        try:
-            content = f.read_text(errors="ignore")
-        except OSError:
-            continue
+        content = f.read_text(errors="ignore")
+        checked = True
         for i, line in enumerate(content.splitlines(), 1):
             for pat in patterns:
                 if pat.search(line):
@@ -240,14 +286,14 @@ def check_pii_in_logs(files: list[Path], config: dict) -> list[CheckResult]:
                             "security",
                             "pii_in_logs",
                             "FAIL",
-                            details=f"PII in log: {line.strip()[:80]}",
+                            details="Potential sensitive value in a log call.",
                             file=rel,
                             line=i,
                         )
                     )
                     found = True
     if not found:
-        results.append(CheckResult("L0", "security", "pii_in_logs", "PASS"))
+        results.append(CheckResult("L0", "security", "pii_in_logs", "PASS" if checked else "SKIP"))
     return results
 
 
@@ -259,16 +305,18 @@ def check_deprecated_imports(files: list[Path], config: dict) -> list[CheckResul
         return [CheckResult("L0", "architecture", "deprecated_imports", "SKIP")]
 
     blocked = arch_conf.get("blocked_patterns", [])
+    if not blocked:
+        return [CheckResult("L0", "architecture", "deprecated_imports", "SKIP")]
+
     found = False
+    checked = False
     for f in files:
         rel = str(f.relative_to(ROOT))
         # Don't check shared/services itself or tests
         if rel.startswith("shared/services") or rel.startswith(".acceptance"):
             continue
-        try:
-            content = f.read_text(errors="ignore")
-        except OSError:
-            continue
+        content = f.read_text(errors="ignore")
+        checked = True
         for i, line in enumerate(content.splitlines(), 1):
             for pattern in blocked:
                 if pattern in line:
@@ -285,7 +333,7 @@ def check_deprecated_imports(files: list[Path], config: dict) -> list[CheckResul
                     )
                     found = True
     if not found:
-        results.append(CheckResult("L0", "architecture", "deprecated_imports", "PASS"))
+        results.append(CheckResult("L0", "architecture", "deprecated_imports", "PASS" if checked else "SKIP"))
     return results
 
 
@@ -300,6 +348,7 @@ def check_event_format(files: list[Path], config: dict) -> list[CheckResult]:
     allowed = arch_conf.get("allowed_files", [])
 
     found = False
+    checked = False
     for f in files:
         rel = str(f.relative_to(ROOT))
         if any(_match_glob(rel, a) for a in allowed):
@@ -307,10 +356,8 @@ def check_event_format(files: list[Path], config: dict) -> list[CheckResult]:
         # Test files may use fake event types for testing
         if "/tests/" in rel or rel.startswith("tests/"):
             continue
-        try:
-            content = f.read_text(errors="ignore")
-        except OSError:
-            continue
+        content = f.read_text(errors="ignore")
+        checked = True
         for i, line in enumerate(content.splitlines(), 1):
             if pattern.search(line):
                 results.append(
@@ -326,7 +373,7 @@ def check_event_format(files: list[Path], config: dict) -> list[CheckResult]:
                 )
                 found = True
     if not found:
-        results.append(CheckResult("L0", "architecture", "event_format", "PASS"))
+        results.append(CheckResult("L0", "architecture", "event_format", "PASS" if checked else "SKIP"))
     return results
 
 
@@ -356,7 +403,9 @@ def check_base_agent_inheritance(files: list[Path], config: dict) -> list[CheckR
         rel = str(f.relative_to(ROOT))
         content = f.read_text(errors="ignore")
         classes = class_pattern.findall(content)
-        if classes and not baseagent_pattern.search(content):
+        if not classes:
+            continue
+        if not baseagent_pattern.search(content):
             results.append(
                 CheckResult(
                     "L0",
@@ -377,23 +426,26 @@ def check_base_agent_inheritance(files: list[Path], config: dict) -> list[CheckR
                     file=rel,
                 )
             )
-    return results
+    return results or [CheckResult("L0", "architecture", "base_agent_required", "SKIP")]
 
 
-def check_hallucinated_imports(files: list[Path], _config: dict) -> list[CheckResult]:
+def check_hallucinated_imports(files: list[Path], config: dict) -> list[CheckResult]:
     """Verify all imports resolve to existing modules."""
+    quality = config.get("l0_gate", {}).get("quality", {})
+    if not quality.get("hallucinated_imports", {}).get("enabled", True):
+        return [CheckResult("L0", "quality", "hallucinated_imports", "SKIP")]
+
     results = []
     import_pattern = re.compile(r"^(?:from\s+([\w.]+)\s+import|import\s+([\w.]+))")
 
     found = False
+    checked = False
     for f in files:
         rel = str(f.relative_to(ROOT))
         if rel.startswith("tests/") or "/tests/" in rel:
             continue
-        try:
-            content = f.read_text(errors="ignore")
-        except OSError:
-            continue
+        content = f.read_text(errors="ignore")
+        checked = True
         for i, line in enumerate(content.splitlines(), 1):
             line_stripped = line.strip()
             if line_stripped.startswith("#"):
@@ -427,53 +479,44 @@ def check_hallucinated_imports(files: list[Path], _config: dict) -> list[CheckRe
                 )
                 found = True
     if not found:
-        results.append(CheckResult("L0", "quality", "hallucinated_imports", "PASS"))
+        results.append(CheckResult("L0", "quality", "hallucinated_imports", "PASS" if checked else "SKIP"))
     return results
 
 
-def check_ruff(files: list[Path], _config: dict) -> list[CheckResult]:
-    """Run ruff check on changed files only."""
-    py_files = [str(f) for f in files if f.suffix == ".py" and f.exists()]
-    if not py_files:
-        return [
-            CheckResult("L0", "quality", "ruff_check", "SKIP", details="No Python files to check")
-        ]
-    try:
-        result = subprocess.run(
-            ["ruff", "check", *py_files, "--select", "E,F", "--ignore", "E501", "--no-fix", "--output-format", "json"],
-            capture_output=True,
-            text=True,
-            cwd=ROOT,
-            timeout=60,
+def check_ruff(files: list[Path], config: dict) -> list[CheckResult]:
+    """Run Ruff on the selected Python files."""
+    if not config.get("l0_gate", {}).get("quality", {}).get("ruff_check", {}).get("enabled", True):
+        return [CheckResult("L0", "quality", "ruff_check", "SKIP")]
+
+    result = subprocess.run(
+        [
+            "ruff", "check", *(str(f) for f in files),
+            "--select", "E,F", "--ignore", "E501", "--no-fix", "--no-force-exclude",
+            "--output-format", "json",
+        ],
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+        timeout=60,
+    )
+    if result.returncode == 0:
+        return [CheckResult("L0", "quality", "ruff_check", "PASS")]
+    if result.returncode != 1:
+        raise OSError("Ruff could not complete its checks.")
+
+    issues = json.loads(result.stdout)
+    return [
+        CheckResult(
+            "L0",
+            "quality",
+            "ruff_check",
+            "FAIL",
+            details=f"{issue.get('code', '?')}: {issue.get('message', '?')}",
+            file=issue.get("filename", ""),
+            line=issue.get("location", {}).get("row"),
         )
-        if result.returncode == 0:
-            return [CheckResult("L0", "quality", "ruff_check", "PASS")]
-
-        try:
-            issues = json.loads(result.stdout)
-        except json.JSONDecodeError:
-            issues = []
-
-        results = []
-        for issue in issues[:20]:  # Cap at 20 to avoid flooding
-            results.append(
-                CheckResult(
-                    "L0",
-                    "quality",
-                    "ruff_check",
-                    "FAIL",
-                    details=f"{issue.get('code', '?')}: {issue.get('message', '?')}",
-                    file=issue.get("filename", ""),
-                    line=issue.get("location", {}).get("row"),
-                )
-            )
-        return results or [
-            CheckResult("L0", "quality", "ruff_check", "FAIL", details=result.stderr[:200])
-        ]
-    except FileNotFoundError:
-        return [CheckResult("L0", "quality", "ruff_check", "SKIP", details="ruff not installed")]
-    except subprocess.TimeoutExpired:
-        return [CheckResult("L0", "quality", "ruff_check", "FAIL", details="ruff timed out")]
+        for issue in issues[:20]
+    ] or [CheckResult("L0", "quality", "ruff_check", "FAIL", details="Ruff found issues.")]
 
 
 def check_test_coverage(files: list[Path], config: dict) -> list[CheckResult]:
@@ -483,6 +526,9 @@ def check_test_coverage(files: list[Path], config: dict) -> list[CheckResult]:
     tests/ directory. Does NOT run pytest (that's the unit-test CI job's
     responsibility) — this is a structural gate only.
     """
+    if not config.get("l0_gate", {}).get("quality", {}).get("test_exists", {}).get("enabled", True):
+        return [CheckResult("L0", "quality", "test_exists", "SKIP")]
+
     # Discover which agents are touched by the changeset
     affected_agents: dict[str, Path] = {}
     for f in files:
@@ -506,7 +552,7 @@ def check_test_coverage(files: list[Path], config: dict) -> list[CheckResult]:
     results = []
     for agent_name, agent_path in sorted(affected_agents.items()):
         test_dir = agent_path / "tests"
-        if not test_dir.exists():
+        if not test_dir.is_dir() or test_dir.is_symlink():
             results.append(
                 CheckResult(
                     "L0",
@@ -772,10 +818,13 @@ def format_markdown(report: AcceptanceReport) -> str:
     lines.append(f"## {gate_emoji} Acceptance Report")
     lines.append("")
     lines.append(
-        f"**L0 GATE**: {gate} | **L1 CHECK**: {report.summary.get('l1_check', '?')} | **L2**: INFO"
+        f"**L0 GATE**: {gate} | **L1 CHECK**: {report.summary['l1_check']} "
+        f"| **L2**: {report.summary['l2_report']}"
     )
     lines.append(f"**Target**: `{report.target}` | **Duration**: {report.duration_seconds:.1f}s")
     lines.append("")
+    if report.error:
+        lines.extend([report.error, ""])
 
     # Group by level
     for level, label in [
@@ -800,7 +849,7 @@ def format_markdown(report: AcceptanceReport) -> str:
                 if r.get("file") and r.get("line")
                 else (f"`{r['file']}`" if r.get("file") else "")
             )
-            lines.append(f"- {status_icon} **{r['check']}**: {r.get('details', '')} {loc}")
+            lines.append(f"- {status_icon} **{r['check']}**: {(r.get('details') or '')} {loc}")
         lines.append("")
 
     # Summary of passes
@@ -824,30 +873,44 @@ def run(target: str, level: str, diff_ref: str | None, mr_id: str) -> Acceptance
     )
     start = time.monotonic()
 
-    # Determine files to check
-    if diff_ref:
-        files = _get_changed_files(diff_ref)
-    else:
-        files = _get_python_files(target)
+    try:
+        target_path, files = _collect_python_files(target, diff_ref)
+        report.target = target_path.relative_to(ROOT).as_posix()
+    except ValueError as exc:
+        report.error = str(exc)
+        files = []
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        report.error = "The requested Git diff or source path could not be read."
+        files = []
 
     if not files:
-        report.add(
-            CheckResult("L0", "meta", "file_collection", "SKIP", details="No Python files to check")
-        )
+        report.error = report.error or "No Python files match the requested scope."
+        report.add(CheckResult("L0", "meta", "file_collection", "SKIP", details=report.error))
+        report.duration_seconds = time.monotonic() - start
         report.finalize()
         return report
 
-    # L0 GATE
     if level in ("l0", "all"):
-        report.results.extend([asdict(r) for r in check_hardcoded_secrets(files, config)])
-        report.results.extend([asdict(r) for r in check_sql_injection(files, config)])
-        report.results.extend([asdict(r) for r in check_pii_in_logs(files, config)])
-        report.results.extend([asdict(r) for r in check_deprecated_imports(files, config)])
-        report.results.extend([asdict(r) for r in check_event_format(files, config)])
-        report.results.extend([asdict(r) for r in check_base_agent_inheritance(files, config)])
-        report.results.extend([asdict(r) for r in check_hallucinated_imports(files, config)])
-        report.results.extend([asdict(r) for r in check_ruff(files, config)])
-        report.results.extend([asdict(r) for r in check_test_coverage(files, config)])
+        for check in (
+            check_hardcoded_secrets,
+            check_sql_injection,
+            check_pii_in_logs,
+            check_deprecated_imports,
+            check_event_format,
+            check_base_agent_inheritance,
+            check_hallucinated_imports,
+            check_ruff,
+            check_test_coverage,
+        ):
+            try:
+                for result in check(files, config):
+                    report.add(result)
+            except (OSError, json.JSONDecodeError, subprocess.SubprocessError):
+                error = f"Could not complete {check.__name__}."
+                report.error = report.error or error
+                report.add(CheckResult("L0", "meta", check.__name__, "SKIP", details=error))
+    else:
+        report.add(CheckResult("L0", "meta", "l0_gate", "SKIP", details="L0 was not requested."))
 
     # L1 CHECK
     if level in ("l1", "all"):
@@ -861,7 +924,11 @@ def run(target: str, level: str, diff_ref: str | None, mr_id: str) -> Acceptance
         try:
             from checks.spec_drift import run_spec_drift_check
 
-            report.results.extend(run_spec_drift_check(target, config))
+            if diff_ref is None:
+                report.results.extend(run_spec_drift_check(report.target, config))
+            else:
+                report.add(CheckResult("L1", "semantic", "spec_drift", "SKIP",
+                                       details="Spec drift requires the complete target."))
         except Exception as e:
             report.add(CheckResult("L1", "semantic", "spec_drift", "SKIP", details=f"Error: {e}"))
 
@@ -879,6 +946,8 @@ def run(target: str, level: str, diff_ref: str | None, mr_id: str) -> Acceptance
 
     report.duration_seconds = time.monotonic() - start
     report.finalize()
+    if level in ("l0", "all") and report.summary["l0_gate"] == "ERROR" and not report.error:
+        report.error = "No L0 source check ran."
     return report
 
 
@@ -887,15 +956,18 @@ def main():
     parser.add_argument("--target", default="agents/", help="Directory or file to check")
     parser.add_argument("--level", choices=["l0", "l1", "l2", "all"], default="all")
     parser.add_argument("--diff", default=None, help="Git diff ref (e.g. HEAD~1, origin/main)")
-    parser.add_argument("--format", choices=["json", "markdown"], default="json")
+    parser.add_argument("--format", choices=["json", "markdown", "both"], default="json")
     parser.add_argument("--mr-id", default="", help="MR identifier for report")
     parser.add_argument("--output", default=None, help="Output file path (default: stdout)")
     args = parser.parse_args()
 
     report = run(args.target, args.level, args.diff, args.mr_id)
 
-    if args.format == "json":
-        output = json.dumps(asdict(report), indent=2, ensure_ascii=False)
+    if args.format != "markdown":
+        data = asdict(report)
+        if args.format == "both":
+            data["markdown"] = format_markdown(report)
+        output = json.dumps(data, indent=2, ensure_ascii=False)
     else:
         output = format_markdown(report)
 
@@ -906,9 +978,10 @@ def main():
     else:
         print(output)
 
-    # Exit code: non-zero if L0 failed
-    if report.summary.get("l0_gate") == "FAIL":
+    if report.summary["l0_gate"] == "FAIL":
         sys.exit(1)
+    if report.error or (args.level in ("l0", "all") and report.summary["l0_gate"] == "ERROR"):
+        sys.exit(2)
 
 
 if __name__ == "__main__":
