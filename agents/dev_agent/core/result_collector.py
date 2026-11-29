@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from pydantic import ValidationError
+
+from shared.control_plane.agent_catalog import get_runtime_module
 from shared.core import (
     GitLabMergeRequestPort,
     is_qa_acceptance_failed,
@@ -24,6 +27,7 @@ from .domain.lifecycle.task_lifecycle import (
     REVIEWING,
     SECURITY_SCANNING,
 )
+from .domain.qa_handoff import DevQAHandoff, QADeliveryResult, verified_mr_head
 from .notifier import DevNotifier
 from .repositories import DevTaskRecord, DevTaskRepositoryPort
 from .security_scanner import SecurityScanner
@@ -112,8 +116,14 @@ class ResultCollector:
                 mr_iid = mr_data["iid"]
                 mr_url = mr_data["web_url"]
 
+            if type(mr_iid) is not int or mr_iid <= 0 or self._config.gitlab_project_id <= 0:
+                raise ValueError("Invalid merge request identity")
             await self._repo.update_status(
-                task_id, MR_CREATED, mr_iid=mr_iid, mr_url=mr_url
+                task_id,
+                MR_CREATED,
+                mr_iid=mr_iid,
+                mr_url=mr_url,
+                gitlab_project_id=self._config.gitlab_project_id,
             )
         except Exception as e:
             await self._repo.update_status(
@@ -126,21 +136,11 @@ class ResultCollector:
             await self._notifier.notify_task_failed(wp_id, f"MR creation failed: {e}")
             return events
 
-        await self._repo.update_status(task_id, QA_TRIGGERED)
-        qa_event = Event.create(
-            event_type=EventTypes.QA_RUN_REQUESTED,
-            source_agent="dev-agent",
-            trace_id=trace_id,
-            payload={
-                "agent_name": self._infer_agent_name(task),
-                "level": "all",
-                "mr_iid": mr_iid,
-                "gitlab_project_id": self._config.gitlab_project_id,
-                "requested_by": "dev-agent",
-            },
-        )
-        events.append(qa_event)
-        await self._repo.update_status(task_id, REVIEWING)
+        mr_task = await self._repo.get_by_id(task_id)
+        if mr_task is not None:
+            qa_event = await self.prepare_qa_handoff(mr_task)
+            if qa_event is not None:
+                events.append(qa_event)
 
         mr_event = Event.create(
             event_type=EventTypes.DEV_MR_CREATED,
@@ -159,6 +159,94 @@ class ResultCollector:
         )
 
         return events
+
+    async def prepare_qa_handoff(self, task: DevTaskRecord) -> Event | None:
+        """Stage a new QA expectation for a verified, previously unrequested head."""
+        if task.status not in (MR_CREATED, REVIEWING) or not task.workflow_id:
+            return None
+        project_id, mr_iid = task.gitlab_project_id, task.mr_iid
+        if not project_id or not mr_iid or project_id != self._config.gitlab_project_id:
+            return None
+        head_sha = await self._current_mr_head(task, project_id, mr_iid)
+        if head_sha is None:
+            return None
+        if task.qa_handoff:
+            try:
+                previous = DevQAHandoff.model_validate(task.qa_handoff)
+            except ValidationError:
+                return None
+            if (previous.gitlab_project_id, previous.mr_iid, previous.head_sha) == (
+                project_id, mr_iid, head_sha,
+            ):
+                return None
+
+        agent_name = self._infer_agent_name(task)
+        runtime = get_runtime_module(agent_name)
+        if runtime is None or not runtime.implemented:
+            return None
+        event = Event.create(
+            event_type=EventTypes.QA_RUN_REQUESTED,
+            source_agent="dev-agent",
+            trace_id=await self._workflow_trace_id(task.id),
+            payload={
+                "agent_name": agent_name,
+                "level": "l0",
+                "commit_sha": head_sha,
+                "mr_iid": mr_iid,
+                "gitlab_project_id": project_id,
+                "requested_by": "dev-agent",
+            },
+        )
+        handoff = DevQAHandoff(
+            workflow_id=task.workflow_id,
+            wp_id=task.wp_id,
+            gitlab_project_id=project_id,
+            mr_iid=mr_iid,
+            head_sha=head_sha,
+            qa_trigger_event_id=event.event_id,
+            agent_name=agent_name,
+            runtime_target=runtime.package_path.replace(".", "/"),
+        )
+        await self._repo.save_qa_handoff(task.id, handoff.model_dump(exclude_none=True))
+        if task.status == MR_CREATED:
+            await self._repo.update_status(task.id, QA_TRIGGERED)
+            await self._repo.update_status(task.id, REVIEWING)
+        return event
+
+    async def verify_qa_result(
+        self, task: DevTaskRecord, result: QADeliveryResult
+    ) -> DevQAHandoff | None:
+        """Match the QA result and verify the currently open MR still has that head."""
+        try:
+            handoff = DevQAHandoff.model_validate(task.qa_handoff)
+        except ValidationError:
+            return None
+        if (
+            handoff.accepted_result is not None
+            or handoff.workflow_id != task.workflow_id
+            or handoff.wp_id != task.wp_id
+            or handoff.gitlab_project_id != task.gitlab_project_id
+            or handoff.gitlab_project_id != self._config.gitlab_project_id
+            or handoff.mr_iid != task.mr_iid
+            or not result.matches(handoff)
+        ):
+            return None
+        current_head = await self._current_mr_head(task, handoff.gitlab_project_id, handoff.mr_iid)
+        return handoff if current_head == handoff.head_sha else None
+
+    async def _current_mr_head(
+        self, task: DevTaskRecord, project_id: int, mr_iid: int
+    ) -> str | None:
+        try:
+            mr = await self._gitlab.get_merge_request(mr_iid)
+        except Exception as exc:
+            logger.info("qa_mr_read_unavailable", task_id=task.id, error_type=type(exc).__name__)
+            return None
+        if not isinstance(mr, dict):
+            return None
+        return verified_mr_head(
+            mr, project_id=project_id, mr_iid=mr_iid, source_branch=f"dev/wp-{task.wp_id}"
+        )
 
     async def handle_qa_result(
         self,

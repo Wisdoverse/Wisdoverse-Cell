@@ -68,6 +68,24 @@ authoritative list.
 
 See [`docs/guides/api-reference.md`](../../docs/guides/api-reference.md) for the operator-facing Dev REST surface (task listing, workflow status).
 
+### Refresh QA for an existing merge request
+
+Use the authenticated Dev `POST /agent/request` endpoint with this body:
+
+```json
+{"action": "refresh_qa_handoff", "task_id": "dev_<task_id>"}
+```
+
+A refresh reads at most one MR in the configured GitLab project. It can
+stage QA after the head becomes available or changes. The refresh reuses the
+stored task and MR. A `not_staged` response means Dev found no eligible new
+head. A `qa_requested` response includes the staged trigger ID.
+
+Apply the shared Alembic migration before deploying this path to an existing
+database. Legacy tasks have no recorded project or QA attempt. Their callbacks
+cannot satisfy this contract. Dev records the GitLab head that QA inspects and marks Forge provenance unverified.
+The `get_task_status` action returns the stored QA evidence after restart.
+
 ## Development
 
 ```bash

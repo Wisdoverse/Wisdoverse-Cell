@@ -96,6 +96,7 @@ class DevApplicationFacade:
             has_db=self._has_db,
             uow_factory=self._uow_factory,
             request_use_case_factory=self._request_use_case,
+            refresh_qa_handoff=self._event_use_case().refresh_qa_handoff,
         )
 
     def _request_use_case(

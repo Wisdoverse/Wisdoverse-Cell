@@ -30,6 +30,7 @@ from sqlalchemy.engine import URL, make_url
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
 from agents.dev_agent.migrations.contracts import (
+    BASELINE_REVISION,
     OWNED_TABLES,
     REVISION,
     SCHEMA_PREFIX,
@@ -113,9 +114,14 @@ def inherited_fixture(connection: Connection) -> None:
 
     legacy = import_module("migrations.versions.20260504_runtime_tables")
     outbox = import_module("migrations.versions.20260512_dev_event_outbox")
+    handoff = import_module("migrations.versions.20261001_dev_qa_handoff")
     with Operations.context(MigrationContext.configure(connection)):
         legacy._create_dev_tables()
         outbox.upgrade()
+        connection.execute(
+            text("INSERT INTO dev_agent_tasks (id, wp_id, status) VALUES ('legacy_task', 2, 'reviewing')")
+        )
+        handoff.upgrade()
     connection.execute(text("CREATE TABLE alembic_version (version_num VARCHAR(64) PRIMARY KEY)"))
     connection.execute(text("INSERT INTO alembic_version VALUES ('legacy_head_sentinel')"))
     connection.execute(
@@ -123,8 +129,14 @@ def inherited_fixture(connection: Connection) -> None:
     )
     connection.execute(text("INSERT INTO other_runtime_records VALUES (1, 'untouched')"))
     connection.execute(
-        text("INSERT INTO dev_agent_tasks (id, wp_id, status) VALUES ('task_probe', 1, 'pending')")
+        text("""INSERT INTO dev_agent_tasks (id, wp_id, status, gitlab_project_id, mr_iid, qa_handoff)
+        VALUES ('task_probe', 1, 'reviewing', 42, 7, '{"workflow_id":"rehearsal_fixture"}')""")
     )
+    if connection.scalar(text(
+        """SELECT COUNT(*) FROM dev_agent_tasks WHERE id = 'legacy_task'
+        AND gitlab_project_id IS NULL AND qa_handoff IS NULL"""
+    )) != 1:
+        raise RuntimeError("Shared QA handoff migration changed a legacy task")
     connection.execute(
         text(
             "INSERT INTO dev_agent_workflow_logs (id, task_id, workflow_json) VALUES ('log_probe', 'task_probe', '{}')"
@@ -178,16 +190,18 @@ def failure_and_drift_probes(connection: Connection, config: Config) -> None:
         raise RuntimeError("Drifted inherited schema was stamped")
     if snapshot(connection) != before:
         raise RuntimeError("Drift rejection changed inherited state")
-    try:
-        with connection.begin_nested():
-            command.downgrade(config, "base")
-    except RuntimeError as error:
-        if "restricted to the fresh-schema rehearsal" not in str(error):
-            raise
-    else:
-        raise RuntimeError("Inherited baseline allowed destructive downgrade")
-    if snapshot(connection) != before:
-        raise RuntimeError("Downgrade rejection changed inherited state")
+    for revision in ("head", BASELINE_REVISION):
+        try:
+            with connection.begin_nested():
+                command.stamp(config, revision)
+                command.downgrade(config, "base")
+        except RuntimeError as error:
+            if "restricted to the fresh-schema rehearsal" not in str(error):
+                raise
+        else:
+            raise RuntimeError("Inherited Dev schema allowed destructive downgrade")
+        if snapshot(connection) != before:
+            raise RuntimeError("Downgrade rejection changed inherited state")
 
 
 def rehearse(connection: Connection, schema: str | None = None) -> dict[str, Any]:
@@ -317,6 +331,7 @@ def source_identity() -> dict[str, Any]:
         ".github/workflows/ci.yml",
         "migrations/versions/20260504_runtime_tables.py",
         "migrations/versions/20260512_dev_event_outbox.py",
+        "migrations/versions/20261001_dev_qa_handoff.py",
     ]
     paths.extend(
         str(path.relative_to(ROOT)) for path in (ROOT / "agents/dev_agent/migrations").rglob("*.py")

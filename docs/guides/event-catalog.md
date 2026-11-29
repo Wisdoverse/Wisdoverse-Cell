@@ -645,13 +645,25 @@ attempt fails.
 Workflow polling stages Dev result-collection events with the task and workflow
 log updates in one transaction. It attempts publication after commit.
 
-On `qa.acceptance-completed`, Dev locks the task for the merge request for
-the duration of the transaction. The handler applies the QA result only while
-the task is in `reviewing`. A terminal result updates the task and stages the
-corresponding `dev.task-completed` or `dev.task-failed` event in
-`dev_agent_event_outbox` in one transaction. Replaying the callback against a
-terminal task stages no additional event. Feishu notifications are best effort
-and run after commit.
+Dev resolves one open GitLab merge request in its configured project.
+It verifies the same-project branches `dev/wp-{wp_id}` and `main` and requires
+a full, unambiguous head SHA. Dev stages `qa.run-requested` with that SHA.
+The task stores the workflow, work package, project, IID, QA trigger ID,
+expected runtime package, and head. The GitLab head identifies the QA input.
+Dev records Forge source provenance as unverified.
+
+For `qa.acceptance-completed`, Dev locks the task by project and IID.
+It applies an L0 `PASS` or `FAIL` from `qa-agent` only in `reviewing`. Dev checks
+the QA-owned run ID and the source evidence against the current attempt.
+It requires scope `runtime-python-l0`, a positive checked-file count, and
+SHA-256 digests for the report and manifest. Dev reads the MR head again
+before applying the result. An unverified callback cannot complete the task
+or start rework. Any supplied top-level commit SHA must match the evidence.
+
+Dev records the accepted result and stages any resulting terminal event in
+`dev_agent_event_outbox` in the same transaction as the task transition.
+A replay against a terminal task stages no additional event. Feishu
+notifications are best effort and run after commit.
 
 The Dev outbox dispatcher checks pending rows every 30 seconds by default.
 It retries failed publishes with the same event ID. Consumers deduplicate

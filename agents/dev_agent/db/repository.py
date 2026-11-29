@@ -62,11 +62,25 @@ class DevTaskRepository:
         )
         return result.scalar_one_or_none()
 
-    async def lock_by_mr_iid(self, mr_iid: int) -> DevAgentTask | None:
+    async def lock_by_id(self, task_id: DevTaskId) -> DevAgentTask | None:
         result = await self.session.execute(
-            select(DevAgentTask).where(DevAgentTask.mr_iid == mr_iid).with_for_update()
+            select(DevAgentTask).where(DevAgentTask.id == str(task_id)).with_for_update()
         )
         return result.scalar_one_or_none()
+
+    async def lock_by_mr_iid(self, project_id: int, mr_iid: int) -> DevAgentTask | None:
+        result = await self.session.execute(
+            select(DevAgentTask).where(
+                DevAgentTask.gitlab_project_id == project_id,
+                DevAgentTask.mr_iid == mr_iid,
+            ).with_for_update()
+        )
+        return result.scalar_one_or_none()
+
+    async def save_qa_handoff(self, task_id: DevTaskId, handoff: dict) -> None:
+        await self.session.execute(
+            update(DevAgentTask).where(DevAgentTask.id == str(task_id)).values(qa_handoff=handoff)
+        )
 
     async def update_status(
         self,

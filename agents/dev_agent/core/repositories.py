@@ -25,6 +25,9 @@ class DevTaskRecord(Protocol):
     workflow_started_at: datetime | None
     last_polled_at: datetime | None
     retry_count: int
+    mr_iid: int | None
+    gitlab_project_id: int | None
+    qa_handoff: dict[str, Any] | None
     mr_url: str | None
     error_message: str | None
     failed_step: str | None
@@ -45,6 +48,9 @@ class DevTaskSnapshot:
     workflow_started_at: datetime | None
     last_polled_at: datetime | None
     retry_count: int
+    mr_iid: int | None
+    gitlab_project_id: int | None
+    qa_handoff: dict[str, Any] | None
     mr_url: str | None
     error_message: str | None
     failed_step: str | None
@@ -64,6 +70,9 @@ class DevTaskSnapshot:
             workflow_started_at=getattr(record, "workflow_started_at", None),
             last_polled_at=getattr(record, "last_polled_at", None),
             retry_count=int(getattr(record, "retry_count", 0) or 0),
+            mr_iid=getattr(record, "mr_iid", None),
+            gitlab_project_id=getattr(record, "gitlab_project_id", None),
+            qa_handoff=getattr(record, "qa_handoff", None),
             mr_url=getattr(record, "mr_url", None),
             error_message=getattr(record, "error_message", None),
             failed_step=getattr(record, "failed_step", None),
@@ -87,8 +96,14 @@ class DevTaskRepositoryPort(Protocol):
     async def get_by_id(self, task_id: DevTaskId) -> DevTaskRecord | None:
         """Return one task by internal task id."""
 
-    async def lock_by_mr_iid(self, mr_iid: int) -> DevTaskRecord | None:
-        """Lock and return the task for this GitLab merge-request iid until transaction end."""
+    async def lock_by_id(self, task_id: DevTaskId) -> DevTaskRecord | None:
+        """Lock a task by its internal ID."""
+
+    async def lock_by_mr_iid(self, project_id: int, mr_iid: int) -> DevTaskRecord | None:
+        """Lock a task by its GitLab project and merge-request IID."""
+
+    async def save_qa_handoff(self, task_id: DevTaskId, handoff: dict[str, Any]) -> None:
+        """Save the current QA expectation and any correlated result."""
 
     async def update_status(
         self,

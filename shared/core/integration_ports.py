@@ -213,6 +213,9 @@ class GitLabMergeRequestNotePort(Protocol):
 class GitLabMergeRequestPort(Protocol):
     """GitLab merge-request operations used by development workflows."""
 
+    async def get_merge_request(self, mr_iid: int) -> dict[str, Any]:
+        """Read exactly one MR in the configured project."""
+
     async def check_existing_mr(self, source_branch: str) -> dict[str, Any] | None:
         """Return an open MR for the source branch, if one exists."""
 

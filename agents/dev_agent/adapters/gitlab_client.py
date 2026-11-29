@@ -55,15 +55,25 @@ class GitLabClient:
             "url": data.get("web_url", ""),
         }
 
+    async def get_merge_request(self, mr_iid: int) -> dict[str, Any]:
+        data = await self._request(
+            "GET", f"/api/v4/projects/{self._project_id}/merge_requests/{mr_iid}", timeout=5.0
+        )
+        if not isinstance(data, dict):
+            raise GitLabClientError("Malformed merge request response")
+        return data
+
     async def check_existing_mr(self, source_branch: str) -> dict | None:
         """Check if an open MR already exists for this branch (idempotency)."""
         try:
             data = await self._request(
                 "GET",
                 f"/api/v4/projects/{self._project_id}/merge_requests",
-                params={"source_branch": source_branch, "state": "opened"},
+                params={"source_branch": source_branch, "target_branch": "main", "state": "opened"},
             )
-            if isinstance(data, list) and len(data) > 0:
+            if not isinstance(data, list) or len(data) > 1:
+                raise GitLabClientError("Ambiguous merge request lookup")
+            if data:
                 mr = data[0]
                 return {"iid": mr.get("iid"), "web_url": mr.get("web_url", "")}
         except GitLabClientError as e:
@@ -73,6 +83,7 @@ class GitLabClient:
                 error=str(e),
                 exc_info=True,
             )
+            raise
         return None
 
     async def close(self) -> None:

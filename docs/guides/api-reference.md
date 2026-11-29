@@ -443,6 +443,19 @@ Decomposition status responses use these workflow states:
 | Development | `POST` | `/api/v1/dev/tasks/{task_id}/approve` | Approve task; body may include `operator` and `approval_id` for control-plane approval evidence |
 | Evolution | `POST` | `/analyze` | Trigger global evolution analysis |
 
+The Dev runtime accepts these internal-key actions at `POST /agent/request`:
+
+| Action | Required input | Result |
+|--------|----------------|--------|
+| `get_task_status` | `wp_id` | Task status and the stored `qa_handoff` when available, including any accepted result |
+| `refresh_qa_handoff` | `task_id` | `qa_requested` with its trigger event ID, or `not_staged` when the MR has no eligible new head |
+
+The accepted result includes the QA run ID, verdict, and source evidence.
+The source evidence includes the project, IID, head SHA, trigger, runtime
+package, checked file count, report digest, manifest digest, and scope.
+Refresh can stage QA for a same-project MR whose head becomes available or changes.
+It uses the existing Dev task and performs one MR read.
+
 ## Gateway and Integration APIs
 
 | Surface | Method | Path | Purpose |

@@ -1,8 +1,10 @@
 """Application use cases for Dev agent request dispatch."""
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any, Protocol
+
+from pydantic import ValidationError
 
 from shared.control_plane import ApprovalRequiredError
 from shared.core import request_error
@@ -12,6 +14,7 @@ from shared.utils.logger import get_logger
 
 from ..models.schemas import WorkflowPlan
 from .domain.lifecycle.task_lifecycle import AWAITING_APPROVAL, FAILED, PLANNING
+from .domain.qa_handoff import DevQAHandoff
 from .repositories import DevTaskRepositoryPort, DevWorkflowLogRepositoryPort
 from .unit_of_work_ports import DevUnitOfWorkFactory
 
@@ -100,7 +103,7 @@ class DevRequestUseCase:
                 wp_id=wp_id,
             )
 
-        return {
+        result = {
             "wp_id": task.wp_id,
             "status": task.status,
             "risk_level": task.risk_level,
@@ -110,6 +113,14 @@ class DevRequestUseCase:
             "error_message": task.error_message,
             "created_at": str(task.created_at) if task.created_at else None,
         }
+        if getattr(task, "qa_handoff", None) is not None:
+            try:
+                result["qa_handoff"] = DevQAHandoff.model_validate(
+                    task.qa_handoff
+                ).model_dump(exclude_none=True)
+            except ValidationError:
+                logger.info("qa_handoff_invalid", task_id=task.id)
+        return result
 
     async def _list_active_workflows(self) -> dict[str, Any]:
         tasks = await self._repo.list_active_tasks()
@@ -263,11 +274,13 @@ class DevRequestBoundaryUseCase:
         has_db: Callable[[], bool],
         uow_factory: DevUnitOfWorkFactory,
         request_use_case_factory: DevRequestUseCaseFactoryPort,
+        refresh_qa_handoff: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]],
     ) -> None:
         self._standard_request_handler = standard_request_handler
         self._has_db = has_db
         self._uow_factory = uow_factory
         self._request_use_case_factory = request_use_case_factory
+        self._refresh_qa_handoff = refresh_qa_handoff
 
     async def handle(self, request: dict[str, Any]) -> dict[str, Any]:
         standard = await self._standard_request_handler.handle_standard_request(request)
@@ -279,6 +292,8 @@ class DevRequestBoundaryUseCase:
             if action in NO_DATABASE_LIST_ACTIONS:
                 return {"workflows": []}
             return request_error("Database not initialized", "database_not_initialized")
+        if action == "refresh_qa_handoff":
+            return await self._refresh_qa_handoff(request)
 
         async with self._uow_factory() as uow:
             request_use_case = self._request_use_case_factory(
