@@ -53,6 +53,7 @@ class _UnitOfWork:
     def __init__(self, repo, log_repo):
         self.tasks = repo
         self.workflow_logs = log_repo
+        self.outbox = AsyncMock()
         self.completed = False
         self.commit = AsyncMock(side_effect=self._commit)
         self.rollback = AsyncMock(side_effect=self._rollback)
@@ -188,10 +189,10 @@ async def test_tasks_ready_processes_sanitized_tasks_and_commits() -> None:
 
 
 @pytest.mark.asyncio
-async def test_qa_result_handles_reviewing_task_and_commits() -> None:
+async def test_qa_result_stages_before_commit_and_notifies_after_commit() -> None:
     task = SimpleNamespace(id="dev-1", status="reviewing", mr_iid=7)
     repo = AsyncMock()
-    repo.get_by_mr_iid = AsyncMock(return_value=task)
+    repo.lock_by_mr_iid = AsyncMock(return_value=task)
     result_event = Event.create(
         event_type=EventTypes.DEV_TASK_COMPLETED,
         source_agent="dev-agent",
@@ -200,6 +201,17 @@ async def test_qa_result_handles_reviewing_task_and_commits() -> None:
     collector = AsyncMock()
     collector.handle_qa_result = AsyncMock(return_value=[result_event])
     use_case, context = _use_case(repo=repo, collector=collector)
+
+    async def add_before_commit(event):
+        assert event is result_event
+        assert not context.uow.completed
+
+    async def notify_after_commit(task, events):
+        assert context.uow.completed
+        context.uow.commit.assert_awaited_once()
+
+    context.uow.outbox.add.side_effect = add_before_commit
+    collector.notify_qa_result.side_effect = notify_after_commit
 
     result = await use_case.handle(
         Event.create(
@@ -210,8 +222,10 @@ async def test_qa_result_handles_reviewing_task_and_commits() -> None:
         )
     )
 
-    assert result == [result_event]
-    repo.get_by_mr_iid.assert_awaited_once_with(7)
+    assert result == []
+    repo.lock_by_mr_iid.assert_awaited_once_with(7)
+    context.uow.outbox.add.assert_awaited_once_with(result_event)
+    collector.notify_qa_result.assert_awaited_once_with(task, [result_event])
     collector.handle_qa_result.assert_awaited_once_with(
         task,
         {"mr_iid": 7, "summary": {"l0_gate": "PASS"}},
@@ -234,7 +248,7 @@ async def test_qa_result_missing_mr_iid_returns_no_events() -> None:
     )
 
     assert result == []
-    repo.get_by_mr_iid.assert_not_awaited()
+    repo.lock_by_mr_iid.assert_not_awaited()
     context.uow.commit.assert_not_awaited()
     context.uow.rollback.assert_not_awaited()
 
@@ -242,7 +256,7 @@ async def test_qa_result_missing_mr_iid_returns_no_events() -> None:
 @pytest.mark.asyncio
 async def test_qa_result_ignores_wrong_task_status() -> None:
     repo = AsyncMock()
-    repo.get_by_mr_iid = AsyncMock(
+    repo.lock_by_mr_iid = AsyncMock(
         return_value=SimpleNamespace(id="dev-1", status="executing")
     )
     collector = AsyncMock()
@@ -258,5 +272,7 @@ async def test_qa_result_ignores_wrong_task_status() -> None:
 
     assert result == []
     collector.handle_qa_result.assert_not_awaited()
+    collector.notify_qa_result.assert_not_awaited()
+    context.uow.outbox.add.assert_not_awaited()
     context.uow.commit.assert_not_awaited()
     context.uow.rollback.assert_awaited_once()

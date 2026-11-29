@@ -636,10 +636,20 @@ attempt fails.
 | `dev.task-completed` | Dev agent | Event observers | Development task completed after QA |
 | `dev.task-failed` | Dev agent | Event observers | Development task failed |
 
-Dev result-collection events are staged in `dev_agent_event_outbox` in the same
-local transaction that updates the Dev task and workflow log, then published
-after commit. The Dev runtime outbox dispatcher retries pending rows if the
-immediate post-commit EventBus publish fails.
+Workflow polling stages Dev result-collection events with the task and workflow
+log updates in one transaction. It attempts publication after commit.
+
+On `qa.acceptance-completed`, Dev locks the task for the merge request for
+the duration of the transaction. The handler applies the QA result only while
+the task is in `reviewing`. A terminal result updates the task and stages the
+corresponding `dev.task-completed` or `dev.task-failed` event in
+`dev_agent_event_outbox` in one transaction. Replaying the callback against a
+terminal task stages no additional event. Feishu notifications are best effort
+and run after commit.
+
+The Dev outbox dispatcher checks pending rows every 30 seconds by default.
+It retries failed publishes with the same event ID. Consumers deduplicate
+redeliveries by that ID.
 
 ## 9. Reserved Events
 

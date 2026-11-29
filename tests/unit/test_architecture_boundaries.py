@@ -493,7 +493,7 @@ def test_dev_agent_core_uses_repository_ports() -> None:
     port_source = port_path.read_text()
     assert "class DevTaskRepositoryPort(Protocol)" in port_source
     assert "create_task" in port_source
-    assert "get_by_mr_iid" in port_source
+    assert "lock_by_mr_iid" in port_source
     assert "class DevWorkflowLogRepositoryPort(Protocol)" in port_source
     assert "class SqlAlchemyDevTaskStore" in adapter_source
     assert "DevTaskRepository" in adapter_source

@@ -62,9 +62,9 @@ class DevTaskRepository:
         )
         return result.scalar_one_or_none()
 
-    async def get_by_mr_iid(self, mr_iid: int) -> DevAgentTask | None:
+    async def lock_by_mr_iid(self, mr_iid: int) -> DevAgentTask | None:
         result = await self.session.execute(
-            select(DevAgentTask).where(DevAgentTask.mr_iid == mr_iid)
+            select(DevAgentTask).where(DevAgentTask.mr_iid == mr_iid).with_for_update()
         )
         return result.scalar_one_or_none()
 
@@ -248,7 +248,10 @@ class DevEventOutboxRepository:
         """Mark an outbox row as published."""
         await self.session.execute(
             update(DevAgentEventOutbox)
-            .where(DevAgentEventOutbox.event_id == event_id)
+            .where(
+                DevAgentEventOutbox.event_id == event_id,
+                DevAgentEventOutbox.status == "pending",
+            )
             .values(
                 status="published",
                 attempts=DevAgentEventOutbox.attempts + 1,
@@ -261,9 +264,11 @@ class DevEventOutboxRepository:
         """Record a publish failure without removing the pending event."""
         await self.session.execute(
             update(DevAgentEventOutbox)
-            .where(DevAgentEventOutbox.event_id == event_id)
+            .where(
+                DevAgentEventOutbox.event_id == event_id,
+                DevAgentEventOutbox.status == "pending",
+            )
             .values(
-                status="pending",
                 attempts=DevAgentEventOutbox.attempts + 1,
                 last_error=error[:1000],
             )

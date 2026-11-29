@@ -12,7 +12,7 @@ from .domain.delivery_policy import DevDeliveryWorkflowPolicy
 from .domain.lifecycle.task_lifecycle import REVIEWING
 from .domain.task_values import RiskLevel
 from .input_sanitizer import InputRejectedError
-from .repositories import DevTaskRepositoryPort, DevWorkflowLogRepositoryPort
+from .repositories import DevTaskRecord, DevTaskRepositoryPort, DevWorkflowLogRepositoryPort
 from .unit_of_work_ports import DevUnitOfWorkFactory
 
 logger = get_logger("dev_agent.events")
@@ -37,10 +37,13 @@ class DevResultCollectorPort(Protocol):
 
     async def handle_qa_result(
         self,
-        task: Any,
+        task: DevTaskRecord,
         qa_payload: dict[str, Any],
     ) -> list[Event]:
         """Handle one QA result payload."""
+
+    async def notify_qa_result(self, task: DevTaskRecord, events: list[Event]) -> None:
+        """Notify observers about a committed QA result."""
 
 
 class DevEventFactoryPort(Protocol):
@@ -217,7 +220,7 @@ class DevEventUseCase:
 
         async with self._uow_factory() as uow:
             repo = uow.tasks
-            task = await repo.get_by_mr_iid(mr_iid)
+            task = await repo.lock_by_mr_iid(mr_iid)
             if task is None:
                 logger.warning("qa_result_task_not_found", mr_iid=mr_iid)
                 return []
@@ -240,8 +243,12 @@ class DevEventUseCase:
                 return []
 
             result = await collector.handle_qa_result(task, event.payload)
+            for result_event in result:
+                await uow.outbox.add(result_event)
             await uow.commit()
-            return result
+
+        await collector.notify_qa_result(task, result)
+        return []
 
 
 def _trace_id(event: Event) -> str | None:

@@ -87,8 +87,8 @@ class DevTaskRepositoryPort(Protocol):
     async def get_by_id(self, task_id: DevTaskId) -> DevTaskRecord | None:
         """Return one task by internal task id."""
 
-    async def get_by_mr_iid(self, mr_iid: int) -> DevTaskRecord | None:
-        """Return one task by GitLab merge-request iid."""
+    async def lock_by_mr_iid(self, mr_iid: int) -> DevTaskRecord | None:
+        """Lock and return the task for this GitLab merge-request iid until transaction end."""
 
     async def update_status(
         self,

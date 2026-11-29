@@ -532,6 +532,8 @@ class TestTaskDurationMetric:
 
         with patch("agents.dev_agent.core.result_collector.TASK_DURATION") as mock_metric:
             events = await collector.handle_qa_result(task, qa_payload)
+            mock_metric.observe.assert_not_called()
+            await collector.notify_qa_result(task, events)
 
         # Should observe duration
         mock_metric.observe.assert_called_once()
