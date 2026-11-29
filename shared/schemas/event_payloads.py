@@ -874,6 +874,22 @@ class QARunRequestedPayload(BaseModel):
     reason: str | None = None
 
 
+class QASourceEvidencePayload(BaseModel):
+    """Receipt for the verified runtime Python L0 source."""
+
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    scope: Literal["runtime-python-l0"]
+    gitlab_project_id: int = Field(gt=0)
+    mr_iid: int = Field(gt=0)
+    head_sha: str = Field(pattern=r"^[0-9a-f]{40}$")
+    qa_trigger_event_id: str | None = Field(min_length=1, max_length=64)
+    runtime_target: str = Field(pattern=r"^(agents|services|shared)/[a-z0-9_/]+$", max_length=255)
+    report_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    manifest_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    files_checked: int = Field(gt=0, le=256)
+
+
 class QAAcceptanceCompletedPayload(BaseModel):
     """qa.acceptance-completed event payload."""
     model_config = ConfigDict(strict=True)
@@ -886,6 +902,7 @@ class QAAcceptanceCompletedPayload(BaseModel):
     trigger: str = Field(..., description="event/manual/api/scheduled")
     level: str = Field(default="all")
     target: str = Field(default="")
+    source_evidence: QASourceEvidencePayload | None = None
     summary: AcceptanceSummaryPayload
     findings: list[AcceptanceFindingPayload] = Field(default_factory=list)
     duration_seconds: float = Field(default=0, ge=0)
@@ -903,6 +920,7 @@ class QAGateFailedPayload(BaseModel):
     commit_sha: str | None = None
     mr_iid: int | None = None
     gitlab_project_id: int | None = None
+    source_evidence: QASourceEvidencePayload | None = None
     l0_failure_count: int = Field(..., ge=0)
     blocking_findings: list[AcceptanceFindingPayload] = Field(
         default_factory=list,

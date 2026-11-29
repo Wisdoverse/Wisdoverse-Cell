@@ -422,11 +422,29 @@ downstream contexts such as Dev classify QA results without importing QA Agent
 internals. The QA runtime outbox dispatcher retries pending rows if immediate
 post-commit publish fails.
 
-Delivery requests with unverified source currently produce an L0 `ERROR` in
-`qa.acceptance-completed`. The event records the source diagnostic. Dev marks
-the task complete only after an L0 `PASS`. An L0 `ERROR` leaves the task in
-review without a code rework attempt. See the
-[QA run scope](../../agents/qa_agent/README.md#run-scope-and-verdicts).
+A verified GitLab result adds `source_evidence` to `qa.acceptance-completed`
+and, for an L0 failure, `qa.gate-failed`. The outer `run_id` identifies the QA
+run. A verified Dev result includes the outer GitLab project ID, MR IID,
+and commit SHA. Manual and other inspection results retain identity in
+`source_evidence` and in QA history.
+
+| `source_evidence` field | Value |
+|---|---|
+| `scope` | `runtime-python-l0` |
+| `gitlab_project_id`, `mr_iid`, `head_sha` | Verified same-project MR and full head SHA |
+| `qa_trigger_event_id` | Original Dev QA request event ID, or null for an inspection |
+| `runtime_target` | Verified catalog package path |
+| `files_checked` | Number of Python files passed to the installed L0 runner |
+| `manifest_sha256` | SHA-256 of the complete checked manifest |
+| `report_sha256` | SHA-256 of the canonical report and verified binding |
+
+The stored report contains the complete manifest.
+An unverified delivery produces an L0 `ERROR` diagnostic without source evidence.
+An L0 `ERROR` leaves Dev in review without a code rework attempt.
+A verified manual inspection has a null trigger ID and no outer MR IID.
+Deploy the Dev consumer that checks the binding before accepting business verdicts.
+Legacy outbox events can still exist after this change.
+See the [QA run scope](../../agents/qa_agent/README.md#run-scope-and-verdicts).
 
 The dev agent publishes workflow-created, merge-request-created, task-completed,
 and task-failed evidence, and may request QA with `qa.run-requested` after
@@ -440,7 +458,7 @@ Example `qa.run-requested` payload:
 {
   "agent_name": "dev-agent",
   "level": "all",
-  "commit_sha": "abc1234",
+  "commit_sha": "abc1234abc1234abc1234abc1234abc1234abc12",
   "files_changed": ["agents/dev_agent/service/agent.py"],
   "mr_iid": 137,
   "gitlab_project_id": 42,

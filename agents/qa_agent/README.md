@@ -97,8 +97,8 @@ Per [`module-boundaries.md`](../../docs/architecture/module-boundaries.md) §2.5
 | Env Var | Default | Description |
 |---------|---------|-------------|
 | `GITLAB_API_URL` | - | GitLab API base URL |
-| `GITLAB_PROJECT_ID` | - | GitLab project ID |
-| `GITLAB_QA_TOKEN` | - | Bot token for MR comments |
+| `GITLAB_PROJECT_ID` | - | Numeric project ID for verified delivery |
+| `GITLAB_QA_TOKEN` | - | Token that can read MR and repository data and write MR comments |
 | `QA_RUNNER_TIMEOUT_SECONDS` | 120 | Runner subprocess timeout |
 | `QA_FEISHU_WEBHOOK_URL` | - | QA-specific Feishu webhook |
 | `QA_HIGH_SEVERITY_CHECKS` | - | Comma-separated L1 checks that trigger Feishu |
@@ -110,13 +110,38 @@ QA also accepts underscore spellings and the legacy capability aliases in the ca
 A request without delivery metadata checks that runtime package in the QA environment.
 For local CLI runs, use a source file or directory inside the checkout.
 
-A request with an MR, a project ID, a commit, a branch, or a file list needs verified source.
-QA currently records `ERROR` for these requests until it can read the immutable delivery revision.
-The run and completion event retain the diagnostic.
-Dev requires L0 `PASS` before marking a task complete.
+Delivery QA reads an open MR from the configured GitLab API and numeric project.
+The source and target projects must both match that project.
+A Dev request must include the expected full SHA, the project, and the MR IID.
+QA binds the result to the original Dev QA request event ID.
+A manual API request can inspect the provider's current MR head without a Dev event binding.
+Its completion event keeps the MR IID in the receipt and omits the top-level MR IID.
+Any supplied SHA, source branch, or file list must agree with GitLab.
+Delivery QA accepts a full SHA in the commit field and uses provider tree data for the change scope.
+
+QA compares the immutable base and head trees.
+Every change must add or modify a regular Python file in the selected runtime package.
+QA fetches and checks all regular Python files in that runtime at the verified head.
+The pinned tree supplies project import paths and test-directory presence.
+The installed runner and Ruff configuration control the checks.
+A delivery run performs static L0 only, including when the request specifies `all`.
+Use the [GitLab merge request API](https://docs.gitlab.com/api/merge_requests/#retrieve-a-merge-request) and
+[repository API](https://docs.gitlab.com/api/repositories/) to inspect the provider data.
+
+The pinned-source reader limits the tree inventory to 8,000 entries per revision.
+It reads up to 256 Python files, 512 KiB per file, and 8 MiB total.
+The run stores the checked paths, Git blob IDs, and SHA-256 hashes.
+The completion event includes the verified binding, file count, and report and manifest digests.
+Read the full evidence in `GET /api/v1/qa/runs/{run_id}`.
+Static L0 covers the verified Python package.
+Business acceptance also requires the applicable runtime, approval, and outcome evidence.
+
+An unverified or unsupported delivery produces `ERROR`.
+A replay of a historical delivery verdict without a checked binding returns `ERROR`.
+The historical row remains available for audit.
+Submit a new QA request after GitLab source data becomes available.
+Deploy the Dev consumer that verifies the receipt before accepting business verdicts.
 On `ERROR`, Dev keeps the task in review and preserves the code rework budget.
-A replay of a historical delivery `PASS` returns the diagnostic and preserves the stored record.
-Verify historical events against the delivery revision before using them as acceptance evidence.
 
 Use `--diff` to limit a local run to changed Python files within the target.
 The runner reads the current checkout.

@@ -128,6 +128,7 @@ async def test_unknown_targets_cannot_start_subprocess(runner, runtime):
 @pytest.fixture
 def checkout(tmp_path, monkeypatch):
     shutil.copytree(acceptance_runner.PROJECT_ROOT / ".acceptance", tmp_path / ".acceptance")
+    shutil.copy(acceptance_runner.PROJECT_ROOT / "pyproject.toml", tmp_path / "pyproject.toml")
     monkeypatch.setattr(acceptance_runner, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(acceptance_runner, "RUNNER_SCRIPT", str(tmp_path / ".acceptance/runner.py"))
 

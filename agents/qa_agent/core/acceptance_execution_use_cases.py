@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from typing import Any, Protocol
 
+from shared.control_plane.agent_catalog import get_runtime_module
 from shared.core.identifiers import AcceptanceRunId
 from shared.core.ids import generate_ulid
 from shared.schemas.event import Event, EventTypes
+from shared.schemas.event_payloads import QASourceEvidencePayload
 from shared.utils.logger import get_logger
 
 from ..models.schemas import (
@@ -16,12 +19,14 @@ from ..models.schemas import (
     AcceptanceSummary,
     QARunRequest,
 )
+from .delivery_evidence import read_delivery_evidence, seal_delivery_report
 from .domain.acceptance_run import AcceptanceRun, AcceptanceRunCompleted
 from .domain.acceptance_verdict import AcceptanceVerdict
 from .domain.acceptance_vocabulary import (
     FINDING_LEVEL_L0,
     FINDING_SKIP,
     GATE_ERROR,
+    GATE_FAIL,
     GATE_PASS,
     L1_ERROR,
     L2_INFO,
@@ -30,6 +35,7 @@ from .domain.acceptance_vocabulary import (
     is_warning_finding,
 )
 from .run_store import QAAcceptanceRunRecord, QAAcceptanceRunStore
+from .source_ports import QADeliverySourcePort, SourceVerificationError, VerifiedDeliverySource
 from .unit_of_work_ports import QAUnitOfWorkFactory
 
 logger = get_logger("qa_agent.acceptance_execution")
@@ -52,6 +58,10 @@ class QAAcceptanceRunnerPort(Protocol):
         mr_id: str = "",
     ) -> dict[str, Any]:
         """Run acceptance and return a JSON-compatible report."""
+
+
+    async def run_delivery_source(self, source: VerifiedDeliverySource) -> dict[str, Any]:
+        """Run installed static checks on a verified snapshot."""
 
 
 class QANotifierPort(Protocol):
@@ -89,11 +99,13 @@ class QAAcceptanceExecutionUseCase:
         run_store: QAAcceptanceRunStore,
         publish_staged_events: PublishStagedQAEvents,
         record_metrics: RecordQAMetrics,
+        delivery_source: QADeliverySourcePort | None = None,
         run_id_factory: RunIdFactory | None = None,
         duplicate_persist_error_types: tuple[type[BaseException], ...] = (),
     ) -> None:
         self._uow_factory = uow_factory
         self._runner = runner
+        self._delivery_source = delivery_source
         self._notifier = notifier
         self._run_store = run_store
         self._publish_staged_events = publish_staged_events
@@ -125,12 +137,13 @@ class QAAcceptanceExecutionUseCase:
                 run_id=existing_run.id,
                 agent_name=existing_run.agent_name,
             )
-            return result_from_run(existing_run, request)
+            return result_from_run(existing_run, request, trigger_event_id)
 
-        result, summary_data, findings_data, report_md = await self._run_checks(
-            request,
-            agent_name,
-        )
+        report, request = await self._run_checks(request, trigger_event_id=trigger_event_id)
+        result = _result_from_report(report)
+        summary_data = report.get("summary", {})
+        findings_data = report.get("results", [])
+        report_md = result.report_markdown
         try:
             run_id, staged_events = await self._persist_result(
                 request,
@@ -152,7 +165,7 @@ class QAAcceptanceExecutionUseCase:
                     run_id=existing_run.id,
                     agent_name=existing_run.agent_name,
                 )
-                return result_from_run(existing_run, request)
+                return result_from_run(existing_run, request, trigger_event_id)
             logger.error(
                 "persist_failed",
                 error=str(exc),
@@ -195,18 +208,41 @@ class QAAcceptanceExecutionUseCase:
     async def _run_checks(
         self,
         request: QARunRequest,
-        agent_name: str,
-    ) -> tuple[AcceptanceExecutionResult, dict[str, Any], list[dict[str, Any]], str | None]:
-        if _claims_delivery_source(request):
-            report = _unverified_delivery_report()
-        else:
+        *,
+        trigger_event_id: str | None,
+    ) -> tuple[dict[str, Any], QARunRequest]:
+        dev_request = _is_dev_request(request)
+        if not dev_request and not _claims_delivery_source(request):
             report = await self._runner.run_json(
-                agent_name,
-                level=request.level,
-                diff_ref=request.diff_ref,
+                request.agent_name, level=request.level, diff_ref=request.diff_ref,
             )
-        result = _result_from_report(report)
-        return result, report.get("summary", {}), report.get("results", []), result.report_markdown
+            return report, request
+
+        target = _runtime_target(request.agent_name)
+        if (
+            self._delivery_source is None or target is None
+            or request.level not in ("l0", "all")
+            or (dev_request and (
+                not trigger_event_id or not re.fullmatch(r"[0-9a-f]{40}", request.commit_sha or "")
+            ))
+        ):
+            return _unverified_delivery_report(), request
+
+        try:
+            source = await self._delivery_source.read(request, target)
+            report = await self._runner.run_delivery_source(source)
+            seal_delivery_report(report, source, trigger_event_id if dev_request else None)
+        except SourceVerificationError as exc:
+            return _unverified_delivery_report(str(exc)), request
+        except (OSError, ValueError):
+            return _unverified_delivery_report(), request
+        return report, request.model_copy(update={
+            "commit_sha": source.head_sha,
+            "gitlab_project_id": source.project_id,
+            "mr_iid": source.mr_iid,
+            "files_changed": list(source.changed_paths),
+            "level": "l0",
+        })
 
     async def _persist_result(
         self,
@@ -365,12 +401,14 @@ def build_acceptance_run(
     report_markdown: str | None,
 ) -> AcceptanceRun:
     """Build and complete the domain aggregate before persistence."""
+    evidence = read_delivery_evidence(result.raw_report)
+    workflow_evidence = evidence if evidence and evidence.qa_trigger_event_id else None
     aggregate = AcceptanceRun.request(
         run_id=run_id,
         agent_name=request.agent_name,
-        commit_sha=request.commit_sha,
-        mr_iid=request.mr_iid,
-        gitlab_project_id=request.gitlab_project_id,
+        commit_sha=workflow_evidence.head_sha if workflow_evidence else None,
+        mr_iid=workflow_evidence.mr_iid if workflow_evidence else None,
+        gitlab_project_id=workflow_evidence.gitlab_project_id if workflow_evidence else None,
         trigger=request.trigger,
         level=request.level,
         target=result.raw_report.get("target", ""),
@@ -381,6 +419,7 @@ def build_acceptance_run(
         findings=findings,
         duration_seconds=result.duration_seconds,
         report_markdown=report_markdown,
+        source_evidence=evidence.model_dump() if evidence else None,
     )
     return aggregate
 
@@ -420,6 +459,7 @@ def _completed_payload(event: AcceptanceRunCompleted) -> dict[str, Any]:
         "commit_sha": event.commit_sha,
         "mr_iid": event.mr_iid,
         "gitlab_project_id": event.gitlab_project_id,
+        **({"source_evidence": dict(event.source_evidence)} if event.source_evidence else {}),
         "trigger": event.trigger,
         "level": event.level,
         "target": event.target,
@@ -438,11 +478,21 @@ def _gate_failed_payload(event: AcceptanceRunCompleted) -> dict[str, Any]:
         "commit_sha": event.commit_sha,
         "mr_iid": event.mr_iid,
         "gitlab_project_id": event.gitlab_project_id,
+        **({"source_evidence": dict(event.source_evidence)} if event.source_evidence else {}),
         "l0_failure_count": event.verdict.l0_failure_count,
         "blocking_findings": [dict(finding) for finding in event.blocking_findings[:10]],
         "duration_seconds": event.duration_seconds,
         "report_markdown": event.report_markdown,
     }
+
+
+def _runtime_target(agent_name: str) -> str | None:
+    runtime = get_runtime_module(agent_name.replace("_", "-"))
+    return runtime.package_path.replace(".", "/") if runtime and runtime.implemented else None
+
+
+def _is_dev_request(request: QARunRequest) -> bool:
+    return request.trigger == "event" and request.source_agent == "dev-agent"
 
 
 def _claims_delivery_source(request: QARunRequest | QAAcceptanceRunRecord) -> bool:
@@ -455,8 +505,9 @@ def _claims_delivery_source(request: QARunRequest | QAAcceptanceRunRecord) -> bo
     )
 
 
-def _unverified_delivery_report() -> dict[str, Any]:
-    error = "QA could not verify the immutable source for this delivery."
+def _unverified_delivery_report(
+    error: str = "QA could not verify the immutable source for this delivery.",
+) -> dict[str, Any]:
     return {
         "target": "",
         "summary": {
@@ -524,16 +575,39 @@ def _result_from_report(report: dict[str, Any]) -> AcceptanceExecutionResult:
     )
 
 
+def _matches_delivery_replay(
+    evidence: QASourceEvidencePayload,
+    run: QAAcceptanceRunRecord,
+    request: QARunRequest,
+    trigger_event_id: str | None,
+) -> bool:
+    return (
+        evidence.gitlab_project_id == run.gitlab_project_id == request.gitlab_project_id
+        and evidence.mr_iid == run.mr_iid == request.mr_iid
+        and evidence.head_sha == run.commit_sha
+        and evidence.qa_trigger_event_id == (trigger_event_id if _is_dev_request(request) else None)
+        and evidence.runtime_target == _runtime_target(request.agent_name)
+        and request.level in ("l0", "all")
+        and request.diff_ref is None
+        and (request.commit_sha == evidence.head_sha or (request.commit_sha is None and not _is_dev_request(request)))
+        and (request.branch is None or request.branch == run.branch)
+        and (not request.files_changed or sorted(request.files_changed) == sorted(run.files_changed or []))
+        and (run.raw_report or {}).get("summary", {}).get("l0_gate") == run.l0_status
+    )
+
+
 def result_from_run(
-    run: QAAcceptanceRunRecord, request: QARunRequest
+    run: QAAcceptanceRunRecord, request: QARunRequest, trigger_event_id: str | None = None,
 ) -> AcceptanceExecutionResult:
     """Return persisted results and guard unverified delivery replays."""
-    if run.l0_status == GATE_PASS and (
-        _claims_delivery_source(request) or _claims_delivery_source(run)
+    if run.l0_status in (GATE_PASS, GATE_FAIL) and (
+        _claims_delivery_source(request) or _claims_delivery_source(run) or _is_dev_request(request)
     ):
-        result = _result_from_report(_unverified_delivery_report())
-        result.run_id = str(run.id)
-        return result
+        evidence = read_delivery_evidence(run.raw_report or {})
+        if evidence is None or not _matches_delivery_replay(evidence, run, request, trigger_event_id):
+            result = _result_from_report(_unverified_delivery_report())
+            result.run_id = str(run.id)
+            return result
 
     raw_report = run.raw_report or {}
     findings = []

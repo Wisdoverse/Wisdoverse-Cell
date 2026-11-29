@@ -48,6 +48,7 @@ async def test_trigger_run_success(auth_headers):
         l0_failures=0,
         l1_warnings=0,
     )
+    mock_result.raw_report = {}
     mock_result.duration_seconds = 1.5
     mock_result.run_id = "run_123"
     mock_result.notification_summary = {"feishu": {"sent": True}}
