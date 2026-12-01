@@ -85,6 +85,7 @@ class DevApplicationFacade:
             result_collector_factory=self._result_collector_factory,
             task_processor=self.process_single_task,
             event_factory=self._event_factory,
+            publish_staged_events=self.publish_staged_dev_events,
         )
 
     async def handle_request(self, request: dict[str, Any]) -> dict[str, Any]:

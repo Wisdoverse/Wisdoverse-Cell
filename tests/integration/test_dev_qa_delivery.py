@@ -17,6 +17,10 @@ from agents.dev_agent.service.agent import DevAgent
 from shared.schemas.event import Event, EventTypes
 
 DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "")
+TERMINAL_RESULTS = {
+    "PASS": ("completed", EventTypes.DEV_TASK_COMPLETED, "notify_task_completed"),
+    "FAIL": ("failed", EventTypes.DEV_TASK_FAILED, "notify_task_failed"),
+}
 pytestmark = [
     pytest.mark.asyncio,
     pytest.mark.skipif(
@@ -107,32 +111,26 @@ async def _wait_for_competing_reads(database, schema):
             await asyncio.sleep(0.01)
 
 
-@pytest.mark.parametrize(
-    ("gate", "expected_status", "event_type", "notification"),
-    [
-        ("PASS", "completed", EventTypes.DEV_TASK_COMPLETED, "notify_task_completed"),
-        ("FAIL", "failed", EventTypes.DEV_TASK_FAILED, "notify_task_failed"),
-    ],
-)
+@pytest.mark.parametrize("first_gate", TERMINAL_RESULTS)
+@pytest.mark.parametrize("second_gate", TERMINAL_RESULTS)
 async def test_postgres_competing_qa_callbacks_stage_one_terminal_event(
-    dev_database, gate, expected_status, event_type, notification
+    dev_database, first_gate, second_gate
 ):
     database, schema = dev_database
     await _seed_reviewing_task(database, retry_count=1)
     notifier = AsyncMock(spec=DevNotifier)
-    selected_notification = getattr(notifier, notification)
-
-    async def verify_notification_after_commit(*_):
-        status, outbox = await _read_state(database)
-        assert status == expected_status
-        assert len(outbox) == 1 and outbox[0].status == "pending"
-
-    selected_notification.side_effect = verify_notification_after_commit
-    event = _qa_result(gate)
+    publisher = AsyncMock()
+    publisher.publish.return_value = True
+    first_event = _qa_result(first_gate)
+    second_event = _qa_result(second_gate)
     async with database.async_session() as lock_holder:
         await lock_holder.execute(select(DevAgentTask).with_for_update())
-        first = asyncio.create_task(_agent(database, notifier).handle_event(event))
-        second = asyncio.create_task(_agent(database, notifier).handle_event(event))
+        first = asyncio.create_task(
+            _agent(database, notifier, publisher=publisher).handle_event(first_event)
+        )
+        second = asyncio.create_task(
+            _agent(database, notifier, publisher=publisher).handle_event(second_event)
+        )
         try:
             await _wait_for_competing_reads(database, schema)
         finally:
@@ -140,21 +138,56 @@ async def test_postgres_competing_qa_callbacks_stage_one_terminal_event(
             results = await asyncio.wait_for(asyncio.gather(first, second), timeout=5)
 
     assert results == [[], []]
-    assert await _agent(database, notifier).handle_event(event) == []
+    replay_agent = _agent(database, notifier, publisher=publisher)
+    assert await replay_agent.handle_event(first_event) == []
+    assert await replay_agent.handle_event(second_event) == []
     status, outbox = await _read_state(database)
-    assert status == expected_status
+    possible_results = {
+        outcome[0]: outcome[1:] for outcome in (TERMINAL_RESULTS[first_gate], TERMINAL_RESULTS[second_gate])
+    }
+    assert status in possible_results
+    event_type, notification = possible_results[status]
     (row,) = outbox
     assert row.event_type == event_type
     assert row.trace_id == "trace-qa-delivery"
-    assert row.status == "pending"
-    selected_notification.assert_awaited_once()
+    assert row.status == "published"
+    assert row.attempts == 1
+    publisher.publish.assert_awaited_once()
+    assert publisher.publish.await_args.args[0].event_id == row.event_id
+    assert notifier.notify_task_completed.await_count == int(notification == "notify_task_completed")
+    assert notifier.notify_task_failed.await_count == int(notification == "notify_task_failed")
 
 
-async def test_postgres_outbox_insert_failure_rolls_back_qa_state_and_notification(dev_database):
+@pytest.mark.parametrize("gate", TERMINAL_RESULTS)
+@pytest.mark.parametrize("broker_accepts", [True, False], ids=["accepted", "rejected"])
+async def test_postgres_qa_outbox_commit_precedes_publish_and_preserves_retry(
+    dev_database, gate, broker_accepts
+):
     database, schema = dev_database
-    await _seed_reviewing_task(database)
-    event = _qa_result()
+    await _seed_reviewing_task(database, retry_count=1)
+    event = _qa_result(gate)
+    expected_status, event_type, notification = TERMINAL_RESULTS[gate]
     notifier = AsyncMock(spec=DevNotifier)
+    selected_notification = getattr(notifier, notification)
+    publisher = AsyncMock()
+
+    async def publish_after_commit(staged_event):
+        status, outbox = await _read_state(database)
+        (row,) = outbox
+        assert status == expected_status
+        assert row.event_type == event_type
+        assert row.event_id == staged_event.event_id
+        assert row.status == "pending"
+        return broker_accepts
+
+    async def notify_after_commit(*_):
+        status, outbox = await _read_state(database)
+        assert status == expected_status
+        assert len(outbox) == 1
+
+    publisher.publish.side_effect = publish_after_commit
+    selected_notification.side_effect = notify_after_commit
+    agent = _agent(database, notifier, publisher=publisher)
     async with database.engine.begin() as connection:
         await connection.execute(
             text(
@@ -164,10 +197,11 @@ async def test_postgres_outbox_insert_failure_rolls_back_qa_state_and_notificati
         )
 
     with pytest.raises(IntegrityError, match="qa_delivery_insert_failure"):
-        await _agent(database, notifier).handle_event(event)
+        await agent.handle_event(event)
 
     assert await _read_state(database) == ("reviewing", [])
-    notifier.notify_task_completed.assert_not_awaited()
+    publisher.publish.assert_not_awaited()
+    selected_notification.assert_not_awaited()
 
     async with database.engine.begin() as connection:
         await connection.execute(
@@ -176,18 +210,36 @@ async def test_postgres_outbox_insert_failure_rolls_back_qa_state_and_notificati
                 "DROP CONSTRAINT qa_delivery_insert_failure"
             )
         )
-    assert await _agent(database, notifier).handle_event(event) == []
+    assert await agent.handle_event(event) == []
     status, outbox = await _read_state(database)
-    assert status == "completed"
-    assert len(outbox) == 1
-    notifier.notify_task_completed.assert_awaited_once()
+    assert status == expected_status
+    (row,) = outbox
+    publisher.publish.assert_awaited_once()
+    selected_notification.assert_awaited_once()
+    assert row.attempts == 1
+    assert row.status == ("published" if broker_accepts else "pending")
+    assert row.last_error == (None if broker_accepts else "event_bus_publish_returned_false")
+
+    if not broker_accepts:
+        retry_publisher = AsyncMock()
+        retry_publisher.publish.return_value = True
+        dispatcher = _agent(database, notifier, publisher=retry_publisher)
+        assert await dispatcher.publish_pending_dev_events() == {
+            "total": 1, "published": 1, "failed": 0,
+        }
+        assert retry_publisher.publish.await_args.args[0].event_id == row.event_id
+        status, outbox = await _read_state(database)
+        (retried_row,) = outbox
+        assert status == expected_status
+        assert retried_row.event_id == row.event_id
+        assert retried_row.status == "published"
+        assert retried_row.attempts == 2
 
 
 async def test_postgres_late_outbox_failure_cannot_reset_a_published_qa_event(dev_database):
     database, _ = dev_database
     await _seed_reviewing_task(database)
     notifier = AsyncMock(spec=DevNotifier)
-    assert await _agent(database, notifier).handle_event(_qa_result()) == []
     old_attempt_started = asyncio.Event()
     allow_old_attempt_to_fail = asyncio.Event()
 
@@ -199,7 +251,7 @@ async def test_postgres_late_outbox_failure_cannot_reset_a_published_qa_event(de
     slow_publisher = AsyncMock()
     slow_publisher.publish.side_effect = fail_after_other_dispatcher
     slow_agent = _agent(database, notifier, publisher=slow_publisher)
-    old_attempt = asyncio.create_task(slow_agent.publish_pending_dev_events())
+    old_attempt = asyncio.create_task(slow_agent.handle_event(_qa_result()))
     try:
         await asyncio.wait_for(old_attempt_started.wait(), timeout=5)
         fast_publisher = AsyncMock()
@@ -210,9 +262,7 @@ async def test_postgres_late_outbox_failure_cannot_reset_a_published_qa_event(de
         }
     finally:
         allow_old_attempt_to_fail.set()
-        assert await asyncio.wait_for(old_attempt, timeout=5) == {
-            "total": 1, "published": 0, "failed": 1,
-        }
+        assert await asyncio.wait_for(old_attempt, timeout=5) == []
 
     _, outbox = await _read_state(database)
     (row,) = outbox

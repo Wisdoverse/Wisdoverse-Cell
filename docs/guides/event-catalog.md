@@ -644,8 +644,13 @@ the duration of the transaction. The handler applies the QA result only while
 the task is in `reviewing`. A terminal result updates the task and stages the
 corresponding `dev.task-completed` or `dev.task-failed` event in
 `dev_agent_event_outbox` in one transaction. Replaying the callback against a
-terminal task stages no additional event. Feishu notifications are best effort
-and run after commit.
+terminal task stages no additional event.
+
+After commit, Dev attempts to publish the staged event and sends a best-effort
+Feishu notification. A failed publish leaves the event pending for the
+dispatcher. The [PostgreSQL acceptance tests](../../tests/integration/test_dev_qa_delivery.py)
+cover competing callbacks, rollback on insert failure, and replay with the same
+event ID after broker rejection.
 
 The Dev outbox dispatcher checks pending rows every 30 seconds by default.
 It retries failed publishes with the same event ID. Consumers deduplicate

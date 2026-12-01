@@ -82,6 +82,7 @@ class DevEventUseCase:
         result_collector_factory: DevResultCollectorFactory,
         task_processor: DevTaskProcessor,
         event_factory: DevEventFactoryPort,
+        publish_staged_events: Callable[[list[Event]], Awaitable[dict[str, int]]],
         workflow_policy: DevDeliveryWorkflowPolicy | None = None,
     ) -> None:
         self._sanitizer = sanitizer
@@ -91,6 +92,7 @@ class DevEventUseCase:
         self._result_collector_factory = result_collector_factory
         self._task_processor = task_processor
         self._event_factory = event_factory
+        self._publish_staged_events = publish_staged_events
         self._workflow_policy = workflow_policy or DevDeliveryWorkflowPolicy()
 
     async def handle(self, event: Event) -> list[Event]:
@@ -247,6 +249,8 @@ class DevEventUseCase:
                 await uow.outbox.add(result_event)
             await uow.commit()
 
+        if result:
+            await self._publish_staged_events(result)
         await collector.notify_qa_result(task, result)
         return []
 

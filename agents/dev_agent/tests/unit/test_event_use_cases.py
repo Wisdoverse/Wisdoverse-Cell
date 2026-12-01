@@ -86,6 +86,7 @@ def _use_case(
         log_repo=log_repo,
         collector=collector,
         task_processor=task_processor,
+        publish_staged_events=AsyncMock(),
     )
     use_case = DevEventUseCase(
         sanitizer=_Sanitizer(),
@@ -95,6 +96,7 @@ def _use_case(
         result_collector_factory=lambda _repo, _log_repo: collector,
         task_processor=task_processor,
         event_factory=_Factory(),
+        publish_staged_events=context.publish_staged_events,
     )
     return use_case, context
 
@@ -189,7 +191,7 @@ async def test_tasks_ready_processes_sanitized_tasks_and_commits() -> None:
 
 
 @pytest.mark.asyncio
-async def test_qa_result_stages_before_commit_and_notifies_after_commit() -> None:
+async def test_qa_result_stages_before_commit_and_eagerly_publishes_after_commit() -> None:
     task = SimpleNamespace(id="dev-1", status="reviewing", mr_iid=7)
     repo = AsyncMock()
     repo.lock_by_mr_iid = AsyncMock(return_value=task)
@@ -206,12 +208,13 @@ async def test_qa_result_stages_before_commit_and_notifies_after_commit() -> Non
         assert event is result_event
         assert not context.uow.completed
 
-    async def notify_after_commit(task, events):
+    async def publish_after_commit(events):
+        assert events == [result_event]
         assert context.uow.completed
         context.uow.commit.assert_awaited_once()
 
     context.uow.outbox.add.side_effect = add_before_commit
-    collector.notify_qa_result.side_effect = notify_after_commit
+    context.publish_staged_events.side_effect = publish_after_commit
 
     result = await use_case.handle(
         Event.create(
@@ -225,6 +228,7 @@ async def test_qa_result_stages_before_commit_and_notifies_after_commit() -> Non
     assert result == []
     repo.lock_by_mr_iid.assert_awaited_once_with(7)
     context.uow.outbox.add.assert_awaited_once_with(result_event)
+    context.publish_staged_events.assert_awaited_once_with([result_event])
     collector.notify_qa_result.assert_awaited_once_with(task, [result_event])
     collector.handle_qa_result.assert_awaited_once_with(
         task,
