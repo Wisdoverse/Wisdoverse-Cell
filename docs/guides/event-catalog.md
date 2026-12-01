@@ -660,10 +660,17 @@ SHA-256 digests for the report and manifest. Dev reads the MR head again
 before applying the result. An unverified callback cannot complete the task
 or start rework. Any supplied top-level commit SHA must match the evidence.
 
+Dev locks the task for the merge request for the duration of the transaction.
+The handler applies the QA result only while the task is in `reviewing`.
 Dev records the accepted result and stages any resulting terminal event in
 `dev_agent_event_outbox` in the same transaction as the task transition.
-A replay against a terminal task stages no additional event. Feishu
-notifications are best effort and run after commit.
+A replay against a terminal task stages no additional event.
+
+After commit, Dev attempts to publish the staged event and sends a best-effort
+Feishu notification. A failed publish leaves the event pending for the
+dispatcher. The [PostgreSQL acceptance tests](../../tests/integration/test_dev_qa_delivery.py)
+cover competing callbacks, rollback on insert failure, and replay with the same
+event ID after broker rejection.
 
 The Dev outbox dispatcher checks pending rows every 30 seconds by default.
 It retries failed publishes with the same event ID. Consumers deduplicate
