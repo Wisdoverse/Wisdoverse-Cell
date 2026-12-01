@@ -1,7 +1,9 @@
 "use client";
 
+import { useId } from "react";
 import { useTranslations } from "next-intl";
 
+import { MIN_HEARTBEAT_INTERVAL_SECONDS } from "@/entities/agent";
 import { Input } from "@/shared/ui/input";
 import { Label } from "@/shared/ui/label";
 import { Textarea } from "@/shared/ui/textarea";
@@ -10,16 +12,29 @@ export function AgentExecutionPolicyFields({
   adapterType,
   permissions,
   maxCostUsd,
+  heartbeatEnabled,
+  heartbeatIntervalSeconds,
+  approvalRequired,
   onPermissionsChange,
   onMaxCostChange,
+  onHeartbeatEnabledChange,
+  onHeartbeatIntervalChange,
+  onApprovalRequiredChange,
 }: {
   adapterType: string;
   permissions: string;
   maxCostUsd: string;
+  heartbeatEnabled: boolean;
+  heartbeatIntervalSeconds: string;
+  approvalRequired: boolean;
   onPermissionsChange: (value: string) => void;
   onMaxCostChange: (value: string) => void;
+  onHeartbeatEnabledChange: (value: boolean) => void;
+  onHeartbeatIntervalChange: (value: string) => void;
+  onApprovalRequiredChange: (value: boolean) => void;
 }) {
   const t = useTranslations("executionPolicy");
+  const intervalId = useId();
   const requiredPermissions = ["work.execute", `adapter:${adapterType}`, "tool:wakeup"];
   return (
     <section className="space-y-4 rounded-lg border border-amber-300/70 bg-amber-50/50 p-4 dark:border-amber-900/50 dark:bg-amber-950/20 md:col-span-2">
@@ -55,6 +70,41 @@ export function AgentExecutionPolicyFields({
           />
           <p className="text-xs leading-5 text-muted-foreground">{t("budgetRequirement")}</p>
         </div>
+        <div className="space-y-2">
+          <label className="flex items-center gap-2 text-sm font-medium">
+            <input
+              type="checkbox"
+              checked={heartbeatEnabled}
+              onChange={(event) => onHeartbeatEnabledChange(event.target.checked)}
+            />
+            {t("heartbeatEnabled")}
+          </label>
+          <p className="text-xs leading-5 text-muted-foreground">{t("heartbeatHelp")}</p>
+          {heartbeatEnabled && (
+            <>
+              <Label htmlFor={intervalId}>{t("heartbeatInterval")}</Label>
+              <Input
+                id={intervalId}
+                type="number"
+                min={MIN_HEARTBEAT_INTERVAL_SECONDS}
+                max={Number.MAX_SAFE_INTEGER}
+                step="1"
+                required
+                value={heartbeatIntervalSeconds}
+                onChange={(event) => onHeartbeatIntervalChange(event.target.value)}
+              />
+            </>
+          )}
+        </div>
+        <label className="flex items-start gap-2 text-sm font-medium">
+          <input
+            className="mt-0.5"
+            type="checkbox"
+            checked={approvalRequired}
+            onChange={(event) => onApprovalRequiredChange(event.target.checked)}
+          />
+          {t("approvalRequired")}
+        </label>
       </div>
     </section>
   );

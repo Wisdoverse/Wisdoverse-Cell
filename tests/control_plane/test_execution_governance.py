@@ -22,6 +22,7 @@ from sqlalchemy import select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from shared.control_plane.agent_registry_ports import AgentRoleChangedError
 from shared.control_plane.agent_runner import AgentWakeupError, ControlPlaneAgentRunner
 from shared.control_plane.approval_gate import ApprovalGate
 from shared.control_plane.domain.execution_policy import ExecutionDenied
@@ -86,6 +87,55 @@ async def _postgres_schema_factory(
         async with root_engine.begin() as connection:
             await connection.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
         await root_engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_postgres_concurrent_role_editor_cannot_replace_newer_policy() -> None:
+    company_id = CompanyId("cmp_concurrent_editor")
+    agent_id = AgentRoleId("recurring-reviewer")
+    async with _postgres_schema_factory("test_role_editor") as factory:
+        async with factory() as first, factory() as second:
+            registry = ControlPlaneStores(first).agent_registry
+            await registry.create_company(CompanyContext(company_id=company_id, name="Editor test"))
+            role = await registry.create_agent_role(
+                AgentRole(company_id=company_id, agent_id=agent_id, display_name="Reviewer")
+            )
+            await first.commit()
+            first_pid = await first.scalar(text("SELECT pg_backend_pid()"))
+            second_pid = await second.scalar(text("SELECT pg_backend_pid()"))
+
+            policy = {"heartbeat_enabled": True, "heartbeat_interval_seconds": 300}
+            await registry.update_agent_role(
+                company_id=company_id,
+                agent_id=agent_id,
+                expected_updated_at=role.updated_at,
+                values={"adapter_config": policy},
+            )
+            competing = asyncio.create_task(
+                ControlPlaneStores(second).agent_registry.update_agent_role(
+                    company_id=company_id,
+                    agent_id=agent_id,
+                    expected_updated_at=role.updated_at,
+                    values={"adapter_config": {"heartbeat_enabled": False}},
+                )
+            )
+            try:
+                async with asyncio.timeout(10):
+                    while first_pid not in await first.scalar(
+                        text("SELECT pg_blocking_pids(:pid)"), {"pid": second_pid}
+                    ):
+                        await asyncio.sleep(0.01)
+                await first.commit()
+                with pytest.raises(AgentRoleChangedError):
+                    await competing
+            finally:
+                if not competing.done():
+                    competing.cancel()
+                    await asyncio.gather(competing, return_exceptions=True)
+
+            current = await registry.get_agent_role(company_id=company_id, agent_id=agent_id)
+            assert current is not None
+            assert current.adapter_config == policy
 
 
 async def _seed_agent(

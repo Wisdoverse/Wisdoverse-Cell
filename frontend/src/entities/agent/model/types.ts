@@ -134,6 +134,7 @@ export interface UpdateAgentPromptConfigRequest {
 }
 
 export interface CreateControlPlaneAgentRequest {
+  company_id?: string;
   agent_id: string;
   display_name: string;
   agent_kind?: AgentKind;
@@ -150,11 +151,15 @@ export interface CreateControlPlaneAgentRequest {
   subscribed_events?: string[];
   published_events?: string[];
   permissions?: string[];
+  budget_policy_id?: string | null;
+  escalation_policy?: Record<string, unknown>;
   created_by?: string;
   metadata?: Record<string, unknown>;
 }
 
-export type UpdateControlPlaneAgentRequest = CreateControlPlaneAgentRequest;
+export interface UpdateControlPlaneAgentRequest extends CreateControlPlaneAgentRequest {
+  expected_updated_at?: string;
+}
 
 export interface OrganizationRoleTemplate {
   agentId: string;

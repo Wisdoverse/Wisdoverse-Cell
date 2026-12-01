@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from shared.core.identifiers import AgentRoleId, CompanyId
 from shared.schemas.event import EventTypes
 
@@ -134,6 +136,7 @@ async def update_agent_role_with_audit(
     role: AgentRole,
     *,
     adapter_registry: AdapterRegistry = DEFAULT_ADAPTER_REGISTRY,
+    expected_updated_at: datetime | None = None,
 ) -> AgentRole:
     """Update an agent role and record its audit event."""
     await _validate_adapter(adapter_registry, role.adapter_type)
@@ -142,6 +145,7 @@ async def update_agent_role_with_audit(
         company_id=CompanyId(role.company_id),
         agent_id=AgentRoleId(role.agent_id),
         values={field: getattr(role, field) for field in AGENT_UPDATE_FIELDS},
+        expected_updated_at=expected_updated_at,
     )
     if updated is None:
         raise AgentNotFoundError(role.agent_id)

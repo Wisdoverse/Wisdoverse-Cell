@@ -223,6 +223,8 @@ Mounted at `/api/v1/control-plane` when `CONTROL_PLANE_ENABLED=true`.
 | `GET` | `/runs/{run_id}` | Read one run |
 | `GET` | `/agents` | List `AgentRole` records |
 | `POST` | `/agents` | Create an `AgentRole` record |
+| `GET` | `/agents/{agent_id}` | Read an `AgentRole` record and its `updated_at` timestamp |
+| `PUT` | `/agents/{agent_id}` | Replace editable role fields. Optionally require the returned `updated_at` to match `expected_updated_at` |
 | `GET` | `/agents/{agent_id}` | Read one agent role |
 | `GET` | `/agents/{agent_id}/prompt-config` | Read the persisted system-prompt override |
 | `PUT` | `/agents/{agent_id}/prompt-config` | Update the persisted system-prompt override |
@@ -336,6 +338,20 @@ internal implementation.
 `AgentRole.status` accepts `active`, `paused`, `disabled`, `inactive`,
 `retired`, and `terminated`. Only `active` roles are runnable by wakeup and
 heartbeat execution; `retired` and `terminated` are terminal lifecycle states.
+
+In the agent create and edit forms, advanced execution policy settings include
+opt-in recurring runs. `adapter_config.heartbeat_enabled` enables the schedule
+when set to `true`. `adapter_config.heartbeat_interval_seconds` sets the minimum
+spacing between runs, with a default of 300 seconds and a minimum of 60 seconds.
+Recurring runs follow the role's permissions, budget, and approval policy.
+`escalation_policy.approval_required: true` requires human approval for all
+executions by the role, including recurring runs.
+
+The role editor submits `expected_updated_at` from the definition it opened. If
+the role changed, the API returns `409 agent_role_changed`. Reload the current
+definition before applying the intended edits. Clients can omit
+`expected_updated_at` to use an unconditional update. The status endpoint
+controls lifecycle transitions separately.
 
 `agent_kind` accepts `organization_role`, `business_runtime_agent`,
 `capability_module`, `integration_gateway`, and `system_worker`. Business

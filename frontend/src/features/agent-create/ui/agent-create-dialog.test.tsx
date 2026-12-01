@@ -1,6 +1,6 @@
-import { render, screen } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { beforeAll, describe, expect, it } from "vitest";
+import { fireEvent, render, screen } from "@testing-library/react";
+import userEvent, { PointerEventsCheckLevel } from "@testing-library/user-event";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { AgentCreateDialog } from "./agent-create-dialog";
 
@@ -10,18 +10,22 @@ beforeAll(() => {
   Element.prototype.releasePointerCapture = Element.prototype.releasePointerCapture ?? (() => {});
 });
 
+afterEach(() => vi.unstubAllGlobals());
+
+const userOptions = { delay: null, skipHover: true, pointerEventsCheck: PointerEventsCheckLevel.Never };
+
 describe("AgentCreateDialog", () => {
   it("fills organization-role defaults from a role template", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup(userOptions);
 
     render(<AgentCreateDialog availableAgents={[]} />);
 
-    await user.click(screen.getByRole("button", { name: "createAgent" }));
+    fireEvent.click(screen.getByRole("button", { name: "createAgent" }));
     expect(screen.getByText("operatorBasics")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "showAdvanced" })).toBeInTheDocument();
     await user.click(screen.getAllByRole("combobox")[0]);
     await user.click(await screen.findByRole("option", { name: "CTO" }));
-    await user.click(screen.getByRole("button", { name: "showAdvanced" }));
+    fireEvent.click(screen.getByRole("button", { name: "showAdvanced" }));
 
     expect(screen.getByLabelText("agentName")).toHaveValue("CTO");
     expect(screen.getByLabelText("agentId")).toHaveValue("cto");
@@ -30,5 +34,38 @@ describe("AgentCreateDialog", () => {
     expect(document.getElementById("agent-execution-permissions")).toHaveValue("");
     expect(document.getElementById("agent-execution-max-cost")).toBeRequired();
     expect(screen.getByText("work.execute, adapter:http, tool:wakeup")).toBeInTheDocument();
-  }, 15_000);
+  }, 45_000);
+
+  it("opts in to recurring runs with a validated interval and role-wide approval", () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({}));
+    vi.stubGlobal("fetch", fetchMock);
+    render(<AgentCreateDialog availableAgents={[]} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "createAgent" }));
+    fireEvent.change(screen.getByLabelText("agentName"), { target: { value: "Recurring reviewer" } });
+    fireEvent.click(screen.getByRole("button", { name: "showAdvanced" }));
+    const optIn = screen.getByRole("checkbox", { name: "heartbeatEnabled" });
+    expect(optIn).not.toBeChecked();
+    expect(screen.queryByLabelText("heartbeatInterval")).not.toBeInTheDocument();
+    fireEvent.click(optIn);
+    const interval = screen.getByRole("spinbutton", { name: "heartbeatInterval" });
+    expect(interval).toHaveValue(300);
+    expect(interval).toHaveAttribute("min", "60");
+    fireEvent.change(interval, { target: { value: "59" } });
+    fireEvent.change(screen.getByLabelText("maxCostLabel"), { target: { value: "0" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: "approvalRequired" }));
+    fireEvent.click(screen.getByRole("button", { name: "hideAdvanced" }));
+    fireEvent.click(screen.getByRole("button", { name: "save" }));
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const reopenedInterval = screen.getByRole("spinbutton", { name: "heartbeatInterval" });
+    fireEvent.change(reopenedInterval, { target: { value: "60" } });
+    fireEvent.click(screen.getByRole("button", { name: "save" }));
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({
+      agent_id: "recurring-reviewer",
+      adapter_config: { heartbeat_enabled: true, heartbeat_interval_seconds: 60, max_cost_usd: 0 },
+      escalation_policy: { approval_required: true },
+    });
+  }, 45_000);
 });

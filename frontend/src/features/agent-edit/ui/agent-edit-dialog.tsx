@@ -7,8 +7,12 @@ import { toast } from "sonner";
 
 import {
   AGENT_ROLE_OPTIONS,
+  buildAgentAdapterConfig,
   DOMAIN_LIST,
   getAgentRoleOption,
+  getControlPlaneAgent,
+  isValidHeartbeatInterval,
+  readAgentAdapterFields,
   updateControlPlaneAgent,
   type AgentDomain,
   type AgentInteractionMode,
@@ -17,6 +21,7 @@ import {
   type ControlPlaneAgentDefinition,
 } from "@/entities/agent";
 import { AgentExecutionPolicyFields } from "@/features/agent-execution-policy";
+import { ApiClientError } from "@/lib/api/client";
 import { Button } from "@/shared/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/shared/ui/collapsible";
 import {
@@ -96,16 +101,6 @@ function shouldUseSuggestedTitle(currentTitle: string, currentRole: string) {
   return !currentTitle.trim() || currentTitle === currentRoleOption?.title;
 }
 
-function configString(
-  config: Record<string, unknown>,
-  key: "base_url" | "path" | "command" | "model" | "cwd" | "prompt_template",
-): string {
-  const value = config[key];
-  if (typeof value === "string") return value;
-  if (Array.isArray(value)) return value.map(String).join(" ");
-  return "";
-}
-
 function formFromAgent(agent: ControlPlaneAgentDefinition) {
   return {
     displayName: agent.display_name,
@@ -117,13 +112,8 @@ function formFromAgent(agent: ControlPlaneAgentDefinition) {
     reportsTo: agent.reports_to_agent_id ?? "none",
     adapterType: agent.adapter_type,
     permissions: lines(agent.permissions),
-    maxCostUsd: agent.adapter_config.max_cost_usd == null ? "" : String(agent.adapter_config.max_cost_usd),
-    baseUrl: configString(agent.adapter_config, "base_url"),
-    path: configString(agent.adapter_config, "path"),
-    command: configString(agent.adapter_config, "command"),
-    model: configString(agent.adapter_config, "model"),
-    cwd: configString(agent.adapter_config, "cwd"),
-    promptTemplate: configString(agent.adapter_config, "prompt_template"),
+    ...readAgentAdapterFields(agent.adapter_config),
+    approvalRequired: agent.escalation_policy.approval_required === true,
     contextSources: lines(agent.context_sources),
     capabilities: lines(agent.capabilities),
     responsibilities: lines(agent.responsibilities),
@@ -139,12 +129,16 @@ export function AgentEditDialog({ agent, availableAgents, onUpdated }: AgentEdit
   const [open, setOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [conflicted, setConflicted] = useState(false);
+  const [snapshot, setSnapshot] = useState(agent);
   const [form, setForm] = useState(() => formFromAgent(agent));
 
   function handleOpenChange(nextOpen: boolean) {
     if (nextOpen) {
+      setSnapshot(agent);
       setForm(formFromAgent(agent));
       setAdvancedOpen(false);
+      setConflicted(false);
     }
     setOpen(nextOpen);
   }
@@ -159,23 +153,48 @@ export function AgentEditDialog({ agent, availableAgents, onUpdated }: AgentEdit
   const selectedRoleValue = roleSelectValue(form.role);
   const canSubmit = Boolean(form.displayName.trim() && form.role.trim());
 
+  function changeAdapterType(adapterType: string) {
+    setForm((current) => ({
+      ...current,
+      ...readAgentAdapterFields(adapterType === snapshot.adapter_type ? snapshot.adapter_config : {}),
+      adapterType,
+      maxCostUsd: current.maxCostUsd,
+      heartbeatEnabled: current.heartbeatEnabled,
+      heartbeatIntervalSeconds: current.heartbeatIntervalSeconds,
+    }));
+  }
+
+  async function reloadDefinition() {
+    setSubmitting(true);
+    try {
+      const current = await getControlPlaneAgent(snapshot.agent_id, snapshot.company_id);
+      setSnapshot(current);
+      setForm(formFromAgent(current));
+      setConflicted(false);
+    } catch {
+      toast.error(tc("error"));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (conflicted || submitting) return;
+    if (form.heartbeatEnabled && !isValidHeartbeatInterval(form.heartbeatIntervalSeconds)) {
+      setAdvancedOpen(true);
+      return;
+    }
     setSubmitting(true);
-
-    const adapterConfig = {
-      ...(form.baseUrl.trim() ? { base_url: form.baseUrl.trim() } : {}),
-      ...(form.path.trim() ? { path: form.path.trim() } : {}),
-      ...(form.command.trim() ? { command: form.command.trim() } : {}),
-      ...(form.model.trim() ? { model: form.model.trim() } : {}),
-      ...(form.cwd.trim() ? { cwd: form.cwd.trim() } : {}),
-      ...(form.promptTemplate.trim() ? { prompt_template: form.promptTemplate.trim() } : {}),
-      ...(form.maxCostUsd.trim() ? { max_cost_usd: Number(form.maxCostUsd) } : {}),
-    };
+    const approvalPolicy = { ...snapshot.escalation_policy };
+    if (form.approvalRequired !== (approvalPolicy.approval_required === true)) {
+      approvalPolicy.approval_required = form.approvalRequired;
+    }
 
     try {
-      const updated = await updateControlPlaneAgent(agent.agent_id, {
-        agent_id: agent.agent_id,
+      const updated = await updateControlPlaneAgent(snapshot.agent_id, {
+        company_id: snapshot.company_id,
+        agent_id: snapshot.agent_id,
         display_name: form.displayName,
         agent_kind: form.agentKind,
         interaction_mode: form.interactionMode,
@@ -184,21 +203,31 @@ export function AgentEditDialog({ agent, availableAgents, onUpdated }: AgentEdit
         domain: form.domain,
         reports_to_agent_id: form.reportsTo === "none" ? null : form.reportsTo,
         adapter_type: form.adapterType,
-        adapter_config: adapterConfig,
+        adapter_config: buildAgentAdapterConfig(
+          form,
+          form.adapterType === snapshot.adapter_type ? snapshot.adapter_config : undefined,
+        ),
         permissions: parseLines(form.permissions),
+        escalation_policy: approvalPolicy,
+        budget_policy_id: snapshot.budget_policy_id,
         context_sources: parseLines(form.contextSources),
         capabilities: parseLines(form.capabilities),
         responsibilities: parseLines(form.responsibilities),
         subscribed_events: parseLines(form.subscribedEvents),
         published_events: parseLines(form.publishedEvents),
         created_by: "frontend",
-        metadata: agent.metadata,
+        metadata: snapshot.metadata,
+        expected_updated_at: snapshot.updated_at,
       });
       toast.success(td("agentUpdateSuccess"));
       setOpen(false);
       onUpdated?.(updated);
-    } catch {
-      toast.error(tc("error"));
+    } catch (error) {
+      if (error instanceof ApiClientError && error.status === 409 && error.detail === "agent_role_changed") {
+        setConflicted(true);
+      } else {
+        toast.error(tc("error"));
+      }
     } finally {
       setSubmitting(false);
     }
@@ -219,6 +248,14 @@ export function AgentEditDialog({ agent, availableAgents, onUpdated }: AgentEdit
         </DialogHeader>
 
         <form className="space-y-5" onSubmit={onSubmit}>
+          {conflicted && (
+            <div className="space-y-2 rounded-lg border p-3">
+              <p role="alert" className="text-sm">{td("agentUpdateConflict")}</p>
+              <Button type="button" variant="outline" disabled={submitting} onClick={reloadDefinition}>
+                {td("reloadAgent")}
+              </Button>
+            </div>
+          )}
           <FormSection title={t("operatorBasics")} description={t("operatorBasicsDescription")}>
             <div className="space-y-2">
               <Label htmlFor="edit-agent-name">{t("agentName")}</Label>
@@ -447,9 +484,7 @@ export function AgentEditDialog({ agent, availableAgents, onUpdated }: AgentEdit
                     <Label>{t("adapterType")}</Label>
                     <Select
                       value={form.adapterType}
-                      onValueChange={(adapterType) =>
-                        setForm((current) => ({ ...current, adapterType }))
-                      }
+                      onValueChange={changeAdapterType}
                     >
                       <SelectTrigger className="w-full">
                         <SelectValue />
@@ -467,8 +502,14 @@ export function AgentEditDialog({ agent, availableAgents, onUpdated }: AgentEdit
                     adapterType={form.adapterType}
                     permissions={form.permissions}
                     maxCostUsd={form.maxCostUsd}
+                    heartbeatEnabled={form.heartbeatEnabled}
+                    heartbeatIntervalSeconds={form.heartbeatIntervalSeconds}
+                    approvalRequired={form.approvalRequired}
                     onPermissionsChange={(permissions) => setForm((current) => ({ ...current, permissions }))}
                     onMaxCostChange={(maxCostUsd) => setForm((current) => ({ ...current, maxCostUsd }))}
+                    onHeartbeatEnabledChange={(heartbeatEnabled) => setForm((current) => ({ ...current, heartbeatEnabled }))}
+                    onHeartbeatIntervalChange={(heartbeatIntervalSeconds) => setForm((current) => ({ ...current, heartbeatIntervalSeconds }))}
+                    onApprovalRequiredChange={(approvalRequired) => setForm((current) => ({ ...current, approvalRequired }))}
                   />
                   <div className="space-y-2">
                     <Label htmlFor="edit-agent-model">{t("model")}</Label>
@@ -600,7 +641,7 @@ export function AgentEditDialog({ agent, availableAgents, onUpdated }: AgentEdit
             <Button type="button" variant="outline" onClick={() => setOpen(false)}>
               {tc("cancel")}
             </Button>
-            <Button type="submit" disabled={submitting || !canSubmit}>
+            <Button type="submit" disabled={submitting || conflicted || !canSubmit}>
               {submitting ? <Loader2 className="animate-spin" /> : <Save />}
               {submitting ? td("agentUpdating") : td("saveAgent")}
             </Button>

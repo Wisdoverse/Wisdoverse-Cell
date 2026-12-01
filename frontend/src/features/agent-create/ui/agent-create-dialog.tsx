@@ -7,10 +7,13 @@ import { toast } from "sonner";
 
 import {
   AGENT_ROLE_OPTIONS,
+  buildAgentAdapterConfig,
   createControlPlaneAgent,
   DOMAIN_LIST,
   getAgentRoleOption,
+  isValidHeartbeatInterval,
   ORGANIZATION_ROLE_TEMPLATES,
+  readAgentAdapterFields,
   type AgentDomain,
   type AgentInteractionMode,
   type AgentKind,
@@ -132,13 +135,9 @@ export function AgentCreateDialog({ availableAgents, onCreated }: AgentCreateDia
     reportsTo: "none",
     adapterType: "http",
     permissions: "",
-    maxCostUsd: "",
-    baseUrl: "",
+    ...readAgentAdapterFields(),
     path: "/agent/request",
-    command: "",
-    model: "",
-    cwd: "",
-    promptTemplate: "",
+    approvalRequired: false,
     contextSources: "control_plane",
     capabilities: "",
     responsibilities: "",
@@ -165,13 +164,9 @@ export function AgentCreateDialog({ availableAgents, onCreated }: AgentCreateDia
       reportsTo: "none",
       adapterType: "http",
       permissions: "",
-      maxCostUsd: "",
-      baseUrl: "",
+      ...readAgentAdapterFields(),
       path: "/agent/request",
-      command: "",
-      model: "",
-      cwd: "",
-      promptTemplate: "",
+      approvalRequired: false,
       contextSources: "control_plane",
       capabilities: "",
       responsibilities: "",
@@ -184,16 +179,11 @@ export function AgentCreateDialog({ availableAgents, onCreated }: AgentCreateDia
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (form.heartbeatEnabled && !isValidHeartbeatInterval(form.heartbeatIntervalSeconds)) {
+      setAdvancedOpen(true);
+      return;
+    }
     setSubmitting(true);
-    const adapterConfig = {
-      ...(form.baseUrl.trim() ? { base_url: form.baseUrl.trim() } : {}),
-      ...(form.path.trim() ? { path: form.path.trim() } : {}),
-      ...(form.command.trim() ? { command: form.command.trim() } : {}),
-      ...(form.model.trim() ? { model: form.model.trim() } : {}),
-      ...(form.cwd.trim() ? { cwd: form.cwd.trim() } : {}),
-      ...(form.promptTemplate.trim() ? { prompt_template: form.promptTemplate.trim() } : {}),
-      ...(form.maxCostUsd.trim() ? { max_cost_usd: Number(form.maxCostUsd) } : {}),
-    };
 
     try {
       await createControlPlaneAgent({
@@ -206,8 +196,9 @@ export function AgentCreateDialog({ availableAgents, onCreated }: AgentCreateDia
         domain: form.domain,
         reports_to_agent_id: form.reportsTo === "none" ? null : form.reportsTo,
         adapter_type: form.adapterType,
-        adapter_config: adapterConfig,
+        adapter_config: buildAgentAdapterConfig(form),
         permissions: parseLines(form.permissions),
+        escalation_policy: form.approvalRequired ? { approval_required: true } : undefined,
         context_sources: parseLines(form.contextSources),
         capabilities: parseLines(form.capabilities),
         responsibilities: parseLines(form.responsibilities),
@@ -535,8 +526,14 @@ export function AgentCreateDialog({ availableAgents, onCreated }: AgentCreateDia
                     adapterType={form.adapterType}
                     permissions={form.permissions}
                     maxCostUsd={form.maxCostUsd}
+                    heartbeatEnabled={form.heartbeatEnabled}
+                    heartbeatIntervalSeconds={form.heartbeatIntervalSeconds}
+                    approvalRequired={form.approvalRequired}
                     onPermissionsChange={(permissions) => setForm((current) => ({ ...current, permissions }))}
                     onMaxCostChange={(maxCostUsd) => setForm((current) => ({ ...current, maxCostUsd }))}
+                    onHeartbeatEnabledChange={(heartbeatEnabled) => setForm((current) => ({ ...current, heartbeatEnabled }))}
+                    onHeartbeatIntervalChange={(heartbeatIntervalSeconds) => setForm((current) => ({ ...current, heartbeatIntervalSeconds }))}
+                    onApprovalRequiredChange={(approvalRequired) => setForm((current) => ({ ...current, approvalRequired }))}
                   />
                   <div className="space-y-2">
                     <Label htmlFor="agent-model">{t("model")}</Label>

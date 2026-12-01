@@ -1,5 +1,6 @@
 export * from "./api/agents";
 export * from "./api/control-plane-agents";
+export * from "./model/adapter-config";
 export * from "./model/domains";
 export * from "./model/registry";
 export * from "./model/status";
