@@ -226,7 +226,7 @@ async def _reconcile() -> None:
                             workflow = status.get("workflow", {})
                             wf_status = workflow.get("status") or status.get("status", "")
                             if getattr(task, "native_child", None) is not None:
-                                if not settings.native_executor_enabled:
+                                if not (settings.native_executor_enabled and settings.delivery_handoff_enabled):
                                     continue
                                 terminal = _scheduler_use_case.native_poll_status(task, workflow)
                                 if terminal == FAILED:
