@@ -55,6 +55,10 @@ This gives you:
 - Unified exception handlers
 - Lifespan-managed startup/shutdown
 
+Requirement Manager installs its HTTP middleware through `create_agent_app`.
+Import middleware classes from `shared.middleware` when embedding or testing
+the app directly.
+
 ---
 
 ## Plugin System
