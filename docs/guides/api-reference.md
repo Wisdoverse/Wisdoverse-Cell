@@ -17,6 +17,8 @@ real integration contract.
 | WeCom signature | WeCom webhook verification fields | WeCom webhook callbacks |
 | None | Not required | Basic liveness and readiness probes |
 
+The web console renders its login form with POST and enables submission after hydration.
+
 Internal key comparison must use constant-time comparison. Development
 environments may skip the check only when `internal_service_key` is not
 configured.
