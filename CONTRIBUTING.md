@@ -86,6 +86,9 @@ get a deterministic no-infrastructure signal first. Integration and E2E tests
 must not be added to the public gate unless they provision their own services
 or skip cleanly when required dependencies are unavailable.
 
+The frontend CI audit checks production dependencies. Run `npm audit --include=dev` in `frontend/` to check build and test dependencies too.
+For Rust updates, run `cargo tree --locked --manifest-path rust/Cargo.toml -i PACKAGE` to see which gateway dependencies select the changed crate.
+
 ## Code Standards
 
 ### Python
