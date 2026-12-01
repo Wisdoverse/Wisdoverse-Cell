@@ -36,7 +36,7 @@ if not settings.pm_api_key:
 settings.internal_service_key = "synthetic-browser-internal"
 settings.control_plane_company_id = COMPANY_ID
 settings.control_plane_local_adapter_enabled = True
-settings.control_plane_local_adapter_allowlist = "process:dev-browser"
+settings.control_plane_local_adapter_allowlist = "process:dev-browser,process:dev-browser-fail"
 settings.control_plane_operators_json = json.dumps(
     [
         {
@@ -106,6 +106,21 @@ async def lifespan(app):
                     permissions=["work.execute", "adapter:process", "tool:wakeup"],
                     adapter_config={
                         "command": [sys.executable, "-c", f"print({json.dumps(output)!r})"],
+                        "timeout_sec": 10,
+                        "max_cost_usd": 0.1,
+                        "contract_version": "1.0",
+                    },
+                )
+            )
+            await stores.agent_registry.create_agent_role(
+                AgentRole(
+                    company_id=COMPANY_ID,
+                    agent_id="dev-browser-fail",
+                    display_name="Browser Failure Executor",
+                    adapter_type="process",
+                    permissions=["work.execute", "adapter:process", "tool:wakeup"],
+                    adapter_config={
+                        "command": [sys.executable, "-c", "raise SystemExit(17)"],
                         "timeout_sec": 10,
                         "max_cost_usd": 0.1,
                         "contract_version": "1.0",

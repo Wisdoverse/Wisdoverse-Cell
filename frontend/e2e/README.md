@@ -18,8 +18,10 @@ npm run test:e2e -- e2e/control-plane-workflow.spec.ts
 deployment. `live-stack.spec.ts` checks only a configured backend health URL.
 Neither spec creates work or validates the full operator lifecycle.
 
-`control-plane-real-api.spec.ts` is an opt-in create/assign/run/review/close
-acceptance case. It makes no `page.route` mocks: its browser requests pass
+`control-plane-real-api.spec.ts` is an opt-in operator recovery acceptance
+case. It uses browser controls to create work, trigger a subprocess failure,
+reassign and retry, reject and accept the successful artifact, and close the
+work. Its browser requests pass
 through the authenticated Next.js operator proxy to a separately prepared,
 isolated Control Plane and PostgreSQL fixture. Start that backend and the Next
 server with `CONTROL_PLANE_API_BASE_URL`, `CONTROL_PLANE_OPERATOR_TOKEN`,
@@ -54,9 +56,10 @@ the spec supplies that same `Origin` header for writes because the operator
 proxy enforces an exact same-origin check. In this local fixture, use
 `http://localhost:3200` for both. The spec defaults to the
 `cmp_roadmap_browser` company, `g_browser` goal, and
-`dev-browser` runnable agent; `REAL_CONTROL_PLANE_COMPANY_ID`,
-`REAL_CONTROL_PLANE_GOAL_ID`, and `REAL_CONTROL_PLANE_AGENT_ID` can override
-those fixture identifiers. Use only a disposable isolated database: the case
-creates and closes a real work item and writes run, artifact, cost, acceptance,
-and audit evidence. It does not claim provider-platform, QA-agent, retry,
-restart, or staging acceptance.
+`dev-browser` report executor and `dev-browser-fail` failing executor.
+`REAL_CONTROL_PLANE_COMPANY_ID`, `REAL_CONTROL_PLANE_GOAL_ID`,
+`REAL_CONTROL_PLANE_AGENT_ID`, and `REAL_CONTROL_PLANE_FAILING_AGENT_ID` can
+override those identifiers. Use a disposable isolated database. The test
+verifies both run IDs, the successful artifact and cost, the close gate,
+and both review hashes after browser reload. Provider-platform, QA-agent,
+backend restart and staging acceptance remain separate checks.

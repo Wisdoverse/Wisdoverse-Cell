@@ -11,11 +11,12 @@ const enabled = process.env.REAL_CONTROL_PLANE_E2E === "1";
 const goalId = process.env.REAL_CONTROL_PLANE_GOAL_ID ?? "g_browser";
 const companyId = process.env.REAL_CONTROL_PLANE_COMPANY_ID ?? "cmp_roadmap_browser";
 const ownerAgentId = process.env.REAL_CONTROL_PLANE_AGENT_ID ?? "dev-browser";
+const failingAgentId = process.env.REAL_CONTROL_PLANE_FAILING_AGENT_ID ?? "dev-browser-fail";
 
 test.describe.configure({ timeout: 180_000 });
 test.skip(!enabled, "Set REAL_CONTROL_PLANE_E2E=1 against the isolated real Control Plane fixture.");
 
-test("creates, assigns, executes, reviews, and closes work with persisted backend evidence", async ({ page }) => {
+test("recovers a failed run and closes work only after a persisted artifact acceptance", async ({ page }) => {
   // The proxy requires an Origin check on writes. Keep it explicit in this
   // isolated browser fixture so the request carries the same origin as the
   // page even when the installed headless Chromium omits it on same-origin
@@ -25,8 +26,10 @@ test("creates, assigns, executes, reviews, and closes work with persisted backen
       `http://127.0.0.1:${process.env.PLAYWRIGHT_PORT ?? "3100"}`,
   ).origin;
   await page.setExtraHTTPHeaders({ origin: browserOrigin });
-  const title = `Browser acceptance ${new Date().toISOString()}`;
+  const title = `Weekly operating report ${new Date().toISOString()}`;
   const reviewerReason = "Inspected the real run output and accepted the evidence.";
+  const rejectionReason = "Initial review withheld acceptance of the report.";
+  const workItemButton = page.getByRole("button").filter({ has: page.getByText(title, { exact: true }) });
 
   await loginAsAdmin(page, "/en/workflows");
 
@@ -43,11 +46,11 @@ test("creates, assigns, executes, reviews, and closes work with persisted backen
   await page.getByLabel("Description").fill("Produce and review a real backend acceptance artifact.");
   await page.getByRole("button", { name: "Create", exact: true }).click();
 
-  await expect(page.getByText(title, { exact: true }).first()).toBeVisible();
+  await expect(workItemButton).toBeVisible();
   await page.getByRole("button", { name: "Edit Work" }).click();
-  await page.getByLabel("Owner agent").fill(ownerAgentId);
+  await page.getByLabel("Owner agent").fill(failingAgentId);
   await page.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(page.getByText(ownerAgentId, { exact: true })).toBeVisible();
+  await expect(workItemButton.getByText(failingAgentId, { exact: true })).toBeVisible();
 
   const workItemsBeforeRunResponse = await page.request.get(
     `/api/operator/control-plane/work-items?goal_id=${encodeURIComponent(goalId)}&limit=100`,
@@ -58,23 +61,76 @@ test("creates, assigns, executes, reviews, and closes work with persisted backen
   expect(createdWorkItem).toMatchObject({
     company_id: companyId,
     goal_id: goalId,
-    owner_agent_id: ownerAgentId,
+    owner_agent_id: failingAgentId,
     status: "ready",
   });
   const workItemId = createdWorkItem.work_item_id as string;
+  const workPath = `/api/operator/control-plane/work-items/${encodeURIComponent(workItemId)}`;
+  const runsPath = `/api/operator/control-plane/runs?work_item_id=${encodeURIComponent(workItemId)}&limit=20`;
+  const artifactsPath = `/api/operator/control-plane/artifacts?work_item_id=${encodeURIComponent(workItemId)}`;
+  const readActivity = async () => {
+    const response = await page.request.get(`${workPath}/activity?limit=100`);
+    expect(response.status(), await response.text()).toBe(200);
+    return response.json();
+  };
+  const closeButton = page.getByRole("button", { name: "Close accepted work" });
 
-  // Run through the visible action; wait for the actual backend run and inspect
-  // the linked run, generated artifact, charged usage, and timeline records.
   await page.getByRole("button", { name: "Run work" }).click();
-  await page.getByRole("tab", { name: "Artifacts" }).click();
-  await expect(page.getByText("Run walkthrough", { exact: true })).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByRole("alert").filter({ hasText: "local_adapter_failed" })).toBeVisible();
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  const retryButton = page.getByRole("button", { name: "Retry failed run" });
+  await expect(retryButton).toBeEnabled();
+  await expect(closeButton).toHaveCount(0);
 
-  const runsResponse = await page.request.get(
-    `/api/operator/control-plane/runs?work_item_id=${encodeURIComponent(workItemId)}&limit=20`,
-  );
+  const failedRunsResponse = await page.request.get(runsPath);
+  expect(failedRunsResponse.status()).toBe(200);
+  const { runs: [failedRun, ...otherRuns] } = await failedRunsResponse.json();
+  expect(otherRuns).toHaveLength(0);
+  const runScope = { company_id: companyId, goal_id: goalId, work_item_id: workItemId };
+  expect(failedRun).toMatchObject({ ...runScope, agent_id: failingAgentId, status: "failed" });
+  expect(failedRun.run_id).toBeTruthy();
+
+  const failedArtifactsResponse = await page.request.get(artifactsPath);
+  expect(failedArtifactsResponse.status()).toBe(200);
+  const { artifacts: failedArtifacts } = await failedArtifactsResponse.json();
+  expect(failedArtifacts).toHaveLength(1);
+  const [failedArtifact] = failedArtifacts;
+  expect(failedArtifact).toMatchObject({
+    ...runScope,
+    run_id: failedRun.run_id,
+    artifact_type: "run_walkthrough",
+    metadata: { evidence: { status: "failed" } },
+  });
+  const failedAcceptance = await page.request.post(`${workPath}/accept`, {
+    headers: { origin: browserOrigin },
+    data: {
+      company_id: companyId,
+      artifact_id: failedArtifact.artifact_id,
+      verdict: "accepted",
+      reason: "Check that diagnostic evidence cannot be accepted as work output.",
+    },
+  });
+  expect(failedAcceptance.status(), await failedAcceptance.text()).toBe(400);
+  expect(await failedAcceptance.text()).toContain("acceptance_successful_evidence_required");
+
+  await page.getByRole("button", { name: "Edit Work" }).click();
+  await page.getByLabel("Owner agent").fill(ownerAgentId);
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(workItemButton.getByText(ownerAgentId, { exact: true })).toBeVisible();
+
+  await retryButton.click();
+  await page.getByRole("tab", { name: "Artifacts" }).click();
+  const successfulEvidence = page.getByText(`Run evidence for ${ownerAgentId}`, { exact: true });
+  await expect(successfulEvidence).toBeVisible({ timeout: 60_000 });
+
+  const runsResponse = await page.request.get(runsPath);
   expect(runsResponse.status()).toBe(200);
   const runs = await runsResponse.json();
-  const run = runs.runs.find((item: { work_item_id: string }) => item.work_item_id === workItemId);
+  expect(runs.runs).toHaveLength(2);
+  expect(runs.runs).toContainEqual(expect.objectContaining({
+    ...runScope, run_id: failedRun.run_id, agent_id: failingAgentId, status: "failed",
+  }));
+  const run = runs.runs.find((item: { status: string }) => item.status === "succeeded");
   expect(run).toMatchObject({
     company_id: companyId,
     goal_id: goalId,
@@ -84,12 +140,14 @@ test("creates, assigns, executes, reviews, and closes work with persisted backen
   });
   expect(run.cost_usd).toBeGreaterThan(0);
   const runId = run.run_id as string;
+  expect(runId).toBeTruthy();
+  expect(runId).not.toBe(failedRun.run_id);
 
-  const artifactsResponse = await page.request.get(
-    `/api/operator/control-plane/artifacts?work_item_id=${encodeURIComponent(workItemId)}&run_id=${encodeURIComponent(runId)}&limit=20`,
-  );
+  const artifactsResponse = await page.request.get(artifactsPath);
   expect(artifactsResponse.status()).toBe(200);
   const artifacts = await artifactsResponse.json();
+  expect(artifacts.artifacts).toHaveLength(2);
+  expect(artifacts.artifacts).toContainEqual(failedArtifact);
   const artifact = artifacts.artifacts.find((item: { run_id: string }) => item.run_id === runId);
   expect(artifact).toMatchObject({
     company_id: companyId,
@@ -97,6 +155,7 @@ test("creates, assigns, executes, reviews, and closes work with persisted backen
     work_item_id: workItemId,
     run_id: runId,
     artifact_type: "run_walkthrough",
+    metadata: { evidence: { status: "succeeded" } },
   });
   expect(artifact.content_hash).toMatch(/^[a-f0-9]{64}$/);
   expect(artifact.uri).toContain(runId);
@@ -117,34 +176,72 @@ test("creates, assigns, executes, reviews, and closes work with persisted backen
   expect(timeline.timeline.some((item: { type: string; data?: Record<string, unknown> }) => item.type === "agent_run" && item.data?.run_id === runId)).toBeTruthy();
   expect(timeline.timeline.some((item: { type: string; data?: Record<string, unknown> }) => item.type === "artifact" && item.data?.artifact_id === artifact.artifact_id)).toBeTruthy();
 
-  // Review the actual artifact in the UI and close only after acceptance.
+  await expect(closeButton).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Accept artifact" })).toBeDisabled();
+  await page.getByLabel("Reviewer reason").fill(rejectionReason);
+  await page.getByRole("button", { name: "Reject artifact" }).click();
+  await expect(page.getByLabel("Reviewer reason")).toHaveValue("");
+  await page.reload();
+  await workItemButton.click();
+  await page.getByRole("tab", { name: "Artifacts" }).click();
+  await expect(successfulEvidence).toBeVisible();
+  await expect(closeButton).toHaveCount(0);
+  const rejected = await readActivity();
+  const rejectionId = rejected.work_item.metadata.last_outcome_review_id;
+  expect(rejectionId).toMatch(/^acc_/);
+  expect(rejected.work_item.status).toBe("blocked");
+  expect(rejected.work_item.metadata).not.toHaveProperty("acceptance_id");
+  expect(rejected.work_item.metadata).not.toHaveProperty("accepted_artifact_id");
+  const reviewEvent = (verdict: string, reason: string, reviewId: string) => expect.objectContaining({
+    type: "audit_event",
+    data: expect.objectContaining({
+      action: `outcome.${verdict}`,
+      target_id: artifact.artifact_id,
+      run_id: runId,
+      detail: expect.objectContaining({
+        acceptance_id: reviewId,
+        artifact_hash: artifact.content_hash,
+        reason,
+      }),
+    }),
+  });
+  expect(rejected.activity).toContainEqual(reviewEvent("rejected", rejectionReason, rejectionId));
+  const prematureClose = await page.request.post(`${workPath}/close`, {
+    headers: { origin: browserOrigin },
+    data: { company_id: companyId },
+  });
+  expect(prematureClose.status(), await prematureClose.text()).toBe(409);
+  expect(await prematureClose.text()).toContain("accepted_artifact_required");
+
   await page.getByLabel("Reviewer reason").fill(reviewerReason);
   await page.getByRole("button", { name: "Accept artifact" }).click();
-  await expect(page.getByRole("button", { name: "Close accepted work" })).toBeVisible();
-  await page.getByRole("button", { name: "Close accepted work" }).click();
-  await expect(page.getByText("Completed", { exact: true })).toBeVisible();
+  await expect(closeButton).toBeVisible();
+  await page.reload();
+  await workItemButton.click();
+  await expect(closeButton).toBeEnabled();
+  const accepted = await readActivity();
+  const acceptanceId = accepted.work_item.metadata.acceptance_id;
+  expect(acceptanceId).toMatch(/^acc_/);
+  expect(acceptanceId).not.toBe(rejectionId);
+  expect(accepted.work_item.metadata.accepted_artifact_id).toBe(artifact.artifact_id);
+  expect(accepted.activity).toContainEqual(reviewEvent("accepted", reviewerReason, acceptanceId));
+  await closeButton.click();
+  await expect(workItemButton.getByText("Completed", { exact: true })).toBeVisible();
 
-  const finalWorkItemsResponse = await page.request.get(
-    `/api/operator/control-plane/work-items?goal_id=${encodeURIComponent(goalId)}&limit=100`,
-  );
-  expect(finalWorkItemsResponse.status()).toBe(200);
-  const finalWorkItems = await finalWorkItemsResponse.json();
-  const completedWorkItem = finalWorkItems.work_items.find((item: { work_item_id: string }) => item.work_item_id === workItemId);
-  expect(completedWorkItem).toMatchObject({
-    company_id: companyId,
-    goal_id: goalId,
+  const completed = await readActivity();
+  expect(completed.work_item).toMatchObject({
+    ...runScope,
     owner_agent_id: ownerAgentId,
     status: "completed",
+    metadata: {
+      acceptance_id: acceptanceId,
+      accepted_artifact_id: artifact.artifact_id,
+    },
   });
-  expect(completedWorkItem.metadata.accepted_artifact_id).toBe(artifact.artifact_id);
-
-  const activityResponse = await page.request.get(
-    `/api/operator/control-plane/work-items/${encodeURIComponent(workItemId)}/activity?limit=100`,
+  const reviewEvents = completed.activity.filter((item: { type: string; data?: { action?: string } }) =>
+    item.type === "audit_event" && item.data?.action?.startsWith("outcome."),
   );
-  expect(activityResponse.status()).toBe(200);
-  const activity = await activityResponse.json();
-  expect(activity.activity.some((item: { type: string; data?: { action?: string; detail?: Record<string, unknown>; run_id?: string } }) =>
-    item.type === "audit_event" && item.data?.action === "outcome.accepted" &&
-    item.data.run_id === runId && item.data.detail?.reason === reviewerReason,
-  )).toBeTruthy();
+  expect(reviewEvents).toHaveLength(2);
+  expect(reviewEvents).toContainEqual(reviewEvent("rejected", rejectionReason, rejectionId));
+  expect(reviewEvents).toContainEqual(reviewEvent("accepted", reviewerReason, acceptanceId));
 });

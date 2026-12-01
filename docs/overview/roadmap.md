@@ -150,11 +150,14 @@ company operations as well as software delivery.
 - Provide a minimal first-success guide and synthetic company/work fixtures.
   Record setup time and time to accepted output separately. A fixture is not
   general company-template export/import.
-- One isolated real-browser case now completes create → assign → real backend
-  run → inspect artifact → accept with a reason → close, and reads linked
-  goal, work-item, run, artifact, cost and acceptance-audit records back
-  through the operator proxy. The company and local-process output are
-  synthetic; this is not the Requirement Manager → PJM → Dev → QA flow.
+- The [isolated real-browser recovery case](../../frontend/e2e/control-plane-real-api.spec.ts)
+  creates work, runs a subprocess that exits unsuccessfully, reassigns the
+  work and retries with the report executor. It confirms two distinct runs
+  and evidence for each, verifies that the API refuses to accept failed-run
+  diagnostics, and reads both review reasons and artifact hashes after
+  browser reload. The API refuses closure after rejection and the operator
+  closes the work after acceptance. The company and
+  local-process output are synthetic. Backend restart is a separate gate.
 - The [native Chromium case](../../frontend/e2e/native-requirement-intake-real-api.spec.ts)
   confirms a requirement, resolves the linked human WBS approval, starts a
   budgeted parent run, inspects the exact released children's evidence,
@@ -170,8 +173,8 @@ company operations as well as software delivery.
   Verify applicable auth, approval, budget and local-adapter gates on the
   selected path. A denied action must not launch work; richer permission
   models remain M1 work.
-- Demonstrate a failed run, retry/reassignment and rejection/approval-required
-  UI states. Inspect actual artifact and QA evidence: `recorded`, a queued
+- Verify failure recovery and required approvals in the target environment.
+  Inspect actual artifact and QA evidence: `recorded`, a queued
   acknowledgment or a successful process exit alone is not acceptance.
 
 Publish sanitized results for fixed software-delivery, operating-report and
