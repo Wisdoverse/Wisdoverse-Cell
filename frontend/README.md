@@ -154,6 +154,41 @@ E2E_BACKEND_HEALTH_URL=http://127.0.0.1:8000/health \
 npm run test:e2e
 ```
 
+### Native intake browser fixture
+
+Set `TEST_DATABASE_URL` to a disposable PostgreSQL database using
+`postgresql+asyncpg://`, and `TEST_REDIS_URL` to a disposable Redis instance.
+From the repository root, start the synthetic Requirement Manager and Control
+Plane fixture. It creates a temporary schema and Redis keys and removes them
+on Ctrl-C or SIGTERM.
+
+```bash
+python -m scripts.native_intake_browser_fixture --port 8102
+```
+
+In a second terminal, start Next.js with the fixture's server-side credentials.
+The fixture binds to loopback. These values apply only to this synthetic case.
+
+```bash
+cd frontend
+AUTH_SECRET=synthetic-browser-auth-secret \
+NEXTAUTH_URL=http://localhost:3200 \
+CONTROL_PLANE_API_BASE_URL=http://127.0.0.1:8102/api/v1 \
+CONTROL_PLANE_OPERATOR_TOKEN=synthetic-delivery-operator-token \
+CONTROL_PLANE_INTERNAL_KEY=synthetic-internal-key \
+PM_API_KEY=synthetic-pm-key \
+WEBUI_ADMIN_STORE_PATH="$(mktemp -d)/admin.json" \
+npm run dev -- --hostname localhost --port 3200
+```
+
+Run the test from a third terminal after Next.js is ready.
+
+```bash
+cd frontend
+E2E_NATIVE_INTAKE_REAL=1 PLAYWRIGHT_BASE_URL=http://localhost:3200 \
+PLAYWRIGHT_SKIP_WEB_SERVER=1 npm run test:e2e -- e2e/native-requirement-intake-real-api.spec.ts
+```
+
 Playwright starts its own Next.js server on `127.0.0.1:3100` by default so
 local development servers on port 3000 cannot leak stale environment variables
 into E2E runs. Use `PLAYWRIGHT_PORT=<port>` for a different isolated port, or
@@ -162,6 +197,20 @@ into E2E runs. Use `PLAYWRIGHT_PORT=<port>` for a different isolated port, or
 For UI changes, verify desktop and mobile layouts, text wrapping, loading
 states, error states, and empty states. Keep route-level experiences dense and
 operator-focused rather than marketing-oriented.
+
+## Requirement Intake in Workflow Desk
+
+Use a goal’s work item assigned to `requirement-manager` to submit requirement
+source text. A persisted native HTTP run exposes the extracted requirements for
+delivery review. Review the requirement and explicitly confirm the reviewed snapshot in the
+confirmation dialog. The confirmed review
+requires an OpenProject project ID, work package ID, and review reason to queue
+the handoff for decomposition.
+
+The operator proxy supplies server-only credentials on the existing internal API
+base. It forwards only the scoped native review, confirmation, and handoff actions. A handoff
+uses the current review hash and intake binding with the same requirement-specific
+idempotency key on replay.
 
 ## Environment and Observability
 

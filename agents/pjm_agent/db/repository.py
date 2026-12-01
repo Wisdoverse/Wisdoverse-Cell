@@ -98,10 +98,11 @@ class DecompositionRepository:
         await self.session.flush()
         return record
 
-    async def get_by_wp_id(self, wp_id: int) -> DecompositionRecord | None:
-        result = await self.session.execute(
-            select(DecompositionRecord).where(DecompositionRecord.wp_id == wp_id)
-        )
+    async def get_by_wp_id(self, wp_id: int, *, for_update: bool = False) -> DecompositionRecord | None:
+        query = select(DecompositionRecord).where(DecompositionRecord.wp_id == wp_id)
+        if for_update:
+            query = query.with_for_update().execution_options(populate_existing=True)
+        result = await self.session.execute(query)
         return result.scalar_one_or_none()
 
     async def update_status(
@@ -109,6 +110,8 @@ class DecompositionRepository:
         wp_id: WorkPackageId | int,
         status: DecompositionStatus | str,
         approved_by: str | None = None,
+        *,
+        decompose_result: dict | None = None,
     ) -> bool:
         record = await self.get_by_wp_id(wp_id)
         if not record:
@@ -132,6 +135,8 @@ class DecompositionRepository:
                 raise
             record.status = str(aggregate.status)
         record.updated_at = datetime.now(UTC)
+        if decompose_result is not None:
+            record.decompose_result = decompose_result
         if approved_by:
             record.approved_by = approved_by
             record.approved_at = datetime.now(UTC)

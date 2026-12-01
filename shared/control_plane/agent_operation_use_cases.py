@@ -40,6 +40,7 @@ async def wake_agent_definition(
     goal_id: str | None = None,
     work_item_id: str | None = None,
     idempotency_key: str | None = None,
+    trigger: str = "manual_wakeup",
 ) -> AgentWakeupUseCaseResult:
     """Wake a persisted agent definition through its configured adapter."""
     agent = await store.get_agent_role(
@@ -57,6 +58,7 @@ async def wake_agent_definition(
         goal_id=goal_id,
         work_item_id=work_item_id,
         idempotency_key=idempotency_key,
+        trigger=trigger,
     )
     run_row = await store.get_agent_run(wakeup.run_id)
     return AgentWakeupUseCaseResult(

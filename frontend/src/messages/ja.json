@@ -652,6 +652,25 @@
     "approved": "承認しました",
     "rejected": "却下しました"
   },
+  "nativeRequirementIntake": {
+    "title": "要件の取り込み",
+    "sourceText": "要件の原文",
+    "runIntake": "要件の取り込みを実行",
+    "recordingIntake": "要件を記録中…",
+    "intakeFailed": "要件を取り込めませんでした。実行状況を確認してください。",
+    "unverifiedOutput": "この実行では、検証済みの要件レコードが返りませんでした。",
+    "requirement": "抽出された要件",
+    "loadReview": "引き継ぎレビューを読み込む",
+    "reviewFailed": "この要件と実行の引き継ぎレビューを読み込めません。",
+    "confirmationRequired": "引き継ぎをキューに追加する前に、この要件を確認してください。",
+    "confirmationFailed": "確認結果を検証できませんでした。デリバリーレビューを再読み込みしてください。",
+    "projectId": "OpenProject プロジェクト ID",
+    "workPackageId": "OpenProject 作業パッケージ ID",
+    "reviewReason": "引き継ぎレビューの理由",
+    "queueHandoff": "引き継ぎをキューに追加",
+    "handoffFailed": "引き継ぎを検証できませんでした。引き継ぎレビューを再読込してください。",
+    "queued": "引き継ぎを作業分解のキューに追加しました。"
+  },
   "controlPlane": {
     "title": "ワークフローデスク",
     "operatorDescription": "目標、作業割り当て、承認、実行証跡を運用担当者向けの一画面で扱えます。",

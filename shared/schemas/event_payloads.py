@@ -4,7 +4,7 @@ Event Payloads - payload contract definitions.
 Defines payload formats for event contract tests and type checking. Agents can
 use these models as the reference when subscribing to events.
 """
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -348,6 +348,7 @@ class AgentWakeupRequestedPayload(ControlPlaneReferencePayload):
 
     agent_id: str
     actor_id: str
+    trigger: str | None = None
     input: dict = Field(default_factory=dict)
 
 
@@ -758,6 +759,14 @@ class A2ATaskErrorPayload(BaseModel):
 
 # ============ PM Task Decomposition Events ============
 
+class NativeIntakeProvenance(BaseModel):
+    """Verified native intake binding carried by the delivery handoff."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    control_plane_run_id: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$")
+    native_request_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 class SyncTaskNeedsDecomposePayload(BaseModel):
     """sync.task-needs-decompose event payload."""
     wp_id: int
@@ -773,6 +782,7 @@ class SyncTaskNeedsDecomposePayload(BaseModel):
     requirement_hash: str | None = None
     goal_id: str | None = None
     work_item_id: str | None = None
+    native_intake: NativeIntakeProvenance | None = None
 
 
 class PMDecomposeCompletedPayload(BaseModel):
@@ -959,6 +969,7 @@ class PMTasksReadyForDevPayload(BaseModel):
 
     wp_id: int = Field(..., description="Work Package ID")
     tasks: list[DevTaskInfo] = Field(..., description="Tasks ready for development", min_length=1)
+    delivery_context: dict[str, Any] = Field(default_factory=dict)
 
 
 class DevWorkflowCreatedPayload(BaseModel):

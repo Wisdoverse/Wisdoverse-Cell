@@ -129,6 +129,16 @@ class PMApiUseCase:
             raise PMApiDecompositionUnavailableError(str(command.wp_id))
         if result.get("error"):
             raise PMApiDecompositionForbiddenError(str(result["error"]))
+        if result.get("native_write", {}).get("requires_reconciliation"):
+            return {
+                "success": False,
+                "wp_id": command.wp_id,
+                "action": "approve",
+                "message": "OpenProject writes require reconciliation. Review the saved WBS.",
+                "subject": result.get("subject", ""),
+                "story_count": result.get("story_count", 0),
+                "task_count": result.get("task_count", 0),
+            }
         return {
             "success": True,
             "wp_id": command.wp_id,

@@ -103,6 +103,7 @@ async def start_agent_wakeup_run(
             "agent_id": agent.agent_id,
             "run_id": run_model.run_id,
             "actor_id": actor_id,
+            "trigger": trigger,
             "input": input_payload or {},
             "trace_id": trace_id,
             "goal_id": goal_id,

@@ -9,7 +9,7 @@ from shared.core import request_error
 from shared.core.identifiers import OpenProjectProjectId, WorkPackageId
 from shared.schemas.event import Event, EventTypes
 
-from .decomposition_ports import PJMDecompositionStore
+from .decomposition_ports import PJMDecompositionRecord, PJMDecompositionStore
 from .domain.decomposition_policy import DecompositionRetryDecision, DecompositionWorkflowPolicy
 
 
@@ -58,7 +58,7 @@ class DecompositionRecoveryWorkflow:
             return DecompositionRecoveryResult(request_error("wp_id is required", "wp_id_required"))
         async with self._require_decomposition_store().transaction() as decomposition:
             record = await decomposition.get_by_wp_id(wp_id)
-            retry_decision = self._workflow_policy.retry_decision(record.status if record else None)
+            retry_decision = self._retry_decision(record)
             if not retry_decision.allowed:
                 return self._retry_blocked_result(retry_decision)
             project_id: OpenProjectProjectId = record.project_id
@@ -106,7 +106,7 @@ class DecompositionRecoveryWorkflow:
         )
         async with self._require_decomposition_store().transaction() as decomposition:
             record = await decomposition.get_by_wp_id(wp_id)
-            retry_decision = self._workflow_policy.retry_decision(record.status if record else None)
+            retry_decision = self._retry_decision(record)
             if not retry_decision.allowed:
                 return self._retry_blocked_result(retry_decision)
             await decomposition.delete_by_wp_id(wp_id)
@@ -136,6 +136,17 @@ class DecompositionRecoveryWorkflow:
                 "updated_at": record.updated_at.isoformat() if record.updated_at else None,
                 "approved_by": record.approved_by,
             }
+
+    def _retry_decision(self, record: PJMDecompositionRecord | None) -> DecompositionRetryDecision:
+        context = (getattr(record, "decompose_result", None) or {}).get("delivery_context", {})
+        if record and context.get("native_intake"):
+            return DecompositionRetryDecision(
+                allowed=False,
+                error_message="Review the native handoff and reconcile OpenProject before changing its WBS.",
+                error_code="native_intake_reconciliation_required",
+                status=record.status,
+            )
+        return self._workflow_policy.retry_decision(record.status if record else None)
 
     def _retry_blocked_result(
         self, retry_decision: DecompositionRetryDecision
