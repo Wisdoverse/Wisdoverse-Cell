@@ -41,8 +41,9 @@ provider cost and Forge commit authorship remain open. See the [joined
 delivery evidence](../evidence/roadmap-engineering-baseline-2026-12-01.md#governed-parent-delivery).
 
 Two independent worker and API processes exercised recurring approvals,
-owner death and restart against PostgreSQL. The December [recurring-work
-evidence](../evidence/roadmap-engineering-baseline-2026-12-01.md#governed-recurring-work)
+owner death and restart against PostgreSQL. Two workers from the packaged
+image also delivered two approved reports within the local pilot thresholds.
+The December [recurring-work evidence](../evidence/roadmap-engineering-baseline-2026-12-01.md#governed-recurring-work)
 records the measured scheduler scope and remaining pilot gates.
 
 October baseline: `c387877` (2026-10-01). [PR #393](https://github.com/Wisdoverse/Wisdoverse-Cell/pull/393)

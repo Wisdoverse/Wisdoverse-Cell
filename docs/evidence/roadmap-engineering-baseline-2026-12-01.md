@@ -294,6 +294,38 @@ the Control Plane, PostgreSQL and a versioned HTTP report executor. A role
 must opt in. Each worker authenticates to the same API. The Control Plane
 owns the claim, approval, terminal run, artifact and budget charge.
 
+### Operator and packaged pilot
+
+Two Chromium sessions opened the same paused role through the production
+Next.js build, authenticated proxy and PostgreSQL-backed API. A name-only
+edit preserved the 600-second cadence, approval requirement, grants, budget
+and adapter settings. The second editor received a conflict, reloaded the
+current definition and could save again.
+
+The bundled API, two packaged polling workers and a deterministic HTTP
+report receiver ran on an isolated Docker network. The existing PostgreSQL
+volume retained both earlier role IDs across migration and container
+replacement. The pilot declared a 60-second minimum hold, a 30-second
+approval-to-effect limit and zero duplicate or premature receiver calls.
+
+One worker restarted while the original review was pending. Its approval
+ID and scheduled input survived a 64.94-second observed hold. Two approved
+occurrences produced two POSTs, two successful runs and two linked artifacts.
+Each recorded USD 0.02 against a USD 0.10 ceiling. The report receiver
+appended every POST. It recorded zero calls before approval and zero duplicates.
+
+| Occurrence | Approval request to report | Persisted approval to report | Linked run |
+|---|---:|---:|---|
+| First | 1.690 s | 0.445 s | `run_01m8ry4tmta6tr15bpfk9098x5` |
+| Second | 2.674 s | 1.315 s | `run_01m8ry6vk55gj3kcq7kg5rk5r8` |
+
+Image ID was `sha256:11ce81ba85f652ee172ad8b1146e2d7ecbc429858454d0b6715e2a6d8d5d9794`.
+PostgreSQL 18 also passed upgrade, downgrade by one revision, and upgrade
+again. The role pointer and deferred run foreign key followed the migration
+in both directions. The pilot used synthetic reports and charges. Live
+business ownership, provider billing and target-environment acceptance remain
+open. [Worker deployment](../guides/operations.md) · [Governance runbook](../runbooks/product-governance.md)
+
 ### Counterexamples and regression coverage
 
 - **Approval across a restart.** With a 60-second cadence, the previous
