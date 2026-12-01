@@ -97,12 +97,12 @@ class SqlAlchemyControlPlaneWorkItemStore(ControlPlaneWorkItemStore):
         row = await self._get_work_item_row(work_item_id)
         if row is None:
             return None
-        # Serialize review/close/reassignment with execution claims in the same
-        # company-first lock order, then refresh any identity-map snapshot.
+        # FOR NO KEY UPDATE preserves company-first ordering and permits FK key-share locks
+        # already held by concurrent execution settlement.
         await self._session.scalar(
             select(CompanyContextTable)
             .where(CompanyContextTable.company_id == row.company_id)
-            .with_for_update()
+            .with_for_update(key_share=True)
         )
         row = await self._session.scalar(
             select(WorkItemTable)

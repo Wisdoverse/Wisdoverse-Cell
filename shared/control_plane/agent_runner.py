@@ -428,9 +428,14 @@ class ControlPlaneAgentRunner:
 
             async def communicate_bounded() -> tuple[bytes, bytes]:
                 assert process.stdin and process.stdout and process.stderr
-                process.stdin.write(stdin_payload)
-                await process.stdin.drain()
-                process.stdin.close()
+                try:
+                    process.stdin.write(stdin_payload)
+                    await process.stdin.drain()
+                except (BrokenPipeError, ConnectionResetError):
+                    # An executor can produce its result and exit before reading stdin.
+                    pass
+                finally:
+                    process.stdin.close()
 
                 async def read_bounded(stream: asyncio.StreamReader) -> bytes:
                     chunks = bytearray()
