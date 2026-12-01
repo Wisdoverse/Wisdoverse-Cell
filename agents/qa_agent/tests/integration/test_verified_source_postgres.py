@@ -189,8 +189,7 @@ async def test_verified_request_remains_pending_until_qa_commits_after_restart(
     verified_gitlab, verified_database, monkeypatch
 ):
     redis_url = os.environ["TEST_REDIS_URL"]
-    monkeypatch.setattr(settings, "event_handler_timeout_seconds", 6)
-    monkeypatch.setattr(settings, "event_bus_pending_claim_idle_ms", 50)
+    operation_timeout = settings.event_handler_timeout_seconds + 30
 
     fixture = verified_gitlab
     db = verified_database
@@ -222,7 +221,7 @@ async def test_verified_request_remains_pending_until_qa_commits_after_restart(
         raise OSError("Synthetic database commit failure.")
 
     async def wait_for_input_to_settle():
-        async with asyncio.timeout(18):
+        async with asyncio.timeout(operation_timeout):
             while True:
                 state = next(g for g in await redis.xinfo_groups(input_stream) if g["name"] == group)
                 if state["lag"] == 0 and state["pending"] == 0:
@@ -234,9 +233,11 @@ async def test_verified_request_remains_pending_until_qa_commits_after_restart(
             fault.setattr(SqlAlchemyQAUnitOfWork, "commit", fail_commit)
             await first.startup()
             first.start_event_loop()
+            listener = first._listener_task
+            assert listener is not None
             try:
                 assert await bus.publish(event) is True
-                async with asyncio.timeout(10):
+                async with asyncio.timeout(operation_timeout):
                     await failed_commit.wait()
                     lock = bus._processing_event_key(group, event.event_id)
                     while await redis.exists(lock):
@@ -249,15 +250,33 @@ async def test_verified_request_remains_pending_until_qa_commits_after_restart(
                     assert not (await session.scalars(sa.select(QAAcceptanceRun))).all()
                     assert not (await session.scalars(sa.select(QAEventOutbox))).all()
             finally:
-                await asyncio.wait_for(first.shutdown(), timeout=2)
+                await asyncio.wait_for(first.shutdown(), timeout=30)
+
+        assert listener.done()
+        [pending] = await redis.xpending_range(input_stream, group, "-", "+", 1)
+        owner = pending["consumer"]
+        message_id = pending["message_id"]
+        # Keep the existing PEL entry with its stopped owner and age it for real reclaim.
+        reclaim_idle_ms = bus._pending_claim_idle_ms()
+        aged = await redis.xclaim(
+            input_stream, group, owner, min_idle_time=0, message_ids=[message_id],
+            idle=reclaim_idle_ms + 1, justid=True,
+        )
+        assert aged == [message_id]
+        [aged_pending] = await redis.xpending_range(input_stream, group, "-", "+", 1)
+        assert aged_pending["consumer"] == owner
+        assert aged_pending["times_delivered"] == pending["times_delivered"]
+        assert aged_pending["time_since_delivered"] >= reclaim_idle_ms
 
         failed_reads = len(fixture.requests)
         replacement_bus = EventBus(redis_url=redis_url, queue_prefix=bus.queue_prefix)
+        monkeypatch.setattr(replacement_bus, "_consumer_name", lambda: f"{owner}-replacement")
         replacement = AgentRuntime(QAAgent(db=db, bus=replacement_bus, notifier=notifier))
         await replacement.startup()
         replacement.start_event_loop()
         try:
             await wait_for_input_to_settle()
+            assert await redis.xlen(input_stream) == 1
             assert len(fixture.requests) > failed_reads > 0
             committed_reads = len(fixture.requests)
 
@@ -283,7 +302,7 @@ async def test_verified_request_remains_pending_until_qa_commits_after_restart(
                 assert delivery.event_id == completion.event_id
                 assert delivery.status == "published"
         finally:
-            await asyncio.wait_for(replacement.shutdown(), timeout=2)
+            await asyncio.wait_for(replacement.shutdown(), timeout=30)
             await replacement_bus.disconnect()
     finally:
         keys = [key async for key in redis.scan_iter(match=f"{bus.queue_prefix}:*")]
