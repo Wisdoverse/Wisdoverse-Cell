@@ -13,6 +13,7 @@ from shared.utils.logger import get_logger
 
 from ..core.domain.lifecycle.task_lifecycle import (
     ACTIVE_STATUSES,
+    AWAITING_APPROVAL,
     EXPIRED,
     FAILED,
     IN_PROGRESS_STATUSES,
@@ -37,6 +38,8 @@ class DevTaskRepository:
         wp_id: WorkPackageId,
         task_title: str,
         risk_level: RiskLevel | str = RiskLevel.MEDIUM,
+        *,
+        native_child: dict | None = None,
     ) -> DevAgentTask | None:
         """Create task atomically. Returns None if wp_id already exists (idempotent)."""
         stmt = pg_insert(DevAgentTask).values(
@@ -44,6 +47,7 @@ class DevTaskRepository:
             wp_id=int(wp_id),
             task_title=task_title,
             risk_level=risk_level_value(risk_level),
+            **({"native_child": native_child} if native_child is not None else {}),
         ).on_conflict_do_nothing(index_elements=["wp_id"])
         result = await self.session.execute(stmt)
         await self.session.flush()
@@ -90,6 +94,27 @@ class DevTaskRepository:
         await self.session.execute(
             update(DevAgentTask).where(DevAgentTask.id == str(task_id)).values(qa_handoff=handoff)
         )
+
+    async def save_native_dispatch(self, task_id: DevTaskId, dispatch: dict) -> None:
+        await self.session.execute(
+            update(DevAgentTask).where(DevAgentTask.id == str(task_id)).values(
+                native_dispatch=dispatch, updated_at=datetime.now(UTC),
+            )
+        )
+
+    async def list_native_dispatch_tasks(self, limit: int) -> list[DevAgentTask]:
+        checkpoint = DevAgentTask.native_dispatch
+        result = await self.session.execute(
+            select(DevAgentTask)
+            .where(
+                DevAgentTask.status.in_((PLANNING, AWAITING_APPROVAL)),
+                checkpoint["phase"].as_string().in_(("ready", "created", "starting")),
+                checkpoint["attempt"].as_integer() == DevAgentTask.retry_count,
+            )
+            .order_by(DevAgentTask.updated_at)
+            .limit(limit)
+        )
+        return list(result.scalars().all())
 
     async def update_status(
         self,
@@ -145,6 +170,20 @@ class DevTaskRepository:
             select(DevAgentTask)
             .where(DevAgentTask.status == str(PENDING))
             .order_by(DevAgentTask.created_at)
+            .limit(limit)
+        )
+        return list(result.scalars().all())
+
+    async def list_native_rework_tasks(self, limit: int) -> list[DevAgentTask]:
+        result = await self.session.execute(
+            select(DevAgentTask)
+            .where(
+                DevAgentTask.status == PLANNING,
+                DevAgentTask.native_child.is_not(None),
+                DevAgentTask.native_dispatch["phase"].as_string() == "started",
+                DevAgentTask.native_dispatch["attempt"].as_integer() == DevAgentTask.retry_count - 1,
+            )
+            .order_by(DevAgentTask.updated_at)
             .limit(limit)
         )
         return list(result.scalars().all())

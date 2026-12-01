@@ -21,11 +21,14 @@ class SqlAlchemyDevTaskStore(DevTaskRepositoryPort):
         wp_id: WorkPackageId,
         task_title: str,
         risk_level: RiskLevel | str = RiskLevel.MEDIUM,
+        *,
+        native_child: dict | None = None,
     ):
         row = await self._tasks.create_task(
             wp_id=WorkPackageId(int(wp_id)),
             task_title=task_title,
             risk_level=risk_level_value(risk_level),
+            **({"native_child": native_child} if native_child is not None else {}),
         )
         return _task_snapshot(row)
 
@@ -46,6 +49,12 @@ class SqlAlchemyDevTaskStore(DevTaskRepositoryPort):
 
     async def save_qa_handoff(self, task_id: DevTaskId, handoff: dict) -> None:
         await self._tasks.save_qa_handoff(task_id, handoff)
+
+    async def save_native_dispatch(self, task_id: DevTaskId, dispatch: dict) -> None:
+        await self._tasks.save_native_dispatch(task_id, dispatch)
+
+    async def list_native_dispatch_tasks(self, limit: int = 20):
+        return _task_snapshots(await self._tasks.list_native_dispatch_tasks(limit))
 
     async def update_status(
         self,
@@ -73,6 +82,9 @@ class SqlAlchemyDevTaskStore(DevTaskRepositoryPort):
 
     async def list_planning_tasks(self, limit: int = 5):
         return _task_snapshots(await self._tasks.list_planning_tasks(limit=limit))
+
+    async def list_native_rework_tasks(self, limit: int = 20):
+        return _task_snapshots(await self._tasks.list_native_rework_tasks(limit))
 
     async def list_failed_tasks(self, limit: int = 50):
         return _task_snapshots(await self._tasks.list_failed_tasks(limit=limit))

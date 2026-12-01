@@ -14,6 +14,7 @@ from shared.utils.logger import get_logger
 
 from ..models.schemas import WorkflowPlan
 from .domain.lifecycle.task_lifecycle import AWAITING_APPROVAL, FAILED, PLANNING
+from .domain.native_delivery import NativeDispatch
 from .domain.qa_handoff import DevQAHandoff
 from .repositories import (
     AmbiguousWorkflowLogError,
@@ -36,6 +37,8 @@ class DevStandardRequestHandlerPort(Protocol):
 
 
 class DevApprovalGatePort(Protocol):
+    async def ensure_approved_for_sensitive_action(self, approval_id: str) -> Any: ...
+
     async def approve_for_sensitive_action(
         self,
         approval_id: str | None,
@@ -118,6 +121,13 @@ class DevRequestUseCase:
             "error_message": task.error_message,
             "created_at": str(task.created_at) if task.created_at else None,
         }
+        if getattr(task, "native_child", None) is not None:
+            checkpoint = getattr(task, "native_dispatch", None)
+            if checkpoint is not None:
+                try:
+                    result["native_dispatch"] = NativeDispatch.model_validate(checkpoint).model_dump(exclude_none=True)
+                except ValidationError:
+                    logger.warning("native_dispatch_invalid", task_id=task.id)
         if getattr(task, "qa_handoff", None) is not None:
             try:
                 result["qa_handoff"] = DevQAHandoff.model_validate(
@@ -170,6 +180,9 @@ class DevRequestUseCase:
                 task_id=task_id,
             )
 
+        if getattr(task, "native_child", None) is not None:
+            return request_error("Review the native attempt before retrying", "native_dispatch_reconciliation_required")
+
         success = await self._repo.update_status(
             dev_task_id,
             PLANNING,
@@ -183,6 +196,9 @@ class DevRequestUseCase:
             return request_error("task_id required", "task_id_required")
 
         dev_task_id = DevTaskId(str(task_id))
+        task = await self._repo.lock_by_id(dev_task_id)
+        if task is not None and getattr(task, "native_child", None) is not None:
+            return request_error("Review the native attempt before cancelling", "native_dispatch_reconciliation_required")
         success = await self._repo.update_status(
             dev_task_id,
             FAILED,
@@ -223,6 +239,19 @@ class DevRequestUseCase:
             plan = WorkflowPlan.model_validate(workflow_log.workflow_json)
         except ValidationError:
             return request_error("Stored workflow plan is invalid", "workflow_plan_invalid", task_id=task_id)
+
+        if getattr(task, "native_child", None) is not None:
+            approval_id = workflow_log.workflow_json.get("control_plane_approval_id")
+            if not approval_id or request.get("approval_id") not in (None, approval_id):
+                return request_error("The native approval must match the stored plan", "control_plane_approval_required")
+            try:
+                decision = await self._approval_gate.ensure_approved_for_sensitive_action(approval_id)
+            except ApprovalRequiredError:
+                decision = None
+            if decision is None or not decision.approved or decision.approval_id != approval_id:
+                return request_error("Approve the native plan in the Control Plane", "control_plane_approval_required")
+            return {"success": True, "task_id": task_id, "workflow_started": False,
+                    "control_plane_approval_id": approval_id}
 
         approval_id = request.get("approval_id") or workflow_log.workflow_json.get(
             "control_plane_approval_id"

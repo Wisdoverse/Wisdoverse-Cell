@@ -10,7 +10,7 @@ from sqlalchemy import Connection, inspect, text
 
 OWNED_TABLES = ("dev_agent_tasks", "dev_agent_workflow_logs", "dev_agent_event_outbox")
 BASELINE_REVISION = "20261001_dev_baseline"
-REVISION = "20261001_dev_qa_handoff"
+REVISION = "20261002_dev_native_delivery"
 VERSION_TABLE = "alembic_version_dev_agent"
 SCHEMA_PREFIX = "dev_rehearsal_"
 

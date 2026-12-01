@@ -1,0 +1,101 @@
+"""Version 1 native child evidence returned by the owning Dev runtime."""
+
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from .event_payloads import NativeIntakeProvenance
+
+BoundedId = Annotated[str, Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$")]
+WorkPackageNumber = Annotated[int, Field(gt=0, le=2_147_483_647)]
+Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+EventId = Annotated[str, Field(pattern=r"^evt_[0-7][0-9a-hjkmnp-tv-z]{25}$")]
+HeadSha = Annotated[str, Field(pattern=r"^[0-9a-f]{40}$")]
+
+
+class NativeDeliveryContext(BaseModel):
+    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
+
+    company_id: BoundedId
+    requirement_id: BoundedId
+    requirement_hash: Digest
+    goal_id: BoundedId
+    work_item_id: BoundedId
+    handoff_event_id: EventId
+    native_intake: NativeIntakeProvenance
+    project_id: WorkPackageNumber
+    wbs_approval_id: BoundedId
+    delivery_run_id: BoundedId
+    trace_id: str | None = Field(default=None, pattern=r"^[!-~]{1,96}$")
+
+
+class NativeChildProjectionRequest(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    delivery_context: NativeDeliveryContext
+    parent_wp_id: WorkPackageNumber
+    dev_handoff_event_id: EventId
+    child_wp_ids: list[WorkPackageNumber] = Field(min_length=1, max_length=100)
+
+    @model_validator(mode="after")
+    def validate_children(self) -> "NativeChildProjectionRequest":
+        if self.parent_wp_id in self.child_wp_ids or len(set(self.child_wp_ids)) != len(self.child_wp_ids):
+            raise ValueError("Child work packages must be distinct from the parent and each other")
+        return self
+
+
+class NativeQASourceEvidence(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    gitlab_project_id: int = Field(gt=0)
+    mr_iid: int = Field(gt=0)
+    head_sha: HeadSha
+    qa_trigger_event_id: EventId
+    runtime_target: str = Field(pattern=r"^[a-z0-9_][a-z0-9_/-]{0,127}$")
+    report_sha256: Digest
+    manifest_sha256: Digest
+    files_checked: int = Field(gt=0, le=100_000)
+    scope: Literal["runtime-python-l0"]
+
+
+class NativeQAReceipt(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    run_id: str = Field(pattern=r"^[0-7][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{25}$")
+    gitlab_project_id: int = Field(gt=0)
+    mr_iid: int = Field(gt=0)
+    agent_name: BoundedId
+    commit_sha: HeadSha | None = None
+    verdict: Literal["PASS", "FAIL"]
+    source_evidence: NativeQASourceEvidence
+
+
+class NativeChildCost(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    status: Literal["unknown"] = "unknown"
+
+
+NativeChildStatus = Literal[
+    "pending", "planning", "awaiting_approval", "executing", "security_scanning",
+    "mr_creating", "mr_created", "qa_triggered", "reviewing", "completed", "failed",
+    "expired", "conflict", "reconciliation_required",
+]
+
+
+class NativeChildProjection(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    child_wp_id: WorkPackageNumber
+    status: NativeChildStatus
+    task_id: BoundedId | None = None
+    workflow_id: BoundedId | None = None
+    qa_receipt: NativeQAReceipt | None = None
+    cost: NativeChildCost = Field(default_factory=NativeChildCost)
+    forge_source_provenance: Literal["unverified"] | None = None
+
+
+class NativeChildProjectionResponse(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    children: list[NativeChildProjection] = Field(max_length=100)

@@ -115,6 +115,7 @@ def inherited_fixture(connection: Connection) -> None:
     legacy = import_module("migrations.versions.20260504_runtime_tables")
     outbox = import_module("migrations.versions.20260512_dev_event_outbox")
     handoff = import_module("migrations.versions.20261001_dev_qa_handoff")
+    native_delivery = import_module("migrations.versions.20261002_dev_native_delivery")
     with Operations.context(MigrationContext.configure(connection)):
         legacy._create_dev_tables()
         outbox.upgrade()
@@ -122,6 +123,7 @@ def inherited_fixture(connection: Connection) -> None:
             text("INSERT INTO dev_agent_tasks (id, wp_id, status) VALUES ('legacy_task', 2, 'reviewing')")
         )
         handoff.upgrade()
+        native_delivery.upgrade()
     connection.execute(text("CREATE TABLE alembic_version (version_num VARCHAR(64) PRIMARY KEY)"))
     connection.execute(text("INSERT INTO alembic_version VALUES ('legacy_head_sentinel')"))
     connection.execute(
@@ -332,6 +334,7 @@ def source_identity() -> dict[str, Any]:
         "migrations/versions/20260504_runtime_tables.py",
         "migrations/versions/20260512_dev_event_outbox.py",
         "migrations/versions/20261001_dev_qa_handoff.py",
+        "migrations/versions/20261002_dev_native_delivery.py",
     ]
     paths.extend(
         str(path.relative_to(ROOT)) for path in (ROOT / "agents/dev_agent/migrations").rglob("*.py")

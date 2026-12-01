@@ -12,13 +12,10 @@ class DevStorageUnavailable(RuntimeError):
 
 
 class DevReconcileLockPort(Protocol):
-    """Lock used by scheduled reconciliation to keep one active runner."""
+    """Transaction-scoped lock used to keep one reconciliation runner."""
 
     async def try_acquire(self) -> bool:
         """Return whether this scheduler instance acquired the reconcile lock."""
-
-    async def release(self) -> None:
-        """Release the reconcile lock if it was acquired."""
 
 
 class DevUnitOfWork(Protocol):

@@ -32,7 +32,7 @@ def _make_mock_task(
     error_message=None,
     failed_step=None,
 ):
-    task = MagicMock()
+    task = MagicMock(native_child=None)
     task.id = task_id
     task.wp_id = wp_id
     task.status = status
@@ -613,6 +613,7 @@ class TestAPIParameterConsistency:
         agent.set_repository(mock_repo)
         agent.set_log_repository(mock_log_repo)
 
+        mock_repo.lock_by_id.return_value = None
         result = await agent.handle_request(
             {"action": "cancel_workflow", "task_id": "dev-001"}
         )
