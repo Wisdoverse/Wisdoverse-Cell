@@ -1,4 +1,4 @@
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
 
@@ -111,4 +111,30 @@ async def test_dev_unit_of_work_rolls_back_on_exception() -> None:
             raise RuntimeError("boom")
 
     session.commit.assert_not_awaited()
+    session.rollback.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("factory_type", "manager_type"), [
+    (SqlAlchemyDevUnitOfWorkFactory, _DbManager),
+    (SqlAlchemyDevSessionUnitOfWorkFactory, _LegacyDbManager),
+])
+async def test_dev_unit_of_work_failed_commit_rolls_back_before_retry(factory_type, manager_type):
+    session = MagicMock(
+        commit=AsyncMock(side_effect=[RuntimeError("commit failed"), None]),
+        rollback=AsyncMock(),
+    )
+    factory = factory_type(manager_type(session))
+
+    with pytest.raises(RuntimeError, match="commit failed"):
+        async with factory() as first:
+            await first.commit()
+
+    async with factory() as retry:
+        assert retry is not first and not retry.completed
+        await retry.commit()
+        assert retry.completed
+
+    assert session.mock_calls == [call.commit(), call.rollback(), call.commit()]
+    assert session.commit.await_count == 2
     session.rollback.assert_awaited_once()

@@ -1,8 +1,12 @@
 """Requirement lifecycle policy tests."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
+from unittest.mock import MagicMock
+
+import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from agents.requirement_manager.core.domain.lifecycle.requirement_lifecycle import (
     CONFIRMED,
@@ -11,6 +15,9 @@ from agents.requirement_manager.core.domain.lifecycle.requirement_lifecycle impo
     mark_rejected,
     record_updated,
 )
+from agents.requirement_manager.core.domain.requirement import InvalidRequirementTransitionError
+from agents.requirement_manager.db.repository import RequirementRepository
+from shared.core.identifiers import RequirementId
 
 
 @dataclass
@@ -68,3 +75,57 @@ def test_record_updated_adds_history_without_status_change() -> None:
             "by": "operator",
         }
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("initial", ["pending", "confirmed", "changed", "rejected"])
+@pytest.mark.parametrize("steps", [
+    ("confirmed", "confirmed"),
+    ("confirmed", "rejected"),
+    ("rejected", "confirmed"),
+    ("rejected", "rejected"),
+])
+async def test_repository_decisions_respect_lifecycle_on_retry(initial, steps) -> None:
+    requirement = RequirementDouble(status=initial)
+    session = MagicMock(spec=AsyncSession)
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = requirement
+    session.execute.return_value = result
+    repository = RequirementRepository(session)
+    requirement_id = RequirementId("req_lifecycle")
+    allowed = {
+        "pending": {"confirmed", "rejected"},
+        "changed": {"confirmed", "rejected"},
+        "confirmed": {"rejected"},
+        "rejected": set(),
+    }
+    state = initial
+    writes = 0
+
+    for index, target in enumerate(steps):
+        actor = f"reviewer-{index}"
+        reason = f"reason-{index}"
+        before = asdict(requirement)
+        decide = (
+            repository.confirm(requirement_id, actor) if target == "confirmed"
+            else repository.reject(requirement_id, reason, actor)
+        )
+        if target in allowed[state]:
+            assert await decide is requirement
+            state = target
+            writes += 1
+            assert requirement.status == state
+            assert len(requirement.history) == len(before["history"]) + 1
+            assert requirement.history[-1]["action"] == target
+            assert requirement.history[-1]["by"] == actor
+            if target == "confirmed":
+                assert requirement.confirmed_at is not None
+                assert requirement.confirmed_by == actor
+            else:
+                assert requirement.rejection_reason == reason
+        else:
+            with pytest.raises(InvalidRequirementTransitionError) as error:
+                await decide
+            assert (error.value.from_status, error.value.to_status) == (state, target)
+            assert asdict(requirement) == before
+        assert session.flush.await_count == writes
