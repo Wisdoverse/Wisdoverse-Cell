@@ -14,6 +14,10 @@ if TYPE_CHECKING:
     from shared.protocols.a2a.models import AgentCard, Message
 
 
+class RetryableEventError(RuntimeError):
+    """Leave the input pending for broker redelivery."""
+
+
 class BaseAgent(ABC):
     """
     Base class for repository agents.
