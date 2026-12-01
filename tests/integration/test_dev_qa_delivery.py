@@ -1343,6 +1343,10 @@ async def test_native_dev_broker_restart_and_forge_checkpoint(
     monkeypatch.setattr(dev_app, "_gitlab_client", gitlab)
     monkeypatch.setattr(settings, "dev_max_concurrent_workflows", 1)
     monkeypatch.setattr(settings, "native_executor_enabled", True)
+    monkeypatch.setattr(settings, "delivery_handoff_enabled", True)
+    monkeypatch.setattr(
+        "agents.dev_agent.service.agent.authorize_native_child", AsyncMock(return_value=True),
+    )
     monkeypatch.setattr(settings, "internal_service_key", "synthetic-internal-key")
     try:
         async with AsyncClient(transport=ASGITransport(app=dev_app.app), base_url="http://dev") as client:
@@ -1373,7 +1377,11 @@ async def test_native_dev_broker_restart_and_forge_checkpoint(
             fault["operation"] = ""
             async with start_agent() as restarted:
                 await publish_and_ack(intake)
-                await asyncio.gather(restarted.reconcile_native_dispatch(), restarted.reconcile_native_dispatch())
+                with monkeypatch.context() as disabled:
+                    disabled.setattr(settings, "native_executor_enabled", False)
+                    await asyncio.gather(
+                        restarted.reconcile_native_dispatch(), restarted.reconcile_native_dispatch(),
+                    )
                 if lost_reply == "create":
                     assert (await inspect(client))[0] == held
                     assert requests == [("POST", "/api/v1/workflows")]
@@ -1466,6 +1474,10 @@ async def test_native_high_risk_uses_only_human_approval_for_the_current_plan(
     forge_url, _, requests, _ = forge_workflow_http
     forge = ForgeClient(forge_url, "synthetic-forge-token")
     monkeypatch.setattr(settings, "native_executor_enabled", True)
+    monkeypatch.setattr(settings, "delivery_handoff_enabled", True)
+    monkeypatch.setattr(
+        "agents.dev_agent.service.agent.authorize_native_child", AsyncMock(return_value=True),
+    )
     dev = _agent(database, AsyncMock(spec=DevNotifier))
     dev._forge = forge
     dev._planner.plan = AsyncMock(return_value=WorkflowPlan.model_validate({
@@ -1512,9 +1524,97 @@ async def test_native_high_risk_uses_only_human_approval_for_the_current_plan(
         async with database.session() as session:
             row = await session.get(DevAgentWorkflowLog, plan.id)
             row.workflow_json = original
+        async with database.session() as session:
+            approval = await session.get(ApprovalRequestTable, approval_id)
+            original_action = approval.proposed_action
+            approval.proposed_action = "Changed technical action"
         await dev.reconcile_native_dispatch()
+        assert requests == []
+        async with database.session() as session:
+            approval = await session.get(ApprovalRequestTable, approval_id)
+            approval.proposed_action = original_action
+        await dev.reconcile_native_dispatch()
+        assert requests == [("POST", "/api/v1/workflows")]
+        async with database.session() as session:
+            approval = await session.get(ApprovalRequestTable, approval_id)
+            original_expiry = approval.expires_at
+            approval.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        await dev.reconcile_native_dispatch()
+        assert requests == [("POST", "/api/v1/workflows")]
+        async with database.session() as session:
+            approval = await session.get(ApprovalRequestTable, approval_id)
+            approval.expires_at = original_expiry
+        authority = dev._application._native_authority
+        authority.return_value = False
+        await dev.reconcile_native_dispatch()
+        assert requests == [("POST", "/api/v1/workflows")]
+        authority.return_value = True
         await dev.reconcile_native_dispatch()
         assert (await dev.handle_request(request))["status"] == "executing"
         assert requests == [("POST", "/api/v1/workflows"), ("POST", "/api/v1/workflows/forge-fixture-1/run")]
     finally:
         await forge.close()
+
+
+async def test_native_dispatch_rotates_indeterminate_provider_rows(dev_database):
+    from agents.dev_agent.core.domain.native_delivery import NativeChild, NativeDispatch
+    from agents.dev_agent.core.native_dispatch_use_case import NativeDispatchUseCase
+    from agents.dev_agent.core.workflow_execution_use_cases import workflow_plan_hash
+    from agents.dev_agent.db.unit_of_work import SqlAlchemyDevSessionUnitOfWorkFactory
+
+    database, _ = dev_database
+    event, _ = _native_intake(title="Native fairness test")
+    plan = WorkflowPlan.model_validate({
+        "name": "Native child fixture", "nodes": [{"name": "verify", "config": {}}],
+    })
+    now = datetime.now(UTC)
+    async with database.session() as session:
+        for i in range(21):
+            wp_id = 100 + i
+            child = NativeChild.model_validate({
+                **event.payload["delivery_context"], "parent_wp_id": event.payload["wp_id"],
+                "child_wp_id": wp_id, "dev_handoff_event_id": event.event_id,
+            })
+            dispatch = NativeDispatch(
+                attempt=0, plan_hash=workflow_plan_hash(plan),
+                phase="starting" if i < 20 else "ready",
+                workflow_id=f"wf_{wp_id}" if i < 20 else None,
+            )
+            task_id = f"task_{wp_id}"
+            started_at = now - timedelta(minutes=21 - i)
+            session.add(DevAgentTask(
+                id=task_id, wp_id=wp_id, status="planning", risk_level="LOW",
+                task_title="Dispatch fairness", native_child=child.model_dump(),
+                native_dispatch=dispatch.model_dump(), retry_count=0, updated_at=started_at,
+            ))
+            await session.flush()
+            session.add_all([
+                DevAgentWorkflowLog(
+                    id=f"log_input_{wp_id}", task_id=task_id,
+                    workflow_json={"task_input": {}, "native_task_hash": "a" * 64},
+                    created_at=started_at,
+                ),
+                DevAgentWorkflowLog(
+                    id=f"log_plan_{wp_id}", task_id=task_id,
+                    workflow_json=plan.model_dump(mode="json"), created_at=now,
+                ),
+            ])
+    provider = AsyncMock()
+    provider.get_status.side_effect = [
+        {"workflow": {"id": f"wf_{100+i}", "status": "created"}} if i % 2 else OSError()
+        for i in range(40)
+    ]
+    provider.create_workflow.return_value = "wf_ready"
+    check = AsyncMock(return_value=True)
+    reconcile = NativeDispatchUseCase(
+        uow_factory=SqlAlchemyDevSessionUnitOfWorkFactory(database), forge=provider,
+        approvals=AsyncMock(), native_authority=check,
+    )
+    await reconcile.reconcile()
+    assert provider.get_status.await_count == 20
+    provider.create_workflow.assert_not_awaited()
+    check.assert_not_awaited()
+    await reconcile.reconcile()
+    provider.create_workflow.assert_awaited_once()
+    check.assert_awaited_once()
+    provider.run_workflow.assert_not_awaited()

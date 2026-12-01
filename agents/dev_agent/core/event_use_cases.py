@@ -254,7 +254,13 @@ class DevEventUseCase:
             if self._native_authority is None:
                 return events
             for child in native_children.values():
-                if not await self._native_authority(child.authorization(task_hashes[child.child_wp_id])):
+                try:
+                    allowed = await self._native_authority(
+                        child.authorization(task_hashes[child.child_wp_id])
+                    )
+                except Exception as exc:
+                    raise RetryableEventError("Native child authority is unavailable") from exc
+                if not allowed:
                     return events
 
         if not sanitized_tasks:

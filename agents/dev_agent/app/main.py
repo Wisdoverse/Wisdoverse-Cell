@@ -330,8 +330,7 @@ async def _reconcile() -> None:
                 return
             if staged_events:
                 await agent.publish_staged_dev_events(staged_events)
-        if settings.native_executor_enabled:
-            await agent.reconcile_native_dispatch()
+        await agent.reconcile_native_dispatch()
     except Exception as e:
         FORGE_POLL_ERRORS.inc()
         logger.error("reconcile_error", error=str(e), exc_info=True)

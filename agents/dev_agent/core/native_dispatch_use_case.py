@@ -55,7 +55,7 @@ def approved_for_native_dispatch(
         and approval.resolved_by
         and approval.resolved_by != approval.requested_by
         and approval.resolved_at is not None
-        and approval.resolved_at.astimezone(UTC) <= now
+        and approval.created_at.astimezone(UTC) <= approval.resolved_at.astimezone(UTC) <= now
         and approval.expires_at is not None
         and now < approval.expires_at.astimezone(UTC)
     )

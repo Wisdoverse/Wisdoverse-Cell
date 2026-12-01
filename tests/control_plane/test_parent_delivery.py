@@ -2,6 +2,7 @@
 
 import asyncio
 from copy import deepcopy
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -15,6 +16,7 @@ from test_execution_governance import _postgres_schema_factory
 
 from shared.config import settings
 from shared.control_plane.api import create_control_plane_router
+from shared.control_plane.api_routes.internal_delivery import create_internal_delivery_router
 from shared.control_plane.domain.execution_policy import ExecutionDenied
 from shared.control_plane.domain.lifecycle.agent_run_lifecycle import (
     complete_agent_wakeup_run,
@@ -39,7 +41,11 @@ from shared.control_plane.parent_delivery_gateway import (
 from shared.control_plane.store_factory import ControlPlaneStores
 from shared.control_plane.tables import ArtifactTable, BudgetUsageTable, control_plane_metadata
 from shared.core.ids import IDPrefix, generate_id
-from shared.schemas.native_delivery import NativeChildProjection, NativeChildProjectionResponse
+from shared.schemas.native_delivery import (
+    NativeChildProjection,
+    NativeChildProjectionResponse,
+    native_task_hash,
+)
 
 _PJM_URL = "http://pjm-agent:8012"
 _DIGEST = "b" * 64
@@ -218,6 +224,7 @@ async def _exercise_delivery(factory, monkeypatch, *, concurrent=False):
     dev_event_id = generate_id(IDPrefix.EVENT)
     children = [_child(2), _child(3)]
     roster_ids = [2, 3]
+    task_body = {"id": 2, "title": "Released task", "description": "Original input"}
     release_attempts = []
     missing_response = True
     block_reads = False
@@ -230,6 +237,7 @@ async def _exercise_delivery(factory, monkeypatch, *, concurrent=False):
             delivery_context=owner_context,
             wbs_approval_id="apr_exact",
             child_wp_ids=roster_ids if released else [],
+            child_task_hashes={"2": native_task_hash(task_body), "3": native_task_hash({"id": 3})} if released else {},
             dev_handoff_event_id=dev_event_id if released else None,
         )
 
@@ -273,6 +281,7 @@ async def _exercise_delivery(factory, monkeypatch, *, concurrent=False):
 
     app = FastAPI()
     app.include_router(create_control_plane_router(session_provider=factory))
+    app.include_router(create_internal_delivery_router(factory))
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
         base_url="http://control-plane",
@@ -296,6 +305,32 @@ async def _exercise_delivery(factory, monkeypatch, *, concurrent=False):
         result = await client.post(f"{scoped_url}/start", json=seeded.selectors)
         assert result.status_code == 200 and result.json()["status"] == "released", result.text
         assert release_attempts == [result.json()["delivery_run_id"]]
+        authority_path = "/api/v1/internal/native-delivery/authorize"
+        authority_body = {
+            "delivery_context": owner_context,
+            "parent_wp_id": 1,
+            "dev_handoff_event_id": dev_event_id,
+            "child_wp_id": 2,
+            "task_hash": native_task_hash(task_body),
+        }
+        headers = {"X-Internal-Key": "unit-internal"}
+        assert (await client.post(authority_path, json=authority_body)).status_code == 401
+        assert (await client.post(authority_path, json=authority_body, headers=headers)).status_code == 204
+        wrong_body = {**authority_body, "task_hash": native_task_hash({**task_body, "description": "Changed input"})}
+        assert (await client.post(authority_path, json=wrong_body, headers=headers)).status_code == 409
+        with monkeypatch.context() as disabled:
+            disabled.setattr(settings, "delivery_handoff_enabled", False)
+            assert (await client.post(authority_path, json=authority_body, headers=headers)).status_code == 404
+        async with factory() as session:
+            lease = await session.scalar(select(ExecutionLeaseTable))
+            original_expiry = lease.expires_at
+            lease.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+            await session.commit()
+        assert (await client.post(authority_path, json=authority_body, headers=headers)).status_code == 409
+        async with factory() as session:
+            lease = await session.scalar(select(ExecutionLeaseTable))
+            lease.expires_at = original_expiry
+            await session.commit()
         result = await client.post(
             f"{scoped_url}/start", json={**seeded.selectors, "parent_wp_id": 9}
         )
@@ -321,6 +356,7 @@ async def _exercise_delivery(factory, monkeypatch, *, concurrent=False):
         artifact_id = result.json()["evidence_artifact_id"]
         assert artifact_id and len(result.json()["evidence_artifact_hash"]) == 64
         block_reads = True
+        assert (await client.post(authority_path, json=authority_body, headers=headers)).status_code == 409
         replay = await client.post(f"{scoped_url}/complete", json=seeded.selectors)
         assert replay.json() == result.json()
         read = await client.get(scoped_url, params=seeded.selectors)
@@ -390,6 +426,7 @@ async def _exercise_delivery(factory, monkeypatch, *, concurrent=False):
 def native_flags(monkeypatch):
     monkeypatch.setattr(settings, "app_env", "test")
     monkeypatch.setattr(settings, "native_executor_enabled", True)
+    monkeypatch.setattr(settings, "internal_service_key", "unit-internal")
     monkeypatch.setattr(settings, "delivery_handoff_enabled", True)
     monkeypatch.setattr(settings, "control_plane_http_adapter_allowlist", _PJM_URL)
     monkeypatch.setattr(settings, "pjm_agent_url", _PJM_URL)
