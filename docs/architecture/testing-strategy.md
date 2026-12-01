@@ -160,6 +160,25 @@ architecture rules. Treat it as a first-class test, not infrastructure.
   comments concise.
 - Failures in this file block merge regardless of which agent caused them.
 
+### Runtime outbox dispatchers
+
+The shared dispatcher schedules calls to each runtime's own outbox operation.
+The [dispatcher tests](../../tests/unit/test_outbox_dispatcher_plugins.py)
+check the ten service app registrations, their dispatch methods, and the shared
+health and metrics contract through the runtime factory.
+
+| Transition | Expected observation |
+|---|---|
+| Before startup | The dispatcher health is `down`. |
+| Missing dispatch method | The dispatcher reports `dispatcher_not_available` and waits for the next tick. |
+| Dispatch raises | Health and error metrics use the exception class. The duration records the failed attempt. |
+| Dispatch succeeds | Health reports the returned counts. Outcome counters advance by the nonzero counts. |
+| Task exits | The dispatcher health is `degraded`. |
+
+A tick resolves the method from `runtime.agent` before dispatch. The
+lifecycle test adds the method through a replacement agent after the first
+tick. Caching the original agent would prevent recovery.
+
 ---
 
 ## 4. Coverage Targets
