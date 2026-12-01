@@ -17,8 +17,7 @@ from shared.utils.logger import get_logger
 from ..adapters.agentforge_client import ForgeClient
 from ..adapters.gitlab_client import GitLabClient
 from ..api.dev import router as dev_router
-from ..core.domain.lifecycle.task_lifecycle import EXECUTING, FAILED, SECURITY_SCANNING
-from ..core.domain.native_delivery import NativeDispatch
+from ..core.domain.lifecycle.task_lifecycle import COMPLETED, EXECUTING, FAILED, SECURITY_SCANNING
 from ..core.repositories import AmbiguousWorkflowLogError
 from ..core.scheduler_use_cases import DevSchedulerUseCase
 from ..core.security_scanner import SecurityScanner
@@ -229,16 +228,10 @@ async def _reconcile() -> None:
                             if getattr(task, "native_child", None) is not None:
                                 if not settings.native_executor_enabled:
                                     continue
-                                checkpoint = NativeDispatch.model_validate(task.native_dispatch)
-                                if (
-                                    workflow.get("id") != task.workflow_id or checkpoint.phase != "started"
-                                    or checkpoint.workflow_id != task.workflow_id or checkpoint.attempt != task.retry_count
-                                ):
-                                    continue
-                                if wf_status in ("failed", "cancelled"):
+                                terminal = _scheduler_use_case.native_poll_status(task, workflow)
+                                if terminal == FAILED:
                                     await repo.update_status(task.id, FAILED, failed_step="forge", error_message="Forge workflow failed")
-                                    continue
-                                if wf_status != "completed":
+                                if terminal != COMPLETED:
                                     continue
                             if wf_status in ("completed", "finished", "done"):
                                 logger.info(
