@@ -96,7 +96,7 @@ The table identifies five invariants with existing regression cases. Each row de
 | An approval cannot move from `approved` back to `rejected`, or from `rejected` to `approved`. | `shared/control_plane/tests/test_approval_request_aggregate.py:39-71,104-119` | Finite enum and counterexample cases; the test does not enumerate every status-pair transition. |
 | A native executor replays an identical durable request once; changed or uncertain work cannot dispatch again automatically. | `tests/integration/test_native_executor_postgres.py:78-145` | PostgreSQL integration examples across four named owners, with a synthetic handler; runs skip without `TEST_DATABASE_URL`. This is not arbitrary-payload property coverage. |
 | A delivery handoff rejects an unconfirmed or changed requirement and a foreign, mismatched, or completed work context before queueing. | `tests/unit/test_delivery_handoff.py:98-159,228-256` | Finite in-memory and mocked-HTTP counterexamples; no live Control Plane acceptance is shown here. |
-| Chat history trimming removes orphaned tool results and respects configured message or serialized-size limits. | `agents/chat_agent/tests/test_conversation_aggregate.py:24-118` | Finite examples, including an oversized single message; no arbitrary transcript generator. |
+| Chat history trimming applies size limits before removing leading assistant and tool-result records. | `agents/chat_agent/tests/test_conversation_aggregate.py:122-186` | An independent suffix oracle covers 341 histories and UTF-8 size boundaries. Separate cases check invalid input, including a value the size trim would otherwise discard. |
 
 No Hypothesis, Proptest, or QuickCheck import, macro, or `@given` decorator was found. Reproduce the scan with `git grep -n -I -E '(^|[[:space:]])(from hypothesis|import hypothesis|proptest!|use proptest|quickcheck!)|@given' a6a653e`. The repository strategy targets transition and contract coverage, not line coverage (`docs/architecture/testing-strategy.md:165-202`). The migration plan reports 22/22 DDD remediation rows closed at code-architecture level (`docs/architecture/migration-plan.md:56`). That count does not establish property-based coverage for every invariant.
 
@@ -424,3 +424,40 @@ measurement runs favored the old reader on the four-plan fixture, and the
 32-plan result changed direction between runs. The shared host had variable
 load. The deterministic gain is reduced transfer at depth. Production history
 depths and workflow-to-accepted-artifact p50 and p95 remain separate measurements.
+
+## Chat transcript trimming
+
+Durable chat persistence trims each transcript against a 512 KiB UTF-8 JSON
+target. The trim still serializes the whole input once before removing
+messages, so invalid values raise the same errors even if they would
+otherwise be discarded. When over budget, it serializes each removed
+message once and subtracts its bytes and the default two-byte separator.
+Each trim removes its prefix in one list operation. The chronological
+suffix, retained oversized singleton, and size and orphan-trim event order
+follow the previous behavior.
+
+The bounded oracle serializes every complete suffix independently and
+checks the retained list and both events. It enumerates 341 histories with
+up to four messages and tests each suffix byte count and the adjacent
+limits. Fixtures include multi-byte text, JSON escapes and nested objects.
+Invalid-value tests include circular data, an unpaired surrogate, and
+serialization error precedence when both error types are present.
+
+Paired measurements compared the aggregate's trim method to revision
+`f5ad08985` using Python process CPU time on the same host. The fixture
+alternated assistant and user messages and repeated UTF-8 text with
+quotes and newlines to create each sized message. Old and new ran in
+alternating order after two warmup pairs per fixture. Each pair checked
+the returned transcript and event sequence. The first two shapes use
+the configured 40-message history cap. The stress shape uses five times
+that cap. All inputs use the real 524,288-byte repository limit.
+
+| Fixture | Messages | Input bytes | Retained | Pairs | Base median CPU | Updated median CPU | Median paired speedup |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| At history cap, below byte limit | 40 | 256,130 | 39 | 21 | 2.652 ms | 2.689 ms | 1.01× |
+| At history cap, above byte limit | 40 | 2,733,650 | 7 | 11 | 341.851 ms | 29.501 ms | 10.91× |
+| Stress, above both limits | 200 | 5,128,790 | 19 | 5 | 3,449.168 ms | 66.493 ms | 50.88× |
+
+These measurements cover synthetic transcript trimming. Database
+persistence, LLM processing, and workflow latency were outside the timed
+region.

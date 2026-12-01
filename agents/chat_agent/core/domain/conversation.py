@@ -50,14 +50,16 @@ class ConversationTranscript:
         if max_bytes < 1:
             raise ValueError("max_bytes must be positive")
 
-        before = len(self.messages)
-        while self._serialized_size() > max_bytes and len(self.messages) > 1:
-            self.messages.pop(0)
-        if len(self.messages) != before:
-            self._record_trim(
-                removed_count=before - len(self.messages),
-                reason="serialized_size",
-            )
+        size = len(json.dumps(self.messages, ensure_ascii=False).encode("utf-8"))
+        removed = 0
+        while size > max_bytes and removed + 1 < len(self.messages):
+            message = self.messages[removed]
+            # Each removed message takes its default JSON separator (", ") with it.
+            size -= len(json.dumps(message, ensure_ascii=False).encode("utf-8")) + 2
+            removed += 1
+        if removed:
+            del self.messages[:removed]
+            self._record_trim(removed_count=removed, reason="serialized_size")
         self.remove_leading_orphaned_tool_messages(reason="orphaned_tool_message")
         return self
 
@@ -68,24 +70,18 @@ class ConversationTranscript:
     ) -> "ConversationTranscript":
         """Remove leading messages that would break tool-result replay."""
         removed = 0
-        while self.messages:
-            message = self.messages[0]
-            if message.get("role") == "assistant":
-                self.messages.pop(0)
-                removed += 1
-                continue
-
-            content = message.get("content")
-            if isinstance(content, list) and any(
-                isinstance(block, dict) and block.get("type") == "tool_result"
-                for block in content
-            ):
-                self.messages.pop(0)
-                removed += 1
-                continue
-            break
+        for message in self.messages:
+            if message.get("role") != "assistant":
+                content = message.get("content")
+                if not isinstance(content, list) or not any(
+                    isinstance(block, dict) and block.get("type") == "tool_result"
+                    for block in content
+                ):
+                    break
+            removed += 1
 
         if removed:
+            del self.messages[:removed]
             self._record_trim(removed_count=removed, reason=reason)
         return self
 
@@ -94,9 +90,6 @@ class ConversationTranscript:
         events = list(self.pending_events)
         self.pending_events.clear()
         return events
-
-    def _serialized_size(self) -> int:
-        return len(json.dumps(self.messages, ensure_ascii=False).encode("utf-8"))
 
     def _record_trim(self, *, removed_count: int, reason: str) -> None:
         self.pending_events.append(
