@@ -19,6 +19,7 @@ from .decompose import DecomposeError
 from .decomposition_ports import PJMDecompositionStore
 from .domain.decomposition_policy import DecompositionWorkflowPolicy
 from .domain.lifecycle.decomposition_lifecycle import FAILED
+from .domain.native_delivery import wbs_approval_resources
 
 logger = get_logger("pjm_agent.decomposition_request_workflow")
 
@@ -221,11 +222,12 @@ class DecompositionRequestWorkflow:
             tasks=task_count,
             trace_id=trace_id,
         )
-        await self._send_decomposition_approval_card(
-            wp_id=wp_id,
-            subject=subject,
-            result_dict=result_dict,
-        )
+        if payload.native_intake is None:
+            await self._send_decomposition_approval_card(
+                wp_id=wp_id,
+                subject=subject,
+                result_dict=result_dict,
+            )
         return [
             self._create_event(
                 EventTypes.PM_DECOMPOSE_COMPLETED,
@@ -261,10 +263,11 @@ class DecompositionRequestWorkflow:
                     "Reject the decomposition before OP write; after write, revert created "
                     "OpenProject work packages manually."
                 ),
-                affected_resources=[
-                    f"openproject:project:{project_id}",
-                    f"openproject:wp:{wp_id}",
-                ],
+                affected_resources=(
+                    wbs_approval_resources(project_id, wp_id, result_dict)
+                    if self._native_approval_scope(result_dict)
+                    else [f"openproject:project:{project_id}", f"openproject:wp:{wp_id}"]
+                ),
                 trace_id=trace_id,
                 **self._native_approval_scope(result_dict),
             )

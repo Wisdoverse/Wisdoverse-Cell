@@ -106,6 +106,7 @@ class DeliveryReviewSnapshot(BaseModel):
     status: str
     confirmed_by: str | None
     requirement_hash: str
+    handoff_wp_id: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
     native_intake: NativeIntakeProvenance | None = Field(
         default=None, exclude_if=lambda value: value is None
     )

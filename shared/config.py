@@ -130,6 +130,8 @@ class Settings(BaseSettings):
     delivery_handoff_enabled: bool = False
     delivery_context_base_url: str = ""
     delivery_native_rm_base_url: str = ""
+    delivery_native_dev_base_url: str = "http://dev-agent:8015"
+    delivery_release_api_key: str = Field(default="", repr=False)
     native_executor_enabled: bool = False
     native_executor_timeout_seconds: int = Field(default=90, ge=1, le=110)
     control_plane_operators_json: str = Field(default="", repr=False)

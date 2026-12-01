@@ -4,17 +4,30 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Protocol
 
+from pydantic import ValidationError
+
 from shared.control_plane import ApprovalGateService, ApprovalRequiredError
+from shared.control_plane.models import ApprovalCategory, ApprovalRequest, ApprovalStatus
 from shared.core import request_error
 from shared.core.identifiers import OpenProjectProjectId, WorkPackageId
 from shared.observability.privacy import hash_identifier
 from shared.schemas.event import Event, EventTypes
 from shared.schemas.event_payloads import PMTasksReadyForDevPayload
+from shared.schemas.native_delivery import (
+    NativeChildProjectionRequest,
+    NativeDeliveryContext,
+    native_task_hash,
+)
 from shared.utils.logger import get_logger
 
-from .decomposition_ports import PJMDecompositionStore, PJMDecompositionTransaction
+from .decomposition_ports import (
+    PJMDecompositionRecord,
+    PJMDecompositionStore,
+    PJMDecompositionTransaction,
+)
 from .domain.decomposition_values import DecompositionRejectionReason
 from .domain.lifecycle.decomposition_lifecycle import (
     APPROVED,
@@ -23,6 +36,12 @@ from .domain.lifecycle.decomposition_lifecycle import (
     WRITE_FAILED,
     WRITING,
     DecompositionStatus,
+)
+from .domain.native_delivery import (
+    NativeDeliveryConflict,
+    NativeDeliveryRelease,
+    NativeDeliveryScope,
+    wbs_approval_resources,
 )
 
 logger = get_logger("pjm_agent.decomposition_approval_workflow")
@@ -92,28 +111,155 @@ class DecompositionApprovalWorkflow:
         self._push = push_service
         self._create_event = create_event_fn
 
+    async def get_native_delivery(
+        self,
+        wp_id: WorkPackageId,
+        scope: NativeDeliveryScope,
+        delivery_run_id: str | None = None,
+    ) -> dict | None:
+        async with self._decomposition_store.transaction() as decomposition:
+            record = await decomposition.get_by_wp_id(wp_id)
+            if not record or not scope.matches(
+                (record.decompose_result or {}).get("delivery_context", {})
+            ):
+                return None
+            claim = (record.decompose_result or {}).get("native_delivery_claim", {})
+            if delivery_run_id is not None and claim.get("delivery_run_id") != delivery_run_id:
+                return None
+            return await self._native_delivery_projection(record)
+
+    async def _native_wbs_approval(self, record: PJMDecompositionRecord) -> ApprovalRequest | None:
+        result = record.decompose_result or {}
+        approval_id = result.get("control_plane_approval_id")
+        if not approval_id:
+            return None
+        context = result["delivery_context"]
+        approval = await self._approval_gate.get_sensitive_action_approval(approval_id)
+        if not approval or (
+            approval.company_id != context.get("company_id")
+            or approval.goal_id != context.get("goal_id")
+            or approval.work_item_id != context.get("work_item_id")
+            or approval.run_id != context["native_intake"].get("control_plane_run_id")
+            or approval.trace_id != context.get("trace_id")
+            or approval.source_agent_id != "pjm-agent"
+            or approval.requested_by != "agent:pjm-agent"
+            or approval.category != ApprovalCategory.CUSTOMER
+            or approval.proposed_action != f"Write approved decomposition for OP WP#{record.wp_id}"
+            or approval.affected_resources
+            != wbs_approval_resources(record.project_id, record.wp_id, result)
+        ):
+            return None
+        if approval.expires_at and approval.expires_at.astimezone(UTC) <= datetime.now(UTC):
+            return None
+        return approval
+
+    async def _native_delivery_projection(self, record: PJMDecompositionRecord) -> dict:
+        result = record.decompose_result or {}
+        context = {**result["delivery_context"], "project_id": record.project_id}
+        approval_id = result.get("control_plane_approval_id")
+        claim = result.get("native_delivery_claim", {})
+        if claim:
+            context.update(claim)
+        release = result.get("native_delivery_release")
+        status = "reconciliation_required"
+        if (
+            record.status == APPROVED
+            and claim
+            and release
+            and release["payload"]["delivery_context"] == context
+            and release["payload"]["wp_id"] == record.wp_id
+        ):
+            status = "released"
+        elif record.status == WRITING and claim:
+            status = "writing"
+        elif record.status == REJECTED:
+            status = "rejected"
+        elif record.status == PENDING:
+            approval = await self._native_wbs_approval(record)
+            if approval is not None:
+                if approval.status == ApprovalStatus.PENDING:
+                    status = "pending_approval"
+                elif approval.status == ApprovalStatus.REJECTED:
+                    status = "rejected"
+                elif (
+                    approval.status == ApprovalStatus.APPROVED
+                    and approval.resolved_by
+                    and approval.resolved_at
+                ):
+                    status = "ready_for_release"
+        return {
+            "status": status,
+            "delivery_context": context,
+            "parent_wp_id": record.wp_id,
+            "wbs_approval_id": approval_id,
+            "dev_handoff_event_id": release["event_id"] if status == "released" else None,
+            "child_wp_ids": (
+                [task["id"] for task in release["payload"]["tasks"]] if status == "released" else []
+            ),
+            "child_task_hashes": (
+                {str(task["id"]): native_task_hash(task) for task in release["payload"]["tasks"]}
+                if status == "released" else {}
+            ),
+        }
+
     async def approve_decomposition(
         self,
         wp_id: WorkPackageId,
         approved_by: str,
+        *,
+        release: NativeDeliveryRelease | None = None,
     ) -> DecompositionApprovalWorkflowResult:
         async with self._decomposition_store.transaction() as decomposition:
-            record = await decomposition.get_by_wp_id(wp_id)
-            if not record or record.status != PENDING:
+            record = await decomposition.get_by_wp_id(wp_id, for_update=release is not None)
+            if not record:
                 return DecompositionApprovalWorkflowResult(None)
             wbs_result = record.decompose_result or {}
-            native = bool(wbs_result.get("delivery_context", {}).get("native_intake"))
-            if native:
-                record = await decomposition.get_by_wp_id(wp_id, for_update=True)
-                if not record or record.status != PENDING:
-                    return DecompositionApprovalWorkflowResult(None)
-                wbs_result = record.decompose_result or {}
+            context = wbs_result.get("delivery_context", {})
+            native = bool(context.get("native_intake"))
             approval_id = wbs_result.get("control_plane_approval_id")
-            if native and not approval_id:
+            if release is not None:
+                if not release.scope.matches(context):
+                    return DecompositionApprovalWorkflowResult(None)
+                if approval_id != release.wbs_approval_id:
+                    raise NativeDeliveryConflict("wbs_approval_mismatch")
+                claim = {
+                    "delivery_run_id": release.delivery_run_id,
+                    "wbs_approval_id": release.wbs_approval_id,
+                }
+                existing = wbs_result.get("native_delivery_claim")
+                if existing:
+                    if existing != claim:
+                        raise NativeDeliveryConflict("delivery_run_conflict")
+                    return DecompositionApprovalWorkflowResult(
+                        await self._native_delivery_projection(record)
+                    )
+                if record.status != PENDING:
+                    return DecompositionApprovalWorkflowResult(
+                        await self._native_delivery_projection(record)
+                    )
+                approval = await self._native_wbs_approval(record)
+                if (
+                    not approval
+                    or approval.status != ApprovalStatus.APPROVED
+                    or not approval.resolved_by
+                    or not approval.resolved_at
+                ):
+                    raise NativeDeliveryConflict("wbs_approval_required")
+                try:
+                    NativeDeliveryContext.model_validate(
+                        {**context, "project_id": record.project_id, **claim}
+                    )
+                except ValidationError as exc:
+                    raise NativeDeliveryConflict("delivery_context_invalid") from exc
+                approved_by = approval.resolved_by
+                wbs_result = {**wbs_result, "native_delivery_claim": claim}
+            elif record.status != PENDING:
+                return DecompositionApprovalWorkflowResult(None)
+            elif native:
                 return DecompositionApprovalWorkflowResult(
                     request_error(
-                        "A control-plane approval is required for native intake.",
-                        "control_plane_approval_required",
+                        "Native delivery requires a control-plane release.",
+                        "control_plane_delivery_release_required",
                         wp_id=wp_id,
                     )
                 )
@@ -127,13 +273,7 @@ class DecompositionApprovalWorkflow:
                     )
                 )
             try:
-                if native:
-                    approval = await self._approval_gate.ensure_approved_for_sensitive_action(
-                        approval_id,
-                    )
-                    if approval is None or not approval.approved:
-                        raise ApprovalRequiredError("control_plane_approval_required")
-                else:
+                if not native:
                     await self._approval_gate.approve_for_sensitive_action(
                         approval_id,
                         resolved_by=approved_by,
@@ -152,7 +292,12 @@ class DecompositionApprovalWorkflow:
                         wp_id=wp_id,
                     )
                 )
-            await decomposition.update_status(wp_id, WRITING, approved_by=approved_by)
+            await decomposition.update_status(
+                wp_id,
+                WRITING,
+                approved_by=approved_by,
+                **({"decompose_result": wbs_result} if native else {}),
+            )
             project_id = record.project_id
             assignee_id = record.assignee_id
             await decomposition.commit()
@@ -206,7 +351,21 @@ class DecompositionApprovalWorkflow:
                 wbs_result=wbs_result,
                 final_status=final_status,
                 written_tasks=written_tasks,
+                project_id=project_id,
             )
+            if native and dev_event is not None:
+                NativeChildProjectionRequest.model_validate(
+                    {
+                        "delivery_context": dev_event.payload["delivery_context"],
+                        "parent_wp_id": wp_id,
+                        "dev_handoff_event_id": dev_event.event_id,
+                        "child_wp_ids": task_ids,
+                    }
+                )
+                wbs_result = {
+                    **wbs_result,
+                    "native_delivery_release": dev_event.model_dump(mode="json"),
+                }
 
             async with self._decomposition_store.transaction() as decomposition:
                 if native:
@@ -224,6 +383,7 @@ class DecompositionApprovalWorkflow:
                     staged_events.append(StagedPJMEvent(dev_event, wp_id=wp_id))
                 await decomposition.commit()
         except Exception as exc:
+            wbs_result.pop("native_delivery_release", None)
             logger.error("decompose_op_write_failed", wp_id=wp_id, error_type=type(exc).__name__)
             staged_events.clear()
             final_status = WRITE_FAILED
@@ -242,6 +402,11 @@ class DecompositionApprovalWorkflow:
             try:
                 async with self._decomposition_store.transaction() as decomposition:
                     if native:
+                        current = await decomposition.get_by_wp_id(wp_id, for_update=True)
+                        if current and current.status == APPROVED:
+                            return DecompositionApprovalWorkflowResult(
+                                await self._native_delivery_projection(current)
+                            )
                         await decomposition.update_status(
                             wp_id,
                             WRITE_FAILED,
@@ -278,12 +443,16 @@ class DecompositionApprovalWorkflow:
                     error=str(notify_exc),
                 )
 
+        if release is not None:
+            return DecompositionApprovalWorkflowResult(
+                await self.get_native_delivery(wp_id, release.scope, release.delivery_run_id),
+                tuple(staged_events),
+            )
         return DecompositionApprovalWorkflowResult(
             {
                 "subject": wbs_result.get("summary", ""),
                 "story_count": story_count,
                 "task_count": task_count,
-                **({"status": final_status, "native_write": native_write} if native else {}),
             },
             tuple(staged_events),
         )
@@ -300,6 +469,14 @@ class DecompositionApprovalWorkflow:
             if not record or record.status != PENDING:
                 return DecompositionApprovalWorkflowResult(None)
             wbs_result = record.decompose_result or {}
+            if wbs_result.get("delivery_context", {}).get("native_intake"):
+                return DecompositionApprovalWorkflowResult(
+                    request_error(
+                        "Resolve native WBS approval through the control plane.",
+                        "control_plane_wbs_resolution_required",
+                        wp_id=wp_id,
+                    )
+                )
             subject = wbs_result.get("summary", "")
             approval_id = wbs_result.get("control_plane_approval_id")
             if approval_id and not rejected_by:
@@ -401,6 +578,7 @@ class DecompositionApprovalWorkflow:
         wbs_result: dict,
         final_status: DecompositionStatus,
         written_tasks: list[dict] | None = None,
+        project_id: OpenProjectProjectId,
     ) -> Event | None:
         if final_status != APPROVED:
             return None
@@ -411,6 +589,8 @@ class DecompositionApprovalWorkflow:
             logger.warning("no_dev_tasks_extracted", wp_id=wp_id)
             return None
         context = wbs_result.get("delivery_context", {})
+        if written_tasks is not None:
+            context = {**context, "project_id": project_id, **wbs_result["native_delivery_claim"]}
         payload = {"wp_id": wp_id, "tasks": dev_tasks, "delivery_context": context}
         if written_tasks is not None:
             payload = PMTasksReadyForDevPayload.model_validate(payload).model_dump(mode="json")

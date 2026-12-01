@@ -1,4 +1,5 @@
 """Application facade for the PJM Agent service shell."""
+
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -10,6 +11,7 @@ from shared.utils.logger import get_logger
 
 from .alert_ports import PJMAlertLogStore
 from .decomposition_ports import PJMDecompositionStore
+from .domain.native_delivery import NativeDeliveryRelease, NativeDeliveryScope
 from .event_use_cases import PJMEventUseCase, PJMMetricsPort
 from .health_ports import PJMHealthStore
 from .health_use_cases import PJMHealthUseCase
@@ -129,6 +131,18 @@ class PJMApplicationFacade:
                 await self.publish_event_via_outbox(timeout_event)
             except Exception as exc:
                 logger.error("approval_timeout_notify_failed", error=str(exc))
+
+    async def get_native_delivery(
+        self, wp_id: int, scope: NativeDeliveryScope, delivery_run_id: str | None = None
+    ) -> dict | None:
+        return await self._require_decomposition().get_native_delivery(
+            wp_id, scope, delivery_run_id
+        )
+
+    async def release_native_delivery(
+        self, wp_id: int, release: NativeDeliveryRelease
+    ) -> dict | None:
+        return await self._require_decomposition().release_native_delivery(wp_id, release)
 
     async def approve_decomposition(self, wp_id: int, approved_by: str) -> dict | None:
         return await self._require_decomposition().approve_decomposition(wp_id, approved_by)

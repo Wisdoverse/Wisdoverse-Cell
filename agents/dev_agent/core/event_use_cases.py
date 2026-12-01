@@ -11,11 +11,18 @@ from shared.core.identifiers import DevTaskId
 from shared.core.qa_acceptance import QA_GATE_ERROR
 from shared.schemas.agent import RetryableEventError
 from shared.schemas.event import Event, EventTypes
+from shared.schemas.native_delivery import NativeQAReceipt, native_task_hash
 from shared.utils.logger import get_logger
 
 from ..models.schemas import SanitizedTask, TaskInput
 from .domain.delivery_policy import DevDeliveryWorkflowPolicy
 from .domain.lifecycle.task_lifecycle import MR_CREATED, REVIEWING
+from .domain.native_delivery import (
+    NativeChild,
+    NativeChildAuthority,
+    NativeChildConflict,
+    NativeDispatch,
+)
 from .domain.qa_handoff import (
     AcceptedQAResult,
     DevQAHandoff,
@@ -106,6 +113,8 @@ class DevEventUseCase:
         event_factory: DevEventFactoryPort,
         publish_staged_events: Callable[[list[Event]], Awaitable[dict[str, int]]],
         workflow_policy: DevDeliveryWorkflowPolicy | None = None,
+        native_enabled: bool = False,
+        native_authority: NativeChildAuthority | None = None,
     ) -> None:
         self._sanitizer = sanitizer
         self._risk_assessor = risk_assessor
@@ -116,10 +125,18 @@ class DevEventUseCase:
         self._event_factory = event_factory
         self._publish_staged_events = publish_staged_events
         self._workflow_policy = workflow_policy or DevDeliveryWorkflowPolicy()
+        self._native_enabled = native_enabled
+        self._native_authority = native_authority
 
     async def handle(self, event: Event) -> list[Event]:
         if event.event_type == EventTypes.PM_TASKS_READY_FOR_DEV:
-            return await self._handle_tasks_ready(event)
+            try:
+                return await self._handle_tasks_ready(event)
+            except DevStorageUnavailable as exc:
+                raise RetryableEventError("Dev could not persist the task handoff") from exc
+            except NativeChildConflict:
+                logger.warning("native_child_handoff_conflict", event_id=event.event_id)
+                return []
         if event.event_type == EventTypes.QA_ACCEPTANCE_COMPLETED:
             try:
                 return await self._handle_qa_result(event)
@@ -130,7 +147,11 @@ class DevEventUseCase:
     async def _handle_tasks_ready(self, event: Event) -> list[Event]:
         payload = event.payload
         trace_id = _trace_id(event)
-        if payload.get("instruction"):
+        context = payload.get("delivery_context")
+        native_handoff = isinstance(context, dict) and any(
+            name in context for name in ("native_intake", "delivery_run_id", "wbs_approval_id")
+        )
+        if payload.get("instruction") and not native_handoff:
             logger.info(
                 "coordinator_instruction_received",
                 instruction=payload.get("instruction"),
@@ -139,6 +160,28 @@ class DevEventUseCase:
 
         wp_id = payload.get("wp_id")
         tasks = payload.get("tasks", [])
+        native_children: dict[int, NativeChild] = {}
+        task_hashes: dict[int, str] = {}
+        if native_handoff:
+            if not self._native_enabled or event.source_agent != "pjm-agent" or event.schema_version != "1.0":
+                return []
+            try:
+                if not isinstance(tasks, list) or not 1 <= len(tasks) <= 100:
+                    raise ValueError("Missing native child tasks")
+                for task in tasks:
+                    child = NativeChild.model_validate({
+                        **context,
+                        "parent_wp_id": wp_id,
+                        "child_wp_id": task.get("id") if isinstance(task, dict) else None,
+                        "dev_handoff_event_id": event.event_id,
+                    })
+                    if child.trace_id != trace_id or child.child_wp_id == wp_id or child.child_wp_id in native_children:
+                        raise ValueError("Duplicate native work package")
+                    native_children[child.child_wp_id] = child
+                    task_hashes[child.child_wp_id] = native_task_hash(task)
+            except ValueError:
+                logger.warning("native_child_handoff_invalid", event_id=event.event_id)
+                return []
         events: list[Event] = []
         sanitized_tasks: list[tuple[SanitizedTask, RiskLevel]] = []
 
@@ -156,7 +199,7 @@ class DevEventUseCase:
                 risk = RiskLevel(self._risk_assessor.assess(sanitized))
                 sanitized.risk_level = risk
 
-                if self._workflow_policy.rejects_automatic_delivery(risk):
+                if not native_children and self._workflow_policy.rejects_automatic_delivery(risk):
                     logger.warning("task_rejected_critical", wp_id=sanitized.wp_id)
                     events.append(
                         self._event_factory.create_event(
@@ -177,8 +220,14 @@ class DevEventUseCase:
                 sanitized_tasks.append((sanitized, risk))
 
             except InputRejectedError as exc:
+                if native_children:
+                    logger.warning("native_child_input_rejected", event_id=event.event_id)
+                    return []
                 logger.warning("task_input_rejected", wp_id=wp_id, reasons=exc.reasons)
             except Exception as exc:
+                if native_children:
+                    logger.warning("native_child_input_invalid", event_id=event.event_id)
+                    return []
                 logger.error(
                     "task_processing_error",
                     wp_id=wp_id,
@@ -198,10 +247,28 @@ class DevEventUseCase:
                     )
                 )
 
+        if native_children:
+            if set(native_children) != {task.wp_id for task, _ in sanitized_tasks}:
+                return events
+            sanitized_tasks.sort(key=lambda item: item[0].wp_id)
+            if self._native_authority is None:
+                return events
+            for child in native_children.values():
+                try:
+                    allowed = await self._native_authority(
+                        child.authorization(task_hashes[child.child_wp_id])
+                    )
+                except Exception as exc:
+                    raise RetryableEventError("Native child authority is unavailable") from exc
+                if not allowed:
+                    return events
+
         if not sanitized_tasks:
             return events
 
         if not self._has_db():
+            if native_children:
+                raise DevStorageUnavailable("Dev database is not initialized")
             logger.warning("db_not_available", msg="Cannot process tasks - no DB")
             return events
 
@@ -216,9 +283,15 @@ class DevEventUseCase:
                         repo,
                         log_repo,
                         trace_id=trace_id,
+                        **({
+                            "native_child": native_children[sanitized.wp_id],
+                            "native_task_hash": task_hashes[sanitized.wp_id],
+                        } if native_children else {}),
                     )
                     events.extend(new_events)
                 except Exception as exc:
+                    if native_children:
+                        raise
                     logger.error(
                         "task_processing_error",
                         wp_id=sanitized.wp_id,
@@ -278,6 +351,21 @@ class DevEventUseCase:
                 logger.info("qa_result_stale_or_unverified", event_id=event.event_id)
                 return []
 
+            native = getattr(task, "native_child", None)
+            if native is not None:
+                if not self._native_enabled:
+                    return []
+                try:
+                    binding = NativeChild.model_validate(native)
+                    dispatch = NativeDispatch.model_validate(task.native_dispatch)
+                except ValidationError:
+                    return []
+                if (
+                    binding.child_wp_id != task.wp_id or dispatch.phase != "started"
+                    or dispatch.attempt != task.retry_count or dispatch.workflow_id != task.workflow_id
+                ):
+                    return []
+
             collector = self._result_collector_factory(repo, uow.workflow_logs)
             if collector is None:
                 logger.warning("result_collector_not_available", task_id=task.id)
@@ -294,11 +382,17 @@ class DevEventUseCase:
                 await repo.save_qa_handoff(task.id, handoff.model_dump(exclude_none=True))
                 await uow.commit()
                 return []
-            result = await collector.handle_qa_result(task, event.payload)
             accepted = AcceptedQAResult(
                 **completed.model_dump(),
                 verdict="PASS" if is_qa_acceptance_passed(summary) else "FAIL",
             )
+            if native is not None:
+                try:
+                    NativeQAReceipt.model_validate(accepted.model_dump())
+                except ValidationError:
+                    logger.warning("native_qa_receipt_out_of_bounds", task_id=task.id)
+                    return []
+            result = await collector.handle_qa_result(task, event.payload)
             await repo.save_qa_handoff(
                 task.id,
                 handoff.model_copy(update={"accepted_result": accepted}).model_dump(

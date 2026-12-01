@@ -127,7 +127,7 @@ async def test_execute_workflow_preserves_trace_id():
     agent._forge.create_workflow = AsyncMock(return_value="wf-agentforge")
     agent._forge.run_workflow = AsyncMock()
     repo = AsyncMock()
-    task_record = MagicMock(id="dev-123", wp_id=123)
+    task_record = MagicMock(id="dev-123", wp_id=123, native_child=None)
     plan = WorkflowPlan(
         name="dev-task-wp-123",
         description="Implement traced workflow",
@@ -157,7 +157,7 @@ async def test_plan_and_execute_injects_project_id_before_submit():
         related_files=["agents/dev_agent/service/agent.py"],
         risk_level=RiskLevel.MEDIUM,
     )
-    task_record = MagicMock(id="dev-321", wp_id=321)
+    task_record = MagicMock(id="dev-321", wp_id=321, native_child=None)
     repo = AsyncMock()
     repo.update_status = AsyncMock(return_value=True)
     log_repo = AsyncMock()
@@ -227,7 +227,7 @@ async def test_high_risk_plan_records_control_plane_approval_id():
         related_files=["deploy/prod"],
         risk_level=RiskLevel.HIGH,
     )
-    task_record = MagicMock(id="dev-322", wp_id=322)
+    task_record = MagicMock(id="dev-322", wp_id=322, native_child=None)
     repo = AsyncMock()
     repo.update_status = AsyncMock(return_value=True)
     log_repo = AsyncMock()

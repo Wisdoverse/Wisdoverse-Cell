@@ -386,11 +386,15 @@ def create_agent_app(
     # ── Routers ──
     if control_plane_enabled:
         from shared.control_plane.api import create_control_plane_router
+        from shared.control_plane.api_routes.internal_delivery import (
+            create_internal_delivery_router,
+        )
 
         app.include_router(
             create_control_plane_router(),
             dependencies=[Depends(verify_internal_key)],
         )
+        app.include_router(create_internal_delivery_router())
 
     for item in routers or []:
         if isinstance(item, tuple):

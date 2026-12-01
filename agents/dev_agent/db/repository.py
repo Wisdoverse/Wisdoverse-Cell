@@ -13,6 +13,7 @@ from shared.utils.logger import get_logger
 
 from ..core.domain.lifecycle.task_lifecycle import (
     ACTIVE_STATUSES,
+    AWAITING_APPROVAL,
     EXPIRED,
     FAILED,
     IN_PROGRESS_STATUSES,
@@ -37,6 +38,8 @@ class DevTaskRepository:
         wp_id: WorkPackageId,
         task_title: str,
         risk_level: RiskLevel | str = RiskLevel.MEDIUM,
+        *,
+        native_child: dict | None = None,
     ) -> DevAgentTask | None:
         """Create task atomically. Returns None if wp_id already exists (idempotent)."""
         stmt = pg_insert(DevAgentTask).values(
@@ -44,6 +47,7 @@ class DevTaskRepository:
             wp_id=int(wp_id),
             task_title=task_title,
             risk_level=risk_level_value(risk_level),
+            **({"native_child": native_child} if native_child is not None else {}),
         ).on_conflict_do_nothing(index_elements=["wp_id"])
         result = await self.session.execute(stmt)
         await self.session.flush()
@@ -56,6 +60,9 @@ class DevTaskRepository:
             select(DevAgentTask).where(DevAgentTask.wp_id == int(wp_id))
         )
         return result.scalar_one_or_none()
+
+    async def get_by_wp_ids(self, wp_ids: list[int]) -> list[DevAgentTask]:
+        return list(await self.session.scalars(select(DevAgentTask).where(DevAgentTask.wp_id.in_(wp_ids))))
 
     async def get_by_id(self, task_id: DevTaskId) -> DevAgentTask | None:
         result = await self.session.execute(
@@ -91,6 +98,27 @@ class DevTaskRepository:
             update(DevAgentTask).where(DevAgentTask.id == str(task_id)).values(qa_handoff=handoff)
         )
 
+    async def save_native_dispatch(self, task_id: DevTaskId, dispatch: dict) -> None:
+        await self.session.execute(
+            update(DevAgentTask).where(DevAgentTask.id == str(task_id)).values(
+                native_dispatch=dispatch, updated_at=datetime.now(UTC),
+            )
+        )
+
+    async def list_native_dispatch_tasks(self, limit: int) -> list[DevAgentTask]:
+        checkpoint = DevAgentTask.native_dispatch
+        result = await self.session.execute(
+            select(DevAgentTask)
+            .where(
+                DevAgentTask.status.in_((PLANNING, AWAITING_APPROVAL)),
+                checkpoint["phase"].as_string().in_(("ready", "created", "starting")),
+                checkpoint["attempt"].as_integer() == DevAgentTask.retry_count,
+            )
+            .order_by(DevAgentTask.updated_at, DevAgentTask.id)
+            .limit(limit)
+        )
+        return list(result.scalars().all())
+
     async def update_status(
         self,
         task_id: DevTaskId,
@@ -122,15 +150,18 @@ class DevTaskRepository:
         await self.session.flush()
         return True
 
-    async def mark_polled(self, task_id: DevTaskId, *, polled_at: datetime) -> bool:
-        task = await self.get_by_id(task_id)
-        if not task:
+    async def mark_polled(
+        self, task_id: DevTaskId, *, polled_at: datetime, expected_status: TaskStatus | None = None,
+    ) -> bool:
+        query = update(DevAgentTask).where(DevAgentTask.id == str(task_id))
+        if expected_status is not None:
+            query = query.where(DevAgentTask.status == expected_status)
+        updated = await self.session.scalar(
+            query.values(last_polled_at=polled_at, updated_at=polled_at).returning(DevAgentTask.id)
+        )
+        if updated is None and expected_status is None:
             logger.error("mark_polled_task_not_found", task_id=task_id)
-            return False
-        task.last_polled_at = polled_at
-        task.updated_at = polled_at
-        await self.session.flush()
-        return True
+        return updated is not None
 
     async def list_active_tasks(self) -> list[DevAgentTask]:
         result = await self.session.execute(
@@ -144,7 +175,21 @@ class DevTaskRepository:
         result = await self.session.execute(
             select(DevAgentTask)
             .where(DevAgentTask.status == str(PENDING))
-            .order_by(DevAgentTask.created_at)
+            .order_by(func.coalesce(DevAgentTask.last_polled_at, DevAgentTask.created_at), DevAgentTask.id)
+            .limit(limit)
+        )
+        return list(result.scalars().all())
+
+    async def list_native_rework_tasks(self, limit: int) -> list[DevAgentTask]:
+        result = await self.session.execute(
+            select(DevAgentTask)
+            .where(
+                DevAgentTask.status == PLANNING,
+                DevAgentTask.native_child.is_not(None),
+                DevAgentTask.native_dispatch["phase"].as_string() == "started",
+                DevAgentTask.native_dispatch["attempt"].as_integer() == DevAgentTask.retry_count - 1,
+            )
+            .order_by(DevAgentTask.updated_at)
             .limit(limit)
         )
         return list(result.scalars().all())

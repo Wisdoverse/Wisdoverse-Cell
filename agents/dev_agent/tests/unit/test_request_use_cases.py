@@ -165,6 +165,7 @@ async def test_cancel_workflow_marks_task_failed() -> None:
     repo = AsyncMock()
     repo.update_status = AsyncMock(return_value=True)
 
+    repo.lock_by_id.return_value = _task()
     result = await _use_case(repo=repo).handle(
         {"action": "cancel_workflow", "task_id": "dev-1"}
     )

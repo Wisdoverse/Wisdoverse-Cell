@@ -12,9 +12,14 @@ from shared.infra.event_publisher import EventBusEventPublisher
 from shared.infra.llm_gateway import LLMGateway
 from shared.schemas.agent import BaseAgent
 from shared.schemas.event import Event, EventTypes
+from shared.schemas.native_delivery import (
+    NativeChildProjectionRequest,
+    NativeChildProjectionResponse,
+)
 from shared.utils.logger import get_logger
 
 from ..adapters.agentforge_client import ForgeClient, ForgeClientError
+from ..adapters.native_authority import authorize_native_child
 from ..app.metrics import (
     TASKS_FAILED,
     WORKFLOWS_CREATED,
@@ -119,6 +124,8 @@ class DevAgent(BaseAgent):
             forge_failure_types=(ForgeClientError,),
             record_task_failure=self._record_task_failure,
             record_workflow_created=self._record_workflow_created,
+            native_enabled=lambda: settings.native_executor_enabled and settings.delivery_handoff_enabled,
+            native_authority=authorize_native_child,
         )
 
     async def startup(self) -> None:
@@ -184,6 +191,12 @@ class DevAgent(BaseAgent):
             return None
         self._health_store = SqlAlchemyDevHealthStore(self._db_manager)
         return self._health_store
+
+    async def reconcile_native_dispatch(self) -> None:
+        await self._application.reconcile_native_dispatch()
+
+    async def read_native_children(self, request: NativeChildProjectionRequest) -> NativeChildProjectionResponse:
+        return await self._application.read_native_children(request)
 
     async def publish_pending_dev_events(self, limit: int = 100) -> dict[str, int]:
         return await self._application.publish_pending_dev_events(limit=limit)

@@ -32,7 +32,7 @@ def _make_mock_task(
     failed_step=None,
     created_at=None,
 ):
-    task = MagicMock()
+    task = MagicMock(native_child=None)
     task.id = task_id
     task.wp_id = wp_id
     task.status = status

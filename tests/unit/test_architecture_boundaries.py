@@ -3114,8 +3114,8 @@ def test_dev_scheduler_keeps_persistence_details_behind_ports() -> None:
     assert "async def mark_polled" in port_source
     assert "async def mark_polled" in task_adapter_source
     assert "async def mark_polled" in repository_source
-    assert "pg_try_advisory_lock" in lock_source
-    assert "pg_advisory_unlock" in lock_source
+    assert "pg_try_advisory_xact_lock" in lock_source
+    assert "pg_advisory_unlock" not in lock_source
 
 
 def test_dsar_api_uses_shared_error_contracts() -> None:

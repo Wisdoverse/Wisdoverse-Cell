@@ -59,6 +59,15 @@ class WorkItemCreateRequest(BaseModel):
     created_by: str = Field(default="api", min_length=1, max_length=128)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
+    @field_validator("metadata")
+    @classmethod
+    def _reject_managed_metadata(cls, value: dict[str, Any]) -> dict[str, Any]:
+        managed = {"native_delivery_run_id", "native_delivery_intake_run_id", "native_delivery_parent_wp_id",
+                   "acceptance_id", "accepted_artifact_id", "last_outcome_review_id"}
+        if managed.intersection(value):
+            raise ValueError("Work-item delivery and acceptance metadata is server-managed")
+        return value
+
     @field_validator("title", "description", "source", "created_by", mode="before")
     @classmethod
     def _clean_string(cls, value: Any) -> str:

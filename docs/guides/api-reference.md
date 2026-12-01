@@ -203,6 +203,9 @@ Mounted at `/api/v1/control-plane` when `CONTROL_PLANE_ENABLED=true`.
 | `POST` | `/work-items/{work_item_id}/retry` | Re-run a work item through its owner agent or a supplied agent |
 | `POST` | `/work-items/{work_item_id}/reassign` | Change work-item ownership without changing lifecycle status |
 | `POST` | `/work-items/{work_item_id}/block` | Mark a work item blocked with a reason |
+| `GET` | `/work-items/{work_item_id}/delivery` | Inspect the native delivery by company, original intake run ID and parent OpenProject WP ID |
+| `POST` | `/work-items/{work_item_id}/delivery/start` | Reserve the distinct parent run and release the human-approved WBS |
+| `POST` | `/work-items/{work_item_id}/delivery/complete` | Check every current child receipt, settle once and return the evidence artifact ID and hash |
 | `POST` | `/work-items/{work_item_id}/close` | Close a work item as completed, failed, or cancelled |
 | `POST` | `/work-items/{work_item_id}/accept` | Record explicit reviewer acceptance/rejection of a linked artifact and latest run, with evidence hash and reason |
 | `GET` | `/decisions` | List decisions |

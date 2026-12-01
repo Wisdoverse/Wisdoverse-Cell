@@ -55,6 +55,7 @@ class ApprovalGate:
         work_item_id: str | None = None,
         goal_id: str | None = None,
         trace_id: str | None = None,
+        expires_at: datetime | None = None,
     ) -> ApprovalRequest:
         return await self._store.request_approval(
             ApprovalRequest(
@@ -72,6 +73,7 @@ class ApprovalGate:
                 work_item_id=work_item_id,
                 goal_id=goal_id,
                 trace_id=trace_id,
+                expires_at=expires_at,
             )
         )
 
@@ -218,6 +220,7 @@ class ApprovalGateService:
         work_item_id: str | None = None,
         goal_id: str | None = None,
         trace_id: str | None = None,
+        expires_at: datetime | None = None,
     ) -> ApprovalRequest | None:
         if not self.enabled:
             return None
@@ -253,6 +256,7 @@ class ApprovalGateService:
                 work_item_id=resolved_work_item_id,
                 goal_id=resolved_goal_id,
                 trace_id=resolved_trace_id,
+                expires_at=expires_at,
             )
 
     async def approve_for_sensitive_action(
@@ -300,6 +304,14 @@ class ApprovalGateService:
         async with self._resolve_session_provider()() as session:
             gate = ApprovalGate(SqlAlchemyControlPlaneApprovalStore(session))
             return await gate.ensure_approved(approval_id)
+
+    async def get_sensitive_action_approval(self, approval_id: str) -> ApprovalRequest | None:
+        """Read the recorded decision and action scope without resolving it."""
+        if not self.enabled:
+            return None
+        async with self._resolve_session_provider()() as session:
+            store = SqlAlchemyControlPlaneApprovalStore(session)
+            return await store.get_approval(ApprovalRequestId(approval_id))
 
     def _resolve_session_provider(self) -> SessionProvider:
         if self._session_provider is not None:

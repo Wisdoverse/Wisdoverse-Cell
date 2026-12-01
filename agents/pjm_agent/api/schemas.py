@@ -1,8 +1,10 @@
 """PMAgent API Schemas"""
 
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
+
+from shared.schemas.native_delivery import BoundedId, Digest, EventId, WorkPackageNumber
 
 
 class PMConfigResponse(BaseModel):
@@ -61,3 +63,35 @@ class DecomposeActionResponse(BaseModel):
     subject: str = ""
     story_count: int = 0
     task_count: int = 0
+
+
+class NativeDeliverySelectors(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    company_id: BoundedId
+    goal_id: BoundedId
+    work_item_id: BoundedId
+    intake_run_id: BoundedId
+    delivery_run_id: BoundedId | None = None
+
+
+class NativeDeliveryReleaseRequest(NativeDeliverySelectors):
+    delivery_run_id: BoundedId
+    wbs_approval_id: BoundedId
+
+
+class NativeDeliveryResponse(BaseModel):
+    status: Literal[
+        "pending_approval",
+        "ready_for_release",
+        "writing",
+        "released",
+        "rejected",
+        "reconciliation_required",
+    ]
+    delivery_context: dict[str, Any]
+    parent_wp_id: WorkPackageNumber
+    wbs_approval_id: BoundedId | None
+    dev_handoff_event_id: EventId | None
+    child_wp_ids: list[WorkPackageNumber]
+    child_task_hashes: dict[str, Digest] = Field(default_factory=dict)

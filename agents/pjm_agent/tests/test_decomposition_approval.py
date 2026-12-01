@@ -1,6 +1,7 @@
 """Tests for control-plane approval wiring in PJM decomposition."""
 
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -18,8 +19,15 @@ from agents.pjm_agent.core.decomposition_orchestrator import (
 from agents.pjm_agent.core.decomposition_request_workflow import (
     DecompositionRequestWorkflow,
 )
+from agents.pjm_agent.core.domain.native_delivery import (
+    NativeDeliveryConflict,
+    NativeDeliveryRelease,
+    NativeDeliveryScope,
+    wbs_approval_resources,
+)
 from agents.pjm_agent.models.schemas import WBSResult
 from shared.api import ApiErrorCode
+from shared.control_plane.models import ApprovalCategory, ApprovalRequest, ApprovalStatus
 from shared.schemas.event import Event, EventTypes
 
 
@@ -155,7 +163,7 @@ class _MutableDecompositionTransaction:
         self.staged_events = []
         self.completed = False
 
-    async def get_by_wp_id(self, _wp_id):
+    async def get_by_wp_id(self, _wp_id, *, for_update=False):
         return self.record
 
     async def create(self, *, wp_id, project_id, decompose_result, assignee_id=None):
@@ -744,3 +752,95 @@ async def test_approve_decomposition_stages_events_before_publish():
     assert published_events == staged_events
     assert orchestrator._mark_pjm_event_published.await_count == 2
     orchestrator._mark_pjm_event_failed.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("scenario", "expected_status"),
+    [
+        ("foreign_company", "reconciliation_required"),
+        ("wrong_action", "reconciliation_required"),
+        ("changed_wbs", "reconciliation_required"),
+        ("expired", "reconciliation_required"),
+        ("rejected", "rejected"),
+        ("legacy_pending", "reconciliation_required"),
+        ("legacy_approved", "reconciliation_required"),
+    ],
+)
+async def test_native_release_rejects_non_authorizing_approval_and_old_rows(
+    scenario, expected_status,
+):
+    transaction = _MutableDecompositionTransaction()
+    result = {
+        **_wbs_result().model_dump(mode="json"),
+        "delivery_context": {
+            "company_id": "cmp_native",
+            "goal_id": "goal_native",
+            "work_item_id": "work_native",
+            "requirement_id": "req_native",
+            "requirement_hash": "1" * 64,
+            "trace_id": "trace_native",
+            "handoff_event_id": "evt_native",
+            "native_intake": {
+                "control_plane_run_id": "run_intake",
+                "native_request_hash": "2" * 64,
+            },
+        },
+        "control_plane_approval_id": "appr_native",
+    }
+    await transaction.create(wp_id=321, project_id=654, decompose_result=result)
+    approval = ApprovalRequest(
+        approval_id="appr_native",
+        company_id="cmp_foreign" if scenario == "foreign_company" else "cmp_native",
+        category=ApprovalCategory.CUSTOMER,
+        status=ApprovalStatus.REJECTED if scenario == "rejected" else ApprovalStatus.APPROVED,
+        requested_by="agent:pjm-agent",
+        source_agent_id="pjm-agent",
+        proposed_action=(
+            "Another sensitive action" if scenario == "wrong_action"
+            else "Write approved decomposition for OP WP#321"
+        ),
+        reason="Review the export changes",
+        risk="Creates work packages",
+        rollback_note="Remove the created work packages",
+        affected_resources=wbs_approval_resources(654, 321, result),
+        run_id="run_intake",
+        work_item_id="work_native",
+        goal_id="goal_native",
+        trace_id="trace_native",
+        resolved_by="human:operator",
+        resolved_at=datetime.now(UTC),
+        expires_at=datetime.now(UTC) - timedelta(seconds=1) if scenario == "expired" else None,
+    )
+    if scenario == "changed_wbs":
+        result["subtasks"][0]["children"][0]["subject"] = "Unreviewed change"
+    if scenario == "legacy_pending":
+        approval.affected_resources.pop()
+    if scenario == "legacy_approved":
+        transaction.record.status = "approved"
+        result["native_write"] = {
+            "story_ids": [504],
+            "task_ids": [801],
+            "requires_reconciliation": False,
+        }
+    workflow = DecompositionApprovalWorkflow(
+        decomposition_store=_mutable_decomposition_store(transaction),
+        approval_gate=MagicMock(get_sensitive_action_approval=AsyncMock(return_value=approval)),
+        op_writer=MagicMock(write_wbs=AsyncMock()),
+        push_service=MagicMock(),
+        create_event_fn=_create_event,
+    )
+    scope = NativeDeliveryScope("cmp_native", "goal_native", "work_native", "run_intake")
+    status = await workflow.get_native_delivery(321, scope)
+    assert status["status"] == expected_status
+    assert status["child_wp_ids"] == []
+    assert status["dev_handoff_event_id"] is None
+    release = NativeDeliveryRelease(scope, "run_delivery", "appr_native")
+    if scenario == "legacy_approved":
+        outcome = await workflow.approve_decomposition(321, "", release=release)
+        assert outcome.response == status
+    else:
+        with pytest.raises(NativeDeliveryConflict, match="wbs_approval_required"):
+            await workflow.approve_decomposition(321, "", release=release)
+    workflow._op_writer.write_wbs.assert_not_awaited()
+    assert not transaction.staged_events

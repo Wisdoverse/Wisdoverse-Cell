@@ -7,10 +7,17 @@ from typing import Any
 from shared.core import EventPublisher
 from shared.core.identifiers import DevTaskId
 from shared.schemas.event import Event
+from shared.schemas.native_delivery import (
+    NativeChildProjectionRequest,
+    NativeChildProjectionResponse,
+)
 
 from ..models.schemas import SanitizedTask, WorkflowPlan
+from .domain.native_delivery import NativeChild, NativeChildAuthority
 from .domain.task_values import RiskLevel
 from .event_use_cases import DevEventUseCase
+from .native_dispatch_use_case import NativeDispatchUseCase
+from .native_projection_use_case import NativeProjectionUseCase
 from .outbox_delivery_use_cases import DevOutboxDeliveryUseCase
 from .outbox_ports import DevEventOutboxStore
 from .repositories import DevTaskRepositoryPort, DevWorkflowLogRepositoryPort
@@ -50,6 +57,8 @@ class DevApplicationFacade:
         forge_failure_types: tuple[type[BaseException], ...],
         record_task_failure: Callable[[str], None],
         record_workflow_created: Callable[[], None],
+        native_enabled: Callable[[], bool] = lambda: False,
+        native_authority: NativeChildAuthority | None = None,
     ) -> None:
         self._standard_request_handler = standard_request_handler
         self._sanitizer = sanitizer
@@ -72,6 +81,8 @@ class DevApplicationFacade:
         self._forge_failure_types = forge_failure_types
         self._record_task_failure = record_task_failure
         self._record_workflow_created = record_workflow_created
+        self._native_enabled = native_enabled
+        self._native_authority = native_authority
 
     async def handle_event(self, event: Event) -> list[Event]:
         return await self._event_use_case().handle(event)
@@ -86,7 +97,24 @@ class DevApplicationFacade:
             task_processor=self.process_single_task,
             event_factory=self._event_factory,
             publish_staged_events=self.publish_staged_dev_events,
+            native_enabled=self._native_enabled(),
+            native_authority=self._native_authority,
         )
+
+    async def reconcile_native_dispatch(self) -> None:
+        forge = self._forge_provider()
+        if forge is not None:
+            await NativeDispatchUseCase(
+                uow_factory=self._uow_factory, forge=forge,
+                approvals=self._approval_gate_provider(),
+                native_authority=self._native_authority,
+            ).reconcile()
+
+    async def read_native_children(self, request: NativeChildProjectionRequest) -> NativeChildProjectionResponse:
+        return await NativeProjectionUseCase(
+            uow_factory=self._uow_factory,
+            result_collector_factory=self._result_collector_factory,
+        ).read(request)
 
     async def handle_request(self, request: dict[str, Any]) -> dict[str, Any]:
         return await self._request_boundary_use_case().handle(request)
@@ -138,6 +166,9 @@ class DevApplicationFacade:
         repo: DevTaskRepositoryPort,
         log_repo: DevWorkflowLogRepositoryPort,
         trace_id: str | None = None,
+        *,
+        native_child: NativeChild | None = None,
+        native_task_hash: str | None = None,
     ) -> list[Event]:
         return await self._workflow_execution_use_case().process_single_task(
             sanitized,
@@ -145,6 +176,7 @@ class DevApplicationFacade:
             repo,
             log_repo,
             trace_id=trace_id,
+            **({"native_child": native_child, "native_task_hash": native_task_hash} if native_child else {}),
         )
 
     async def plan_and_execute(
@@ -206,4 +238,5 @@ class DevApplicationFacade:
             forge_failure_types=self._forge_failure_types,
             record_task_failure=self._record_task_failure,
             record_workflow_created=self._record_workflow_created,
+            native_authority=self._native_authority,
         )

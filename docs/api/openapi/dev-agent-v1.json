@@ -217,6 +217,385 @@
         "title": "HTTPValidationError",
         "type": "object"
       },
+      "NativeChildCost": {
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "const": "unknown",
+            "default": "unknown",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "title": "NativeChildCost",
+        "type": "object"
+      },
+      "NativeChildProjection": {
+        "additionalProperties": false,
+        "properties": {
+          "child_wp_id": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 2147483647.0,
+            "title": "Child Wp Id",
+            "type": "integer"
+          },
+          "cost": {
+            "$ref": "#/components/schemas/NativeChildCost"
+          },
+          "forge_source_provenance": {
+            "anyOf": [
+              {
+                "const": "unverified",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Forge Source Provenance"
+          },
+          "qa_receipt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NativeQAReceipt"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "planning",
+              "awaiting_approval",
+              "executing",
+              "security_scanning",
+              "mr_creating",
+              "mr_created",
+              "qa_triggered",
+              "reviewing",
+              "completed",
+              "failed",
+              "expired",
+              "conflict",
+              "reconciliation_required"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
+          "workflow_id": {
+            "anyOf": [
+              {
+                "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workflow Id"
+          }
+        },
+        "required": [
+          "child_wp_id",
+          "status"
+        ],
+        "title": "NativeChildProjection",
+        "type": "object"
+      },
+      "NativeChildProjectionRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "child_wp_ids": {
+            "items": {
+              "exclusiveMinimum": 0.0,
+              "maximum": 2147483647.0,
+              "type": "integer"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Child Wp Ids",
+            "type": "array"
+          },
+          "delivery_context": {
+            "$ref": "#/components/schemas/NativeDeliveryContext"
+          },
+          "dev_handoff_event_id": {
+            "pattern": "^evt_[0-7][0-9a-hjkmnp-tv-z]{25}$",
+            "title": "Dev Handoff Event Id",
+            "type": "string"
+          },
+          "parent_wp_id": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 2147483647.0,
+            "title": "Parent Wp Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "delivery_context",
+          "parent_wp_id",
+          "dev_handoff_event_id",
+          "child_wp_ids"
+        ],
+        "title": "NativeChildProjectionRequest",
+        "type": "object"
+      },
+      "NativeChildProjectionResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "children": {
+            "items": {
+              "$ref": "#/components/schemas/NativeChildProjection"
+            },
+            "maxItems": 100,
+            "title": "Children",
+            "type": "array"
+          }
+        },
+        "required": [
+          "children"
+        ],
+        "title": "NativeChildProjectionResponse",
+        "type": "object"
+      },
+      "NativeDeliveryContext": {
+        "additionalProperties": false,
+        "properties": {
+          "company_id": {
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$",
+            "title": "Company Id",
+            "type": "string"
+          },
+          "delivery_run_id": {
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$",
+            "title": "Delivery Run Id",
+            "type": "string"
+          },
+          "goal_id": {
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$",
+            "title": "Goal Id",
+            "type": "string"
+          },
+          "handoff_event_id": {
+            "pattern": "^evt_(?:[0-7][0-9a-hjkmnp-tv-z]{25}|[0-9a-f]{26})$",
+            "title": "Handoff Event Id",
+            "type": "string"
+          },
+          "native_intake": {
+            "$ref": "#/components/schemas/NativeIntakeProvenance"
+          },
+          "project_id": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 2147483647.0,
+            "title": "Project Id",
+            "type": "integer"
+          },
+          "requirement_hash": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Requirement Hash",
+            "type": "string"
+          },
+          "requirement_id": {
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$",
+            "title": "Requirement Id",
+            "type": "string"
+          },
+          "trace_id": {
+            "anyOf": [
+              {
+                "pattern": "^[!-~]{1,96}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trace Id"
+          },
+          "wbs_approval_id": {
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$",
+            "title": "Wbs Approval Id",
+            "type": "string"
+          },
+          "work_item_id": {
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$",
+            "title": "Work Item Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "company_id",
+          "requirement_id",
+          "requirement_hash",
+          "goal_id",
+          "work_item_id",
+          "handoff_event_id",
+          "native_intake",
+          "project_id",
+          "wbs_approval_id",
+          "delivery_run_id"
+        ],
+        "title": "NativeDeliveryContext",
+        "type": "object"
+      },
+      "NativeIntakeProvenance": {
+        "additionalProperties": false,
+        "description": "Verified native intake binding carried by the delivery handoff.",
+        "properties": {
+          "control_plane_run_id": {
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$",
+            "title": "Control Plane Run Id",
+            "type": "string"
+          },
+          "native_request_hash": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Native Request Hash",
+            "type": "string"
+          }
+        },
+        "required": [
+          "control_plane_run_id",
+          "native_request_hash"
+        ],
+        "title": "NativeIntakeProvenance",
+        "type": "object"
+      },
+      "NativeQAReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "agent_name": {
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$",
+            "title": "Agent Name",
+            "type": "string"
+          },
+          "commit_sha": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{40}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commit Sha"
+          },
+          "gitlab_project_id": {
+            "exclusiveMinimum": 0.0,
+            "title": "Gitlab Project Id",
+            "type": "integer"
+          },
+          "mr_iid": {
+            "exclusiveMinimum": 0.0,
+            "title": "Mr Iid",
+            "type": "integer"
+          },
+          "run_id": {
+            "pattern": "^[0-7][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{25}$",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "source_evidence": {
+            "$ref": "#/components/schemas/NativeQASourceEvidence"
+          },
+          "verdict": {
+            "enum": [
+              "PASS",
+              "FAIL"
+            ],
+            "title": "Verdict",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "gitlab_project_id",
+          "mr_iid",
+          "agent_name",
+          "verdict",
+          "source_evidence"
+        ],
+        "title": "NativeQAReceipt",
+        "type": "object"
+      },
+      "NativeQASourceEvidence": {
+        "additionalProperties": false,
+        "properties": {
+          "files_checked": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 100000.0,
+            "title": "Files Checked",
+            "type": "integer"
+          },
+          "gitlab_project_id": {
+            "exclusiveMinimum": 0.0,
+            "title": "Gitlab Project Id",
+            "type": "integer"
+          },
+          "head_sha": {
+            "pattern": "^[0-9a-f]{40}$",
+            "title": "Head Sha",
+            "type": "string"
+          },
+          "manifest_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Manifest Sha256",
+            "type": "string"
+          },
+          "mr_iid": {
+            "exclusiveMinimum": 0.0,
+            "title": "Mr Iid",
+            "type": "integer"
+          },
+          "qa_trigger_event_id": {
+            "pattern": "^evt_[0-7][0-9a-hjkmnp-tv-z]{25}$",
+            "title": "Qa Trigger Event Id",
+            "type": "string"
+          },
+          "report_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Report Sha256",
+            "type": "string"
+          },
+          "runtime_target": {
+            "pattern": "^[a-z0-9_][a-z0-9_/-]{0,127}$",
+            "title": "Runtime Target",
+            "type": "string"
+          },
+          "scope": {
+            "const": "runtime-python-l0",
+            "title": "Scope",
+            "type": "string"
+          }
+        },
+        "required": [
+          "gitlab_project_id",
+          "mr_iid",
+          "head_sha",
+          "qa_trigger_event_id",
+          "runtime_target",
+          "report_sha256",
+          "manifest_sha256",
+          "files_checked",
+          "scope"
+        ],
+        "title": "NativeQASourceEvidence",
+        "type": "object"
+      },
       "ValidationError": {
         "properties": {
           "ctx": {
@@ -283,6 +662,47 @@
         "summary": "Agent Request",
         "tags": [
           "agent"
+        ]
+      }
+    },
+    "/api/v1/dev/native-delivery/children": {
+      "post": {
+        "operationId": "read_native_children_api_v1_dev_native_delivery_children_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NativeChildProjectionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NativeChildProjectionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Read Native Children",
+        "tags": [
+          "dev"
         ]
       }
     },

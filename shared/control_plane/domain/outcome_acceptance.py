@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from .execution_policy import ExecutionDenied
+from .parent_delivery import DELIVERY_AGENT, DELIVERY_TRIGGER
 
 
 def validate_outcome(
@@ -31,3 +32,20 @@ def validate_outcome(
     )
     if output.get("status") == "recorded" or not output:
         raise ExecutionDenied("recorded_run_is_not_business_output", 400)
+
+    bound = work.metadata.get("native_delivery_run_id")
+    if bound:
+        evidence = artifact.metadata.get("evidence")
+        if (
+            run.run_id != bound
+            or run.agent_id != DELIVERY_AGENT
+            or run.goal_id != work.goal_id
+            or artifact.goal_id != work.goal_id
+            or run.metadata.get("native_delivery_evidence_artifact_id") != artifact.artifact_id
+            or output.get("status") != "delivered"
+            or not isinstance(evidence, dict)
+            or evidence.get("trigger") != DELIVERY_TRIGGER
+            or not evidence.get("input_payload_hash")
+            or not evidence.get("output_payload_hash")
+        ):
+            raise ExecutionDenied("native_delivery_artifact_required", 409)

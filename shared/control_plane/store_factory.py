@@ -166,6 +166,12 @@ class ControlPlaneStores:
         return SqlAlchemyControlPlanePromptConfigStore(self._session)
 
     @property
+    def parent_delivery(self):
+        from .parent_delivery_store import SqlAlchemyParentDeliveryStore
+
+        return SqlAlchemyParentDeliveryStore(self._session)
+
+    @property
     def outcomes(self):
         from .outcome_store import SqlAlchemyOutcomeStore
 

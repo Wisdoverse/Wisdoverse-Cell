@@ -3,7 +3,13 @@
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict
 
-from shared.api import raise_dev_agent_not_ready
+from shared.api import raise_dev_agent_not_ready, raise_internal_auth_not_configured
+from shared.api.errors import raise_api_error
+from shared.config import settings
+from shared.schemas.native_delivery import (
+    NativeChildProjectionRequest,
+    NativeChildProjectionResponse,
+)
 from shared.utils.logger import get_logger
 
 from ..core.api_use_cases import DevApiUseCase, DevWorkflowApprovalCommand
@@ -80,3 +86,14 @@ async def approve_workflow(
             approval_id=body.approval_id,
         )
     )
+
+
+@router.post("/native-delivery/children")
+async def read_native_children(request: NativeChildProjectionRequest) -> NativeChildProjectionResponse:
+    if not settings.internal_service_key.strip():
+        raise_internal_auth_not_configured()
+    if not settings.native_executor_enabled:
+        raise_api_error(
+            status_code=404, code="dev.native_delivery_disabled", message="Native delivery is disabled",
+        )
+    return await _get_agent().read_native_children(request)

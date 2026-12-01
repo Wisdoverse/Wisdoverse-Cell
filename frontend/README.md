@@ -158,9 +158,10 @@ npm run test:e2e
 
 Set `TEST_DATABASE_URL` to a disposable PostgreSQL database using
 `postgresql+asyncpg://`, and `TEST_REDIS_URL` to a disposable Redis instance.
-From the repository root, start the synthetic Requirement Manager and Control
-Plane fixture. It creates a temporary schema and Redis keys and removes them
-on Ctrl-C or SIGTERM.
+Run the fixture with Ruff on `PATH` for the QA subprocess. It starts the
+Control Plane, Requirement Manager, PJM, Dev and QA owners with loopback
+provider fixtures. Each run creates a temporary database schema and Redis
+prefix and removes them on Ctrl-C or SIGTERM.
 
 ```bash
 python -m scripts.native_intake_browser_fixture --port 8102
@@ -210,7 +211,12 @@ the handoff for decomposition.
 The operator proxy supplies server-only credentials on the existing internal API
 base. It forwards only the scoped native review, confirmation, and handoff actions. A handoff
 uses the current review hash and intake binding with the same requirement-specific
-idempotency key on replay.
+idempotency key on replay. From the queued work package, use **Load delivery
+progress**, resolve its WBS approval in the Approvals tab and start the
+approved delivery. Expand each child's QA row to see its checked revision,
+report and manifest. After the last child passes, create the delivery
+artifact and review it in the Artifacts tab. Acceptance and close are separate
+operator actions. Reopening the work item restores the parent delivery.
 
 ## Environment and Observability
 

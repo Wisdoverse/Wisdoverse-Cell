@@ -211,6 +211,8 @@ def service_env(service: dict[str, str]) -> dict[str, str]:
     env = os.environ.copy()
     if service["name"] != "ai-core":
         env.pop("CONTROL_PLANE_OPERATORS_JSON", None)
+    if service["name"] not in {"ai-core", "pjm-agent"}:
+        env.pop("DELIVERY_RELEASE_API_KEY", None)
     env.update(SERVICE_DISCOVERY_ENV)
     env["WISDOVERSE_BIND_PORT"] = service["port"]
     env["WISDOVERSE_APP_PATH"] = service["app"]

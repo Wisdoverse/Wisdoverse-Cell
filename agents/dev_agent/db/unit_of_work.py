@@ -26,9 +26,6 @@ class NoopDevReconcileLock(DevReconcileLockPort):
     async def try_acquire(self) -> bool:
         return True
 
-    async def release(self) -> None:
-        return None
-
 
 class NoopDevEventOutboxStore(DevEventOutboxStore):
     """In-memory outbox placeholder for injected tests."""

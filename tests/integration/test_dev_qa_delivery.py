@@ -1181,3 +1181,452 @@ async def test_postgres_missing_gitlab_records_recovery_for_only_current_callbac
         notifier.notify_task_failed.assert_not_awaited()
     finally:
         await gitlab.close()
+
+
+@pytest.fixture
+def forge_workflow_http():
+    """Record each Forge POST and allow the reply to fail after its effect."""
+    workflows = {}
+    requests = []
+    fault = {"operation": ""}
+
+    class Handler(BaseHTTPRequestHandler):
+        def reply(self, body, status=200):
+            raw = json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_POST(self):
+            requests.append((self.command, self.path))
+            if self.path == "/api/v1/workflows":
+                plan = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                assert plan["name"] == "Native child fixture"
+                workflow_id = f"forge-fixture-{len(workflows) + 1}"
+                workflows[workflow_id] = {"id": workflow_id, "status": "draft"}
+                operation = "create"
+            else:
+                workflow_id = self.path.split("/")[-2]
+                workflows[workflow_id]["status"] = "running"
+                operation = "run"
+            status = 502 if fault["operation"] == operation else 200
+            self.reply({"workflow": workflows[workflow_id]}, status)
+
+        def do_GET(self):
+            requests.append((self.command, self.path))
+            workflow_id = self.path.split("/")[-2]
+            self.reply({"workflow": workflows[workflow_id], "nodes": []})
+
+        def log_message(self, *_):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}", workflows, requests, fault
+        finally:
+            server.shutdown()
+            thread.join(timeout=2)
+
+
+async def test_maximum_native_roster_uses_one_task_query_and_preserves_order(dev_database):
+    from sqlalchemy import event as sql_event
+
+    from agents.dev_agent.core.native_projection_use_case import NativeProjectionUseCase
+    from agents.dev_agent.db.unit_of_work import SqlAlchemyDevUnitOfWorkFactory
+    from shared.schemas.native_delivery import NativeChildProjectionRequest
+
+    database, _ = dev_database
+    factory = SqlAlchemyDevUnitOfWorkFactory(database)
+    _, body = _native_intake()
+    ids = list(range(200, 100, -1))
+    selects = []
+
+    def observe(_connection, _cursor, statement, _params, _context, _many):
+        if statement.lstrip().upper().startswith("SELECT"):
+            selects.append(statement)
+
+    sql_event.listen(database.engine.sync_engine, "before_cursor_execute", observe)
+    try:
+        use_case = NativeProjectionUseCase(uow_factory=factory, result_collector_factory=lambda *_: None)
+        result = await use_case.read(NativeChildProjectionRequest(**{**body, "child_wp_ids": ids}))
+    finally:
+        sql_event.remove(database.engine.sync_engine, "before_cursor_execute", observe)
+    assert len(selects) == 1
+    assert [row.child_wp_id for row in result.children] == ids
+    assert all(row.status == "pending" and row.qa_receipt is None for row in result.children)
+
+
+def _native_intake(*, title="Preserve the report link"):
+    context = {
+        "company_id": "cmp_fixture", "requirement_id": "req_fixture", "requirement_hash": "a" * 64,
+        "goal_id": "goal_fixture", "work_item_id": "work_fixture", "delivery_run_id": "run_delivery_fixture",
+        "trace_id": "tr_native_fixture", "handoff_event_id": "evt_" + "f" * 26, "project_id": 9,
+        "wbs_approval_id": "apr_wbs_fixture",
+        "native_intake": {"control_plane_run_id": "run_intake_fixture", "native_request_hash": "b" * 64},
+    }
+    event = Event.create(
+        event_type=EventTypes.PM_TASKS_READY_FOR_DEV, source_agent="pjm-agent", trace_id=context["trace_id"],
+        payload={"wp_id": 41, "delivery_context": context, "tasks": [{"id": 42, "title": title}]},
+    )
+    return event, {
+        "delivery_context": context, "parent_wp_id": 41,
+        "dev_handoff_event_id": event.event_id, "child_wp_ids": [42],
+    }
+
+
+@pytest.mark.skipif(not os.environ.get("TEST_REDIS_URL"), reason="TEST_REDIS_URL must provide disposable Redis")
+@pytest.mark.parametrize("lost_reply", ["create", "run"])
+async def test_native_dev_broker_restart_and_forge_checkpoint(
+    dev_database, gitlab_mr_http, forge_workflow_http, monkeypatch, lost_reply,
+):
+    from httpx import ASGITransport, AsyncClient
+
+    from agents.dev_agent.adapters.agentforge_client import ForgeClient
+    from agents.dev_agent.app import main as dev_app
+
+    database, _ = dev_database
+    forge_url, workflows, requests, fault = forge_workflow_http
+    fault["operation"] = lost_reply
+    forge = ForgeClient(forge_url, "synthetic-forge-token")
+    gitlab_url, mr, _ = gitlab_mr_http
+    mr["sha"] = _HEAD
+    gitlab = GitLabClient(gitlab_url, "synthetic-gitlab-token", _PROJECT)
+    bus = EventBus(redis_url=os.environ["TEST_REDIS_URL"], queue_prefix=f"native-dev:{uuid4().hex}")
+    await bus.connect()
+    notifier = AsyncMock(spec=DevNotifier)
+    intake, query = _native_intake()
+    status_request = {"action": "get_task_status", "wp_id": 42}
+
+    def new_agent():
+        dev = _agent(database, notifier, gitlab=gitlab, bus=bus)
+        dev._forge = forge
+        dev._planner.plan = AsyncMock(side_effect=lambda *_: WorkflowPlan.model_validate({
+            "name": "Native child fixture", "nodes": [{"name": "verify", "config": {
+                "tags": ["review", "acceptance"], "prompt": "Verify output and git push to dev/wp-42.",
+            }}],
+        }))
+        dev._scanner = AsyncMock()
+        dev._scanner.scan.return_value = SimpleNamespace(passed=True, issues=[])
+        return dev
+
+    async def publish_and_ack(event):
+        key = bus._processed_event_key("dev-agent", event.event_id)
+        await bus._redis.delete(key)
+        assert await bus.publish(event)
+        async with asyncio.timeout(10):
+            while not await bus._redis.exists(key):
+                await asyncio.sleep(.02)
+
+    @asynccontextmanager
+    async def start_agent():
+        runtime = AgentRuntime(new_agent())
+        await runtime.startup()
+        previous_runtime = dev_app.app.state.runtime
+        dev_app.app.state.runtime = runtime
+        try:
+            runtime.start_event_loop()
+            yield runtime.agent
+        finally:
+            dev_app.app.state.runtime = previous_runtime
+            await runtime.shutdown()
+
+    async def inspect(client, body=query):
+        response = await client.post("/api/v1/dev/native-delivery/children", json=body,
+                                     headers={"X-Internal-Key": "synthetic-internal-key"})
+        assert response.status_code == 200
+        return response.json()["children"]
+
+    monkeypatch.setattr(dev_app, "db_manager", database)
+    monkeypatch.setattr(dev_app, "_forge_client", forge)
+    monkeypatch.setattr(dev_app, "_gitlab_client", gitlab)
+    monkeypatch.setattr(settings, "dev_max_concurrent_workflows", 1)
+    monkeypatch.setattr(settings, "native_executor_enabled", True)
+    monkeypatch.setattr(settings, "delivery_handoff_enabled", True)
+    monkeypatch.setattr(
+        "agents.dev_agent.service.agent.authorize_native_child", AsyncMock(return_value=True),
+    )
+    monkeypatch.setattr(settings, "internal_service_key", "synthetic-internal-key")
+    try:
+        async with AsyncClient(transport=ASGITransport(app=dev_app.app), base_url="http://dev") as client:
+            async with start_agent() as first:
+                denied = await client.post("/api/v1/dev/native-delivery/children", json=query)
+                assert denied.status_code == 401
+                assert (await inspect(client))[0]["status"] == "pending"
+                await publish_and_ack(intake)
+                await publish_and_ack(intake)
+                initial = await first.handle_request(status_request)
+                assert initial["status"] == "pending"
+                conflicting = Event.create(
+                    event_type=intake.event_type, source_agent=intake.source_agent, trace_id=intake.metadata.trace_id,
+                    payload={**intake.payload, "delivery_context": {**query["delivery_context"], "project_id": 8},
+                             "tasks": [{"id": 40, "title": "Different task"}, *intake.payload["tasks"]]},
+                )
+                await publish_and_ack(conflicting)
+                collision = await inspect(client, {**query, "dev_handoff_event_id": conflicting.event_id,
+                    "delivery_context": conflicting.payload["delivery_context"], "child_wp_ids": [42, 40]})
+                assert [row["status"] for row in collision] == ["conflict", "pending"]
+                await dev_app._reconcile()
+                if lost_reply == "run":
+                    await dev_app._reconcile()
+                held = (await inspect(client))[0]
+                assert held["status"] == "reconciliation_required" and held["qa_receipt"] is None
+                assert held["cost"] == {"status": "unknown"}
+
+            fault["operation"] = ""
+            async with start_agent() as restarted:
+                await publish_and_ack(intake)
+                with monkeypatch.context() as disabled:
+                    disabled.setattr(settings, "native_executor_enabled", False)
+                    await asyncio.gather(
+                        restarted.reconcile_native_dispatch(), restarted.reconcile_native_dispatch(),
+                    )
+                if lost_reply == "create":
+                    assert (await inspect(client))[0] == held
+                    assert requests == [("POST", "/api/v1/workflows")]
+                    return
+                started = await restarted.handle_request(status_request)
+                assert started["status"] == "executing" and started["task_id"] == initial["task_id"]
+                assert requests.count(("POST", "/api/v1/workflows/forge-fixture-1/run")) == 1
+
+                from agents.dev_agent.core.domain.lifecycle.task_lifecycle import PLANNING
+                from agents.dev_agent.db.task_store import SqlAlchemyDevTaskStore
+
+                async with database.session() as session:
+                    store = SqlAlchemyDevTaskStore(session)
+                    assert not await store.mark_polled(
+                        started["task_id"], polled_at=datetime.now(UTC), expected_status=PLANNING,
+                    )
+                    assert (await store.get_by_id(started["task_id"])).last_polled_at is None
+
+                async def complete(workflow_id):
+                    workflows[workflow_id]["status"] = "completed"
+                    async with database.session() as session:
+                        task = await session.get(DevAgentTask, started["task_id"])
+                        task.workflow_started_at = datetime.now(UTC) - timedelta(minutes=1)
+                    await dev_app._reconcile()
+                    task_status = await restarted.handle_request(status_request)
+                    assert task_status["status"] == "reviewing", (task_status, requests)
+                    return task_status["qa_handoff"]["qa_trigger_event_id"]
+
+                first_trigger = await complete("forge-fixture-1")
+                await publish_and_ack(_qa_result("FAIL", trigger_id=first_trigger))
+                assert (await inspect(client))[0]["status"] == "planning"
+                await dev_app._reconcile()
+                first_tick = await restarted.handle_request(status_request)
+                assert first_tick["native_dispatch"]["phase"] == "created", first_tick
+                await dev_app._reconcile()
+                reworked = await restarted.handle_request(status_request)
+                assert reworked["status"] == "executing", (reworked, requests)
+                assert reworked["workflow_id"] == "forge-fixture-2"
+                mr["sha"] = _NEW_HEAD
+                second_trigger = await complete("forge-fixture-2")
+                assert second_trigger != first_trigger
+                await publish_and_ack(_qa_result("PASS", trigger_id=first_trigger))
+                assert (await inspect(client))[0]["qa_receipt"] is None
+                result = _qa_result("PASS", head=_NEW_HEAD, trigger_id=second_trigger)
+                await publish_and_ack(result)
+                await publish_and_ack(result)
+                completed = (await inspect(client))[0]
+                assert completed["status"] == "completed" and completed["workflow_id"] == "forge-fixture-2"
+                assert completed["qa_receipt"]["run_id"] == result.payload["run_id"]
+                assert completed["qa_receipt"]["source_evidence"] == result.payload["source_evidence"]
+                assert completed["forge_source_provenance"] == "unverified"
+                mr["sha"] = _HEAD
+                stale = (await inspect(client))[0]
+                assert stale["status"] == "reconciliation_required" and stale["qa_receipt"] is None
+                assert requests.count(("POST", "/api/v1/workflows")) == 2
+                notifier.notify_task_completed.assert_awaited_once()
+    finally:
+        for key in await bus._redis.keys(f"{bus.queue_prefix}:*"):
+            await bus._redis.delete(key)
+        await bus.disconnect()
+        await forge.close()
+        await gitlab.close()
+
+
+async def test_native_high_risk_uses_only_human_approval_for_the_current_plan(
+    dev_database, forge_workflow_http, monkeypatch,
+):
+    from agents.dev_agent.adapters.agentforge_client import ForgeClient
+    from agents.dev_agent.app import main as dev_app
+    from shared.control_plane import ApprovalGateService
+    from shared.control_plane.tables import (
+        AgentRunTable,
+        ApprovalRequestTable,
+        CompanyContextTable,
+        ControlPlaneBase,
+        GoalTable,
+        WorkItemTable,
+    )
+
+    database, _ = dev_database
+    async with database.engine.begin() as connection:
+        await connection.run_sync(ControlPlaneBase.metadata.create_all)
+    intake, _ = _native_intake(title="Review middleware access rules")
+    context = intake.payload["delivery_context"]
+    company, goal, work, run = (context[name] for name in ("company_id", "goal_id", "work_item_id", "delivery_run_id"))
+    async with database.session() as session:
+        for row in (
+            CompanyContextTable(company_id=company, name="Synthetic company"),
+            GoalTable(goal_id=goal, company_id=company, title="Synthetic goal"),
+            WorkItemTable(work_item_id=work, goal_id=goal, company_id=company, title="Synthetic work"),
+            AgentRunTable(run_id=run, goal_id=goal, work_item_id=work, company_id=company, agent_id="pjm-agent"),
+            ApprovalRequestTable(approval_id=context["wbs_approval_id"], company_id=company, category="technical",
+                                 status="approved", requested_by="agent:pjm-agent", source_agent_id="pjm-agent",
+                                 proposed_action="Commit the WBS", reason="Synthetic review", risk="Synthetic",
+                                 rollback_note="Synthetic rollback"),
+        ):
+            session.add(row)
+            await session.flush()
+
+    forge_url, _, requests, _ = forge_workflow_http
+    forge = ForgeClient(forge_url, "synthetic-forge-token")
+    monkeypatch.setattr(settings, "native_executor_enabled", True)
+    monkeypatch.setattr(settings, "delivery_handoff_enabled", True)
+    monkeypatch.setattr(
+        "agents.dev_agent.service.agent.authorize_native_child", AsyncMock(return_value=True),
+    )
+    dev = _agent(database, AsyncMock(spec=DevNotifier))
+    dev._forge = forge
+    dev._planner.plan = AsyncMock(return_value=WorkflowPlan.model_validate({
+        "name": "Native child fixture", "nodes": [{"name": "verify", "config": {
+            "tags": ["review", "acceptance"], "prompt": "Verify output and git push to dev/wp-42.",
+        }}],
+    }))
+    dev._approval_gate = ApprovalGateService(
+        source_agent_id="dev-agent", session_provider=database.session, enabled=True, enforced=True,
+    )
+    monkeypatch.setattr(dev_app, "db_manager", database)
+    monkeypatch.setattr(dev_app, "_forge_client", forge)
+    monkeypatch.setattr(dev_app, "_get_agent", lambda: dev)
+    request = {"action": "get_task_status", "wp_id": 42}
+    try:
+        assert await dev.handle_event(intake) == []
+        await dev_app._reconcile()
+        stop = await dev.handle_request(request)
+        assert stop["status"] == "awaiting_approval"
+        checkpoint = stop["native_dispatch"]
+        approval_id = checkpoint["approval_id"]
+        task_id = stop["task_id"]
+        async with database.session() as session:
+            row = await session.get(ApprovalRequestTable, approval_id)
+            assert (row.run_id, row.work_item_id, row.goal_id) == (run, work, goal)
+            assert row.category == "technical" and row.source_agent_id == "dev-agent"
+            assert f"dev_task:{task_id}" in row.affected_resources
+            assert row.artifact_links == [f"sha256:{checkpoint['plan_hash']}"]
+        approve = {"action": "approve_workflow", "task_id": task_id, "approved_by": "synthetic-operator"}
+        wrong = await dev.handle_request({**approve, "approval_id": context["wbs_approval_id"]})
+        assert wrong["error_code"] == "control_plane_approval_required"
+        pending = await dev.handle_request(approve)
+        assert pending["error_code"] == "control_plane_approval_required"
+        await dev.reconcile_native_dispatch()
+        assert requests == []
+        await dev._approval_gate.approve_for_sensitive_action(approval_id, resolved_by="synthetic-reviewer")
+        async with database.session() as session:
+            rows = list(await session.scalars(select(DevAgentWorkflowLog).where(DevAgentWorkflowLog.task_id == task_id)))
+            [plan] = [row for row in rows if "nodes" in row.workflow_json]
+            original = plan.workflow_json
+            plan.workflow_json = {**original, "description": "Changed after approval"}
+        await dev.reconcile_native_dispatch()
+        assert requests == []
+        async with database.session() as session:
+            row = await session.get(DevAgentWorkflowLog, plan.id)
+            row.workflow_json = original
+        async with database.session() as session:
+            approval = await session.get(ApprovalRequestTable, approval_id)
+            original_action = approval.proposed_action
+            approval.proposed_action = "Changed technical action"
+        await dev.reconcile_native_dispatch()
+        assert requests == []
+        async with database.session() as session:
+            approval = await session.get(ApprovalRequestTable, approval_id)
+            approval.proposed_action = original_action
+        await dev.reconcile_native_dispatch()
+        assert requests == [("POST", "/api/v1/workflows")]
+        async with database.session() as session:
+            approval = await session.get(ApprovalRequestTable, approval_id)
+            original_expiry = approval.expires_at
+            approval.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        await dev.reconcile_native_dispatch()
+        assert requests == [("POST", "/api/v1/workflows")]
+        async with database.session() as session:
+            approval = await session.get(ApprovalRequestTable, approval_id)
+            approval.expires_at = original_expiry
+        authority = dev._application._native_authority
+        authority.return_value = False
+        await dev.reconcile_native_dispatch()
+        assert requests == [("POST", "/api/v1/workflows")]
+        authority.return_value = True
+        await dev.reconcile_native_dispatch()
+        assert (await dev.handle_request(request))["status"] == "executing"
+        assert requests == [("POST", "/api/v1/workflows"), ("POST", "/api/v1/workflows/forge-fixture-1/run")]
+    finally:
+        await forge.close()
+
+
+async def test_native_dispatch_rotates_indeterminate_provider_rows(dev_database):
+    from agents.dev_agent.core.domain.native_delivery import NativeChild, NativeDispatch
+    from agents.dev_agent.core.native_dispatch_use_case import NativeDispatchUseCase
+    from agents.dev_agent.core.workflow_execution_use_cases import workflow_plan_hash
+    from agents.dev_agent.db.unit_of_work import SqlAlchemyDevSessionUnitOfWorkFactory
+
+    database, _ = dev_database
+    event, _ = _native_intake(title="Native fairness test")
+    plan = WorkflowPlan.model_validate({
+        "name": "Native child fixture", "nodes": [{"name": "verify", "config": {}}],
+    })
+    now = datetime.now(UTC)
+    async with database.session() as session:
+        for i in range(21):
+            wp_id = 100 + i
+            child = NativeChild.model_validate({
+                **event.payload["delivery_context"], "parent_wp_id": event.payload["wp_id"],
+                "child_wp_id": wp_id, "dev_handoff_event_id": event.event_id,
+            })
+            dispatch = NativeDispatch(
+                attempt=0, plan_hash=workflow_plan_hash(plan),
+                phase="starting" if i < 20 else "ready",
+                workflow_id=f"wf_{wp_id}" if i < 20 else None,
+            )
+            task_id = f"task_{wp_id}"
+            started_at = now - timedelta(minutes=21 - i)
+            session.add(DevAgentTask(
+                id=task_id, wp_id=wp_id, status="planning", risk_level="LOW",
+                task_title="Dispatch fairness", native_child=child.model_dump(),
+                native_dispatch=dispatch.model_dump(), retry_count=0, updated_at=started_at,
+            ))
+            await session.flush()
+            session.add_all([
+                DevAgentWorkflowLog(
+                    id=f"log_input_{wp_id}", task_id=task_id,
+                    workflow_json={"task_input": {}, "native_task_hash": "a" * 64},
+                    created_at=started_at,
+                ),
+                DevAgentWorkflowLog(
+                    id=f"log_plan_{wp_id}", task_id=task_id,
+                    workflow_json=plan.model_dump(mode="json"), created_at=now,
+                ),
+            ])
+    provider = AsyncMock()
+    provider.get_status.side_effect = [
+        {"workflow": {"id": f"wf_{100+i}", "status": "created"}} if i % 2 else OSError()
+        for i in range(40)
+    ]
+    provider.create_workflow.return_value = "wf_ready"
+    check = AsyncMock(return_value=True)
+    reconcile = NativeDispatchUseCase(
+        uow_factory=SqlAlchemyDevSessionUnitOfWorkFactory(database), forge=provider,
+        approvals=AsyncMock(), native_authority=check,
+    )
+    await reconcile.reconcile()
+    assert provider.get_status.await_count == 20
+    provider.create_workflow.assert_not_awaited()
+    check.assert_not_awaited()
+    await reconcile.reconcile()
+    provider.create_workflow.assert_awaited_once()
+    check.assert_awaited_once()
+    provider.run_workflow.assert_not_awaited()

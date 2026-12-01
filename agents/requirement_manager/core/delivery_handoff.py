@@ -69,6 +69,7 @@ class DeliveryHandoffUseCase:
     ) -> DeliveryReviewSnapshot:
         async with self._store.transaction() as tx:
             requirement = await tx.get_requirement(requirement_id)
+            receipt = await tx.get_receipt(requirement_id) if scope is not None else None
         if requirement is None:
             raise ValueError("requirement_not_found")
         self._require_intake_scope(requirement, scope is not None)
@@ -76,7 +77,19 @@ class DeliveryHandoffUseCase:
         if scope is not None:
             await self._context_verifier.verify(scope)
             intake, _ = await self._verify_intake(requirement, scope)
-        return self._review_snapshot(requirement, intake)
+        snapshot = self._review_snapshot(requirement, intake)
+        if (
+            scope is not None
+            and receipt is not None
+            and receipt.native_intake == intake
+            and receipt.requirement_id == requirement_id
+            and receipt.requirement_hash == requirement.content_hash
+            and receipt.company_id == scope.company_id
+            and receipt.goal_id == scope.goal_id
+            and receipt.work_item_id == scope.work_item_id
+        ):
+            return snapshot.model_copy(update={"handoff_wp_id": receipt.wp_id})
+        return snapshot
 
     async def confirm(
         self,

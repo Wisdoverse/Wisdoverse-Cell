@@ -380,6 +380,15 @@ An incomplete or uncertain write remains available for operator reconciliation
 through the WBS and emits no native Dev handoff. The explicit PJM retry action
 preserves the native WBS.
 
+For a governed release the context also includes the OpenProject
+`project_id`, human `wbs_approval_id`, and parent `delivery_run_id`. Its
+envelope has a distinct event ID. PJM persists the exact envelope before
+publication. Dev verifies each input against the owner's frozen task hash
+and the current reserved parent. Repeating the event preserves the same
+child intent. A Dev completion notification alone cannot produce a parent
+artifact. The Control Plane reads the released roster and current Dev QA
+receipts before settling the delivery.
+
 PJM decomposition API actions that mutate local decomposition state stage their
 cross-boundary events in `pjm_agent_event_outbox` in the same local transaction
 before publishing. The runtime outbox dispatcher retries pending PJM events when

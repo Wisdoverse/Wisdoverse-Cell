@@ -31,6 +31,8 @@ class DevTaskRecord(Protocol):
     mr_url: str | None
     error_message: str | None
     failed_step: str | None
+    native_child: dict[str, Any] | None
+    native_dispatch: dict[str, Any] | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,6 +56,8 @@ class DevTaskSnapshot:
     mr_url: str | None
     error_message: str | None
     failed_step: str | None
+    native_child: dict[str, Any] | None = None
+    native_dispatch: dict[str, Any] | None = None
 
     @classmethod
     def from_record(cls, record: Any) -> "DevTaskSnapshot":
@@ -76,6 +80,8 @@ class DevTaskSnapshot:
             mr_url=getattr(record, "mr_url", None),
             error_message=getattr(record, "error_message", None),
             failed_step=getattr(record, "failed_step", None),
+            native_child=getattr(record, "native_child", None),
+            native_dispatch=getattr(record, "native_dispatch", None),
         )
 
 
@@ -87,11 +93,16 @@ class DevTaskRepositoryPort(Protocol):
         wp_id: WorkPackageId,
         task_title: str,
         risk_level: RiskLevel | str = RiskLevel.MEDIUM,
+        *,
+        native_child: dict | None = None,
     ) -> DevTaskRecord | None:
         """Create a task record if the work package has not been seen."""
 
     async def get_by_wp_id(self, wp_id: WorkPackageId) -> DevTaskRecord | None:
         """Return one task by OpenProject work-package id."""
+
+    async def get_by_wp_ids(self, wp_ids: list[int]) -> list[DevTaskSnapshot]:
+        """Read a released roster from one database snapshot."""
 
     async def get_by_id(self, task_id: DevTaskId) -> DevTaskRecord | None:
         """Return one task by internal task id."""
@@ -108,6 +119,12 @@ class DevTaskRepositoryPort(Protocol):
     async def save_qa_handoff(self, task_id: DevTaskId, handoff: dict[str, Any]) -> None:
         """Save the current QA expectation and any correlated result."""
 
+    async def save_native_dispatch(self, task_id: DevTaskId, dispatch: dict) -> None:
+        """Store the current native provider checkpoint under the task lock."""
+
+    async def list_native_dispatch_tasks(self, limit: int = 20) -> list[DevTaskRecord]:
+        """Return tasks ready for provider progress or read-only reconciliation."""
+
     async def update_status(
         self,
         task_id: DevTaskId,
@@ -116,7 +133,9 @@ class DevTaskRepositoryPort(Protocol):
     ) -> bool:
         """Persist a task lifecycle transition."""
 
-    async def mark_polled(self, task_id: DevTaskId, *, polled_at: datetime) -> bool:
+    async def mark_polled(
+        self, task_id: DevTaskId, *, polled_at: datetime, expected_status: TaskStatus | None = None,
+    ) -> bool:
         """Persist that an external workflow status poll was attempted."""
 
     async def list_active_tasks(self) -> list[DevTaskRecord]:
@@ -127,6 +146,9 @@ class DevTaskRepositoryPort(Protocol):
 
     async def list_planning_tasks(self, limit: int = 5) -> list[DevTaskRecord]:
         """Return tasks that should re-enter planning."""
+
+    async def list_native_rework_tasks(self, limit: int = 20) -> list[DevTaskRecord]:
+        """Return native tasks waiting for a replacement plan after verified QA failure."""
 
     async def list_failed_tasks(self, limit: int = 50) -> list[DevTaskRecord]:
         """Return recently failed workflow tasks."""

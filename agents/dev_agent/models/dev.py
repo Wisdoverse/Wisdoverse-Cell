@@ -46,6 +46,8 @@ class DevAgentTask(Base):
     mr_iid = Column(Integer)
     gitlab_project_id = Column(Integer)
     qa_handoff = Column(JSONB)
+    native_child = Column(JSONB(none_as_null=True))
+    native_dispatch = Column(JSONB(none_as_null=True))
     mr_url = Column(Text)
     retry_count = Column(Integer, default=0)
     error_message = Column(Text)

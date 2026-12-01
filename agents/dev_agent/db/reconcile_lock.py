@@ -13,11 +13,6 @@ class SqlAlchemyDevReconcileLock:
 
     async def try_acquire(self) -> bool:
         result = await self._session.execute(
-            text("SELECT pg_try_advisory_lock(hashtext('dev_agent_reconcile'))")
+            text("SELECT pg_try_advisory_xact_lock(hashtext('dev_agent_reconcile'))")
         )
         return bool(result.scalar())
-
-    async def release(self) -> None:
-        await self._session.execute(
-            text("SELECT pg_advisory_unlock(hashtext('dev_agent_reconcile'))")
-        )

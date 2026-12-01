@@ -16,7 +16,13 @@ from .audit_event_store import SqlAlchemyControlPlaneAuditEventStore
 from .budget_store import SqlAlchemyControlPlaneBudgetStore
 from .domain.agent_wakeup_adapter import AgentWakeupAdapterConfig
 from .domain.audit_retention import audit_detail_for_storage
-from .domain.execution_policy import ExecutionDenied, authorize_adapter, intent_hash, period_start
+from .domain.execution_policy import (
+    ExecutionDenied,
+    authorize_adapter,
+    execution_identifier,
+    intent_hash,
+    period_start,
+)
 from .domain.work_item import WorkItem as WorkItemAggregate
 from .domain_event_audit import DomainEventAuditContext, append_control_plane_domain_event_audits
 from .domain_records import agent_role_record, work_item_record
@@ -56,6 +62,8 @@ class SqlAlchemyExecutionGovernanceStore:
         goal_id: str | None,
         actor_id: str,
         idempotency_key: str,
+        lease_duration: timedelta = timedelta(seconds=1000),
+        namespace: str = "",
     ) -> ExecutionTicket:
         try:
             return await self._claim(
@@ -66,6 +74,8 @@ class SqlAlchemyExecutionGovernanceStore:
                 goal_id=goal_id,
                 actor_id=actor_id,
                 idempotency_key=idempotency_key,
+                lease_duration=lease_duration,
+                namespace=namespace,
             )
         except ExecutionDenied as exc:
             if await self._session.get(CompanyContextTable, agent.company_id) is not None:
@@ -90,6 +100,8 @@ class SqlAlchemyExecutionGovernanceStore:
         goal_id: str | None,
         actor_id: str,
         idempotency_key: str,
+        lease_duration: timedelta = timedelta(seconds=1000),
+        namespace: str = "",
     ) -> ExecutionTicket:
         now = datetime.now(UTC)
         # A company lock orders claims and multi-policy reservations consistently.
@@ -117,7 +129,7 @@ class SqlAlchemyExecutionGovernanceStore:
         if digest != intent_hash(agent, payload, work_item_id):
             raise ExecutionDenied("execution_configuration_changed")
         digest = hashlib.sha256(f"{digest}:{idempotency_key}:{actor_id}".encode()).hexdigest()
-        execution_id = hashlib.sha256(f"{agent.company_id}:{idempotency_key}".encode()).hexdigest()
+        execution_id = execution_identifier(agent.company_id, idempotency_key, namespace=namespace)
         existing = await self._session.get(ExecutionLeaseTable, execution_id)
         if existing:
             if existing.intent_hash != digest:
@@ -175,6 +187,8 @@ class SqlAlchemyExecutionGovernanceStore:
             raise ExecutionDenied("work_item_not_found", 404)
         if work and work.status in {"completed", "cancelled"}:
             raise ExecutionDenied("work_item_closed")
+        if work and (work.metadata_json or {}).get("native_delivery_run_id"):
+            raise ExecutionDenied("work_item_bound_to_native_delivery")
         if work:
             for dependency_id in work.dependencies or []:
                 dependency = await self._session.get(WorkItemTable, dependency_id)
@@ -255,7 +269,7 @@ class SqlAlchemyExecutionGovernanceStore:
             run_id=run_id,
             owner_id=uuid4().hex,
             state="running",
-            expires_at=now + timedelta(seconds=1000),
+            expires_at=now + lease_duration,
             created_at=now,
         )
         policies = (

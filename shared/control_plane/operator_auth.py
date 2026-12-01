@@ -100,7 +100,7 @@ def _action(method: str, path: str) -> str:
         return "knowledge:read" if "/knowledge" in path else "control-plane:read"
     if "/knowledge" in path:
         return "knowledge:delete" if method == "DELETE" else "knowledge:write"
-    if path.endswith(("/run", "/retry", "/wake", "/run-once")):
+    if path.endswith(("/run", "/retry", "/wake", "/run-once", "/delivery/start", "/delivery/complete")):
         return "work:execute"
     if "/approvals/" in path:
         return "approval:resolve"

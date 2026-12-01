@@ -93,6 +93,7 @@ const deliveryReview = z.object({
   description: z.string(),
   status: z.enum(["pending", "confirmed", "rejected", "changed"]),
   confirmed_by: z.string().nullable(),
+  handoff_wp_id: z.number().int().positive().optional(),
   requirement_hash: sha256,
   native_intake: nativeIntake,
 });

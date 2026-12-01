@@ -17,7 +17,7 @@ from shared.utils.logger import get_logger
 from ..adapters.agentforge_client import ForgeClient
 from ..adapters.gitlab_client import GitLabClient
 from ..api.dev import router as dev_router
-from ..core.domain.lifecycle.task_lifecycle import EXECUTING, FAILED, SECURITY_SCANNING
+from ..core.domain.lifecycle.task_lifecycle import COMPLETED, EXECUTING, FAILED, SECURITY_SCANNING
 from ..core.repositories import AmbiguousWorkflowLogError
 from ..core.scheduler_use_cases import DevSchedulerUseCase
 from ..core.security_scanner import SecurityScanner
@@ -170,12 +170,8 @@ async def _reconcile() -> None:
     try:
         async with SqlAlchemyDevSessionUnitOfWorkFactory(db_manager)() as uow:
             lock = uow.reconcile_lock
-            if not await lock.try_acquire():
-                logger.debug("reconcile_lock_not_acquired")
-                return
-
             staged_events = []
-            try:
+            if await lock.try_acquire():
                 repo = uow.tasks
                 log_repo = uow.workflow_logs
 
@@ -229,6 +225,14 @@ async def _reconcile() -> None:
                             status = await _forge_client.get_status(task.workflow_id)
                             workflow = status.get("workflow", {})
                             wf_status = workflow.get("status") or status.get("status", "")
+                            if getattr(task, "native_child", None) is not None:
+                                if not (settings.native_executor_enabled and settings.delivery_handoff_enabled):
+                                    continue
+                                terminal = _scheduler_use_case.native_poll_status(task, workflow)
+                                if terminal == FAILED:
+                                    await repo.update_status(task.id, FAILED, failed_step="forge", error_message="Forge workflow failed")
+                                if terminal != COMPLETED:
+                                    continue
                             if wf_status in ("completed", "finished", "done"):
                                 logger.info(
                                     "workflow_completed",
@@ -302,7 +306,7 @@ async def _reconcile() -> None:
                     planning = await repo.list_planning_tasks(limit=slots)
                     for task in planning:
                         # Only re-enter if this is a retry (retry_count > 0)
-                        if task.retry_count > 0:
+                        if task.retry_count > 0 and getattr(task, "native_child", None) is None:
                             try:
                                 events = await _start_pending_task(task, repo, log_repo)
                                 for evt in events:
@@ -316,11 +320,17 @@ async def _reconcile() -> None:
                                     exc_info=True,
                                 )
 
+                if settings.native_executor_enabled:
+                    for task in await repo.list_native_rework_tasks():
+                        await _start_pending_task(task, repo, log_repo)
+
                 await uow.commit()
-            finally:
-                await lock.release()
+            else:
+                logger.debug("reconcile_lock_not_acquired")
+                return
             if staged_events:
                 await agent.publish_staged_dev_events(staged_events)
+        await agent.reconcile_native_dispatch()
     except Exception as e:
         FORGE_POLL_ERRORS.inc()
         logger.error("reconcile_error", error=str(e), exc_info=True)
@@ -331,6 +341,9 @@ async def _start_pending_task(task, repo, log_repo) -> list[Event]:
     from ..models.schemas import RiskLevel, SanitizedTask
 
     agent = _get_agent()
+
+    if getattr(task, "native_child", None) is not None:
+        await repo.mark_polled(task.id, polled_at=datetime.now(UTC))
 
     try:
         intake = await log_repo.get_original_intake(task.id)
@@ -356,6 +369,10 @@ async def _start_pending_task(task, repo, log_repo) -> list[Event]:
             wp_id=task.wp_id,
             risk_level=RiskLevel(task.risk_level) if task.risk_level else RiskLevel.MEDIUM,
         )
+    if getattr(task, "native_child", None) is not None and (
+        not (settings.native_executor_enabled and settings.delivery_handoff_enabled) or intake is None
+    ):
+        return []
     risk = sanitized.risk_level
 
     events = await agent.plan_and_execute_existing_task(
