@@ -53,7 +53,7 @@ state at the provider before deciding how to resume work.
    Confirm the stored evidence after a Dev restart. Resume intake after the operator accepts the result.
 
 This release builds on broker redelivery (#476), atomic Dev outcomes (#477),
-and the operator ingress route (#475). The
+the operator ingress route (#475), and the shared outbox lifecycle (#483). The
 [broker acceptance test](../../tests/integration/test_dev_qa_delivery.py) uses
 PostgreSQL 18, Redis Streams, and synthetic GitLab data served on loopback.
 It checks restart, same-head recovery, verified receipts, and replay.

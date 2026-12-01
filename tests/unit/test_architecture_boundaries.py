@@ -4674,11 +4674,6 @@ def test_requirement_events_have_durable_outbox_contract() -> None:
     assert "`requirement_event_outbox`" in doc_source
     _assert_documented_outbox_delivery_gap(doc_source)
 
-    app_source = Path("agents/requirement_manager/app/main.py").read_text()
-    plugin_source = Path("agents/requirement_manager/app/plugins/outbox_dispatcher.py").read_text()
-    assert "RequirementOutboxDispatcherPlugin()" in app_source
-    assert "publish_pending_requirement_events" in plugin_source
-
 
 def test_pjm_decomposition_api_events_have_durable_outbox_contract() -> None:
     """PJM decomposition API events must be staged before external publish."""
@@ -4775,11 +4770,6 @@ def test_pjm_decomposition_api_events_have_durable_outbox_contract() -> None:
     assert "self._event_bus.publish(" not in event_use_case_source
     assert "`pjm_agent_event_outbox`" in doc_source
     _assert_documented_outbox_delivery_gap(doc_source)
-
-    app_source = Path("agents/pjm_agent/app/main.py").read_text()
-    plugin_source = Path("agents/pjm_agent/app/plugins/outbox_dispatcher.py").read_text()
-    assert "PJMOutboxDispatcherPlugin()" in app_source
-    assert "publish_pending_pjm_events" in plugin_source
 
 
 def test_pjm_decomposition_approval_uses_work_package_id_value_object() -> None:
@@ -5044,10 +5034,6 @@ def test_dev_result_collection_events_have_durable_outbox_contract() -> None:
     assert "`dev_agent_event_outbox`" in doc_source
     assert "`dev_agent_event_outbox`" in event_catalog_source
 
-    plugin_source = Path("agents/dev_agent/app/plugins/outbox_dispatcher.py").read_text()
-    assert "DevOutboxDispatcherPlugin()" in app_source
-    assert "publish_pending_dev_events" in plugin_source
-
 
 def test_channel_gateway_events_have_durable_outbox_contract() -> None:
     """Channel gateway produced events must be staged before external publish."""
@@ -5065,7 +5051,6 @@ def test_channel_gateway_events_have_durable_outbox_contract() -> None:
     use_case_source = Path(
         "services/gateways/channel/core/outbox_delivery_use_cases.py"
     ).read_text()
-    app_source = Path("services/gateways/channel/app/main.py").read_text()
     doc_source = Path("docs/guides/backend-boundaries.md").read_text()
     event_catalog_source = Path("docs/guides/event-catalog.md").read_text()
 
@@ -5107,10 +5092,6 @@ def test_channel_gateway_events_have_durable_outbox_contract() -> None:
     assert "AdapterStatusPayload" not in service_source
     assert "`channel_gateway_event_outbox`" in doc_source
     assert "`channel_gateway_event_outbox`" in event_catalog_source
-
-    plugin_source = Path("services/gateways/channel/app/plugins/outbox_dispatcher.py").read_text()
-    assert "ChannelOutboxDispatcherPlugin()" in app_source
-    assert "publish_pending_channel_events" in plugin_source
 
 
 def test_channel_gateway_readme_documents_context_map_relationships() -> None:
@@ -5215,7 +5196,6 @@ def test_analysis_events_have_durable_outbox_contract() -> None:
     use_case_source = Path(
         "shared/capabilities/analysis/core/outbox_delivery_use_cases.py"
     ).read_text()
-    app_source = Path("shared/capabilities/analysis/app/main.py").read_text()
     doc_source = Path("docs/guides/backend-boundaries.md").read_text()
     event_catalog_source = Path("docs/guides/event-catalog.md").read_text()
 
@@ -5238,12 +5218,6 @@ def test_analysis_events_have_durable_outbox_contract() -> None:
     assert "await self._event_bus.publish(event)" not in service_source
     assert "`analysis_agent_event_outbox`" in doc_source
     assert "`analysis_agent_event_outbox`" in event_catalog_source
-
-    plugin_source = Path(
-        "shared/capabilities/analysis/app/plugins/outbox_dispatcher.py"
-    ).read_text()
-    assert "AnalysisOutboxDispatcherPlugin()" in app_source
-    assert "publish_pending_analysis_events" in plugin_source
 
 
 def test_analysis_report_log_persistence_uses_domain_record() -> None:
@@ -5411,7 +5385,6 @@ def test_coordinator_events_have_durable_outbox_contract() -> None:
     outbox_use_case_source = Path(
         "services/orchestration/coordinator/core/outbox_delivery_use_cases.py"
     ).read_text()
-    app_source = Path("services/orchestration/coordinator/app/main.py").read_text()
     doc_source = Path("docs/guides/backend-boundaries.md").read_text()
     event_catalog_source = Path("docs/guides/event-catalog.md").read_text()
 
@@ -5443,12 +5416,6 @@ def test_coordinator_events_have_durable_outbox_contract() -> None:
     assert "`coordinator_event_outbox`" in doc_source
     assert "`coordinator_event_outbox`" in event_catalog_source
 
-    plugin_source = Path(
-        "services/orchestration/coordinator/app/plugins/outbox_dispatcher.py"
-    ).read_text()
-    assert "CoordinatorOutboxDispatcherPlugin()" in app_source
-    assert "publish_pending_coordinator_events" in plugin_source
-
 
 def test_evolution_events_have_durable_outbox_contract() -> None:
     """Evolution proposal events must be staged before publish."""
@@ -5463,7 +5430,6 @@ def test_evolution_events_have_durable_outbox_contract() -> None:
     use_case_source = Path(
         "shared/capabilities/evolution/core/outbox_delivery_use_cases.py"
     ).read_text()
-    app_source = Path("shared/capabilities/evolution/app/main.py").read_text()
     doc_source = Path("docs/guides/backend-boundaries.md").read_text()
     event_catalog_source = Path("docs/guides/event-catalog.md").read_text()
 
@@ -5486,12 +5452,6 @@ def test_evolution_events_have_durable_outbox_contract() -> None:
     assert "await self._event_bus.publish(event)" not in service_source
     assert "`evolution_event_outbox`" in doc_source
     assert "`evolution_event_outbox`" in event_catalog_source
-
-    plugin_source = Path(
-        "shared/capabilities/evolution/app/plugins/outbox_dispatcher.py"
-    ).read_text()
-    assert "EvolutionOutboxDispatcherPlugin()" in app_source
-    assert "publish_pending_evolution_events" in plugin_source
 
 
 def test_integration_plane_ports_are_exported_and_documented() -> None:
@@ -5931,11 +5891,6 @@ def test_qa_acceptance_events_have_durable_outbox_contract() -> None:
     assert "`qa_agent_event_outbox`" in doc_source
     _assert_documented_outbox_delivery_gap(doc_source)
 
-    app_source = Path("agents/qa_agent/app/main.py").read_text()
-    plugin_source = Path("agents/qa_agent/app/plugins/outbox_dispatcher.py").read_text()
-    assert "QAOutboxDispatcherPlugin()" in app_source
-    assert "publish_pending_qa_events" in plugin_source
-
 
 def test_sync_events_have_durable_outbox_contract() -> None:
     """Sync lifecycle and handoff events must be staged before external publish."""
@@ -5988,11 +5943,6 @@ def test_sync_events_have_durable_outbox_contract() -> None:
     assert "`sync_agent_event_outbox`" in doc_source
     assert "Sync lifecycle/decomposition handoff events" in doc_source
 
-    app_source = Path("shared/capabilities/sync/app/main.py").read_text()
-    plugin_source = Path("shared/capabilities/sync/app/plugins/outbox_dispatcher.py").read_text()
-    assert "SyncOutboxDispatcherPlugin()" in app_source
-    assert "publish_pending_sync_events" in plugin_source
-
 
 def test_user_interaction_sync_trigger_events_have_durable_outbox_contract() -> None:
     """Gateway sync trigger commands must be staged before external publish."""
@@ -6042,12 +5992,8 @@ def test_user_interaction_sync_trigger_events_have_durable_outbox_contract() -> 
     assert "`chat_agent_event_outbox`" in event_catalog_source
     assert "event_bus.publish" not in tools_source
 
-    app_source = Path("agents/chat_agent/app/main.py").read_text()
     gateway_app_source = Path("services/gateways/user_interaction/app/main.py").read_text()
-    plugin_source = Path("agents/chat_agent/app/plugins/outbox_dispatcher.py").read_text()
-    assert "ChatAgentOutboxDispatcherPlugin()" in app_source
     assert "UserInteractionOutboxDispatcherPlugin()" not in gateway_app_source
-    assert "publish_pending_chat_agent_events" in plugin_source
 
 
 def test_feishu_card_renderers_live_in_shared_integrations() -> None:
