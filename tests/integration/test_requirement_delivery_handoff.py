@@ -569,7 +569,7 @@ async def _next_delivery_event(bus, event_type, group):
         return await asyncio.wait_for(anext(events), 15)
 
 
-async def _native_requirement_app(monkeypatch, sessions, bus, *, company_id):
+async def _native_requirement_app(monkeypatch, sessions, bus, *, company_id, requirement_extractor=None):
     monkeypatch.setattr(settings, "control_plane_company_id", company_id)
     monkeypatch.setattr(settings, "internal_service_key", "synthetic-internal-key")
     monkeypatch.setattr(settings, "pm_api_key", "synthetic-pm-key")
@@ -607,7 +607,7 @@ async def _native_requirement_app(monkeypatch, sessions, bus, *, company_id):
     rm = RequirementManagerAgent(
         db=requirement_db,
         bus=bus,
-        requirement_extractor=Mock(extract=extract),
+        requirement_extractor=requirement_extractor or Mock(extract=extract),
         vectors=Mock(add_requirements_batch=AsyncMock(), update_requirement_status=AsyncMock()),
     )
     monkeypatch.setattr(rm._ingest_side_effects, "_notifier", Mock(send=AsyncMock()))
