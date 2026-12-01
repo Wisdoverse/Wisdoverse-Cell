@@ -5,9 +5,10 @@ import pytest
 
 from agents.dev_agent.core.config import DevCoreConfig
 from agents.dev_agent.core.domain.lifecycle.task_lifecycle import COMPLETED, FAILED, PLANNING
-from agents.dev_agent.core.domain.qa_handoff import verified_mr_head
+from agents.dev_agent.core.domain.qa_handoff import read_mr_head
 from agents.dev_agent.core.result_collector import ResultCollector
 from agents.dev_agent.models.schemas import VALID_TRANSITIONS
+from shared.control_plane.agent_catalog import LEGACY_RUNTIME_MODULE_ID_ALIASES
 from shared.schemas.event import EventTypes
 
 
@@ -39,6 +40,34 @@ def test_completed_is_terminal():
     assert VALID_TRANSITIONS["completed"] == set()
 
 
+@pytest.mark.parametrize("separator", ["-", "_", " "])
+@pytest.mark.parametrize(
+    ("name", "canonical_id"),
+    [(name, name) for name in (
+        "chat-agent", "pjm-agent", "sync-module", "analysis-module", "requirement-manager",
+        "evolution-module", "qa-agent", "dev-agent",
+    )] + list(LEGACY_RUNTIME_MODULE_ID_ALIASES.items()),
+)
+def test_infer_agent_name_recognizes_supported_runtime_ids(name, canonical_id, separator):
+    collector = ResultCollector(AsyncMock(), AsyncMock(), AsyncMock(), AsyncMock())
+    task = SimpleNamespace(task_title=f"Improve {name.replace('-', separator).upper()} delivery")
+    assert collector._infer_agent_name(task) == canonical_id
+
+
+@pytest.mark.parametrize(
+    ("title", "canonical_id"),
+    [
+        ("Dev Agent and chat-agent", "chat-agent"),
+        ("dev-agent and sync-agent", "dev-agent"),
+        ("sync-agent and QA Agent", "qa-agent"),
+        ("Unspecified runtime", "dev-agent"),
+    ],
+)
+def test_infer_agent_name_preserves_runtime_priority(title, canonical_id):
+    collector = ResultCollector(AsyncMock(), AsyncMock(), AsyncMock(), AsyncMock())
+    assert collector._infer_agent_name(SimpleNamespace(task_title=title)) == canonical_id
+
+
 @pytest.mark.parametrize(
     "invalid_identity",
     [
@@ -64,7 +93,9 @@ def test_mr_head_rejects_wrong_project_branch_state_or_sha(invalid_identity):
         "sha": "a" * 40,
         **invalid_identity,
     }
-    assert verified_mr_head(mr, project_id=42, mr_iid=7, source_branch="dev/wp-123") is None
+    assert read_mr_head(mr, project_id=42, mr_iid=7, source_branch="dev/wp-123") == (
+        None, "gitlab_mr_invalid",
+    )
 
 
 @pytest.mark.asyncio
@@ -73,7 +104,7 @@ async def test_completion_binds_only_verified_head_and_preserves_trace(head_read
     task = SimpleNamespace(
         id="dev-1",
         wp_id=123,
-        task_title="Dev Agent task",
+        task_title="qa-agent task",
         risk_level="MEDIUM",
         workflow_id="workflow-123",
     )
@@ -116,12 +147,13 @@ async def test_completion_binds_only_verified_head_and_preserves_trace(head_read
     gitlab.get_merge_request.assert_awaited_once_with(7)
     if head_ready:
         requested = by_type[EventTypes.QA_RUN_REQUESTED]
+        assert requested.payload["agent_name"] == "qa-agent"
         assert requested.payload["gitlab_project_id"] == 42
         assert requested.payload["commit_sha"] == "a" * 40
         assert requested.metadata.trace_id == "trace-from-pjm"
         handoff = repo.save_qa_handoff.await_args.args[1]
         assert handoff["qa_trigger_event_id"] == requested.event_id
-        assert handoff["runtime_target"] == "agents/dev_agent"
+        assert handoff["runtime_target"] == "agents/qa_agent"
         assert handoff["forge_source_provenance"] == "unverified"
     else:
         assert EventTypes.QA_RUN_REQUESTED not in by_type

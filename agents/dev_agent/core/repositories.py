@@ -102,6 +102,9 @@ class DevTaskRepositoryPort(Protocol):
     async def lock_by_mr_iid(self, project_id: int, mr_iid: int) -> DevTaskRecord | None:
         """Lock a task by its GitLab project and merge-request IID."""
 
+    async def lock_by_qa_trigger(self, trigger_id: str) -> DevTaskRecord | None:
+        """Lock the task awaiting the specified QA trigger."""
+
     async def save_qa_handoff(self, task_id: DevTaskId, handoff: dict[str, Any]) -> None:
         """Save the current QA expectation and any correlated result."""
 

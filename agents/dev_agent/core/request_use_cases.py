@@ -104,6 +104,7 @@ class DevRequestUseCase:
             )
 
         result = {
+            "task_id": task.id,
             "wp_id": task.wp_id,
             "status": task.status,
             "risk_level": task.risk_level,

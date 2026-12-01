@@ -8,13 +8,19 @@ from pydantic import ValidationError
 
 from shared.core import is_qa_acceptance_failed, is_qa_acceptance_passed, request_error
 from shared.core.identifiers import DevTaskId
+from shared.core.qa_acceptance import QA_GATE_ERROR
 from shared.schemas.event import Event, EventTypes
 from shared.utils.logger import get_logger
 
 from ..models.schemas import SanitizedTask, TaskInput
 from .domain.delivery_policy import DevDeliveryWorkflowPolicy
 from .domain.lifecycle.task_lifecycle import MR_CREATED, REVIEWING
-from .domain.qa_handoff import AcceptedQAResult, DevQAHandoff, QADeliveryResult
+from .domain.qa_handoff import (
+    AcceptedQAResult,
+    DevQAHandoff,
+    QADeliveryResult,
+    RetryableQASourceResult,
+)
 from .domain.task_values import RiskLevel
 from .input_sanitizer import InputRejectedError
 from .repositories import DevTaskRecord, DevTaskRepositoryPort, DevWorkflowLogRepositoryPort
@@ -47,7 +53,9 @@ class DevResultCollectorPort(Protocol):
     ) -> list[Event]:
         """Handle one QA result payload."""
 
-    async def prepare_qa_handoff(self, task: DevTaskRecord) -> Event | None:
+    async def prepare_qa_handoff(
+        self, task: DevTaskRecord, *, allow_retry: bool = False
+    ) -> Event | None:
         """Prepare the current MR head for QA."""
 
     async def verify_qa_result(
@@ -229,8 +237,13 @@ class DevEventUseCase:
             event.source_agent != "qa-agent"
             or event.payload.get("trigger") != "event"
             or not isinstance(summary, dict)
-            or not (is_qa_acceptance_passed(summary) or is_qa_acceptance_failed(summary))
         ):
+            return []
+        if event.payload.get("source_retryable") is True:
+            if summary.get("l0_gate") == QA_GATE_ERROR and self._has_db():
+                await self._record_retryable_qa_source(event.payload)
+            return []
+        if not (is_qa_acceptance_passed(summary) or is_qa_acceptance_failed(summary)):
             return []
         try:
             completed = QADeliveryResult.model_validate(event.payload)
@@ -270,6 +283,10 @@ class DevEventUseCase:
             if handoff is None:
                 logger.info("qa_result_stale_or_unverified", event_id=event.event_id)
                 return []
+            if handoff.recovery_reason is not None:
+                await repo.save_qa_handoff(task.id, handoff.model_dump(exclude_none=True))
+                await uow.commit()
+                return []
             result = await collector.handle_qa_result(task, event.payload)
             accepted = AcceptedQAResult(
                 **completed.model_dump(),
@@ -290,6 +307,34 @@ class DevEventUseCase:
         await collector.notify_qa_result(task, result)
         return []
 
+    async def _record_retryable_qa_source(self, payload: dict[str, Any]) -> None:
+        try:
+            completion = RetryableQASourceResult.model_validate(payload)
+        except ValidationError:
+            return
+        async with self._uow_factory() as uow:
+            repo = uow.tasks
+            task = await repo.lock_by_qa_trigger(completion.qa_trigger_event_id)
+            if task is None or task.status != REVIEWING:
+                return
+            try:
+                handoff = DevQAHandoff.model_validate(task.qa_handoff)
+            except ValidationError:
+                return
+            if (
+                handoff.workflow_id != task.workflow_id
+                or handoff.wp_id != task.wp_id
+                or handoff.gitlab_project_id != task.gitlab_project_id
+                or handoff.mr_iid != task.mr_iid
+                or handoff.agent_name != completion.agent_name
+                or handoff.accepted_result is not None
+                or handoff.recovery_reason is not None
+            ):
+                return
+            retryable = handoff.model_copy(update={"recovery_reason": "qa_source_unavailable"})
+            await repo.save_qa_handoff(task.id, retryable.model_dump(exclude_none=True))
+            await uow.commit()
+
     async def refresh_qa_handoff(self, request: dict[str, Any]) -> dict[str, Any]:
         task_id = request.get("task_id")
         if not isinstance(task_id, str) or not task_id.strip() or len(task_id) > 256:
@@ -298,15 +343,25 @@ class DevEventUseCase:
             task = await uow.tasks.lock_by_id(DevTaskId(task_id))
             if task is None or task.status not in (MR_CREATED, REVIEWING):
                 return request_error("Task is not awaiting QA", "dev_task_not_awaiting_qa")
+            current = None
+            if task.qa_handoff is not None:
+                try:
+                    current = DevQAHandoff.model_validate(task.qa_handoff).qa_trigger_event_id
+                except ValidationError:
+                    return request_error("Invalid stored QA handoff", "qa_handoff_invalid")
+            if request.get("expected_qa_trigger_event_id") != current:
+                return request_error("The QA trigger changed", "qa_handoff_trigger_conflict")
             collector = self._result_collector_factory(uow.tasks, uow.workflow_logs)
             if collector is None:
                 return request_error("GitLab is not configured", "dev_gitlab_not_configured")
-            staged = await collector.prepare_qa_handoff(task)
+            staged = await collector.prepare_qa_handoff(task, allow_retry=True)
             if staged is None:
                 return {"status": "not_staged", "task_id": task_id}
             await uow.outbox.add(staged)
             await uow.commit()
-            return {"status": "qa_requested", "task_id": task_id, "qa_trigger_event_id": staged.event_id}
+
+        await self._publish_staged_events([staged])
+        return {"status": "qa_requested", "task_id": task_id, "qa_trigger_event_id": staged.event_id}
 
 
 def _trace_id(event: Event) -> str | None:

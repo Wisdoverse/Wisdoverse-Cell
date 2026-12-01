@@ -11,6 +11,14 @@ _HEAD_PATTERN = r"^[0-9a-f]{40}$"
 HeadSha = Annotated[str, Field(pattern=_HEAD_PATTERN)]
 Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 TriggerId = Annotated[str, Field(pattern=r"^evt_[0-7][0-9a-hjkmnp-tv-z]{25}$")]
+QARunId = Annotated[str, Field(pattern=r"^[0-7][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{25}$")]
+QARecoveryReason = Literal[
+    "qa_source_unavailable",
+    "gitlab_mr_unavailable",
+    "gitlab_mr_invalid",
+    "gitlab_head_changed",
+]
+RETRYABLE_QA_RECOVERY = {"qa_source_unavailable", "gitlab_mr_unavailable"}
 
 
 class QASourceEvidence(BaseModel):
@@ -30,7 +38,7 @@ class QASourceEvidence(BaseModel):
 class QADeliveryResult(BaseModel):
     model_config = ConfigDict(strict=True, frozen=True)
 
-    run_id: str = Field(pattern=r"^[0-7][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{25}$")
+    run_id: QARunId
     gitlab_project_id: int = Field(gt=0)
     mr_iid: int = Field(gt=0)
     agent_name: str
@@ -54,6 +62,19 @@ class AcceptedQAResult(QADeliveryResult):
     verdict: Literal["PASS", "FAIL"]
 
 
+class RetryableQASourceResult(BaseModel):
+    model_config = ConfigDict(strict=True, frozen=True)
+
+    run_id: QARunId
+    qa_trigger_event_id: TriggerId
+    agent_name: str
+    source_retryable: Literal[True]
+    source_evidence: None = None
+    gitlab_project_id: None = None
+    mr_iid: None = None
+    commit_sha: None = None
+
+
 class DevQAHandoff(BaseModel):
     model_config = ConfigDict(strict=True, frozen=True)
 
@@ -67,12 +88,13 @@ class DevQAHandoff(BaseModel):
     runtime_target: str
     forge_source_provenance: Literal["unverified"] = "unverified"
     accepted_result: AcceptedQAResult | None = None
+    recovery_reason: QARecoveryReason | None = None
 
 
-def verified_mr_head(
+def read_mr_head(
     mr: dict, *, project_id: int, mr_iid: int, source_branch: str
-) -> str | None:
-    """Return the head of an open MR within the configured project and branches."""
+) -> tuple[str | None, QARecoveryReason | None]:
+    """Return the head or the reason that the MR cannot bind a QA run."""
     identity = {
         "iid": mr_iid,
         "source_project_id": project_id,
@@ -81,23 +103,25 @@ def verified_mr_head(
     if "project_id" in mr:
         identity["project_id"] = project_id
     if any(type(mr.get(key)) is not int or mr[key] != value for key, value in identity.items()):
-        return None
+        return None, "gitlab_mr_invalid"
     if (
         mr.get("state") != "opened"
         or mr.get("source_branch") != source_branch
         or mr.get("target_branch") != "main"
     ):
-        return None
+        return None, "gitlab_mr_invalid"
 
     diff_refs = mr.get("diff_refs")
     if diff_refs is not None and not isinstance(diff_refs, dict):
-        return None
+        return None, "gitlab_mr_invalid"
     heads = [
         sha for sha in (mr.get("sha"), (diff_refs or {}).get("head_sha"))
         if sha is not None and sha != ""
     ]
-    if not heads or any(
+    if not heads:
+        return None, "gitlab_mr_unavailable"
+    if any(
         not isinstance(sha, str) or not re.fullmatch(_HEAD_PATTERN, sha) for sha in heads
-    ):
-        return None
-    return heads[0] if len(set(heads)) == 1 else None
+    ) or len(set(heads)) != 1:
+        return None, "gitlab_mr_invalid"
+    return heads[0], None

@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from pydantic import ValidationError
 
-from shared.control_plane.agent_catalog import get_runtime_module
+from shared.control_plane.agent_catalog import LEGACY_RUNTIME_MODULE_ID_ALIASES, get_runtime_module
 from shared.core import (
     GitLabMergeRequestPort,
     is_qa_acceptance_failed,
     is_qa_acceptance_passed,
 )
 from shared.core.identifiers import DevTaskId, WorkPackageId
+from shared.core.integration_ports import GitLabMergeRequestUnavailable
 from shared.schemas.event import Event, EventTypes
 from shared.utils.logger import get_logger
 
@@ -27,7 +28,13 @@ from .domain.lifecycle.task_lifecycle import (
     REVIEWING,
     SECURITY_SCANNING,
 )
-from .domain.qa_handoff import DevQAHandoff, QADeliveryResult, verified_mr_head
+from .domain.qa_handoff import (
+    RETRYABLE_QA_RECOVERY,
+    DevQAHandoff,
+    QADeliveryResult,
+    QARecoveryReason,
+    read_mr_head,
+)
 from .notifier import DevNotifier
 from .repositories import DevTaskRecord, DevTaskRepositoryPort
 from .security_scanner import SecurityScanner
@@ -160,14 +167,16 @@ class ResultCollector:
 
         return events
 
-    async def prepare_qa_handoff(self, task: DevTaskRecord) -> Event | None:
-        """Stage a new QA expectation for a verified, previously unrequested head."""
+    async def prepare_qa_handoff(
+        self, task: DevTaskRecord, *, allow_retry: bool = False
+    ) -> Event | None:
+        """Stage QA for a verified new head or an explicitly retried handoff."""
         if task.status not in (MR_CREATED, REVIEWING) or not task.workflow_id:
             return None
         project_id, mr_iid = task.gitlab_project_id, task.mr_iid
         if not project_id or not mr_iid or project_id != self._config.gitlab_project_id:
             return None
-        head_sha = await self._current_mr_head(task, project_id, mr_iid)
+        head_sha, _ = await self._current_mr_head(task, project_id, mr_iid)
         if head_sha is None:
             return None
         if task.qa_handoff:
@@ -175,9 +184,17 @@ class ResultCollector:
                 previous = DevQAHandoff.model_validate(task.qa_handoff)
             except ValidationError:
                 return None
-            if (previous.gitlab_project_id, previous.mr_iid, previous.head_sha) == (
-                project_id, mr_iid, head_sha,
-            ):
+            same_head = (previous.gitlab_project_id, previous.mr_iid, previous.head_sha) == (
+                project_id, mr_iid, head_sha
+            )
+            retrying = (
+                allow_retry
+                and previous.workflow_id == task.workflow_id
+                and previous.wp_id == task.wp_id
+                and previous.accepted_result is None
+                and previous.recovery_reason in RETRYABLE_QA_RECOVERY
+            )
+            if same_head and not retrying:
                 return None
 
         agent_name = self._infer_agent_name(task)
@@ -216,7 +233,7 @@ class ResultCollector:
     async def verify_qa_result(
         self, task: DevTaskRecord, result: QADeliveryResult
     ) -> DevQAHandoff | None:
-        """Match the QA result and verify the currently open MR still has that head."""
+        """Match the QA result and record any obstacle to live head verification."""
         try:
             handoff = DevQAHandoff.model_validate(task.qa_handoff)
         except ValidationError:
@@ -231,20 +248,27 @@ class ResultCollector:
             or not result.matches(handoff)
         ):
             return None
-        current_head = await self._current_mr_head(task, handoff.gitlab_project_id, handoff.mr_iid)
-        return handoff if current_head == handoff.head_sha else None
+        current_head, reason = await self._current_mr_head(
+            task, handoff.gitlab_project_id, handoff.mr_iid
+        )
+        if reason is None and current_head != handoff.head_sha:
+            reason = "gitlab_head_changed"
+        return handoff.model_copy(update={"recovery_reason": reason})
 
     async def _current_mr_head(
         self, task: DevTaskRecord, project_id: int, mr_iid: int
-    ) -> str | None:
+    ) -> tuple[str | None, QARecoveryReason | None]:
         try:
             mr = await self._gitlab.get_merge_request(mr_iid)
+        except GitLabMergeRequestUnavailable:
+            logger.info("qa_mr_read_unavailable", task_id=task.id)
+            return None, "gitlab_mr_unavailable"
         except Exception as exc:
-            logger.info("qa_mr_read_unavailable", task_id=task.id, error_type=type(exc).__name__)
-            return None
+            logger.info("qa_mr_read_rejected", task_id=task.id, error_type=type(exc).__name__)
+            return None, "gitlab_mr_invalid"
         if not isinstance(mr, dict):
-            return None
-        return verified_mr_head(
+            return None, "gitlab_mr_invalid"
+        return read_mr_head(
             mr, project_id=project_id, mr_iid=mr_iid, source_branch=f"dev/wp-{task.wp_id}"
         )
 
@@ -380,7 +404,7 @@ class ResultCollector:
         return "."
 
     def _infer_agent_name(self, task) -> str:
-        title = (task.task_title or "").lower()
+        title = (task.task_title or "").lower().replace("-", " ").replace("_", " ")
         for name in [
             "chat-agent",
             "pjm-agent",
@@ -391,6 +415,9 @@ class ResultCollector:
             "qa-agent",
             "dev-agent",
         ]:
-            if name.replace("-", "_") in title or name.replace("-", " ") in title:
+            if name.replace("-", " ") in title:
+                return name
+        for alias, name in LEGACY_RUNTIME_MODULE_ID_ALIASES.items():
+            if alias.replace("-", " ") in title:
                 return name
         return "dev-agent"

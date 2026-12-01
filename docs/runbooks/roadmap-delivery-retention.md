@@ -37,6 +37,63 @@ the receipt or replay an uncertain external action. Monitor dispatcher failures,
 decomposition failures and HTTP context-verification errors using the existing
 runtime logs/readiness and tracing. Logs omit tokens and reviewed content.
 
+## Dev QA correlation rollout
+
+Pause new Dev intake during the rollout. Record affected work packages with
+their Dev task, Forge workflow, GitLab MR, and latest QA run. Confirm each
+Forge workflow and MR state at the provider before deciding how to resume work.
+
+1. Deploy the fail-closed QA and Dev compatibility release. All QA completions
+   leave tasks at their current status. Active tasks can remain in `mr_created`
+   or `reviewing` until the correlated path is available or an operator closes them.
+2. Apply the shared Alembic migration `20261001_dev_qa_handoff`. Deploy the
+   correlated Dev consumer. Keep intake paused while QA still emits legacy callbacks.
+3. Deploy the QA producer that verifies GitLab source. Confirm the QA outbox
+   emits source evidence for the same project, IID, head, and Dev trigger.
+4. Verify one approved delivery through the GitLab read, QA run, and Dev status.
+   Confirm the stored evidence after a Dev restart. Resume intake after the operator accepts the result.
+
+After the migration, use the Dev owner's read-only database access to inventory old tasks.
+Use the Dev API to change individual tasks.
+
+```sql
+BEGIN READ ONLY;
+SELECT id, wp_id, status, workflow_id, gitlab_project_id, mr_iid, mr_url
+FROM dev_agent_tasks
+WHERE status IN ('mr_created', 'reviewing')
+  AND (gitlab_project_id IS NULL OR qa_handoff IS NULL OR qa_handoff = 'null'::jsonb)
+ORDER BY wp_id;
+COMMIT;
+```
+
+For a task with a stored project and no handoff, check the project, work package,
+and the intended runtime with the delivery owner. With the verified-source QA producer
+running, call [`refresh_qa_handoff`](../../agents/dev_agent/README.md#refresh-qa-for-an-existing-merge-request)
+with a null expected trigger. Dev checks the project and IID against the live, open
+MR. It verifies source branch `dev/wp-{wp_id}`, target branch `main`, and the head SHA.
+After `qa_requested`, record the new trigger ID. Use `get_task_status` to verify the
+accepted run. For `not_staged`, inspect the MR and Dev status before another request.
+
+For a task with a null project, Dev lacks the identity required to refresh.
+Review the work package, Forge workflow, and GitLab history with the delivery owner.
+Resolve in-flight external work through its provider before changing the Dev task.
+Record the technical approval and disposition in the work package. Cancel the old
+Dev task with `POST /api/v1/dev/tasks/{task_id}/cancel`. Confirm `failed` with
+`GET /api/v1/dev/tasks/{wp_id}`. Cancellation changes the Dev record and leaves the
+external workflow, branch, and MR under their existing owners.
+
+If the work is still required, submit an approved replacement work package through
+the normal requirement and PJM delivery flow. Link it to the old work package.
+Record how to handle the original MR. Dev assigns one task per work package.
+`retry_task` schedules another Forge execution and can run with only a title if
+the latest workflow log lacks task input. Use the replacement path for cutover.
+Keep the original row and callback history. Each replacement must pass the normal
+approval and QA gates.
+
+If rollout verification fails, pause intake and return QA and Dev to the approved
+fail-closed compatibility release. Retain the additive schema and outbox records.
+Reconcile pending requests by their stored triggers before resuming the correlated path.
+
 ## Physical audit and knowledge retention
 
 `CONTROL_PLANE_RETENTION_ENABLED=false` is the default. Preview does not require

@@ -660,8 +660,15 @@ SHA-256 digests for the report and manifest. Dev reads the MR head again
 before applying the result. An unverified callback cannot complete the task
 or start rework. Any supplied top-level commit SHA must match the evidence.
 
-Dev locks the task for the merge request for the duration of the transaction.
-The handler applies the QA result only while the task is in `reviewing`.
+An event-triggered L0 `ERROR` can carry `source_retryable: true` and
+`qa_trigger_event_id`. This diagnostic carries no source evidence, project, IID,
+or head. Dev records `qa_source_unavailable` for the current handoff and runtime.
+If a verified callback arrives during a temporary GitLab failure, Dev
+records `gitlab_mr_unavailable`. Both paths preserve the reviewing task and
+its rework budget. An operator can refresh against the current trigger to
+request QA again after Dev verifies the live head. The refresh stages a new
+trigger ID.
+
 Dev records the accepted result and stages any resulting terminal event in
 `dev_agent_event_outbox` in the same transaction as the task transition.
 A replay against a terminal task stages no additional event.

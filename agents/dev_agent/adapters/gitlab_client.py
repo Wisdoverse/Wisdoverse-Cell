@@ -5,6 +5,7 @@ from typing import Any
 
 import httpx
 
+from shared.core.integration_ports import GitLabMergeRequestUnavailable
 from shared.infra.circuit_breaker import CircuitBreaker
 from shared.utils.logger import get_logger
 
@@ -15,6 +16,10 @@ logger = get_logger("dev_agent.gitlab")
 
 class GitLabClientError(Exception):
     pass
+
+
+class GitLabTransientClientError(GitLabClientError, GitLabMergeRequestUnavailable):
+    """GitLab may accept the operation after recovery."""
 
 
 class GitLabClient:
@@ -92,7 +97,7 @@ class GitLabClient:
     async def _request(self, method: str, path: str, **kwargs) -> Any:
         if not self._circuit_breaker.can_execute():
             CIRCUIT_BREAKER_STATE.labels(target="gitlab").set(1)
-            raise GitLabClientError("GitLab circuit breaker is open")
+            raise GitLabTransientClientError("GitLab circuit breaker is open")
 
         url = f"{self._base_url}{path}"
         headers = {"PRIVATE-TOKEN": self._token}
@@ -103,9 +108,11 @@ class GitLabClient:
             if response.status_code >= 500:
                 self._circuit_breaker.record_failure()
                 MR_CREATION_ERRORS.inc()
-                raise GitLabClientError(
+                raise GitLabTransientClientError(
                     f"GitLab {response.status_code}: {response.text[:200]}"
                 )
+            if response.status_code in (408, 429):
+                raise GitLabTransientClientError(f"GitLab {response.status_code}")
             if response.status_code >= 400:
                 MR_CREATION_ERRORS.inc()
                 raise GitLabClientError(
@@ -117,4 +124,4 @@ class GitLabClient:
         except httpx.HTTPError as e:
             self._circuit_breaker.record_failure()
             MR_CREATION_ERRORS.inc()
-            raise GitLabClientError(f"HTTP error: {e}") from e
+            raise GitLabTransientClientError(f"HTTP error: {e}") from e

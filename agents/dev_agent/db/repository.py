@@ -77,6 +77,14 @@ class DevTaskRepository:
         )
         return result.scalar_one_or_none()
 
+    async def lock_by_qa_trigger(self, trigger_id: str) -> DevAgentTask | None:
+        result = await self.session.execute(
+            select(DevAgentTask).where(
+                DevAgentTask.qa_handoff["qa_trigger_event_id"].as_string() == trigger_id,
+            ).with_for_update()
+        )
+        return result.scalar_one_or_none()
+
     async def save_qa_handoff(self, task_id: DevTaskId, handoff: dict) -> None:
         await self.session.execute(
             update(DevAgentTask).where(DevAgentTask.id == str(task_id)).values(qa_handoff=handoff)
