@@ -331,8 +331,33 @@ async def test_reject_decomposition_requires_operator_for_control_plane_rejectio
     approval_gate.reject_for_sensitive_action.assert_not_awaited()
 
 
+def _decomposition_record(status, *, native=False):
+    record = SimpleNamespace(status=status, project_id=456, assignee_id=789)
+    if native:
+        record.decompose_result = {
+            "delivery_context": {
+                "native_intake": {
+                    "control_plane_run_id": "run-native-test",
+                    "native_request_hash": "1" * 64,
+                }
+            }
+        }
+    return record
+
+
 @pytest.mark.asyncio
-async def test_handle_decompose_skips_in_progress_write_replay():
+@pytest.mark.parametrize(
+    ("status", "native"),
+    [
+        ("pending", False),
+        ("writing", False),
+        ("approved", False),
+        ("write_failed", False),
+        ("failed", True),
+        ("rejected", True),
+    ],
+)
+async def test_handle_decompose_preserves_records_that_block_replay(status, native):
     decompose_service = MagicMock()
     decompose_service.decompose = AsyncMock()
     orchestrator = DecompositionOrchestrator(
@@ -345,7 +370,7 @@ async def test_handle_decompose_skips_in_progress_write_replay():
         outbox_store=_outbox_store(),
     )
     repo = MagicMock()
-    repo.get_by_wp_id = AsyncMock(return_value=SimpleNamespace(status="writing"))
+    repo.get_by_wp_id = AsyncMock(return_value=_decomposition_record(status, native=native))
     repo.delete_by_wp_id = AsyncMock()
     orchestrator._decomposition_store = _decomposition_store(repo)
 
@@ -364,6 +389,8 @@ async def test_handle_decompose_skips_in_progress_write_replay():
 
     assert result == []
     repo.delete_by_wp_id.assert_not_awaited()
+    repo.commit.assert_not_awaited()
+    repo.stage_event.assert_not_awaited()
     decompose_service.decompose.assert_not_awaited()
 
 
@@ -519,7 +546,8 @@ async def test_delivery_persistence_failure_prevents_approval_card_and_success_e
 
 
 @pytest.mark.asyncio
-async def test_retry_decompose_allows_write_failed_records():
+@pytest.mark.parametrize("status", ["failed", "rejected", "write_failed"])
+async def test_retry_decompose_requeues_legacy_recoverable_records(status):
     op_client = MagicMock()
     op_client.get_work_package = AsyncMock(
         return_value={
@@ -548,19 +576,16 @@ async def test_retry_decompose_allows_write_failed_records():
     orchestrator._mark_pjm_event_published = AsyncMock()
     orchestrator._mark_pjm_event_failed = AsyncMock()
     repo = MagicMock()
-    repo.get_by_wp_id = AsyncMock(
-        return_value=SimpleNamespace(
-            status="write_failed",
-            project_id=456,
-            assignee_id=789,
-        )
-    )
+    record = _decomposition_record(status)
+    repo.get_by_wp_id = AsyncMock(side_effect=[record, record, None])
     repo.delete_by_wp_id = AsyncMock(return_value=True)
     orchestrator._decomposition_store = _decomposition_store(repo)
 
     result = await orchestrator.retry_decompose(123)
 
     assert result == {"status": "retrying", "wp_id": 123}
+    assert (await orchestrator.retry_decompose(123))["error_code"] == "pm.decomposition_not_found"
+    op_client.get_work_package.assert_awaited_once_with(123)
     repo.delete_by_wp_id.assert_awaited_once_with(123)
     repo.stage_event.assert_awaited_once()
     event_publisher.publish.assert_awaited_once()
@@ -569,6 +594,52 @@ async def test_retry_decompose_allows_write_failed_records():
     assert published.payload["assignee_id"] == 789
     orchestrator._mark_pjm_event_published.assert_awaited_once_with(published)
     orchestrator._mark_pjm_event_failed.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("after_provider_read", [False, True], ids=["initial", "recheck"])
+@pytest.mark.parametrize(
+    ("status", "native"),
+    [
+        ("pending", False),
+        ("writing", False),
+        ("approved", False),
+        ("failed", True),
+        ("rejected", True),
+        ("write_failed", True),
+    ],
+)
+async def test_retry_decompose_checks_status_and_lineage_twice(status, native, after_provider_read):
+    record = _decomposition_record(status, native=native)
+    snapshots = [_decomposition_record("write_failed"), record] if after_provider_read else [record]
+    repo = MagicMock(
+        get_by_wp_id=AsyncMock(side_effect=snapshots), delete_by_wp_id=AsyncMock()
+    )
+    fetch = AsyncMock(return_value={"subject": "Split feature"})
+    publish = AsyncMock()
+    orchestrator = DecompositionOrchestrator(
+        db_manager=MagicMock(),
+        op_writer=MagicMock(),
+        decompose_service=MagicMock(),
+        push_service=MagicMock(),
+        create_event_fn=MagicMock(),
+        event_publisher=MagicMock(publish=publish),
+        op_client=MagicMock(get_work_package=fetch),
+        decomposition_store=_decomposition_store(repo),
+    )
+
+    result = await orchestrator.retry_decompose(123)
+
+    expected = (
+        "native_intake_reconciliation_required" if native else "pm.decomposition_retry_not_allowed"
+    )
+    assert result["error_code"] == expected
+    assert result["status"] == status
+    assert fetch.await_count == int(after_provider_read)
+    repo.delete_by_wp_id.assert_not_awaited()
+    repo.stage_event.assert_not_awaited()
+    repo.commit.assert_not_awaited()
+    publish.assert_not_awaited()
 
 
 @pytest.mark.asyncio

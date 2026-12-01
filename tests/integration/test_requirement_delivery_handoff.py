@@ -21,12 +21,14 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from agents.pjm_agent.core.config import PJMCoreConfig
 from agents.pjm_agent.core.decomposition_orchestrator import DecompositionOrchestrator
+from agents.pjm_agent.core.decomposition_recovery_workflow import DecompositionRecoveryWorkflow
+from agents.pjm_agent.core.domain.lifecycle.decomposition_lifecycle import WRITE_FAILED
 from agents.pjm_agent.core.op_writer import OPWriterService
 from agents.pjm_agent.db.database import DatabaseManager as PJMDatabase
 from agents.pjm_agent.db.decomposition_store import SqlAlchemyPJMDecompositionStore
 from agents.pjm_agent.db.outbox_store import SqlAlchemyPJMEventOutboxStore
 from agents.pjm_agent.models.base import Base as PJMBase
-from agents.pjm_agent.models.pm import PJMEventOutbox
+from agents.pjm_agent.models.pm import DecompositionRecord, PJMEventOutbox
 from agents.pjm_agent.models.schemas import WBSResult
 from agents.pjm_agent.service.agent import PMAgent
 from agents.requirement_manager.adapters.delivery_context import HttpDeliveryContextVerifier
@@ -60,6 +62,7 @@ from shared.control_plane.approval_gate import ApprovalGateService
 from shared.control_plane.models import AgentRole, CompanyContext, Goal, WorkItem, WorkItemStatus
 from shared.control_plane.store_factory import ControlPlaneStores
 from shared.control_plane.tables import control_plane_metadata
+from shared.core.identifiers import OpenProjectProjectId, WorkPackageId
 from shared.infra.event_bus import EventBus
 from shared.infra.native_executor_store import SqlAlchemyNativeExecutorLedger
 from shared.integrations.openproject.client import OpenProjectClient
@@ -1052,6 +1055,7 @@ async def _exercise_native_delivery(
         denied_retry = await restarted.retry_decompose(wp_id)
         assert denied_retry["error_code"] == "native_intake_reconciliation_required"
         assert await restarted.handle_decompose(event) == []
+        assert await restarted.get_decompose(wp_id) == wbs
         assert decompose.await_count == 1 and len(calls) == 3
     else:
         ready = await _next_delivery_event(bus, EventTypes.PM_TASKS_READY_FOR_DEV, "dev-agent")
@@ -1079,3 +1083,68 @@ async def _exercise_native_delivery(
             ).all()
         )
         assert len(released) == (0 if partial else 1)
+
+
+async def test_postgres_competing_pjm_retries_stage_one_requeue(monkeypatch):
+    async with _database() as (sessions, _):
+        database = PJMDatabase(DATABASE_URL)
+        monkeypatch.setattr(database, "async_session", sessions)
+        store = SqlAlchemyPJMDecompositionStore(database)
+        wp_id = WorkPackageId(902)
+        async with store.transaction() as decomposition:
+            await decomposition.create(wp_id, OpenProjectProjectId(71), {})
+            await decomposition.update_status(wp_id, WRITE_FAILED)
+            await decomposition.commit()
+
+        read_work_package = AsyncMock(return_value={"subject": "Synthetic retry"})
+        workflow = DecompositionRecoveryWorkflow(
+            decomposition_store=store,
+            op_client=Mock(get_work_package=read_work_package),
+        )
+        async with sessions() as locker, sessions() as observer:
+            await locker.execute(select(DecompositionRecord).with_for_update())
+            locker_pid = await locker.scalar(text("SELECT pg_backend_pid()"))
+            async with asyncio.TaskGroup() as retries:
+                first = retries.create_task(workflow.retry_decompose(wp_id))
+                second = retries.create_task(workflow.retry_decompose(wp_id))
+                try:
+                    async with asyncio.timeout(10):
+                        while True:
+                            # Follow both direct waiters and waiters queued behind them.
+                            waiting = await observer.scalar(
+                                text(
+                                    "WITH RECURSIVE blocked(pid) AS ("
+                                    "  SELECT CAST(:locker_pid AS int)"
+                                    "  UNION"
+                                    "  SELECT activity.pid FROM pg_stat_activity AS activity"
+                                    "  JOIN blocked ON blocked.pid = ANY(pg_blocking_pids(activity.pid))"
+                                    ") SELECT count(*) - 1 FROM blocked"
+                                ),
+                                {"locker_pid": locker_pid},
+                            )
+                            if waiting == 2:
+                                break
+                            await observer.rollback()
+                            await asyncio.sleep(0.01)
+                    assert read_work_package.await_count == 2
+                    assert await observer.scalar(select(PJMEventOutbox)) is None
+                finally:
+                    await locker.rollback()
+
+        async with sessions() as session:
+            outbox = list(await session.scalars(select(PJMEventOutbox)))
+            assert len(outbox) == 1
+            assert await session.scalar(select(DecompositionRecord)) is None
+
+        replies = [first.result(), second.result()]
+        (winner,) = [reply for reply in replies if reply.staged_events]
+        (refused,) = [reply for reply in replies if not reply.staged_events]
+        assert winner.response == {"status": "retrying", "wp_id": wp_id}
+        assert refused.response["error_code"] == "pm.decomposition_not_found"
+        (staged,) = winner.staged_events
+        (row,) = outbox
+        assert row.event_id == staged.event.event_id
+        assert row.event_type == EventTypes.SYNC_TASK_NEEDS_DECOMPOSE
+        assert row.status == "pending"
+        assert row.payload["wp_id"] == wp_id
+        assert row.payload["project_id"] == 71

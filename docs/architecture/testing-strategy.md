@@ -215,6 +215,21 @@ A tick resolves the method from `runtime.agent` before dispatch. The
 lifecycle test adds the method through a replacement agent after the first
 tick. Caching the original agent would prevent recovery.
 
+### PJM decomposition replay and retry
+
+The architecture check verifies the dependency on the PJM domain policy.
+Public workflow cases verify that blocked replays preserve existing records.
+Retry checks status and native handoff lineage before and after the
+OpenProject read. Both denial paths preserve the row and stage no event.
+[PJM workflow tests](../../agents/pjm_agent/tests/test_decomposition_approval.py)
+
+The PostgreSQL acceptance case makes two legacy retries wait on the same row.
+Both read OpenProject before the second transaction tries to lock the row.
+That transaction rechecks the policy, deletes the row, and stages one requeue.
+The losing retry sees the row is gone and stages nothing. The native
+uncertain-write case verifies that replay and retry preserve provider IDs and
+issue no additional creates. [PostgreSQL delivery tests](../../tests/integration/test_requirement_delivery_handoff.py)
+
 ---
 
 ## 4. Coverage Targets

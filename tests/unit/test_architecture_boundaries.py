@@ -4828,30 +4828,20 @@ def test_pjm_decomposition_approval_uses_work_package_id_value_object() -> None:
 
 
 def test_pjm_decomposition_workflows_use_domain_policy_service() -> None:
-    """PJM request/recovery status rules should live in a domain service."""
-    policy_source = Path("agents/pjm_agent/core/domain/decomposition_policy.py").read_text()
-    request_workflow_source = Path(
-        "agents/pjm_agent/core/decomposition_request_workflow.py"
-    ).read_text()
-    recovery_workflow_source = Path(
-        "agents/pjm_agent/core/decomposition_recovery_workflow.py"
-    ).read_text()
-    policy_test_path = Path("agents/pjm_agent/tests/unit/test_decomposition_workflow_policy.py")
-
-    assert "class DecompositionWorkflowPolicy" in policy_source
-    assert "class DecompositionIntakeDecision" in policy_source
-    assert "class DecompositionRetryDecision" in policy_source
-    assert "def intake_decision(" in policy_source
-    assert "def retry_decision(" in policy_source
-    assert "DecompositionWorkflowPolicy" in request_workflow_source
-    assert "self._workflow_policy = DecompositionWorkflowPolicy()" in request_workflow_source
-    assert "intake_decision = self._workflow_policy.intake_decision(" in request_workflow_source
-    assert "DecompositionWorkflowPolicy" in recovery_workflow_source
-    assert "self._workflow_policy = DecompositionWorkflowPolicy()" in recovery_workflow_source
-    assert "retry_decision = self._workflow_policy.retry_decision(" in recovery_workflow_source
-    assert "_EXISTING_BLOCKING_STATUSES" not in request_workflow_source
-    assert "_RECOVERABLE_STATUSES" not in recovery_workflow_source
-    assert policy_test_path.exists()
+    """PJM request and recovery workflows depend on the domain policy."""
+    root = Path("agents/pjm_agent/core")
+    workflows = (
+        (root / "decomposition_request_workflow.py", "intake_decision"),
+        (root / "decomposition_recovery_workflow.py", "retry_decision"),
+    )
+    for path, decision in workflows:
+        assert "domain.decomposition_policy" in _imported_modules(path)
+        calls = {
+            node.func.attr
+            for node in ast.walk(ast.parse(path.read_text()))
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+        }
+        assert decision in calls, f"{path} must consult the domain policy"
 
 
 def test_coordinator_service_uses_state_store_port() -> None:
