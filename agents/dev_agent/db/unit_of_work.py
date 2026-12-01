@@ -4,13 +4,15 @@ import inspect
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.schemas.event import Event
 
 from ..core.outbox_ports import DevEventOutboxStore
 from ..core.repositories import DevTaskRepositoryPort, DevWorkflowLogRepositoryPort
-from ..core.unit_of_work_ports import DevReconcileLockPort, DevUnitOfWork
+from ..core.unit_of_work_ports import DevReconcileLockPort, DevStorageUnavailable, DevUnitOfWork
 from .database import DatabaseManager
 from .outbox_store import SqlAlchemyDevEventOutboxSessionStore
 from .reconcile_lock import SqlAlchemyDevReconcileLock
@@ -148,9 +150,13 @@ class SqlAlchemyDevUnitOfWorkFactory:
             uow = SqlAlchemyDevUnitOfWork(session)
             try:
                 yield uow
-            except Exception:
-                if not uow.completed:
-                    await uow.rollback()
+            except (DBAPIError, SQLAlchemyTimeoutError, ConnectionError) as exc:
+                if not uow.completed and (
+                    not isinstance(exc, DBAPIError)
+                    or exc.connection_invalidated
+                    or getattr(exc.orig, "sqlstate", None) in {"40001", "40P01", "55P03"}
+                ):
+                    raise DevStorageUnavailable("Temporary Dev database failure") from exc
                 raise
             finally:
                 if not uow.completed:

@@ -22,7 +22,7 @@ from typing import Any, Literal
 
 from shared.config import settings
 from shared.observability.metrics import EVENT_PROCESSING_ERRORS
-from shared.schemas.agent import BaseAgent
+from shared.schemas.agent import BaseAgent, RetryableEventError
 from shared.utils.logger import get_logger
 
 logger = get_logger("agent.runtime")
@@ -404,14 +404,15 @@ class AgentRuntime:
                                 agent_id=self.agent_id,
                                 event_type=event.event_type,
                             ).inc()
+                            retryable = isinstance(handler_err, RetryableEventError)
                             logger.error(
                                 "event_handler_failed",
                                 agent_id=self.agent_id,
                                 event_type=event.event_type,
                                 event_id=event.event_id,
-                                error=str(handler_err),
+                                error=type(handler_err).__name__ if retryable else str(handler_err),
                             )
-                            if not await self._publish_to_dlq(event, str(handler_err)):
+                            if retryable or not await self._publish_to_dlq(event, str(handler_err)):
                                 raise
                         if result_events:
                             for out_event in result_events:
@@ -423,7 +424,7 @@ class AgentRuntime:
                 logger.error(
                     "event_loop_crashed",
                     agent_id=self.agent_id,
-                    error=str(e),
+                    error=type(e).__name__ if isinstance(e, RetryableEventError) else str(e),
                     restart_in=backoff,
                 )
                 await asyncio.sleep(backoff)

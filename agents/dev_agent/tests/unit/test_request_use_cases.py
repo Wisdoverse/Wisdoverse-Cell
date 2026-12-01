@@ -78,6 +78,7 @@ async def test_get_task_status_returns_serialized_task() -> None:
     )
 
     assert result == {
+        "task_id": "dev-1",
         "wp_id": 123,
         "status": "executing",
         "risk_level": "MEDIUM",

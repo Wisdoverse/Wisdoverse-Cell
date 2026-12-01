@@ -103,6 +103,35 @@ Per [`module-boundaries.md`](../../docs/architecture/module-boundaries.md) §2.5
 | `QA_FEISHU_WEBHOOK_URL` | - | QA-specific Feishu webhook |
 | `QA_HIGH_SEVERITY_CHECKS` | - | Comma-separated L1 checks that trigger Feishu |
 
+## Run scope and verdicts
+
+For API and event requests, use a runtime ID from the [runtime catalog](../../shared/control_plane/agent_catalog.py).
+QA also accepts underscore spellings and the legacy capability aliases in the catalog.
+A request without delivery metadata checks that runtime package in the QA environment.
+For local CLI runs, use a source file or directory inside the checkout.
+
+A request with an MR, a project ID, a commit, a branch, or a file list needs verified source.
+QA currently records `ERROR` for these requests until it can read the immutable delivery revision.
+The run and completion event retain the diagnostic.
+Dev requires L0 `PASS` before marking a task complete.
+On `ERROR`, Dev keeps the task in review and preserves the code rework budget.
+A replay of a historical delivery `PASS` returns the diagnostic and preserves the stored record.
+Verify historical events against the delivery revision before using them as acceptance evidence.
+
+Use `--diff` to limit a local run to changed Python files within the target.
+The runner reads the current checkout.
+Use a local Git revision as the base.
+If you specify a range, its right revision must resolve to the checked-out commit.
+Use `--format both` to include Markdown in JSON from the same check results.
+
+L0 reports `PASS` after source checks run without a blocking finding or execution error.
+Missing files, invalid diffs, and skipped L0 checks cannot produce a passing verdict.
+An L0 finding returns `FAIL` and exit code 1.
+A scope or execution error returns exit code 2.
+A valid L1-only or L2-only CLI run returns exit code 0 and records L0 `ERROR`.
+Treat local checks as diagnostic evidence for the selected checkout.
+Business acceptance requires evidence from the immutable delivery revision.
+
 ## Development
 
 ```bash

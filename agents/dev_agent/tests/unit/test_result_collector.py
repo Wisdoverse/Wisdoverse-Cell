@@ -4,9 +4,11 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from agents.dev_agent.core.config import DevCoreConfig
-from agents.dev_agent.core.domain.lifecycle.task_lifecycle import FAILED, PLANNING
+from agents.dev_agent.core.domain.lifecycle.task_lifecycle import COMPLETED, FAILED, PLANNING
+from agents.dev_agent.core.domain.qa_handoff import read_mr_head
 from agents.dev_agent.core.result_collector import ResultCollector
 from agents.dev_agent.models.schemas import VALID_TRANSITIONS
+from shared.control_plane.agent_catalog import LEGACY_RUNTIME_MODULE_ID_ALIASES
 from shared.schemas.event import EventTypes
 
 
@@ -38,74 +40,125 @@ def test_completed_is_terminal():
     assert VALID_TRANSITIONS["completed"] == set()
 
 
+@pytest.mark.parametrize("separator", ["-", "_", " "])
+@pytest.mark.parametrize(
+    ("name", "canonical_id"),
+    [(name, name) for name in (
+        "chat-agent", "pjm-agent", "sync-module", "analysis-module", "requirement-manager",
+        "evolution-module", "qa-agent", "dev-agent",
+    )] + list(LEGACY_RUNTIME_MODULE_ID_ALIASES.items()),
+)
+def test_infer_agent_name_recognizes_supported_runtime_ids(name, canonical_id, separator):
+    collector = ResultCollector(AsyncMock(), AsyncMock(), AsyncMock(), AsyncMock())
+    task = SimpleNamespace(task_title=f"Improve {name.replace('-', separator).upper()} delivery")
+    assert collector._infer_agent_name(task) == canonical_id
+
+
+@pytest.mark.parametrize(
+    ("title", "canonical_id"),
+    [
+        ("Dev Agent and chat-agent", "chat-agent"),
+        ("dev-agent and sync-agent", "dev-agent"),
+        ("sync-agent and QA Agent", "qa-agent"),
+        ("Unspecified runtime", "dev-agent"),
+    ],
+)
+def test_infer_agent_name_preserves_runtime_priority(title, canonical_id):
+    collector = ResultCollector(AsyncMock(), AsyncMock(), AsyncMock(), AsyncMock())
+    assert collector._infer_agent_name(SimpleNamespace(task_title=title)) == canonical_id
+
+
+@pytest.mark.parametrize(
+    "invalid_identity",
+    [
+        {"source_project_id": 81},
+        {"target_project_id": 81},
+        {"project_id": 81},
+        {"iid": 8},
+        {"state": "merged"},
+        {"source_branch": "dev/wp-124"},
+        {"target_branch": "release"},
+        {"sha": "deadbeef"},
+        {"diff_refs": {"head_sha": "b" * 40}},
+    ],
+)
+def test_mr_head_rejects_wrong_project_branch_state_or_sha(invalid_identity):
+    mr = {
+        "iid": 7,
+        "source_project_id": 42,
+        "target_project_id": 42,
+        "source_branch": "dev/wp-123",
+        "target_branch": "main",
+        "state": "opened",
+        "sha": "a" * 40,
+        **invalid_identity,
+    }
+    assert read_mr_head(mr, project_id=42, mr_iid=7, source_branch="dev/wp-123") == (
+        None, "gitlab_mr_invalid",
+    )
+
+
 @pytest.mark.asyncio
-async def test_result_collector_uses_injected_gitlab_project_id_for_qa_event():
+@pytest.mark.parametrize("head_ready", [True, False])
+async def test_completion_binds_only_verified_head_and_preserves_trace(head_ready):
     task = SimpleNamespace(
         id="dev-1",
         wp_id=123,
-        task_title="Dev Agent task",
+        task_title="qa-agent task",
         risk_level="MEDIUM",
+        workflow_id="workflow-123",
     )
     repo = AsyncMock()
     repo.update_status = AsyncMock(return_value=True)
+    repo.get_by_id.return_value = SimpleNamespace(
+        **vars(task), gitlab_project_id=42, mr_iid=7, status="mr_created", qa_handoff=None,
+    )
+    log_repo = AsyncMock()
+    log_repo.get_by_task_id.return_value = SimpleNamespace(
+        workflow_json={"metadata": {"trace_id": "trace-from-pjm"}}
+    )
     gitlab = AsyncMock()
-    gitlab.check_existing_mr = AsyncMock(return_value=None)
-    gitlab.create_mr = AsyncMock(return_value={"iid": 7, "web_url": "https://mr/7"})
+    gitlab.check_existing_mr.return_value = None
+    gitlab.create_mr.return_value = {"iid": 7, "web_url": "https://mr/7"}
+    gitlab.get_merge_request.return_value = {
+        "iid": 7,
+        "source_project_id": 42,
+        "target_project_id": 42,
+        "source_branch": "dev/wp-123",
+        "target_branch": "main",
+        "state": "opened",
+        "sha": "a" * 40 if head_ready else None,
+    }
     scanner = AsyncMock()
-    scanner.scan = AsyncMock(return_value=MagicMock(passed=True, issues=[]))
-    notifier = AsyncMock()
-
+    scanner.scan.return_value = MagicMock(passed=True, issues=[])
     collector = ResultCollector(
         repo=repo,
-        log_repo=AsyncMock(),
+        log_repo=log_repo,
         gitlab=gitlab,
-        notifier=notifier,
+        notifier=AsyncMock(),
         security_scanner=scanner,
         config=DevCoreConfig.from_values(gitlab_project_id=42),
     )
 
     events = await collector.handle_completion(task, {"status": "completed"})
 
-    qa_event = next(event for event in events if event.event_type == EventTypes.QA_RUN_REQUESTED)
-    assert qa_event.payload["gitlab_project_id"] == 42
-
-
-@pytest.mark.asyncio
-async def test_completion_recovers_trace_from_persisted_workflow_log():
-    task = SimpleNamespace(
-        id="dev-traced",
-        wp_id=123,
-        task_title="Dev Agent task",
-        risk_level="MEDIUM",
-    )
-    repo = AsyncMock()
-    repo.update_status = AsyncMock(return_value=True)
-    log_repo = AsyncMock()
-    log_repo.get_by_task_id = AsyncMock(
-        return_value=SimpleNamespace(
-            workflow_json={"metadata": {"trace_id": "trace-from-pjm"}}
-        )
-    )
-    gitlab = AsyncMock()
-    gitlab.check_existing_mr = AsyncMock(return_value=None)
-    gitlab.create_mr = AsyncMock(return_value={"iid": 17, "web_url": "https://mr/17"})
-    scanner = AsyncMock()
-    scanner.scan = AsyncMock(return_value=MagicMock(passed=True, issues=[]))
-    notifier = AsyncMock()
-    collector = ResultCollector(
-        repo=repo,
-        log_repo=log_repo,
-        gitlab=gitlab,
-        notifier=notifier,
-        security_scanner=scanner,
-    )
-
-    events = await collector.handle_completion(task, {"status": "completed"})
-
     by_type = {event.event_type: event for event in events}
-    for event_type in (EventTypes.QA_RUN_REQUESTED, EventTypes.DEV_MR_CREATED):
-        assert by_type[event_type].metadata.trace_id == "trace-from-pjm"
-    log_repo.get_by_task_id.assert_awaited_once_with("dev-traced")
+    assert by_type[EventTypes.DEV_MR_CREATED].metadata.trace_id == "trace-from-pjm"
+    gitlab.get_merge_request.assert_awaited_once_with(7)
+    if head_ready:
+        requested = by_type[EventTypes.QA_RUN_REQUESTED]
+        assert requested.payload["agent_name"] == "qa-agent"
+        assert requested.payload["gitlab_project_id"] == 42
+        assert requested.payload["commit_sha"] == "a" * 40
+        assert requested.metadata.trace_id == "trace-from-pjm"
+        handoff = repo.save_qa_handoff.await_args.args[1]
+        assert handoff["qa_trigger_event_id"] == requested.event_id
+        assert handoff["runtime_target"] == "agents/qa_agent"
+        assert handoff["forge_source_provenance"] == "unverified"
+    else:
+        assert EventTypes.QA_RUN_REQUESTED not in by_type
+        repo.save_qa_handoff.assert_not_awaited()
+        assert repo.update_status.await_args.args[1] == "mr_created"
 
 
 @pytest.mark.asyncio
@@ -175,7 +228,7 @@ async def test_result_collector_uses_shared_qa_gate_contract_for_retry():
 
     events = await collector.handle_qa_result(
         task,
-        {"summary": {"l0_gate": "ERROR"}},
+        {"summary": {"l0_gate": "FAIL"}},
     )
 
     assert events == []
@@ -186,4 +239,22 @@ async def test_result_collector_uses_shared_qa_gate_contract_for_retry():
         failed_step="qa",
     )
     repo.update_status.assert_any_await("dev-1", PLANNING, retry_count=1)
+    assert all(call.args[1] != COMPLETED for call in repo.update_status.await_args_list)
     notifier.notify_task_completed.assert_not_awaited()
+
+
+
+@pytest.mark.parametrize("summary", [{"l0_gate": "ERROR"}, {}, None])
+@pytest.mark.asyncio
+async def test_unavailable_qa_verdict_leaves_dev_in_review_without_rework(summary):
+    task = SimpleNamespace(id="dev-1", wp_id=123, retry_count=0)
+    repo = AsyncMock()
+    notifier = AsyncMock()
+    collector = ResultCollector(repo=repo, log_repo=AsyncMock(), gitlab=AsyncMock(), notifier=notifier)
+
+    events = await collector.handle_qa_result(task, {"summary": summary})
+
+    assert events == []
+    repo.update_status.assert_not_awaited()
+    notifier.notify_task_completed.assert_not_awaited()
+    notifier.notify_task_failed.assert_not_awaited()

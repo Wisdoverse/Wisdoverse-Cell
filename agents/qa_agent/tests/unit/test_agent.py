@@ -58,7 +58,6 @@ def mock_runner():
             "exit_code": 0,
         }
     )
-    runner.run_markdown = AsyncMock(return_value="## Report\nAll passed.")
     return runner
 
 
@@ -89,6 +88,11 @@ def _existing_run():
     return SimpleNamespace(
         id="run_existing",
         agent_name="pjm_agent",
+        commit_sha=None,
+        mr_iid=None,
+        gitlab_project_id=None,
+        branch=None,
+        files_changed=[],
         l0_status="PASS",
         l1_status="PASS",
         l2_status="INFO",
@@ -143,7 +147,7 @@ class TestHealthCheck:
 
 class TestHandleEvent:
     @pytest.mark.asyncio
-    async def test_code_committed_triggers_acceptance(self, agent, mock_runner):
+    async def test_code_committed_with_unverified_sha_skips_runner(self, agent, mock_runner):
         from shared.schemas.event import Event
 
         event = Event.create(
@@ -156,10 +160,8 @@ class TestHandleEvent:
         )
         result = await agent.handle_event(event)
 
-        assert result == []  # side effects only
-        mock_runner.run_json.assert_called_once()
-        call_args = mock_runner.run_json.call_args
-        assert call_args[0][0] == "pjm_agent"
+        assert result == []
+        mock_runner.run_json.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_run_requested_triggers_acceptance(self, agent, mock_runner):

@@ -41,7 +41,7 @@ def find_spec_for_target(target: str) -> Path | None:
         if not spec_dir.exists():
             continue
         for f in spec_dir.iterdir():
-            if not f.suffix == ".md":
+            if f.suffix != ".md" or not f.is_file() or f.resolve() != f:
                 continue
             fname_lower = f.stem.lower()
             for term in search_terms:
@@ -82,7 +82,7 @@ def collect_implementation_summary(target: str, max_chars: int = 12000) -> str:
     seen = set()
     for pattern in priority_globs:
         for f in sorted(target_path.glob(pattern)):
-            if f in seen or f.name == "__init__.py":
+            if f in seen or f.name == "__init__.py" or not f.is_file() or f.resolve() != f:
                 continue
             seen.add(f)
             content = f.read_text(errors="ignore")

@@ -94,6 +94,17 @@ def test_docker_runtime_units_that_use_llm_gateway_install_litellm() -> None:
         )
 
 
+def test_qa_runtime_installs_ruff_for_acceptance_checks() -> None:
+    requirement = next(
+        line for line in Path("requirements.txt").read_text().splitlines()
+        if line.startswith("ruff")
+    )
+    dockerfile = Path("docker/Dockerfile.agents").read_text()
+    assert "COPY agents/qa_agent/requirements.txt /build/requirements-qa.txt" in dockerfile
+    assert "-r /build/requirements-qa.txt" in dockerfile
+    assert requirement in Path("agents/qa_agent/requirements.txt").read_text().splitlines()
+
+
 def test_unified_agents_image_dispatches_every_role() -> None:
     """The platform Dockerfile + entrypoint must reach every agent and capability."""
     dockerfile = Path("docker/Dockerfile.agents").read_text(encoding="utf-8")

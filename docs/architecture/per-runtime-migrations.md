@@ -65,16 +65,16 @@ to coexist with the legacy global one during the cutover).
 
 ## 2.1 Dev S4.1 Engineering Acceptance
 
-`agents/dev_agent/migrations/` contains a **rehearsal-only** candidate
-baseline (`20261001_dev_baseline`). Its environment accepts only a supplied
-connection; it does not read runtime database settings or enable a production
-CLI. The legacy migration chain and its Dev metadata imports remain active.
-The candidate freezes the Dev DDL inherited from the legacy chain, rather
-than generating DDL from mutable ORM models.
+`agents/dev_agent/migrations/` contains a **rehearsal-only** candidate chain.
+It starts at the frozen `20261001_dev_baseline` and adds
+`20261001_dev_qa_handoff` for the project-scoped QA attempt.
+It accepts only a supplied connection. The shared migration chain remains
+the production schema owner. The candidate uses frozen DDL to check parity
+with the shared chain.
 
 | Owned table | Legacy source | Candidate owner |
 |-------------|---------------|-----------------|
-| `dev_agent_tasks` | `20260504_runtime_tables` | Dev Agent |
+| `dev_agent_tasks` | `20260504_runtime_tables`, `20261001_dev_qa_handoff` | Dev Agent |
 | `dev_agent_workflow_logs` | `20260504_runtime_tables` | Dev Agent |
 | `dev_agent_event_outbox` | `20260512_dev_event_outbox` | Dev Agent |
 | `alembic_version_dev_agent` | New candidate tracking | Dev Agent |

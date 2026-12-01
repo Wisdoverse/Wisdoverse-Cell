@@ -14,6 +14,8 @@ class QAAcceptanceRunRecord(Protocol):
     agent_name: str
     commit_sha: str | None
     mr_iid: int | None
+    gitlab_project_id: int | None
+    branch: str | None
     trigger: str
     level: str
     files_changed: list[str] | None

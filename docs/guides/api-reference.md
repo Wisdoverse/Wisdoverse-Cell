@@ -443,6 +443,34 @@ Decomposition status responses use these workflow states:
 | Development | `POST` | `/api/v1/dev/tasks/{task_id}/approve` | Approve task; body may include `operator` and `approval_id` for control-plane approval evidence |
 | Evolution | `POST` | `/analyze` | Trigger global evolution analysis |
 
+The Dev runtime accepts these internal-key actions at `POST /agent/request`:
+
+| Action | Required input | Result |
+|--------|----------------|--------|
+| `get_task_status` | `wp_id` | Task ID, task status, and the stored `qa_handoff` when available |
+| `refresh_qa_handoff` | `task_id`, `expected_qa_trigger_event_id` | `qa_requested` with the new trigger, `not_staged`, or `qa_handoff_trigger_conflict` |
+
+The accepted result includes the QA run ID, verdict, and source evidence.
+The source evidence includes the project, IID, head SHA, trigger, runtime
+package, checked file count, report digest, manifest digest, and scope.
+Supply the current trigger as `expected_qa_trigger_event_id`. Use `null`
+before the first handoff. A stale trigger returns `qa_handoff_trigger_conflict`.
+Dev checks the current MR before it stages a new trigger.
+
+The optional `qa_handoff.recovery_reason` is one of these values.
+
+| Reason | Meaning |
+|--------|---------|
+| `qa_source_unavailable` | QA reported a temporary source failure. |
+| `gitlab_mr_unavailable` | Dev could not read the MR or its head temporarily. |
+| `gitlab_mr_invalid` | Dev could not verify the MR identity or revision. |
+| `gitlab_head_changed` | GitLab reported a different head for the verified MR. |
+
+Refresh can stage an available or changed head. It can also stage the same
+head for either temporary failure after Dev verifies the live MR.
+A task with no stored GitLab project requires operator review.
+See the [Dev QA rollout procedure](../runbooks/roadmap-delivery-retention.md#dev-qa-correlation-rollout).
+
 ## Gateway and Integration APIs
 
 | Surface | Method | Path | Purpose |

@@ -209,9 +209,16 @@ class GitLabMergeRequestNotePort(Protocol):
         """Create or update an MR note and return whether it succeeded."""
 
 
+class GitLabMergeRequestUnavailable(Exception):
+    """A temporary GitLab failure prevented reading the merge request."""
+
+
 @runtime_checkable
 class GitLabMergeRequestPort(Protocol):
     """GitLab merge-request operations used by development workflows."""
+
+    async def get_merge_request(self, mr_iid: int) -> dict[str, Any]:
+        """Read one MR or raise GitLabMergeRequestUnavailable for a temporary failure."""
 
     async def check_existing_mr(self, source_branch: str) -> dict[str, Any] | None:
         """Return an open MR for the source branch, if one exists."""
