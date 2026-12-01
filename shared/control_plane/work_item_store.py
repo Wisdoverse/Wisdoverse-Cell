@@ -8,9 +8,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from shared.core.identifiers import CompanyId, WorkItemId
 
 from .company_store import SqlAlchemyControlPlaneCompanyStore
+from .domain.execution_policy import ExecutionDenied
+from .domain.work_item import WorkItem as WorkItemAggregate
+from .domain.work_item import WorkItemStatusChanged
 from .domain_records import work_item_record
+from .execution_models import ExecutionLeaseTable
 from .goal_store import SqlAlchemyControlPlaneGoalStore
-from .models import AuditEvent, CompanyContext, Goal, WorkItem
+from .models import AuditEvent, CompanyContext, Goal, WorkItem, WorkItemStatus
 from .store_utils import model_values, now_utc
 from .tables import CompanyContextTable, WorkItemTable
 from .work_item_ports import ControlPlaneWorkItemStore
@@ -43,11 +47,26 @@ class SqlAlchemyControlPlaneWorkItemStore(ControlPlaneWorkItemStore):
         row = await self._get_work_item_row(work_item_id)
         return work_item_record(row) if row is not None else None
 
-    async def get_work_item_for_update(
-        self, company_id: str, work_item_id: WorkItemId
-    ) -> WorkItem | None:
+    async def change_work_item_status(
+        self,
+        company_id: str,
+        work_item_id: WorkItemId,
+        *,
+        status: WorkItemStatus | str | None,
+        owner_agent_id: str | None,
+        owner_user_id: str | None,
+    ) -> tuple[WorkItem, list[WorkItemStatusChanged]] | None:
         row = await self._lock_work_item(company_id, work_item_id)
-        return work_item_record(row) if row is not None else None
+        if row is None:
+            return None
+        aggregate = WorkItemAggregate.from_record(work_item_record(row))
+        if status is not None:
+            aggregate.transition_to(status)
+        await self._require_no_active_execution(row)
+        updated = await self._apply_status(
+            row, aggregate.status.value, owner_agent_id, owner_user_id
+        )
+        return updated, aggregate.pull_events()
 
     async def _get_work_item_row(self, work_item_id: WorkItemId) -> WorkItemTable | None:
         result = await self._session.execute(
@@ -125,21 +144,25 @@ class SqlAlchemyControlPlaneWorkItemStore(ControlPlaneWorkItemStore):
         row = await self._lock_work_item(row.company_id, work_item_id)
         if row is None:
             return None
-        from .domain.execution_policy import ExecutionDenied
-        from .execution_models import ExecutionLeaseTable
+        await self._require_no_active_execution(row)
+        aggregate = WorkItemAggregate.from_record(work_item_record(row))
+        aggregate.transition_to(status)
+        return await self._apply_status(row, status, owner_agent_id, owner_user_id)
 
+    async def _require_no_active_execution(self, row: WorkItemTable) -> None:
         active = await self._session.scalar(
             select(ExecutionLeaseTable.execution_id).where(
                 ExecutionLeaseTable.company_id == row.company_id,
-                ExecutionLeaseTable.resource_id == f"work:{work_item_id}",
+                ExecutionLeaseTable.resource_id == f"work:{row.work_item_id}",
                 ExecutionLeaseTable.state.in_(["running", "recovery_required"]),
             )
         )
         if active is not None:
             raise ExecutionDenied("execution_control_or_recovery_required", 409)
-        from .domain.work_item import WorkItem as WorkItemAggregate
 
-        WorkItemAggregate.from_record(work_item_record(row)).transition_to(status)
+    async def _apply_status(
+        self, row: WorkItemTable, status: str, owner_agent_id: str | None, owner_user_id: str | None
+    ) -> WorkItem:
         if status == "completed":
             from .outcome_store import SqlAlchemyOutcomeStore
 

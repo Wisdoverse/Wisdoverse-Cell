@@ -6,7 +6,8 @@ from typing import Protocol
 
 from shared.core.identifiers import CompanyId, WorkItemId
 
-from .models import AuditEvent, CompanyContext, Goal, WorkItem
+from .domain.work_item import WorkItemStatusChanged
+from .models import AuditEvent, CompanyContext, Goal, WorkItem, WorkItemStatus
 
 
 class ControlPlaneWorkItemStore(Protocol):
@@ -34,10 +35,16 @@ class ControlPlaneWorkItemStore(Protocol):
     async def get_work_item(self, work_item_id: WorkItemId) -> WorkItem | None:
         """Return one work item by typed identifier."""
 
-    async def get_work_item_for_update(
-        self, company_id: str, work_item_id: WorkItemId
-    ) -> WorkItem | None:
-        """Serialize work-item commands within the owning company."""
+    async def change_work_item_status(
+        self,
+        company_id: str,
+        work_item_id: WorkItemId,
+        *,
+        status: WorkItemStatus | str | None,
+        owner_agent_id: str | None,
+        owner_user_id: str | None,
+    ) -> tuple[WorkItem, list[WorkItemStatusChanged]] | None:
+        """Apply a scoped change under lock. A missing status retains the current status."""
 
     async def list_work_items(
         self,

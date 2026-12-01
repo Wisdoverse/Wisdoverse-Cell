@@ -1,17 +1,26 @@
 """Tests for control-plane work-item use cases."""
 
+import asyncio
+from contextlib import suppress
+
 import pytest
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.control_plane.audit_event_store import SqlAlchemyControlPlaneAuditEventStore
 from shared.control_plane.domain.work_item import InvalidWorkItemTransitionError
 from shared.control_plane.models import WorkItem, WorkItemStatus
+from shared.control_plane.work_item_operation_use_cases import block_work_item, reassign_work_item
 from shared.control_plane.work_item_store import SqlAlchemyControlPlaneWorkItemStore
 from shared.control_plane.work_item_use_cases import (
     create_work_item_with_audit,
     update_work_item_status_with_audit,
 )
 from shared.schemas.event import EventTypes
+from tests.control_plane.test_execution_governance import (
+    _postgres_schema_factory,
+    _wait_for_transaction_lock,
+)
 
 
 @pytest.mark.asyncio
@@ -78,3 +87,61 @@ async def test_work_item_status_use_case_blocks_illegal_domain_transition(
             owner_user_id=None,
             actor_id="human:pm",
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["reassign", "block"])
+async def test_postgres_work_item_command_preserves_concurrent_changes(command: str) -> None:
+    company_id = "cmp_command_concurrency"
+    async with _postgres_schema_factory("command_snapshot") as factory:
+        async with factory.begin() as session:
+            work = await create_work_item_with_audit(
+                SqlAlchemyControlPlaneWorkItemStore(session),
+                WorkItem(
+                    company_id=company_id,
+                    title="Coordinate delivery",
+                    status=WorkItemStatus.BLOCKED,
+                    owner_user_id="original-owner",
+                ),
+                created_by="operator",
+            )
+        scope = {"company_id": company_id, "work_item_id": work.work_item_id}
+        async with factory() as writer, factory() as command_session:
+            writer_pid = await writer.scalar(text("SELECT pg_backend_pid()"))
+            command_pid = await command_session.scalar(text("SELECT pg_backend_pid()"))
+            assert writer_pid is not None and command_pid is not None
+            await SqlAlchemyControlPlaneWorkItemStore(writer).update_work_item_status(
+                work.work_item_id, status="running", owner_user_id="concurrent-owner"
+            )
+            store = SqlAlchemyControlPlaneWorkItemStore(command_session)
+            if command == "reassign":
+                pending = reassign_work_item(
+                    store,
+                    **scope,
+                    owner_agent_id="new-agent",
+                    owner_user_id=None,
+                    actor_id="operator",
+                )
+            else:
+                pending = block_work_item(store, **scope, actor_id="operator", reason="Pause")
+            task = asyncio.create_task(pending)
+            try:
+                await _wait_for_transaction_lock(writer, writer_pid, command_pid)
+                await writer.commit()
+                result = await asyncio.wait_for(task, timeout=10)
+                await command_session.commit()
+            finally:
+                if not task.done():
+                    task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await task
+
+        async with factory() as session:
+            store = SqlAlchemyControlPlaneWorkItemStore(session)
+            persisted = await store.get_work_item(work.work_item_id)
+            assert persisted is not None
+            expected_status = "running" if command == "reassign" else "blocked"
+            assert result.status == persisted.status == expected_status
+            assert result.owner_user_id == persisted.owner_user_id == "concurrent-owner"
+            if command == "reassign":
+                assert result.owner_agent_id == persisted.owner_agent_id == "new-agent"

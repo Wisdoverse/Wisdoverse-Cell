@@ -39,6 +39,8 @@ def test_postgres_control_plane_commands_finish_with_one_connection_per_request(
         assert "failure" not in attempt, attempt
         for name in ("reassign", "artifact", "accept", "close"):
             assert attempt["operations"][name]["checkouts"] == 1
+        assert attempt["operations"]["reassign"]["statements"] <= 6
+        assert attempt["operations"]["close"]["statements"] <= 11
         assert all(operation["peak"] == 1 for operation in attempt["operations"].values())
         run = attempt["operations"]["run"]
         assert run["aligned"] == (concurrency > 1 and index < concurrency)

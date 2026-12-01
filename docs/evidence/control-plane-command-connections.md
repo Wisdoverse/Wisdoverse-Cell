@@ -122,3 +122,31 @@ On application revision `27f8d29`, three fresh four-connection trials each used 
 ## Continuous integration
 
 The public Python suite includes the three real-child process cases. The PostgreSQL gate checks a one-connection workflow and a four-connection batch with a warmup and a partial tail. Its JUnit check requires all nine selected cases to pass.
+
+## Reassignment and blocking under concurrent writes
+
+On `d9cd12628`, reassigning an item read its status before taking the write
+lock. A second transaction could commit a move from blocked to running while
+the assignment waited. The assignment then restored the old blocked status.
+Blocking an item could similarly restore the previous owner. The PostgreSQL
+[two-writer regression](../../tests/control_plane/test_work_item_use_cases.py)
+reproduces both results on that revision.
+
+Both commands now derive the change and its audit event from the row they
+locked. Assignment changes only the supplied ownership fields. Blocking
+preserves ownership. The store still takes the company lock before the item
+lock, checks active execution, and verifies acceptance evidence on completion.
+The [loopback test](../../tests/integration/test_control_plane_command_connections.py)
+allows at most six SQL statements for reassign and eleven for close on its
+accepted workflow fixture. The previous revision used ten and fourteen.
+
+The loopback driver ran eight workflows per batch, in base, updated, updated,
+base order, with two warmups per batch, one worker and eight pool slots. Both
+arms verified 16/16 outcomes, with one process start and a recorded $0.02 per
+outcome. Total statements fell from 87–88 to 77–80. Acceptance p50 and
+nearest-rank p95 were 1,936 and 3,907 ms on the base, and 2,804 and 8,763 ms
+on the updated code. Throughput was 0.38 and 0.24 verified outcomes/s,
+respectively. These shared-host observations show a latency increase in this
+trial. The reason to ship the change is the corrected concurrent behavior and
+the reproducible reduction in database round trips. The workflow speed target
+remains open.
