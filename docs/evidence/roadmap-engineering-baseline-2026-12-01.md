@@ -274,7 +274,13 @@ regression](../../tests/integration/test_dev_qa_delivery.py) pins one SELECT
 and the caller's requested ordering. Current GitLab head verification is
 bounded to eight concurrent requests and runs after the DB session is released.
 
-The established source filter counts 153,786 implementation lines across
+A competing dispatch scan exposed a polling race. A candidate selected while
+planning could overwrite the poll clock after another worker started the
+workflow. The conditional database update now requires the candidate's
+original status. The restart regression verifies that a stale planning poll
+cannot move an executing task's clock.
+
+The established source filter counts 153,794 implementation lines across
 1,338 files in this phase, compared with 150,872 at the start of the
 December parent-delivery work. The original 148,662-line baseline and its
 74,331-line target continue to use the same filter. The recorded properties
