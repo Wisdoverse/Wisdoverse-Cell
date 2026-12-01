@@ -1,8 +1,11 @@
 """Application use cases for PJM HTTP operations."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any, Protocol
+
+from .domain.native_delivery import NativeDeliveryRelease, NativeDeliveryScope
 
 
 class PMApiAgentPort(Protocol):
@@ -10,6 +13,14 @@ class PMApiAgentPort(Protocol):
 
     async def handle_request(self, request: dict[str, Any]) -> dict[str, Any]:
         """Handle an agent request action."""
+
+    async def get_native_delivery(
+        self, wp_id: int, scope: NativeDeliveryScope, delivery_run_id: str | None = None
+    ) -> dict | None: ...
+
+    async def release_native_delivery(
+        self, wp_id: int, release: NativeDeliveryRelease
+    ) -> dict | None: ...
 
     async def approve_decomposition(
         self,
@@ -102,20 +113,26 @@ class PMApiUseCase:
         return await self._run_report_action({"action": "weekly_report"})
 
     async def retry_decomposition(self, wp_id: int) -> dict[str, Any]:
-        result = await self._agent.handle_request(
-            {"action": "retry_decompose", "wp_id": wp_id}
-        )
+        result = await self._agent.handle_request({"action": "retry_decompose", "wp_id": wp_id})
         if result.get("error"):
             raise PMApiDecompositionRetryFailedError(str(result.get("error", "")))
         return result
 
     async def get_decomposition(self, wp_id: int) -> dict[str, Any]:
-        result = await self._agent.handle_request(
-            {"action": "get_decompose", "wp_id": wp_id}
-        )
+        result = await self._agent.handle_request({"action": "get_decompose", "wp_id": wp_id})
         if not result:
             raise PMApiDecompositionNotFoundError(str(wp_id))
         return result
+
+    async def get_native_delivery(
+        self, wp_id: int, scope: NativeDeliveryScope, delivery_run_id: str | None = None
+    ) -> dict | None:
+        return await self._agent.get_native_delivery(wp_id, scope, delivery_run_id)
+
+    async def release_native_delivery(
+        self, wp_id: int, release: NativeDeliveryRelease
+    ) -> dict | None:
+        return await self._agent.release_native_delivery(wp_id, release)
 
     async def approve_decomposition(
         self,

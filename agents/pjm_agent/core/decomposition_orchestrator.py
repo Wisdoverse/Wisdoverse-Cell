@@ -18,6 +18,7 @@ from .decomposition_approval_workflow import DecompositionApprovalWorkflow
 from .decomposition_ports import PJMDecompositionStore
 from .decomposition_recovery_workflow import DecompositionRecoveryWorkflow
 from .decomposition_request_workflow import DecompositionRequestWorkflow
+from .domain.native_delivery import NativeDeliveryRelease, NativeDeliveryScope
 from .op_writer import OPWriterService
 from .outbox_ports import PJMEventOutboxStore
 from .push_service import PushService
@@ -207,6 +208,23 @@ class DecompositionOrchestrator:
 
     async def handle_decompose(self, event: Event) -> list[Event]:
         return await self._request_workflow().handle_decompose(event)
+
+    async def get_native_delivery(
+        self, wp_id: int, scope: NativeDeliveryScope, delivery_run_id: str | None = None
+    ) -> dict | None:
+        return await self._approval_workflow().get_native_delivery(
+            WorkPackageId(wp_id), scope, delivery_run_id
+        )
+
+    async def release_native_delivery(
+        self, wp_id: int, release: NativeDeliveryRelease
+    ) -> dict | None:
+        result = await self._approval_workflow().approve_decomposition(
+            WorkPackageId(wp_id), "", release=release
+        )
+        for staged_event in result.staged_events:
+            await self._publish_staged_pjm_event(staged_event.event, wp_id=staged_event.wp_id)
+        return result.response
 
     async def approve_decomposition(self, wp_id: int, approved_by: str) -> dict | None:
         work_package_id = WorkPackageId(wp_id)

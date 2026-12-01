@@ -106,3 +106,32 @@ models/     Pydantic DTOs
 
 DDD compliance: see
 [`docs/architecture/ddd-compliance-audit.md`](../../docs/architecture/ddd-compliance-audit.md) §4.3.
+
+## Native Parent Delivery
+
+The control plane calls `GET /api/v1/pm/decompose/{wp_id}/delivery` with
+`company_id`, `goal_id`, `work_item_id` and `intake_run_id`. An optional
+`delivery_run_id` narrows the lookup to the run already claimed by PJM.
+The route returns 404 for a lineage mismatch. Both delivery routes require
+`X-Internal-Key`, the runtime's usual `X-API-Key`, and the control plane's
+`X-Delivery-Release-Key`. A missing release credential configuration
+disables access.
+
+The projection moves from `pending_approval` to `ready_for_release` when a
+human approves the exact WBS in the control plane. Rejected approvals
+produce `rejected`. The control plane first reserves the delivery budget and
+persists its run, then sends the same selectors, including `delivery_run_id`,
+and `wbs_approval_id` to `POST /api/v1/pm/decompose/{wp_id}/delivery/release`.
+PJM checks the approval against the WBS content, parent, project and intake.
+The legacy approve and reject operations refuse native decompositions.
+
+PJM claims the release under a row lock before writing to OpenProject. A
+repeat of the same claim reads its progress, while another run conflicts
+with it. `writing` means the claim exists without a committed task roster.
+`released` includes the actual provider task IDs in `child_wp_ids` and the
+committed outbox identity in `dev_handoff_event_id`. The event preserves
+the intake context and adds the OpenProject project ID, WBS approval ID, and
+delivery run ID. PJM commits the frozen event and the outbox entry together.
+The projection uses `reconciliation_required` for ambiguous writes and
+historical rows that lack the evidence required by this contract. A restart
+or repeat request never automatically repeats an ambiguous provider write.

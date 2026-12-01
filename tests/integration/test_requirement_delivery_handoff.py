@@ -19,6 +19,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from agents.pjm_agent.api import pm as pjm_api
 from agents.pjm_agent.core.config import PJMCoreConfig
 from agents.pjm_agent.core.decomposition_orchestrator import DecompositionOrchestrator
 from agents.pjm_agent.core.decomposition_recovery_workflow import DecompositionRecoveryWorkflow
@@ -731,6 +732,21 @@ async def test_native_requirement_run_reaches_only_approved_provider_children(
             database = PJMDatabase(DATABASE_URL)
             monkeypatch.setattr(database, "async_session", sessions)
             pjm = PMAgent(db=database, bus=bus)
+            monkeypatch.setattr(pjm_api, "get_agent", lambda: pjm)
+            monkeypatch.setitem(
+                settings.__dict__, "delivery_release_api_key", "synthetic-release-key"
+            )
+            pjm_app = create_agent_app(
+                pjm,
+                evolution_enabled=False,
+                harden_excluded=True,
+                routers=[(pjm_api.router, [Depends(verify_internal_key)])],
+            )
+            pjm_headers = {
+                "X-Internal-Key": settings.internal_service_key,
+                "X-API-Key": settings.pm_api_key,
+                "X-Delivery-Release-Key": "synthetic-release-key",
+            }
             decompose = AsyncMock(
                 return_value=WBSResult.model_validate(
                     {
@@ -750,10 +766,15 @@ async def test_native_requirement_run_reaches_only_approved_provider_children(
                 )
             )
             op = OpenProjectClient(base_url=provider_url, api_key="synthetic-op-key")
-            async with AsyncClient(base_url=cell_url, headers=headers, timeout=20) as client:
+            async with (
+                _listen(pjm_app) as pjm_url,
+                AsyncClient(base_url=cell_url, headers=headers, timeout=20) as client,
+                AsyncClient(base_url=pjm_url, headers=pjm_headers, timeout=20) as pjm_client,
+            ):
                 try:
                     await _exercise_native_delivery(
                         client,
+                        pjm_client,
                         sessions,
                         rm,
                         pjm,
@@ -774,6 +795,7 @@ async def test_native_requirement_run_reaches_only_approved_provider_children(
 
 async def _exercise_native_delivery(
     client,
+    pjm_client,
     sessions,
     rm,
     pjm,
@@ -1028,15 +1050,84 @@ async def _exercise_native_delivery(
     pending_wbs = await orchestrator.get_decompose(wp_id)
     approval_id = pending_wbs["decompose_result"]["control_plane_approval_id"]
     assert pending_wbs["status"] == "pending"
-    before_approval = await pjm.approve_decomposition(wp_id, "synthetic-delivery-reviewer")
-    assert before_approval["error"]
+    delivery_url = f"/api/v1/pm/decompose/{wp_id}/delivery"
+    selectors = {
+        "company_id": work.company_id,
+        "goal_id": work.goal_id,
+        "work_item_id": work.work_item_id,
+        "intake_run_id": run["run_id"],
+    }
+    release = {
+        **selectors,
+        "wbs_approval_id": approval_id,
+        "delivery_run_id": "run_synthetic_delivery",
+    }
+    read = await pjm_client.get(delivery_url, params=selectors)
+    assert read.status_code == 200, read.text
+    assert read.json()["status"] == "pending_approval"
+    assert read.json()["wbs_approval_id"] == approval_id
+    assert read.json()["delivery_context"]["project_id"] == 71
+    assert read.json()["child_wp_ids"] == []
+    assert read.json()["dev_handoff_event_id"] is None
+    denied = await pjm_client.post(
+        f"{delivery_url}/release",
+        json=release,
+        headers={"X-Delivery-Release-Key": ""},
+    )
+    assert denied.status_code == 401, denied.text
+    denied = await pjm_client.get(delivery_url, params=selectors, headers={"X-Internal-Key": ""})
+    assert denied.status_code == 401, denied.text
+    for selector in selectors:
+        wrong_scope = {**selectors, selector: "wrong_scope"}
+        denied = await pjm_client.get(delivery_url, params=wrong_scope)
+        assert denied.status_code == 404, denied.text
+        denied = await pjm_client.post(f"{delivery_url}/release", json={**release, **wrong_scope})
+        assert denied.status_code == 404, denied.text
+    denied = await pjm_client.post(f"{delivery_url}/release", json=release)
+    assert denied.status_code == 409, denied.text
+    denied = await pjm_client.post(
+        f"/api/v1/pm/decompose/{wp_id}/reject", json={"operator": "synthetic-legacy-operator"}
+    )
+    assert denied.status_code == 403, denied.text
     assert not calls
+
     approval = await client.post(f"{cp}/approvals/{approval_id}/approve", json={})
     assert approval.status_code == 200, approval.text
-    outcomes = await asyncio.gather(
-        *(pjm.approve_decomposition(wp_id, "synthetic-delivery-reviewer") for _ in range(2))
+    legacy = await pjm_client.post(
+        f"/api/v1/pm/decompose/{wp_id}/approve", json={"operator": "synthetic-legacy-operator"}
     )
-    [written] = [outcome for outcome in outcomes if outcome is not None]
+    assert legacy.status_code == 403, legacy.text
+    read = await pjm_client.get(delivery_url, params=selectors)
+    assert read.status_code == 200 and read.json()["status"] == "ready_for_release", read.text
+    denied = await pjm_client.post(
+        f"{delivery_url}/release", json={**release, "wbs_approval_id": "appr_other"}
+    )
+    assert denied.status_code == 409, denied.text
+    assert not calls
+
+    outcomes = await asyncio.gather(
+        *(pjm_client.post(f"{delivery_url}/release", json=release) for _ in range(2))
+    )
+    assert all(outcome.status_code == 200 for outcome in outcomes), [r.text for r in outcomes]
+    expected_status = "reconciliation_required" if partial else "released"
+    assert {outcome.json()["status"] for outcome in outcomes} <= {"writing", expected_status}
+    receipt = await pjm_client.get(
+        delivery_url, params={**selectors, "delivery_run_id": release["delivery_run_id"]}
+    )
+    assert receipt.status_code == 200, receipt.text
+    written = receipt.json()
+    assert written["status"] == expected_status
+    assert written["parent_wp_id"] == wp_id
+    repeated = await pjm_client.post(f"{delivery_url}/release", json=release)
+    assert repeated.status_code == 200 and repeated.json() == written, repeated.text
+    denied = await pjm_client.post(
+        f"{delivery_url}/release", json={**release, "delivery_run_id": "run_other"}
+    )
+    assert denied.status_code == 409, denied.text
+    denied = await pjm_client.get(
+        delivery_url, params={**selectors, "delivery_run_id": "run_other"}
+    )
+    assert denied.status_code == 404, denied.text
     assert len(calls) == (3 if partial else 4)
     assert calls[0]["_links"]["parent"]["href"] == "/api/v3/work_packages/902"
     assert all(
@@ -1045,13 +1136,19 @@ async def _exercise_native_delivery(
     restarted = orchestration()
     wbs = await restarted.get_decompose(wp_id)
     assert wbs["status"] == ("write_failed" if partial else "approved")
-    assert wbs["decompose_result"]["native_write"] == written["native_write"]
-    assert written["native_write"] == {
+    assert "native_delivery_claim" not in wbs["decompose_result"]
+    assert "native_delivery_release" not in wbs["decompose_result"]
+    assert wbs["decompose_result"]["native_write"] == {
         "story_ids": [7712],
         "task_ids": [8814] if partial else [8814, 8832, 8850],
         "requires_reconciliation": partial,
     }
+    pjm._decomposition_orchestrator = restarted
+    read = await pjm_client.get(delivery_url, params=selectors)
+    assert read.status_code == 200 and read.json() == written, read.text
     if partial:
+        assert written["child_wp_ids"] == []
+        assert written["dev_handoff_event_id"] is None
         denied_retry = await restarted.retry_decompose(wp_id)
         assert denied_retry["error_code"] == "native_intake_reconciliation_required"
         assert await restarted.handle_decompose(event) == []
@@ -1061,17 +1158,29 @@ async def _exercise_native_delivery(
         ready = await _next_delivery_event(bus, EventTypes.PM_TASKS_READY_FOR_DEV, "dev-agent")
         ready_payload = PMTasksReadyForDevPayload.model_validate(ready.payload)
         assert ready.metadata.trace_id == run["trace_id"]
-        assert [task.id for task in ready_payload.tasks] == [8814, 8832, 8850]
-        assert ready_payload.delivery_context == {
-            "company_id": work.company_id,
-            "requirement_id": requirement_id,
-            "requirement_hash": body["requirement_hash"],
-            "goal_id": work.goal_id,
-            "work_item_id": work.work_item_id,
-            "native_intake": intake,
-            "trace_id": run["trace_id"],
-            "handoff_event_id": event.event_id,
-        }
+        assert ready.event_id == written["dev_handoff_event_id"]
+        assert (
+            [task.id for task in ready_payload.tasks]
+            == written["child_wp_ids"]
+            == [8814, 8832, 8850]
+        )
+        assert (
+            ready_payload.delivery_context
+            == written["delivery_context"]
+            == {
+                "company_id": work.company_id,
+                "requirement_id": requirement_id,
+                "requirement_hash": body["requirement_hash"],
+                "goal_id": work.goal_id,
+                "work_item_id": work.work_item_id,
+                "native_intake": intake,
+                "trace_id": run["trace_id"],
+                "handoff_event_id": event.event_id,
+                "project_id": 71,
+                "wbs_approval_id": approval_id,
+                "delivery_run_id": release["delivery_run_id"],
+            }
+        )
     async with sessions() as session:
         released = list(
             (
@@ -1083,6 +1192,16 @@ async def _exercise_native_delivery(
             ).all()
         )
         assert len(released) == (0 if partial else 1)
+        record = await session.scalar(
+            select(DecompositionRecord).where(DecompositionRecord.wp_id == wp_id)
+        )
+        if partial:
+            assert "native_delivery_release" not in record.decompose_result
+        else:
+            assert released[0].event_id == written["dev_handoff_event_id"]
+            envelope = record.decompose_result["native_delivery_release"]
+            assert envelope["event_id"] == released[0].event_id
+            assert envelope["payload"] == released[0].payload
 
 
 async def test_postgres_competing_pjm_retries_stage_one_requeue(monkeypatch):

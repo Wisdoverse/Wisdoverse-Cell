@@ -301,6 +301,14 @@ class ApprovalGateService:
             gate = ApprovalGate(SqlAlchemyControlPlaneApprovalStore(session))
             return await gate.ensure_approved(approval_id)
 
+    async def get_sensitive_action_approval(self, approval_id: str) -> ApprovalRequest | None:
+        """Read the recorded decision and action scope without resolving it."""
+        if not self.enabled:
+            return None
+        async with self._resolve_session_provider()() as session:
+            store = SqlAlchemyControlPlaneApprovalStore(session)
+            return await store.get_approval(ApprovalRequestId(approval_id))
+
     def _resolve_session_provider(self) -> SessionProvider:
         if self._session_provider is not None:
             return self._session_provider

@@ -127,12 +127,19 @@ class DecompositionRecoveryWorkflow:
             record = await decomposition.get_by_wp_id(wp_id)
             if not record:
                 return {}
+            result = record.decompose_result
+            if result and result.get("delivery_context", {}).get("native_intake"):
+                result = {
+                    key: value
+                    for key, value in result.items()
+                    if key not in {"native_delivery_claim", "native_delivery_release"}
+                }
             return {
                 "wp_id": record.wp_id,
                 "project_id": record.project_id,
                 "status": record.status,
                 "assignee_id": record.assignee_id,
-                "decompose_result": record.decompose_result,
+                "decompose_result": result,
                 "created_at": record.created_at.isoformat() if record.created_at else None,
                 "updated_at": record.updated_at.isoformat() if record.updated_at else None,
                 "approved_by": record.approved_by,

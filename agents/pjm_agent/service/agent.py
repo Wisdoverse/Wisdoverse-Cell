@@ -28,6 +28,7 @@ from ..core.config_service import PMConfigService
 from ..core.decompose import DecomposeService
 from ..core.decomposition_orchestrator import DecompositionOrchestrator
 from ..core.decomposition_ports import PJMDecompositionStore
+from ..core.domain.native_delivery import NativeDeliveryRelease, NativeDeliveryScope
 from ..core.event_use_cases import PJMMetricsPort
 from ..core.health_ports import PJMHealthStore
 from ..core.op_writer import OPWriterService
@@ -202,6 +203,16 @@ class PMAgent(BaseAgent):
     async def check_approval_timeouts(self):
         """Scan for pending approvals older than 24h and send reminders."""
         await self._application.check_approval_timeouts()
+
+    async def get_native_delivery(
+        self, wp_id: int, scope: NativeDeliveryScope, delivery_run_id: str | None = None
+    ) -> dict | None:
+        return await self._application.get_native_delivery(wp_id, scope, delivery_run_id)
+
+    async def release_native_delivery(
+        self, wp_id: int, release: NativeDeliveryRelease
+    ) -> dict | None:
+        return await self._application.release_native_delivery(wp_id, release)
 
     async def approve_decomposition(self, wp_id: int, approved_by: str) -> dict | None:
         """Delegate to DecompositionOrchestrator."""

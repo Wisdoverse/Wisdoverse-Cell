@@ -1,6 +1,9 @@
 """PMAgent API - PM alert HTTP endpoints."""
 
-from fastapi import APIRouter, Depends
+import hmac
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Query, Request
 
 from shared.api import (
     ApiErrorCode,
@@ -13,6 +16,8 @@ from shared.api import (
     raise_pm_decomposition_retry_failed,
     raise_pm_decomposition_unavailable,
 )
+from shared.config import settings
+from shared.schemas.native_delivery import WorkPackageNumber
 from shared.utils.logger import get_logger
 
 from ..core.api_use_cases import (
@@ -27,6 +32,11 @@ from ..core.api_use_cases import (
     PMApiUseCase,
     PMDecompositionActionCommand,
 )
+from ..core.domain.native_delivery import (
+    NativeDeliveryConflict,
+    NativeDeliveryRelease,
+    NativeDeliveryScope,
+)
 from ..service.agent import get_agent
 from .schemas import (
     AlertListResponse,
@@ -34,6 +44,9 @@ from .schemas import (
     DecomposeActionRequest,
     DecomposeActionResponse,
     DecomposeStatusResponse,
+    NativeDeliveryReleaseRequest,
+    NativeDeliveryResponse,
+    NativeDeliverySelectors,
     PMConfigResponse,
 )
 
@@ -187,3 +200,77 @@ async def reject_decomposition(
         raise_pm_decomposition_unavailable(status_code=400)
     except PMApiDecompositionForbiddenError as exc:
         raise_pm_decomposition_forbidden(str(exc))
+
+
+def _require_delivery_release_service(request: Request) -> None:
+    expected = getattr(settings, "delivery_release_api_key", "").strip()
+    if not expected or not settings.internal_service_key.strip():
+        raise_api_error(
+            status_code=503,
+            code="pm.delivery_service_auth_unavailable",
+            message="Native delivery service authentication is unavailable.",
+        )
+    supplied = request.headers.get("X-Delivery-Release-Key", "")
+    if not hmac.compare_digest(supplied.encode(), expected.encode()):
+        raise_api_error(
+            status_code=401,
+            code="pm.delivery_service_auth_required",
+            message="Native delivery service authentication is required.",
+        )
+
+
+def _delivery_scope(selectors: NativeDeliverySelectors) -> NativeDeliveryScope:
+    return NativeDeliveryScope(
+        company_id=selectors.company_id,
+        goal_id=selectors.goal_id,
+        work_item_id=selectors.work_item_id,
+        intake_run_id=selectors.intake_run_id,
+    )
+
+
+@router.get(
+    "/decompose/{wp_id}/delivery",
+    response_model=NativeDeliveryResponse,
+    dependencies=[Depends(_require_delivery_release_service)],
+)
+async def get_native_delivery(
+    wp_id: WorkPackageNumber,
+    selectors: Annotated[NativeDeliverySelectors, Query()],
+    pm_api: PMApiUseCase = Depends(get_pm_api_use_case),
+):
+    """Read the status and immutable task roster for an exact intake lineage."""
+    result = await pm_api.get_native_delivery(
+        wp_id, _delivery_scope(selectors), selectors.delivery_run_id
+    )
+    if result is None:
+        raise_pm_decomposition_not_found()
+    return result
+
+
+@router.post(
+    "/decompose/{wp_id}/delivery/release",
+    response_model=NativeDeliveryResponse,
+    dependencies=[Depends(_require_delivery_release_service)],
+)
+async def release_native_delivery(
+    wp_id: WorkPackageNumber,
+    body: NativeDeliveryReleaseRequest,
+    pm_api: PMApiUseCase = Depends(get_pm_api_use_case),
+):
+    """Release an approved WBS for the control plane's reserved delivery run."""
+    try:
+        result = await pm_api.release_native_delivery(
+            wp_id,
+            NativeDeliveryRelease(
+                _delivery_scope(body), body.delivery_run_id, body.wbs_approval_id
+            ),
+        )
+    except NativeDeliveryConflict as exc:
+        raise_api_error(
+            status_code=409,
+            code=f"pm.{exc}",
+            message="The WBS approval or delivery run conflicts with the stored lineage.",
+        )
+    if result is None:
+        raise_pm_decomposition_not_found()
+    return result
