@@ -36,6 +36,12 @@ materializes.
 | **Daily progress** | A periodic per-user summary computed by the agent. |
 | **Daily progress entry** | One user's status update for one task on one date; status transitions are guarded by the `DailyProgressEntry` aggregate. |
 
+The durable repository targets 512 KiB of UTF-8 JSON. Trimming removes the
+oldest messages down to a single message if needed, then removes any
+leading assistant or tool-result messages that would break replay. The byte-size
+and replay-safety trims emit separate events. A remaining single message can
+exceed the byte target.
+
 ## Context-Map Relationships
 
 Per [`module-boundaries.md`](../../docs/architecture/module-boundaries.md):

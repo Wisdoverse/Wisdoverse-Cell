@@ -450,3 +450,40 @@ measurement runs favored the old reader on the four-plan fixture, and the
 32-plan result changed direction between runs. The shared host had variable
 load. The deterministic gain is reduced transfer at depth. Production history
 depths and workflow-to-accepted-artifact p50 and p95 remain separate measurements.
+
+## Chat transcript trimming
+
+Durable chat persistence trims each transcript against a 512 KiB UTF-8 JSON
+target. The trim still serializes the whole input once before removing
+messages, so invalid values raise the same errors even if they would
+otherwise be discarded. When over budget, it serializes each removed
+message once and subtracts its bytes and the default two-byte separator.
+Each trim removes its prefix in one list operation. The chronological
+suffix, retained oversized singleton, and size and orphan-trim event order
+follow the previous behavior.
+
+The [bounded oracle](../../agents/chat_agent/tests/test_conversation_aggregate.py) serializes every complete suffix independently and
+checks the retained list and both events. It enumerates 341 histories with
+up to four messages and tests each suffix byte count and the adjacent
+limits. Fixtures include multi-byte text, JSON escapes and nested objects.
+Invalid-value tests include circular data, an unpaired surrogate, and
+serialization error precedence when both error types are present.
+
+Paired measurements compared the aggregate's trim method to revision
+`f5ad08985` using Python process CPU time on the same host. The fixture
+alternated assistant and user messages and repeated UTF-8 text with
+quotes and newlines to create each sized message. Old and new ran in
+alternating order after two warmup pairs per fixture. Each pair checked
+the returned transcript and event sequence. The first two shapes use
+the configured 40-message history cap. The stress shape uses five times
+that cap. All inputs use the real 524,288-byte repository limit.
+
+| Fixture | Messages | Input bytes | Retained | Pairs | Base median CPU | Updated median CPU | Median paired speedup |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| At history cap, below byte limit | 40 | 256,130 | 39 | 21 | 2.652 ms | 2.689 ms | 1.01× |
+| At history cap, above byte limit | 40 | 2,733,650 | 7 | 11 | 341.851 ms | 29.501 ms | 10.91× |
+| Stress, above both limits | 200 | 5,128,790 | 19 | 5 | 3,449.168 ms | 66.493 ms | 50.88× |
+
+These measurements cover synthetic transcript trimming. Database
+persistence, LLM processing, and workflow latency were outside the timed
+region.
