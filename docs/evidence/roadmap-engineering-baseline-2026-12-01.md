@@ -1,6 +1,6 @@
 # Roadmap Engineering Measurement Baseline
 
-As of 2026-12-01, this inventory uses public `main` at `a6a653e22c3bbf0838b86b54784c2fc23cee693b` (#478). It records source size, existing regression coverage, and the measurements required for the performance target.
+The inventory and counting rules below freeze the starting public `main` at `a6a653e22c3bbf0838b86b54784c2fc23cee693b` (#478). It records source size, existing regression coverage, and the measurements required for the performance target.
 
 ## Source size
 
@@ -157,4 +157,88 @@ Use the real operator workflow in `frontend/e2e/control-plane-real-api.spec.ts` 
 
 Measure workflow-to-accepted-artifact latency from operator action through durable acceptance. Measure HTTP response latency separately. The accepted result must include its artifact, run, cost, audit record, and required approval evidence. Successful cases require acceptance. Denials must produce zero business effects. Timeout and replay cases must produce at most one effect. Report sample count and uncertainty with p50 and p95 latency, accepted outcomes per hour, cost per accepted outcome, and token use. The user-requested 100x target means workflow p50 and p95 reach 1% of baseline or lower. Keep outcomes and approval correctness unchanged. Do not increase cost per accepted outcome.
 
-This target has no measured baseline yet. The existing synthetic receipt reports setup at 0.212213 seconds and execution-to-output at 0.29428 seconds. It excludes infrastructure and uses an existing company (`docs/evidence/product-roadmap-engineering-2026-10-01.md:43-48`). It cannot support a 100x or production claim.
+The October receipt timed setup at 0.212213 seconds and execution-to-output at
+0.29428 seconds with an existing company. The December acceptance measurements
+below use a PostgreSQL-backed synthetic operator workflow. Target-environment
+and live-provider latency remain unmeasured. [October engineering receipt](product-roadmap-engineering-2026-10-01.md)
+
+## December phase results
+
+The closing source inventory and Python suite use public `main` at
+`75a9a076e992e6b29e98c095aa6a5ff2882c3e2d`. Individual performance trials use
+the revisions recorded in their experiment. [Closing source tree](https://github.com/Wisdoverse/Wisdoverse-Cell/tree/75a9a076e992e6b29e98c095aa6a5ff2882c3e2d)
+
+| Synthetic operator measurement | Before | After |
+|---|---:|---:|
+| Four workers, verified outcomes / attempts | 4 / 16 | 16 / 16 |
+| Four workers, verified outcomes per second | 0.26 | 1.69 |
+| One worker, acceptance p50 / p95 (56 outcomes per revision) | 516 / 796 ms | 586 / 713 ms |
+| Separate four-worker cost trial, verified outcomes / attempts | 2 / 16 | 16 / 16 |
+| Cost trial, durable budget per verified outcome | $0.12 | $0.02 |
+
+The shared-host throughput trial recovered 12 outcomes lost to PostgreSQL deadlocks.
+Sequential median latency increased. The 100× end-to-end latency target remains
+open. The cost trial counts charges for failed attempts and used no model
+tokens. [Workload, controls and measurements](control-plane-command-connections.md)
+
+Consolidating ten outbox dispatchers removed 940 lines from that implementation
+slice. Across the phase, the same source filter counts 150,872 lines in 1,322
+files, up 2,210 from the frozen baseline. It includes test helpers under
+`shared/testing/`. The 74,331-line target remains open. The other categories
+contain 123,277 test lines, 337 generated, 36,266 documentation, 19,145 in
+lockfiles and 15,121 other, for 345,018 tracked text lines across 2,246 files.
+
+The frontend refresh and the gateway TLS lockfile updates resolved five
+Dependabot alerts. The npm audit with development dependencies included went
+from one critical finding to zero. [Frontend update](https://github.com/Wisdoverse/Wisdoverse-Cell/pull/478) · [Audited lockfiles](https://github.com/Wisdoverse/Wisdoverse-Cell/pull/484)
+
+The independent test oracles cover all 36 AgentRun and 25 ApprovalRequest
+single-step status pairs. This also proves a property for arbitrary finite
+sequences of enum targets on one in-memory aggregate. Give a pending run rank
+0, a running run rank 1, and its terminal states rank 2. Give a pending approval
+rank 0 and its terminal states rank 1. Both start with zero emitted events.
+Every state-changing call to `transition_to` increases rank and appends exactly
+one event. A rejected call or a repeated approval decision preserves both.
+Induction on the number of calls bounds total status-change events from pending
+at two per run and one per approval. A terminal aggregate keeps its status.
+The argument assumes all mutations go through this method. [Run transitions](../../shared/control_plane/domain/agent_run.py) · [Approval transitions](../../shared/control_plane/domain/approval_request.py)
+
+The historical regression cases above also exercise PJM row preservation,
+requirement edits, tool-result retention and human-gated canary promotion.
+On December 1, the public repository had zero merged PRs and zero closed
+issues labeled `bug`. Finding changes such as `07c9ece` therefore still requires
+reviewing behavior changes beyond commit titles and labels. Persistence and
+cross-service crash schedules also remain open.
+
+The first full Python run at `a73d2b7` collected 5,176 results and recorded
+19 failures. Eight backup cases passed with the matching PostgreSQL 18 client.
+Four assertions encoded outdated contracts, and seven cases depended on state
+left by other tests. Later full runs also exposed the contention harness's
+artificial wait and a PJM architecture assertion coupled to an assignment.
+[Regression properties](https://github.com/Wisdoverse/Wisdoverse-Cell/pull/491) · [Test isolation](https://github.com/Wisdoverse/Wisdoverse-Cell/pull/492) · [Contention check](https://github.com/Wisdoverse/Wisdoverse-Cell/pull/493)
+
+The closing local `make test-python-full` run collected 5,256 cases. It passed
+5,229, skipped 27, and had zero failures or errors in 25 minutes 23 seconds.
+The isolated network ran Python 3.12.7, migrated PostgreSQL 18.7, Redis 8.12.0,
+NATS 2.12.7 and Milvus 2.6.10. The optional Matrix, Slack and Telegram SDKs
+were installed. Benchmark timing was disabled. The skips comprised 13 disabled
+resilience cases, eight gateway deployment checks, five opt-in full E2E cases
+and one benchmark with no seeded requirements.
+
+Separate real Rust gateway and Requirement Manager runs passed all six
+executable smoke cases in each WeCom verification mode. The two signed-message
+stubs remained skipped. [Gateway smoke test](../../tests/integration/test_docker_integration.py) · [Hosted owner-fixture gate](https://github.com/Wisdoverse/Wisdoverse-Cell/actions/runs/46628889805/job/142577848376)
+
+Two simultaneous retries of the same failed legacy PJM record produced two
+durable events. Locking the record during the final decision leaves one event
+and one refused retry. A separate regression runs the owner database fixtures
+after Alembic and requires the migrated tables and QA JSONB defaults to survive.
+[Concurrent retry](../../tests/integration/test_requirement_delivery_handoff.py) · [Database isolation](../architecture/testing-strategy.md)
+
+A browser confirmed a native requirement through Traefik, Next.js and the two
+FastAPI services. A broker test traced the handoff through human approval and
+checked every PJM child ID against a deterministic OpenProject server. A
+separate Dev/QA test recovered verified source receipts after restart and
+rework. M0 still needs durable child-to-parent correlation and a parent artifact
+accepted once through the operator workbench. Live providers, staging and
+human business acceptance remain open. [M0 evidence and exit criteria](../overview/roadmap.md#m0--first-repeatable-business-outcome)
