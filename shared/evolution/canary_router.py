@@ -144,12 +144,12 @@ class CanaryRouter:
     async def check_experiment(
         self, agent_id: str, skill_id: str, *, min_samples: int | None = None
     ) -> str:
-        """Evaluate experiment and decide: promote, rollback, or continue.
+        """Evaluate a running experiment for a later approval or immediate rollback.
 
         Returns:
-            "promote" — candidate >= control, conclude and promote
+            "promotion_pending" — candidate >= control, await approved activation
             "rollback" — candidate significantly worse (>10% drop), conclude and rollback
-            "continue" — not enough data yet
+            "continue" — insufficient samples or degradation within tolerance
             "no_experiment" — no active experiment
         """
         if self._repo is not None:

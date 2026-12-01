@@ -1,3 +1,5 @@
+from itertools import combinations_with_replacement
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -6,22 +8,24 @@ from shared.evolution.canary_router import CanaryRouter
 
 
 @pytest.mark.asyncio
-async def test_promote_when_candidate_wins():
-    experiment = MagicMock()
-    experiment.experiment_id = "exp-1"
-    experiment.min_samples = 10
-    experiment.control_results = [0.8, 0.7, 0.9, 0.8, 0.7, 0.8, 0.9, 0.7, 0.8, 0.9]
-    experiment.candidate_results = [0.9, 0.9, 0.95, 0.9, 0.85, 0.9, 0.95, 0.9, 0.85, 0.9]
-
+@pytest.mark.parametrize(
+    ("control", "candidate"), combinations_with_replacement((0.0, 0.5, 1.0), 2)
+)
+async def test_comparable_candidate_scores_wait_for_promotion_approval(control, candidate):
+    experiment = SimpleNamespace(
+        experiment_id="exp-1",
+        status="running",
+        min_samples=10,
+        control_results=[control] * 10,
+        candidate_results=[candidate] * 10,
+    )
     repo = AsyncMock()
-    repo.get_active_experiment = AsyncMock(return_value=experiment)
-    repo.conclude_experiment = AsyncMock()
-
+    repo.get_active_experiment.return_value = experiment
     router = CanaryRouter(repo=repo)
-    result = await router.check_experiment("agent-1", "skill-1")
 
-    assert result == "promote"
-    repo.conclude_experiment.assert_called_once_with("exp-1", status="promoted")
+    assert await router.check_experiment("agent-1", "skill-1") == "promotion_pending"
+    repo.conclude_experiment.assert_not_called()
+    repo.promote_skill.assert_not_called()
 
 
 @pytest.mark.asyncio
