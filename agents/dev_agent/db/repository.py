@@ -2,7 +2,7 @@
 import inspect
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -280,17 +280,21 @@ class DevWorkflowLogRepository:
         )
 
     async def _read_history(self, task_id: DevTaskId, value, predicate, *, latest: bool):
-        rows = (await self.session.execute(
-            select(value, DevAgentWorkflowLog.created_at)
+        created_at = DevAgentWorkflowLog.created_at
+        extremum = func.max if latest else func.min
+        history = (
+            select(value.label("payload"), created_at, extremum(created_at).over().label("ordered_at"))
             .where(DevAgentWorkflowLog.task_id == str(task_id), predicate)
-        )).all()
-        if not rows:
-            return None
-        ordered_at = (max if latest else min)(
-            (created_at for _, created_at in rows if created_at is not None), default=None,
+            .subquery()
         )
         # A tied or undated record cannot prove which payload came first or last.
-        candidates = [data for data, created_at in rows if created_at in (None, ordered_at)]
+        candidates = (await self.session.scalars(
+            select(history.c.payload).where(
+                or_(history.c.created_at.is_(None), history.c.created_at == history.c.ordered_at)
+            )
+        )).all()
+        if not candidates:
+            return None
         if any(data != candidates[0] for data in candidates[1:]):
             raise AmbiguousWorkflowLogError("Conflicting Dev workflow logs")
         return candidates[0]
