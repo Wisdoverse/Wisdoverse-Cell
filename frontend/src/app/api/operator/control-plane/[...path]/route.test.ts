@@ -4,7 +4,7 @@ import { NextRequest } from "next/server";
 const authMock = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/auth/config", () => ({ auth: authMock }));
 
-import { GET, POST } from "./route";
+import { DELETE, GET, PATCH, POST, PUT } from "./route";
 
 const context = { params: Promise.resolve({ path: ["executions", "run-1", "control"] }) };
 
@@ -101,49 +101,51 @@ describe("operator control plane proxy", () => {
     expect(new Headers(init.headers).get("X-Internal-Key")).toBe("fallback-secret");
   });
 
-  it("rejects writes when the same-origin browser header is absent", async () => {
-    authMock.mockResolvedValue({ user: { role: "admin" } });
-    const request = new NextRequest("http://localhost/api/operator/control-plane/executions/run-1/control", {
-      method: "POST", headers: { "content-type": "application/json" }, body: "{}",
-    });
-    const response = await POST(request, context);
-    expect(response.status).toBe(403);
-    expect(fetch).not.toHaveBeenCalled();
-  });
+  describe.each([
+    { method: "POST", handle: POST },
+    { method: "PUT", handle: PUT },
+    { method: "PATCH", handle: PATCH },
+    { method: "DELETE", handle: DELETE },
+  ])("$method origin policy", ({ method, handle }) => {
+    const publicOrigin = "https://board.example.test:8443";
+    const alternateOrigin = "https://other.example.test";
+    const internalOrigin = "http://web:3000";
 
-  it("accepts the configured public origin when Next.js receives an internal URL", async () => {
-    authMock.mockResolvedValue({ user: { role: "admin" } });
-    vi.stubEnv("NEXTAUTH_URL", "https://board.example.test:8443");
-    const request = new NextRequest("http://web:3000/api/operator/control-plane/executions/run-1/control", {
-      method: "POST",
-      headers: { origin: "https://board.example.test:8443" },
-      body: "{}",
-    });
-    expect((await POST(request, context)).status).toBe(200);
-    expect(String(vi.mocked(fetch).mock.calls[0][0])).toBe(
-      "http://control-plane.test/api/v1/control-plane/executions/run-1/control",
-    );
-  });
-
-  it.each(["http://web:3000", "https://other.example.test"])(
-    "rejects origin %s even when it matches the listener or forwarded headers",
-    async (origin) => {
+    it.each([
+      ["matches AUTH_URL", publicOrigin, alternateOrigin, publicOrigin, 200],
+      ["matches NEXTAUTH_URL when AUTH_URL is unset", undefined, publicOrigin, publicOrigin, 200],
+      ["matches the request origin when both settings are unset", undefined, undefined, internalOrigin, 200],
+      ["matches the lower priority origin", publicOrigin, alternateOrigin, alternateOrigin, 403],
+      ["matches only the listener origin", publicOrigin, undefined, internalOrigin, 403],
+      ["uses a different scheme", publicOrigin, undefined, "http://board.example.test:8443", 403],
+      ["uses a different port", publicOrigin, undefined, "https://board.example.test", 403],
+      ["omits Origin", publicOrigin, undefined, undefined, 403],
+    ])("%s", async (_, authUrl, nextAuthUrl, origin, status) => {
       authMock.mockResolvedValue({ user: { role: "admin" } });
-      vi.stubEnv("AUTH_URL", "https://board.example.test");
-      vi.stubEnv("NEXTAUTH_URL", "https://other.example.test");
-      const request = new NextRequest("http://web:3000/api/operator/control-plane/executions", {
-        method: "POST",
-        headers: {
+      vi.stubEnv("AUTH_URL", authUrl);
+      vi.stubEnv("NEXTAUTH_URL", nextAuthUrl);
+      const request = new NextRequest(`${internalOrigin}/api/operator/control-plane/executions/run-1/control`, {
+        method,
+        headers: origin ? {
           origin,
           "x-forwarded-host": new URL(origin).host,
           "x-forwarded-proto": new URL(origin).protocol.slice(0, -1),
-        },
+        } : {},
         body: "{}",
       });
-      expect((await POST(request, context)).status).toBe(403);
-      expect(fetch).not.toHaveBeenCalled();
-    },
-  );
+
+      expect((await handle(request, context)).status).toBe(status);
+      if (status === 403) {
+        expect(fetch).not.toHaveBeenCalled();
+      } else {
+        expect(fetch).toHaveBeenCalledOnce();
+        const [target, init] = vi.mocked(fetch).mock.calls[0];
+        expect(String(target)).toBe("http://control-plane.test/api/v1/control-plane/executions/run-1/control");
+        expect(init?.method).toBe(method);
+        expect(new Headers(init?.headers).get("X-API-Key")).toBe("server-api-key");
+      }
+    });
+  });
 
   it.each(["invalid-url", "file:///board", "https://user:secret@board.example.test"])(
     "rejects an invalid public URL %s without forwarding",
