@@ -777,6 +777,9 @@ Start the bundled topology first. The worker Compose file attaches to the existi
 Use the same project name as the running topology. The bundled API listens at `http://cell:8000`.
 Set `CONTROL_PLANE_BASE_URL=http://ai-core:8000` for split agents.
 
+An interrupted first PostgreSQL startup can leave the per-agent roles missing.
+Run `make db-bootstrap` with the deployment's existing database credentials to finish initialization on its volume.
+
 Set `CONTROL_PLANE_WORKER_OPERATOR_TOKEN` to a server-issued token.
 Grant its SHA-256 hash the worker's company and the `work:execute` scope in `CONTROL_PLANE_OPERATORS_JSON`.
 The worker also sends `CONTROL_PLANE_WORKER_INTERNAL_KEY`, which defaults to the server's `INTERNAL_SERVICE_KEY` in Compose.
