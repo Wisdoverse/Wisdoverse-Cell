@@ -99,3 +99,23 @@ class NativeChildProjectionResponse(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
     children: list[NativeChildProjection] = Field(max_length=100)
+
+
+def native_task_hash(task: dict) -> str:
+    """Hash the exact JSON task body frozen by PJM."""
+    import hashlib
+    import json
+
+    return hashlib.sha256(
+        json.dumps(task, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
+    ).hexdigest()
+
+
+class NativeChildAuthorization(BaseModel):
+    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
+
+    delivery_context: NativeDeliveryContext
+    parent_wp_id: WorkPackageNumber
+    dev_handoff_event_id: EventId
+    child_wp_id: WorkPackageNumber
+    task_hash: Digest

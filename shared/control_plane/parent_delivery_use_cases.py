@@ -10,6 +10,7 @@ from shared.config import settings
 from shared.core.ids import IDPrefix, generate_id
 from shared.schemas.native_delivery import (
     BoundedId,
+    NativeChildAuthorization,
     NativeChildProjection,
     NativeChildProjectionRequest,
     NativeDeliveryContext,
@@ -324,6 +325,37 @@ class ParentDelivery:
         if [child.child_wp_id for child in children] != request.child_wp_ids:
             raise ExecutionDenied("delivery_child_roster_mismatch", 502)
         return roster, request, children
+
+    async def authorize_child(self, request: NativeChildAuthorization) -> None:
+        context = request.delivery_context
+        selectors = ParentDeliverySelector(
+            intake_run_id=context.native_intake.control_plane_run_id, parent_wp_id=request.parent_wp_id,
+        )
+        scope = await self._scope(context.company_id, context.work_item_id, selectors)
+        if scope.claim is None or not scope.claim.release_allowed:
+            raise ExecutionDenied("delivery_running_claim_required")
+        await self.uow.rollback()
+        roster = await self.gateway.get_roster(
+            request.parent_wp_id, {**scope.owner_selectors(), "delivery_run_id": context.delivery_run_id},
+        )
+        if roster.status != "released":
+            raise ExecutionDenied("delivery_released_roster_required")
+        published = _released_roster(scope, roster)
+        if (
+            published.delivery_context != context
+            or published.dev_handoff_event_id != request.dev_handoff_event_id
+            or request.child_wp_id not in published.child_wp_ids
+            or set(roster.child_task_hashes) != {str(wp) for wp in published.child_wp_ids}
+            or roster.child_task_hashes.get(str(request.child_wp_id)) != request.task_hash
+        ):
+            raise ExecutionDenied("delivery_child_identity_mismatch")
+        self.uow.begin_next_transaction()
+        current = await self._scope(context.company_id, context.work_item_id, selectors)
+        if (
+            current.claim is None or not current.claim.release_allowed
+            or current.claim.run.run_id != context.delivery_run_id
+        ):
+            raise ExecutionDenied("delivery_running_claim_required")
 
     async def read(
         self,

@@ -343,6 +343,9 @@ async def _start_pending_task(task, repo, log_repo) -> list[Event]:
 
     agent = _get_agent()
 
+    if getattr(task, "native_child", None) is not None:
+        await repo.mark_polled(task.id, polled_at=datetime.now(UTC))
+
     try:
         intake = await log_repo.get_original_intake(task.id)
     except AmbiguousWorkflowLogError:
@@ -368,7 +371,7 @@ async def _start_pending_task(task, repo, log_repo) -> list[Event]:
             risk_level=RiskLevel(task.risk_level) if task.risk_level else RiskLevel.MEDIUM,
         )
     if getattr(task, "native_child", None) is not None and (
-        not settings.native_executor_enabled or intake is None
+        not (settings.native_executor_enabled and settings.delivery_handoff_enabled) or intake is None
     ):
         return []
     risk = sanitized.risk_level

@@ -19,6 +19,7 @@ from shared.schemas.native_delivery import (
 from shared.utils.logger import get_logger
 
 from ..adapters.agentforge_client import ForgeClient, ForgeClientError
+from ..adapters.native_authority import authorize_native_child
 from ..app.metrics import (
     TASKS_FAILED,
     WORKFLOWS_CREATED,
@@ -123,7 +124,8 @@ class DevAgent(BaseAgent):
             forge_failure_types=(ForgeClientError,),
             record_task_failure=self._record_task_failure,
             record_workflow_created=self._record_workflow_created,
-            native_enabled=lambda: settings.native_executor_enabled,
+            native_enabled=lambda: settings.native_executor_enabled and settings.delivery_handoff_enabled,
+            native_authority=authorize_native_child,
         )
 
     async def startup(self) -> None:

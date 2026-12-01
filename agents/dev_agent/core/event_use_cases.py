@@ -11,13 +11,18 @@ from shared.core.identifiers import DevTaskId
 from shared.core.qa_acceptance import QA_GATE_ERROR
 from shared.schemas.agent import RetryableEventError
 from shared.schemas.event import Event, EventTypes
-from shared.schemas.native_delivery import NativeQAReceipt
+from shared.schemas.native_delivery import NativeQAReceipt, native_task_hash
 from shared.utils.logger import get_logger
 
 from ..models.schemas import SanitizedTask, TaskInput
 from .domain.delivery_policy import DevDeliveryWorkflowPolicy
 from .domain.lifecycle.task_lifecycle import MR_CREATED, REVIEWING
-from .domain.native_delivery import NativeChild, NativeChildConflict, NativeDispatch
+from .domain.native_delivery import (
+    NativeChild,
+    NativeChildAuthority,
+    NativeChildConflict,
+    NativeDispatch,
+)
 from .domain.qa_handoff import (
     AcceptedQAResult,
     DevQAHandoff,
@@ -109,6 +114,7 @@ class DevEventUseCase:
         publish_staged_events: Callable[[list[Event]], Awaitable[dict[str, int]]],
         workflow_policy: DevDeliveryWorkflowPolicy | None = None,
         native_enabled: bool = False,
+        native_authority: NativeChildAuthority | None = None,
     ) -> None:
         self._sanitizer = sanitizer
         self._risk_assessor = risk_assessor
@@ -120,6 +126,7 @@ class DevEventUseCase:
         self._publish_staged_events = publish_staged_events
         self._workflow_policy = workflow_policy or DevDeliveryWorkflowPolicy()
         self._native_enabled = native_enabled
+        self._native_authority = native_authority
 
     async def handle(self, event: Event) -> list[Event]:
         if event.event_type == EventTypes.PM_TASKS_READY_FOR_DEV:
@@ -154,6 +161,7 @@ class DevEventUseCase:
         wp_id = payload.get("wp_id")
         tasks = payload.get("tasks", [])
         native_children: dict[int, NativeChild] = {}
+        task_hashes: dict[int, str] = {}
         if native_handoff:
             if not self._native_enabled or event.source_agent != "pjm-agent" or event.schema_version != "1.0":
                 return []
@@ -170,6 +178,7 @@ class DevEventUseCase:
                     if child.trace_id != trace_id or child.child_wp_id == wp_id or child.child_wp_id in native_children:
                         raise ValueError("Duplicate native work package")
                     native_children[child.child_wp_id] = child
+                    task_hashes[child.child_wp_id] = native_task_hash(task)
             except ValueError:
                 logger.warning("native_child_handoff_invalid", event_id=event.event_id)
                 return []
@@ -242,6 +251,11 @@ class DevEventUseCase:
             if set(native_children) != {task.wp_id for task, _ in sanitized_tasks}:
                 return events
             sanitized_tasks.sort(key=lambda item: item[0].wp_id)
+            if self._native_authority is None:
+                return events
+            for child in native_children.values():
+                if not await self._native_authority(child.authorization(task_hashes[child.child_wp_id])):
+                    return events
 
         if not sanitized_tasks:
             return events
@@ -263,7 +277,10 @@ class DevEventUseCase:
                         repo,
                         log_repo,
                         trace_id=trace_id,
-                        **({"native_child": native_children[sanitized.wp_id]} if native_children else {}),
+                        **({
+                            "native_child": native_children[sanitized.wp_id],
+                            "native_task_hash": task_hashes[sanitized.wp_id],
+                        } if native_children else {}),
                     )
                     events.extend(new_events)
                 except Exception as exc:

@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from shared.config import settings
 from shared.schemas.native_delivery import (
     BoundedId,
+    Digest,
     EventId,
     NativeChildProjectionRequest,
     NativeChildProjectionResponse,
@@ -36,6 +37,7 @@ class PJMDeliveryProjection(BaseModel):
     wbs_approval_id: BoundedId | None
     dev_handoff_event_id: EventId | None = None
     child_wp_ids: list[WorkPackageNumber] = Field(max_length=100)
+    child_task_hashes: dict[str, Digest] = Field(default_factory=dict, max_length=100)
 
 
 class ParentDeliveryGateway:
@@ -81,9 +83,8 @@ class ParentDeliveryGateway:
             pjm and not settings.delivery_release_api_key.strip()
         ):
             raise ExecutionDenied("delivery_service_auth_not_configured", 503)
-        headers = {"X-Internal-Key": settings.internal_service_key}
+        headers = {"X-Internal-Key": settings.internal_service_key, "X-API-Key": settings.pm_api_key}
         if pjm:
-            headers["X-API-Key"] = settings.pm_api_key
             headers["X-Delivery-Release-Key"] = settings.delivery_release_api_key.strip()
         try:
             async with (

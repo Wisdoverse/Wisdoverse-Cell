@@ -16,7 +16,11 @@ from shared.core.identifiers import OpenProjectProjectId, WorkPackageId
 from shared.observability.privacy import hash_identifier
 from shared.schemas.event import Event, EventTypes
 from shared.schemas.event_payloads import PMTasksReadyForDevPayload
-from shared.schemas.native_delivery import NativeChildProjectionRequest, NativeDeliveryContext
+from shared.schemas.native_delivery import (
+    NativeChildProjectionRequest,
+    NativeDeliveryContext,
+    native_task_hash,
+)
 from shared.utils.logger import get_logger
 
 from .decomposition_ports import (
@@ -191,6 +195,10 @@ class DecompositionApprovalWorkflow:
             "dev_handoff_event_id": release["event_id"] if status == "released" else None,
             "child_wp_ids": (
                 [task["id"] for task in release["payload"]["tasks"]] if status == "released" else []
+            ),
+            "child_task_hashes": (
+                {str(task["id"]): native_task_hash(task) for task in release["payload"]["tasks"]}
+                if status == "released" else {}
             ),
         }
 

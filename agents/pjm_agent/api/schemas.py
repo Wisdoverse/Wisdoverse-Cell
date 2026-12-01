@@ -2,9 +2,9 @@
 
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
-from shared.schemas.native_delivery import BoundedId, EventId, WorkPackageNumber
+from shared.schemas.native_delivery import BoundedId, Digest, EventId, WorkPackageNumber
 
 
 class PMConfigResponse(BaseModel):
@@ -94,3 +94,4 @@ class NativeDeliveryResponse(BaseModel):
     wbs_approval_id: BoundedId | None
     dev_handoff_event_id: EventId | None
     child_wp_ids: list[WorkPackageNumber]
+    child_task_hashes: dict[str, Digest] = Field(default_factory=dict)

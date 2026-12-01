@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Callable, Protocol
 
 from shared.control_plane import ApprovalCategory
@@ -20,7 +20,12 @@ from .domain.lifecycle.task_lifecycle import (
     PENDING,
     PLANNING,
 )
-from .domain.native_delivery import NativeChild, NativeChildConflict, NativeDispatch
+from .domain.native_delivery import (
+    NativeChild,
+    NativeChildAuthority,
+    NativeChildConflict,
+    NativeDispatch,
+)
 from .domain.task_values import RiskLevel
 from .repositories import DevTaskRecord, DevTaskRepositoryPort, DevWorkflowLogRepositoryPort
 from .workflow_planner import inject_project_id
@@ -141,6 +146,7 @@ class DevWorkflowExecutionUseCase:
         record_task_failure: RecordTaskFailure = _noop_task_failure,
         record_workflow_created: RecordWorkflowCreated = _noop_workflow_created,
         workflow_policy: DevDeliveryWorkflowPolicy | None = None,
+        native_authority: NativeChildAuthority | None = None,
     ) -> None:
         self._planner = planner
         self._validator = validator
@@ -155,6 +161,7 @@ class DevWorkflowExecutionUseCase:
         self._record_task_failure = record_task_failure
         self._record_workflow_created = record_workflow_created
         self._workflow_policy = workflow_policy or DevDeliveryWorkflowPolicy()
+        self._native_authority = native_authority
 
     async def process_single_task(
         self,
@@ -165,6 +172,7 @@ class DevWorkflowExecutionUseCase:
         trace_id: str | None = None,
         *,
         native_child: NativeChild | None = None,
+        native_task_hash: str | None = None,
     ) -> list[Event]:
         """Process a sanitized task through create -> plan -> execute."""
         events: list[Event] = []
@@ -185,6 +193,7 @@ class DevWorkflowExecutionUseCase:
                 if (
                     previous is None or previous.native_child != native_child.model_dump()
                     or intake is None or intake.workflow_json is None
+                    or intake.workflow_json.get("native_task_hash") != native_task_hash
                     or intake.workflow_json.get("task_input") != sanitized.model_dump(mode="json")
                 ):
                     raise NativeChildConflict("Native child handoff does not match the stored task")
@@ -196,6 +205,7 @@ class DevWorkflowExecutionUseCase:
             task_id=task_id,
             workflow_json={
                 "task_input": sanitized.model_dump(mode="json"),
+                **({"native_task_hash": native_task_hash} if native_child else {}),
                 **({"metadata": {"trace_id": trace_id}} if trace_id else {}),
             },
         )
@@ -252,7 +262,20 @@ class DevWorkflowExecutionUseCase:
             if previous is not None and previous.get("attempt") == task_record.retry_count:
                 return events
             child = NativeChild.model_validate(task_record.native_child)
-            if child.child_wp_id != task_record.wp_id:
+            intake = await log_repo.get_original_intake(task_id)
+            original = (intake.workflow_json or {}) if intake else {}
+            if (
+                child.child_wp_id != task_record.wp_id
+                or original.get("task_input") != sanitized.model_dump(mode="json")
+                or not original.get("native_task_hash")
+                or self._native_authority is None
+            ):
+                return events
+            try:
+                allowed = await self._native_authority(child.authorization(original["native_task_hash"]))
+            except Exception:
+                allowed = False
+            if not allowed:
                 return events
         else:
             child = None
@@ -342,6 +365,7 @@ class DevWorkflowExecutionUseCase:
                 "work_item_id": child.work_item_id,
                 "run_id": child.delivery_run_id, "trace_id": child.trace_id,
                 "artifact_links": [f"sha256:{plan_hash}"],
+                "expires_at": datetime.now(UTC) + timedelta(hours=24),
             }
         try:
             approval = await self._approval_gate.request_approval(

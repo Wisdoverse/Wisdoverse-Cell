@@ -114,7 +114,7 @@ class DevTaskRepository:
                 checkpoint["phase"].as_string().in_(("ready", "created", "starting")),
                 checkpoint["attempt"].as_integer() == DevAgentTask.retry_count,
             )
-            .order_by(DevAgentTask.updated_at)
+            .order_by(DevAgentTask.updated_at, DevAgentTask.id)
             .limit(limit)
         )
         return list(result.scalars().all())
@@ -172,7 +172,7 @@ class DevTaskRepository:
         result = await self.session.execute(
             select(DevAgentTask)
             .where(DevAgentTask.status == str(PENDING))
-            .order_by(DevAgentTask.created_at)
+            .order_by(func.coalesce(DevAgentTask.last_polled_at, DevAgentTask.created_at), DevAgentTask.id)
             .limit(limit)
         )
         return list(result.scalars().all())
