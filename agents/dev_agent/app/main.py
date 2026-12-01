@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.interval import IntervalTrigger
 from fastapi import Depends
+from pydantic import ValidationError
 
 from shared.app import create_agent_app
 from shared.config import settings
@@ -17,6 +18,7 @@ from ..adapters.agentforge_client import ForgeClient
 from ..adapters.gitlab_client import GitLabClient
 from ..api.dev import router as dev_router
 from ..core.domain.lifecycle.task_lifecycle import EXECUTING, FAILED, SECURITY_SCANNING
+from ..core.repositories import AmbiguousWorkflowLogError
 from ..core.scheduler_use_cases import DevSchedulerUseCase
 from ..core.security_scanner import SecurityScanner
 from ..db.database import db_manager
@@ -330,14 +332,22 @@ async def _start_pending_task(task, repo, log_repo) -> list[Event]:
 
     agent = _get_agent()
 
-    # Try to restore full task context from workflow log
-    wf_log = await log_repo.get_by_task_id(task.id)
-    task_input_data = None
-    if wf_log and wf_log.workflow_json and "task_input" in wf_log.workflow_json:
-        task_input_data = wf_log.workflow_json["task_input"]
+    try:
+        intake = await log_repo.get_original_intake(task.id)
+    except AmbiguousWorkflowLogError:
+        logger.warning("pending_task_workflow_log_ambiguous", task_id=task.id)
+        return []
 
-    if task_input_data:
-        sanitized = SanitizedTask.model_validate(task_input_data)
+    if intake is not None:
+        data = intake.workflow_json
+        try:
+            sanitized = SanitizedTask.model_validate(data.get("task_input") if isinstance(data, dict) else None)
+        except ValidationError:
+            logger.warning("pending_task_workflow_input_invalid", task_id=task.id)
+            return []
+        if sanitized.wp_id != task.wp_id:
+            logger.warning("pending_task_workflow_input_mismatch", task_id=task.id)
+            return []
     else:
         sanitized = SanitizedTask(
             title=task.task_title or "",
@@ -354,6 +364,7 @@ async def _start_pending_task(task, repo, log_repo) -> list[Event]:
         repo=repo,
         log_repo=log_repo,
         risk=risk,
+        trace_id=intake.trace_id if intake is not None else None,
     )
     if events:
         logger.info("pending_task_started", task_id=task.id, event_count=len(events))

@@ -108,7 +108,9 @@ If the work is still required, submit an approved replacement work package throu
 the normal requirement and PJM delivery flow. Link it to the old work package.
 Record how to handle the original MR. Dev assigns one task per work package.
 `retry_task` schedules another Forge execution and can run with only a title if
-the latest workflow log lacks task input. Use the replacement path for cutover.
+no original task input exists. Dev uses the original sanitized input and trace when they exist.
+Approval uses the most recent plan. Conflicting tied or undated logs stop a start or approval.
+Review the original input and plans before resuming the task. Use the replacement path for cutover.
 Keep the original row and callback history. Each replacement must pass the normal
 approval and QA gates.
 

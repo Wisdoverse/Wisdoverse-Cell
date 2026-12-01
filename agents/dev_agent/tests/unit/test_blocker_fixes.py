@@ -8,11 +8,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from agents.dev_agent.core.repositories import DevWorkflowLogRepositoryPort
 from agents.dev_agent.core.workflow_validator import ValidationResult
-from agents.dev_agent.db.repository import (
-    DevTaskRepository,
-    DevWorkflowLogRepository,
-)
+from agents.dev_agent.db.repository import DevTaskRepository
 from agents.dev_agent.models.schemas import WorkflowNode, WorkflowPlan
 from agents.dev_agent.service.agent import DevAgent
 from shared.schemas.event import Event, EventTypes
@@ -266,8 +264,8 @@ class TestSchedulerRuntimeBoundary:
         repo = AsyncMock(spec=DevTaskRepository)
         repo.update_status = AsyncMock(return_value=True)
 
-        log_repo = AsyncMock(spec=DevWorkflowLogRepository)
-        log_repo.get_by_task_id = AsyncMock(return_value=None)
+        log_repo = AsyncMock(spec=DevWorkflowLogRepositoryPort)
+        log_repo.get_original_intake = AsyncMock(return_value=None)
         log_repo.create_log = AsyncMock()
 
         runtime_agent = SimpleNamespace(
@@ -394,7 +392,7 @@ class TestChildTaskUniqueIDs:
         mock_repo.count_active_workflows = AsyncMock(return_value=0)
         mock_repo.update_status = AsyncMock(return_value=True)
 
-        mock_log_repo = AsyncMock(spec=DevWorkflowLogRepository)
+        mock_log_repo = AsyncMock(spec=DevWorkflowLogRepositoryPort)
         agent._planner.plan = AsyncMock(
             return_value=WorkflowPlan(
                 name="dev-task-wp-100",
@@ -482,8 +480,8 @@ class TestApprovalMissingPlan:
         mock_repo.get_by_id = AsyncMock(return_value=task)
         mock_repo.update_status = AsyncMock(return_value=True)
 
-        mock_log_repo = AsyncMock(spec=DevWorkflowLogRepository)
-        mock_log_repo.get_by_task_id = AsyncMock(return_value=None)  # No log!
+        mock_log_repo = AsyncMock(spec=DevWorkflowLogRepositoryPort)
+        mock_log_repo.get_latest_plan = AsyncMock(return_value=None)  # No log!
 
         agent.set_repository(mock_repo)
         agent.set_log_repository(mock_log_repo)
@@ -515,7 +513,7 @@ class TestTaskDurationMetric:
 
         mock_repo = AsyncMock(spec=DevTaskRepository)
         mock_repo.update_status = AsyncMock(return_value=True)
-        mock_log_repo = AsyncMock(spec=DevWorkflowLogRepository)
+        mock_log_repo = AsyncMock(spec=DevWorkflowLogRepositoryPort)
         mock_gitlab = AsyncMock()
         mock_notifier = AsyncMock()
         mock_scanner = AsyncMock()
@@ -565,7 +563,7 @@ class TestSecurityScannerPath:
 
         mock_repo = AsyncMock(spec=DevTaskRepository)
         mock_repo.update_status = AsyncMock(return_value=True)
-        mock_log_repo = AsyncMock(spec=DevWorkflowLogRepository)
+        mock_log_repo = AsyncMock(spec=DevWorkflowLogRepositoryPort)
         mock_gitlab = AsyncMock()
         mock_gitlab.check_existing_mr = AsyncMock(return_value=None)
         mock_gitlab.create_mr = AsyncMock(
@@ -604,7 +602,7 @@ class TestSecurityScannerPath:
 
         mock_repo = AsyncMock(spec=DevTaskRepository)
         mock_repo.update_status = AsyncMock(return_value=True)
-        mock_log_repo = AsyncMock(spec=DevWorkflowLogRepository)
+        mock_log_repo = AsyncMock(spec=DevWorkflowLogRepositoryPort)
         mock_gitlab = AsyncMock()
         mock_gitlab.check_existing_mr = AsyncMock(return_value=None)
         mock_gitlab.create_mr = AsyncMock(

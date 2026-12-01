@@ -114,9 +114,7 @@ async def test_completion_binds_only_verified_head_and_preserves_trace(head_read
         **vars(task), gitlab_project_id=42, mr_iid=7, status="mr_created", qa_handoff=None,
     )
     log_repo = AsyncMock()
-    log_repo.get_by_task_id.return_value = SimpleNamespace(
-        workflow_json={"metadata": {"trace_id": "trace-from-pjm"}}
-    )
+    log_repo.get_trace_id.return_value = "trace-from-pjm"
     gitlab = AsyncMock()
     gitlab.check_existing_mr.return_value = None
     gitlab.create_mr.return_value = {"iid": 7, "web_url": "https://mr/7"}
@@ -164,11 +162,7 @@ async def test_completion_binds_only_verified_head_and_preserves_trace(head_read
 @pytest.mark.asyncio
 async def test_qa_result_recover_trace_for_completed_and_failed_events():
     log_repo = AsyncMock()
-    log_repo.get_by_task_id = AsyncMock(
-        return_value=SimpleNamespace(
-            workflow_json={"metadata": {"trace_id": "trace-from-pjm"}}
-        )
-    )
+    log_repo.get_trace_id = AsyncMock(return_value="trace-from-pjm")
     notifier = AsyncMock()
     repo = AsyncMock()
     repo.update_status = AsyncMock(return_value=True)
@@ -204,7 +198,7 @@ async def test_qa_result_recover_trace_for_completed_and_failed_events():
     assert completed[0].metadata.trace_id == "trace-from-pjm"
     assert failed[0].event_type == EventTypes.DEV_TASK_FAILED
     assert failed[0].metadata.trace_id == "trace-from-pjm"
-    assert log_repo.get_by_task_id.await_count == 2
+    assert log_repo.get_trace_id.await_count == 2
 
 
 @pytest.mark.asyncio

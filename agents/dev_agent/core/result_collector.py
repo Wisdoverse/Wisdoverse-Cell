@@ -36,7 +36,12 @@ from .domain.qa_handoff import (
     read_mr_head,
 )
 from .notifier import DevNotifier
-from .repositories import DevTaskRecord, DevTaskRepositoryPort
+from .repositories import (
+    AmbiguousWorkflowLogError,
+    DevTaskRecord,
+    DevTaskRepositoryPort,
+    DevWorkflowLogRepositoryPort,
+)
 from .security_scanner import SecurityScanner
 
 logger = get_logger("dev_agent.result_collector")
@@ -56,7 +61,7 @@ class ResultCollector:
     def __init__(
         self,
         repo: DevTaskRepositoryPort,
-        log_repo,
+        log_repo: DevWorkflowLogRepositoryPort,
         gitlab: GitLabMergeRequestPort,
         notifier: DevNotifier,
         security_scanner: SecurityScanner | None = None,
@@ -373,17 +378,11 @@ class ResultCollector:
 
     async def _workflow_trace_id(self, task_id: DevTaskId) -> str | None:
         """Recover the inbound trace from the durable workflow log after restart."""
-        get_log = getattr(self._log_repo, "get_by_task_id", None)
-        if not callable(get_log):
+        try:
+            trace_id = await self._log_repo.get_trace_id(task_id)
+        except AmbiguousWorkflowLogError:
+            logger.warning("workflow_trace_ambiguous", task_id=task_id)
             return None
-        workflow_log = await get_log(task_id)
-        workflow_json = getattr(workflow_log, "workflow_json", None)
-        if not isinstance(workflow_json, dict):
-            return None
-        metadata = workflow_json.get("metadata")
-        if not isinstance(metadata, dict):
-            return None
-        trace_id = metadata.get("trace_id")
         return trace_id if isinstance(trace_id, str) and trace_id else None
 
     def _resolve_workspace_path(self, workflow_status: dict) -> str:

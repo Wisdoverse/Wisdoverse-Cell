@@ -571,7 +571,8 @@ def test_dev_agent_sqlalchemy_stores_return_core_snapshots() -> None:
     assert "DevWorkflowLogSnapshot.from_record" in log_store_source
     assert "return await self._tasks.get_by_id" not in task_store_source
     assert "return await self._tasks.list_active_tasks" not in task_store_source
-    assert "return await self._repo.get_by_task_id" not in log_store_source
+    assert "return await self._repo.get_original_intake" not in log_store_source
+    assert "return await self._repo.get_latest_plan" not in log_store_source
 
 
 def test_dev_scheduler_delegates_plan_execution_to_application_boundary() -> None:
