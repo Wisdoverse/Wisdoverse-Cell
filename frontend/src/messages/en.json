@@ -1,11 +1,15 @@
 {
   "executionPolicy": {
-    "title": "Execution permissions and cost ceiling",
+    "title": "Execution policy",
     "description": "External adapters cannot execute until the permissions below and a maximum cost are configured. Permissions are never added automatically.",
     "permissionsLabel": "Explicit permissions (one per line)",
     "requiredPermissions": "Required for this adapter",
     "maxCostLabel": "Maximum cost per execution (USD)",
-    "budgetRequirement": "A positive ceiling also requires an applicable company or role budget policy. Missing permissions or budget policy will deny dispatch."
+    "budgetRequirement": "A positive ceiling also requires an applicable company or role budget policy. Missing permissions or budget policy will deny dispatch.",
+    "heartbeatEnabled": "Enable recurring runs",
+    "heartbeatHelp": "Only active roles run on a schedule. Execution permissions, budgets, and approvals still apply.",
+    "heartbeatInterval": "Minimum time between recurring runs (seconds)",
+    "approvalRequired": "Require human approval for all executions"
   },
   "executionControls": {
     "title": "Execution controls",
@@ -1072,6 +1076,8 @@
     "saveAgent": "Save agent",
     "agentUpdating": "Saving",
     "agentUpdateSuccess": "Agent updated",
+    "agentUpdateConflict": "This agent changed while you were editing. Reload the latest settings to continue. Reloading discards this draft.",
+    "reloadAgent": "Reload agent settings",
     "tabLabels": {
       "overview": "Overview",
       "tasks": "Tasks",

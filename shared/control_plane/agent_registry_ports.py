@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, Protocol
 
 from shared.core.identifiers import AgentRoleId, CompanyId
 
 from .models import AgentRole, AuditEvent, CompanyContext
+
+
+class AgentRoleChangedError(Exception):
+    """The persisted role no longer matches an editor's snapshot."""
 
 
 class ControlPlaneAgentRegistryStore(Protocol):
@@ -48,6 +53,7 @@ class ControlPlaneAgentRegistryStore(Protocol):
         company_id: CompanyId,
         agent_id: AgentRoleId,
         values: dict[str, Any],
+        expected_updated_at: datetime | None = None,
     ) -> AgentRole | None:
         """Update one agent role definition."""
 
@@ -57,6 +63,7 @@ class ControlPlaneAgentRegistryStore(Protocol):
         company_id: CompanyId,
         agent_id: AgentRoleId,
         status: str,
+        expected_updated_at: datetime | None = None,
     ) -> AgentRole | None:
         """Update one agent role status."""
 

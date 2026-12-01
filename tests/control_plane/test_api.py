@@ -1037,6 +1037,79 @@ async def test_control_plane_api_creates_frontend_agent_definition(
 
 
 @pytest.mark.asyncio
+async def test_control_plane_agent_update_rejects_stale_policy(
+    db_session: AsyncSession,
+):
+    app = FastAPI()
+    app.include_router(create_control_plane_router(session_provider=_session_provider(db_session)))
+    agents = "/api/v1/control-plane/agents"
+    path = f"{agents}/recurring-reviewer"
+    policy = {
+        "company_id": "cmp_recurring",
+        "agent_id": "recurring-reviewer",
+        "display_name": "Recurring Reviewer",
+        "adapter_type": "process",
+        "adapter_config": {
+            "heartbeat_enabled": True,
+            "heartbeat_interval_seconds": 300,
+            "contract_version": "1.0",
+            "command": ["review", "path with spaces"],
+            "max_cost_usd": 1,
+        },
+        "permissions": ["work.execute", "adapter:process", "tool:wakeup"],
+        "escalation_policy": {"approval_required": True, "reviewers": ["operator"]},
+        "budget_policy_id": "budget_recurring",
+        "status": "paused",
+    }
+    company = {"company_id": policy["company_id"]}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        created = await client.post(agents, json=policy)
+        assert created.status_code == 201
+        first = (await client.get(path, params=company)).json()
+        second = (await client.get(path, params=company)).json()
+
+        revised = {
+            **policy,
+            "adapter_config": {**policy["adapter_config"], "heartbeat_interval_seconds": 900},
+            "budget_policy_id": "budget_revised",
+            "permissions": ["work.execute", "adapter:process"],
+            "status": "active",
+            "expected_updated_at": first["updated_at"],
+        }
+        saved = await client.put(path, json=revised)
+        assert saved.status_code == 200
+        assert saved.json()["status"] == "paused"
+
+        stale = await client.put(path, json={**policy, "expected_updated_at": second["updated_at"]})
+        assert stale.status_code == 409
+        assert stale.json()["detail"] == "agent_role_changed"
+        assert stale.headers[ERROR_CODE_HEADER] == "control_plane.agent_role_changed"
+        persisted = (await client.get(path, params=company)).json()
+        preserved_fields = (
+            "adapter_config",
+            "budget_policy_id",
+            "permissions",
+            "escalation_policy",
+            "status",
+        )
+        for field in preserved_fields:
+            assert persisted[field] == saved.json()[field]
+
+        retried = await client.put(
+            path,
+            json={
+                **revised,
+                "display_name": "New title",
+                "expected_updated_at": saved.json()["updated_at"],
+            },
+        )
+        assert retried.status_code == 200
+        assert retried.json()["display_name"] == "New title"
+        for field in preserved_fields:
+            assert retried.json()[field] == saved.json()[field]
+
+
+@pytest.mark.asyncio
 async def test_control_plane_api_manages_agent_prompt_config(
     db_session: AsyncSession,
 ):

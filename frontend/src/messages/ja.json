@@ -1,11 +1,15 @@
 {
   "executionPolicy": {
-    "title": "実行権限と費用上限",
+    "title": "実行ポリシー",
     "description": "外部アダプターの実行には、以下の権限と最大費用の設定が必要です。権限は自動追加されません。",
     "permissionsLabel": "明示的な権限（1 行に 1 件）",
     "requiredPermissions": "このアダプターに必要な権限",
     "maxCostLabel": "実行ごとの最大費用（USD）",
-    "budgetRequirement": "正の費用上限には、適用される会社または役割の予算ポリシーも必要です。権限または予算ポリシーがない場合、実行は拒否されます。"
+    "budgetRequirement": "正の費用上限には、適用される会社または役割の予算ポリシーも必要です。権限または予算ポリシーがない場合、実行は拒否されます。",
+    "heartbeatEnabled": "定期実行を有効にする",
+    "heartbeatHelp": "有効なロールのみが定期実行されます。実行権限、予算、承認の要件は引き続き適用されます。",
+    "heartbeatInterval": "定期実行の最小間隔（秒）",
+    "approvalRequired": "すべての実行に人による承認を求める"
   },
   "executionControls": {
     "title": "実行制御",
@@ -1072,6 +1076,8 @@
     "saveAgent": "エージェント保存",
     "agentUpdating": "保存中",
     "agentUpdateSuccess": "エージェントを更新しました",
+    "agentUpdateConflict": "編集中にこのエージェントが変更されました。続行するには最新の設定を読み込んでください。現在の下書きは破棄されます。",
+    "reloadAgent": "エージェント設定を再読み込み",
     "tabLabels": {
       "overview": "概要",
       "tasks": "タスク",

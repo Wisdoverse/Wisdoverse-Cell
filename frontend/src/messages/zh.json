@@ -1,11 +1,15 @@
 {
   "executionPolicy": {
-    "title": "执行权限与费用上限",
+    "title": "执行策略",
     "description": "外部适配器必须配置下方权限和单次费用上限才能执行。系统不会自动添加权限。",
     "permissionsLabel": "明确权限（每行一项）",
     "requiredPermissions": "此适配器所需权限",
     "maxCostLabel": "每次执行的最高费用（美元）",
-    "budgetRequirement": "正数费用上限还要求适用的公司或角色预算策略。缺少权限或预算策略会拒绝派发。"
+    "budgetRequirement": "正数费用上限还要求适用的公司或角色预算策略。缺少权限或预算策略会拒绝派发。",
+    "heartbeatEnabled": "启用定期运行",
+    "heartbeatHelp": "仅处于活动状态的角色会定期运行。执行权限、预算和审批要求仍然适用。",
+    "heartbeatInterval": "两次定期运行之间的最短间隔（秒）",
+    "approvalRequired": "所有执行均需人工审批"
   },
   "executionControls": {
     "title": "执行控制",
@@ -1072,6 +1076,8 @@
     "saveAgent": "保存智能体",
     "agentUpdating": "保存中",
     "agentUpdateSuccess": "智能体已更新",
+    "agentUpdateConflict": "编辑期间此智能体已被更新。请重新加载最新设置后继续，重新加载会丢弃当前草稿。",
+    "reloadAgent": "重新加载智能体设置",
     "tabLabels": {
       "overview": "概览",
       "tasks": "任务",

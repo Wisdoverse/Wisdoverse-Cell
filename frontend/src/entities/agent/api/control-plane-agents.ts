@@ -26,9 +26,11 @@ export function listControlPlaneAgents(filters?: {
 
 export function getControlPlaneAgent(
   agentId: string,
+  companyId?: string,
 ): Promise<ControlPlaneAgentDefinition> {
   return apiClient.get<ControlPlaneAgentDefinition>(
     `/control-plane/agents/${agentId}`,
+    companyId ? { company_id: companyId } : undefined,
   );
 }
 

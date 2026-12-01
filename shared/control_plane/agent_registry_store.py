@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import or_, select
@@ -9,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.core.identifiers import AgentRoleId, CompanyId
 
-from .agent_registry_ports import ControlPlaneAgentRegistryStore
+from .agent_registry_ports import AgentRoleChangedError, ControlPlaneAgentRegistryStore
 from .audit_event_store import SqlAlchemyControlPlaneAuditEventStore
 from .company_store import SqlAlchemyControlPlaneCompanyStore
 from .domain_records import agent_role_record
@@ -52,13 +53,15 @@ class SqlAlchemyControlPlaneAgentRegistryStore(ControlPlaneAgentRegistryStore):
         *,
         company_id: CompanyId,
         agent_id: AgentRoleId,
+        lock: bool = False,
     ) -> AgentRoleTable | None:
-        result = await self._session.execute(
-            select(AgentRoleTable).where(
-                AgentRoleTable.company_id == company_id,
-                AgentRoleTable.agent_id == agent_id,
-            )
+        query = select(AgentRoleTable).where(
+            AgentRoleTable.company_id == company_id,
+            AgentRoleTable.agent_id == agent_id,
         )
+        if lock:
+            query = query.with_for_update().execution_options(populate_existing=True)
+        result = await self._session.execute(query)
         return result.scalar_one_or_none()
 
     async def list_agent_roles(
@@ -102,15 +105,22 @@ class SqlAlchemyControlPlaneAgentRegistryStore(ControlPlaneAgentRegistryStore):
         company_id: CompanyId,
         agent_id: AgentRoleId,
         values: dict[str, Any],
+        expected_updated_at: datetime | None = None,
     ) -> AgentRole | None:
-        row = await self._get_agent_role_row(company_id=company_id, agent_id=agent_id)
+        row = await self._get_agent_role_row(company_id=company_id, agent_id=agent_id, lock=True)
         if row is None:
             return None
+        persisted = row.updated_at.replace(tzinfo=row.updated_at.tzinfo or UTC)
+        if expected_updated_at is not None:
+            expected = expected_updated_at.replace(tzinfo=expected_updated_at.tzinfo or UTC)
+            if expected != persisted:
+                raise AgentRoleChangedError(agent_id)
 
         for key, value in values.items():
             db_key = "metadata_json" if key == "metadata" else key
             setattr(row, db_key, to_db_value(value))
-        row.updated_at = now_utc()
+        # Edit preconditions must advance even when the wall clock repeats or goes backwards.
+        row.updated_at = max(now_utc(), persisted + timedelta(microseconds=1))
         await self._session.flush()
         return agent_role_record(row)
 
@@ -120,14 +130,14 @@ class SqlAlchemyControlPlaneAgentRegistryStore(ControlPlaneAgentRegistryStore):
         company_id: CompanyId,
         agent_id: AgentRoleId,
         status: str,
+        expected_updated_at: datetime | None = None,
     ) -> AgentRole | None:
-        row = await self._get_agent_role_row(company_id=company_id, agent_id=agent_id)
-        if row is None:
-            return None
-        row.status = status
-        row.updated_at = now_utc()
-        await self._session.flush()
-        return agent_role_record(row)
+        return await self.update_agent_role(
+            company_id=company_id,
+            agent_id=agent_id,
+            values={"status": status},
+            expected_updated_at=expected_updated_at,
+        )
 
     async def append_audit_event(self, event: AuditEvent) -> AuditEvent:
         return await self._audits.append_audit_event(event)
