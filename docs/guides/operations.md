@@ -771,13 +771,38 @@ EventBus failure visibility:
 
 ### 10.1 Scheduler Worker Profile
 
-The scheduler worker is an HTTP client of
-`POST /api/v1/control-plane/scheduler/heartbeats/run-once`; it owns no database
-connection or tables. It runs only when the `control-plane-worker` Compose
-profile is explicitly enabled. Its internal key and server-issued operator
-token are separate credentials. Configure worker interval and timeout within
-their supported bounds and monitor its health file/healthcheck. Worker polling
-retries do not replay uncertain HTTP adapter executions.
+The worker calls `POST /api/v1/control-plane/scheduler/heartbeats/run-once` over HTTP. The Control Plane owns the database claims and reservations.
+
+Start the bundled topology first. The worker Compose file attaches to the existing backend network as a separate project invocation.
+Use the same project name as the running topology. The bundled API listens at `http://cell:8000`.
+Set `CONTROL_PLANE_BASE_URL=http://ai-core:8000` for split agents.
+
+An interrupted first PostgreSQL startup can leave the per-agent roles missing.
+Run `make db-bootstrap` with the deployment's existing database credentials to finish initialization on its volume.
+
+Set `CONTROL_PLANE_WORKER_OPERATOR_TOKEN` to a server-issued token.
+Grant its SHA-256 hash the worker's company and the `work:execute` scope in `CONTROL_PLANE_OPERATORS_JSON`.
+The worker also sends `CONTROL_PLANE_WORKER_INTERNAL_KEY`, which defaults to the server's `INTERNAL_SERVICE_KEY` in Compose.
+Both `cell` and `ai-core` receive the server key and operator grants.
+Set the same `PM_API_KEY` on the worker when the API requires its `X-API-Key` header.
+
+Run the following command from the repository root. Set the replica count to one for a single poller.
+
+```bash
+docker compose --env-file .env --project-name wisdoverse-cell \
+  -f docker/compose/docker-compose.control-plane-worker.yml \
+  --profile control-plane-worker up -d --scale control-plane-worker=2
+```
+
+Check each worker's health with the same project and Compose file.
+
+```bash
+docker compose --env-file .env --project-name wisdoverse-cell \
+  -f docker/compose/docker-compose.control-plane-worker.yml \
+  --profile control-plane-worker ps control-plane-worker
+```
+
+Polling retries use the existing execution claims. Uncertain executor effects require operator reconciliation.
 
 ### 10.2 Operating Metrics and Alerts
 

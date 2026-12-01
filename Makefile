@@ -273,7 +273,7 @@ down-infra:
 db-bootstrap:
 	docker compose $(COMPOSE_ROOT) up -d --wait postgres
 	docker compose $(COMPOSE_ROOT) exec -T postgres sh /docker-entrypoint-initdb.d/02-agent-users.sh
-	docker compose $(COMPOSE_ROOT) exec -T postgres sh -c 'PGPASSWORD="$${POSTGRES_PASSWORD:-}" psql -v ON_ERROR_STOP=1 --username "$${POSTGRES_USER:-wisdoverse-cell}" --dbname "$${POSTGRES_DB:-wisdoverse-cell}" -f /docker-entrypoint-initdb.d/02-agent-users.sql'
+	docker compose $(COMPOSE_ROOT) exec -T postgres sh -c 'PGPASSWORD="$${POSTGRES_PASSWORD:-}" psql -v ON_ERROR_STOP=1 --username "$${POSTGRES_USER:-wisdoverse-cell}" --dbname "$${POSTGRES_DB:-wisdoverse-cell}" -f /docker-entrypoint-initdb.d/01-init.sql -f /docker-entrypoint-initdb.d/02-agent-users.sql'
 
 up: db-bootstrap
 	docker compose $(COMPOSE_ROOT) up -d

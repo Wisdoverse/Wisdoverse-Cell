@@ -8,13 +8,8 @@
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 CREATE EXTENSION IF NOT EXISTS "pg_trgm";  -- For fuzzy text search
 
--- Create schema if not exists
-CREATE SCHEMA IF NOT EXISTS wisdoverse-cell;
-
--- Grant permissions
-GRANT ALL PRIVILEGES ON SCHEMA wisdoverse-cell TO wisdoverse-cell;
-GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA wisdoverse-cell TO wisdoverse-cell;
-ALTER DEFAULT PRIVILEGES IN SCHEMA wisdoverse-cell GRANT ALL ON TABLES TO wisdoverse-cell;
+-- The configured bootstrap login owns the application schema.
+CREATE SCHEMA IF NOT EXISTS wisdoverse_cell AUTHORIZATION CURRENT_USER;
 
 -- Log initialization
 DO $$

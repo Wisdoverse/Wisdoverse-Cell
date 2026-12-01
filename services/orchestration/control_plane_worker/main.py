@@ -30,10 +30,11 @@ class WorkerConfig:
     internal_key: str
     operator_token: str
     health_file: Path = DEFAULT_HEALTH_FILE
+    api_key: str = ""
 
     @classmethod
     def from_env(cls) -> WorkerConfig:
-        base_url = os.environ.get("CONTROL_PLANE_BASE_URL", "http://ai-core:8000").rstrip("/")
+        base_url = (os.environ.get("CONTROL_PLANE_BASE_URL") or "http://cell:8000").rstrip("/")
         parsed = urlsplit(base_url)
         if (
             parsed.scheme not in {"http", "https"}
@@ -60,7 +61,8 @@ class WorkerConfig:
             os.environ.get("CONTROL_PLANE_WORKER_HEALTH_FILE", str(DEFAULT_HEALTH_FILE))
         )
         return cls(
-            base_url, company_id, interval, timeout, internal_key, operator_token, health_file
+            base_url, company_id, interval, timeout, internal_key, operator_token, health_file,
+            api_key=os.environ.get("PM_API_KEY", "").strip(),
         )
 
 
@@ -105,13 +107,16 @@ class HeartbeatWorker:
         self.client = client
 
     async def run_once(self) -> int:
+        headers = {
+            "X-Internal-Key": self.config.internal_key,
+            "X-Control-Plane-Operator-Token": self.config.operator_token,
+        }
+        if self.config.api_key:
+            headers["X-API-Key"] = self.config.api_key
         response = await self.client.post(
             f"{self.config.base_url}{ENDPOINT}",
             json={"company_id": self.config.company_id, "limit": 500},
-            headers={
-                "X-Internal-Key": self.config.internal_key,
-                "X-Control-Plane-Operator-Token": self.config.operator_token,
-            },
+            headers=headers,
         )
         response.raise_for_status()
         try:
