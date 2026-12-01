@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Any, Protocol
 
 from shared.observability.outbox import record_outbox_pending_age
-from shared.schemas.event import Event, EventMetadata
+from shared.schemas.event import Event, event_from_outbox_row
 from shared.utils.logger import get_logger
 
 from .outbox_ports import RequirementEventOutboxStore
@@ -59,19 +59,7 @@ class RequirementOutboxDeliveryUseCase:
 
     def event_from_outbox(self, row: Any) -> Event:
         """Rebuild an immutable Event from a Requirement outbox row."""
-        return Event(
-            event_id=row.event_id,
-            event_type=row.event_type,
-            timestamp=row.created_at,
-            source_agent=row.source_agent,
-            payload=row.payload,
-            schema_version=row.schema_version,
-            metadata=EventMetadata(
-                trace_id=row.trace_id,
-                correlation_id=row.correlation_id,
-                retry_count=row.retry_count,
-            ),
-        )
+        return event_from_outbox_row(row)
 
     async def publish_staged_event(
         self,

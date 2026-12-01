@@ -180,6 +180,23 @@ class Event(BaseModel):
         )
 
 
+def event_from_outbox_row(row: Any) -> Event:
+    """Rehydrate a persisted event envelope without changing its identity or metadata."""
+    return Event(
+        event_id=row.event_id,
+        event_type=row.event_type,
+        timestamp=row.created_at,
+        source_agent=row.source_agent,
+        payload=row.payload,
+        schema_version=row.schema_version,
+        metadata=EventMetadata(
+            trace_id=row.trace_id,
+            correlation_id=row.correlation_id,
+            retry_count=row.retry_count,
+        ),
+    )
+
+
 # Predefined event type constants
 class EventTypes:
     """Event type constants."""
