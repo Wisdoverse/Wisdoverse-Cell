@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -17,6 +18,7 @@ from agents.qa_agent.models.schemas import (
 )
 from shared.core.identifiers import AcceptanceRunId
 from shared.core.qa_acceptance import is_qa_acceptance_passed
+from shared.schemas.agent import RetryableEventError
 from shared.schemas.event import EventTypes
 
 
@@ -273,6 +275,46 @@ async def test_unverified_delivery_reports_nonpassing_completion_for_dev(metadat
     assert context.notifier.notify_all.await_args.kwargs["report_markdown"] is None
 
 
+@pytest.mark.parametrize("duration_json", ["NaN", "Infinity", "-Infinity", "-0.5", "1e309"])
+@pytest.mark.parametrize("trigger_id", [None, "evt_qa_duration"])
+@pytest.mark.asyncio
+async def test_invalid_runner_duration_retries_without_persisting_or_emitting(
+    duration_json, trigger_id,
+) -> None:
+    runner = AsyncMock()
+    runner.run_json.side_effect = [
+        {**_report(), "duration_seconds": json.loads(duration_json)},
+        {**_report(), "duration_seconds": 0.25},
+    ]
+    use_case, context = _use_case(runner=runner)
+    request = _request(agent_name="pjm-agent", trigger="event" if trigger_id else "api")
+
+    with pytest.raises(RetryableEventError, match="invalid duration"):
+        await use_case.run_acceptance(request, trigger_event_id=trigger_id)
+
+    assert context.uow_factory.calls == 0
+    context.report_store.save_execution_result.assert_not_awaited()
+    context.publish_staged.assert_not_awaited()
+    context.notifier.notify_all.assert_not_awaited()
+    context.record_metrics.assert_not_called()
+    assert context.uow.outbox.staged == []
+
+    recovered = await use_case.run_acceptance(request, trigger_event_id=trigger_id)
+    assert recovered.success and recovered.duration_seconds == 0.25
+    assert context.runner.run_json.await_count == 2
+    assert context.uow_factory.calls == 1
+    context.report_store.save_execution_result.assert_awaited_once()
+    saved = context.report_store.save_execution_result.await_args
+    assert saved.args[1].duration_seconds == 0.25
+    assert saved.kwargs["trigger_event_id"] == trigger_id
+    context.uow.commit.assert_awaited_once()
+    [event] = context.uow.outbox.staged
+    assert event.event_type == EventTypes.QA_ACCEPTANCE_COMPLETED
+    assert event.payload["duration_seconds"] == 0.25
+    json.dumps(event.payload, allow_nan=False)
+    context.publish_staged.assert_awaited_once()
+
+
 @pytest.mark.asyncio
 async def test_replayed_event_returns_existing_run_without_side_effects() -> None:
     run_store = AsyncMock()
@@ -439,6 +481,40 @@ def _real_source(server):
     from shared.integrations.gitlab import GitLabClient
 
     return GitLabDeliverySource(GitLabClient(api_url=server.url, project_id="42", token="synthetic"))
+
+
+@pytest.mark.asyncio
+async def test_unsealable_verified_duration_preserves_unverified_error(gitlab_source_server):
+    from agents.qa_agent.core.acceptance_runner import AcceptanceRunnerService
+
+    fixture = gitlab_source_server
+    real_runner = AcceptanceRunnerService()
+
+    async def report_with_invalid_duration(source):
+        report = await real_runner.run_delivery_source(source)
+        assert report["summary"]["l0_gate"] == "PASS", report.get("error")
+        report["duration_seconds"] = json.loads("Infinity")
+        return report
+
+    runner = AsyncMock()
+    runner.run_delivery_source.side_effect = report_with_invalid_duration
+    use_case, context = _use_case(runner=runner, delivery_source=_real_source(fixture))
+    request = _request(
+        agent_name="dev-agent", trigger="event", source_agent="dev-agent",
+        gitlab_project_id=42, mr_iid=1, commit_sha=fixture.passing,
+    )
+
+    result = await use_case.run_acceptance(request, trigger_event_id="evt_invalid_verified_duration")
+
+    assert not result.success and result.summary.l0_gate == "ERROR"
+    assert result.duration_seconds == 0
+    assert "source_evidence" not in result.raw_report
+    context.uow.commit.assert_awaited_once()
+    [event] = context.uow.outbox.staged
+    assert event.payload["duration_seconds"] == 0
+    assert "source_evidence" not in event.payload
+    json.dumps(result.raw_report, allow_nan=False)
+    json.dumps(event.payload, allow_nan=False)
 
 
 @pytest.mark.asyncio

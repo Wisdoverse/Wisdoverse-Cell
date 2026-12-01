@@ -179,3 +179,44 @@ def test_acceptance_run_completion_rejects_missing_identity() -> None:
             duration_seconds=0.1,
             report_markdown=None,
         )
+
+
+@pytest.mark.parametrize("invalid", [float("nan"), float("inf"), float("-inf"), -0.5])
+@pytest.mark.parametrize("valid", [0.0, 0.125])
+def test_invalid_duration_keeps_run_and_events_unchanged_until_retry(invalid, valid) -> None:
+    run = AcceptanceRun.request(
+        run_id=AcceptanceRunId("qarun_duration"), agent_name="qa_agent",
+        commit_sha=None, mr_iid=None, gitlab_project_id=None, trigger="api", level="l0",
+    )
+    completion = {
+        "summary": _summary(),
+        "findings": [],
+        "report_markdown": None,
+        "completed_at": datetime(2026, 5, 23, tzinfo=UTC),
+    }
+
+    with pytest.raises(InvalidAcceptanceRunError, match="only running runs can complete"):
+        run.record_completion(duration_seconds=invalid, **completion)
+    run.start()
+    before = vars(run).copy()
+    with pytest.raises(InvalidAcceptanceRunError, match="duration_seconds"):
+        run.record_completion(duration_seconds=invalid, **completion)
+    with pytest.raises(InvalidAcceptanceRunError, match="duration_seconds"):
+        run.record_completion(
+            **{**completion, "summary": {**_summary(), "total_checks": -1}},
+            duration_seconds=invalid,
+        )
+    assert run.status is AcceptanceRunStatus.RUNNING
+    assert vars(run) == before
+    assert run.pull_events() == []
+
+    run.record_completion(duration_seconds=valid, **completion)
+    with pytest.raises(InvalidAcceptanceRunError, match="only running runs can complete"):
+        run.record_completion(duration_seconds=invalid, **completion)
+    [event] = run.pull_events()
+    assert run.status is AcceptanceRunStatus.COMPLETED
+    assert run.duration_seconds == event.duration_seconds == valid
+    assert event.run_id == run.run_id
+    assert event.summary == completion["summary"]
+    assert event.completed_at == run.completed_at == completion["completed_at"]
+    assert run.pull_events() == []
