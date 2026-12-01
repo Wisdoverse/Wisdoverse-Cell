@@ -1,4 +1,5 @@
 """Ports for control-plane work-item persistence."""
+
 from __future__ import annotations
 
 from typing import Protocol
@@ -32,6 +33,11 @@ class ControlPlaneWorkItemStore(Protocol):
 
     async def get_work_item(self, work_item_id: WorkItemId) -> WorkItem | None:
         """Return one work item by typed identifier."""
+
+    async def get_work_item_for_update(
+        self, company_id: str, work_item_id: WorkItemId
+    ) -> WorkItem | None:
+        """Serialize work-item commands within the owning company."""
 
     async def list_work_items(
         self,

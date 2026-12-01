@@ -123,8 +123,8 @@ async def update_work_item_status_with_audit(
     reason: str | None = None,
 ) -> WorkItem:
     """Update a work-item status and record its audit event."""
-    existing = await store.get_work_item(work_item_id)
-    if existing is None or existing.company_id != company_id:
+    existing = await store.get_work_item_for_update(company_id, work_item_id)
+    if existing is None:
         raise WorkItemNotFoundError(work_item_id)
 
     aggregate = WorkItemAggregate.from_record(existing)
@@ -139,6 +139,9 @@ async def update_work_item_status_with_audit(
     )
     if updated is None:
         raise WorkItemNotFoundError(work_item_id)
+
+    if command == "close" and not domain_events:
+        return updated
 
     detail = {
         "status": updated.status,

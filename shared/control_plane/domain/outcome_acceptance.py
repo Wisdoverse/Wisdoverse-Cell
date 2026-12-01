@@ -7,10 +7,12 @@ from typing import Any
 from .execution_policy import ExecutionDenied
 
 
-def validate_outcome(work: Any, run: Any, artifact: Any, *, reason: str, verdict: str) -> None:
+def validate_outcome(
+    work: Any, run: Any, artifact: Any, *, reason: str, verdict: str, replay: bool = False
+) -> None:
     if verdict not in {"accepted", "rejected"} or not reason.strip():
         raise ExecutionDenied("acceptance_reason_and_verdict_required", 400)
-    if work.status in {"completed", "cancelled"}:
+    if work.status in {"completed", "cancelled"} and not replay:
         raise ExecutionDenied("work_item_closed")
     if (
         artifact.company_id != work.company_id
