@@ -248,6 +248,32 @@ jobs:
           POSTGRES_DB: wisdoverse_cell_migration_test
           CONTROL_PLANE_ENABLED: "true"
         run: make migration-test
+      - name: Owner fixtures and QA defaults on the migrated database
+        env:
+          POSTGRES_HOST: 127.0.0.1
+          POSTGRES_PORT: "5433"
+          POSTGRES_USER: wisdoverse_cell
+          POSTGRES_PASSWORD: wisdoverse_cell
+          POSTGRES_DB: wisdoverse_cell_migration_test
+        run: |
+          python -m pytest -q \
+            agents/qa_agent/tests/integration/test_repository.py \
+            agents/pjm_agent/tests/integration/test_repository.py::test_decomposition_repository_allows_write_lifecycle_statuses \
+            agents/requirement_manager/tests/integration/test_message_repository.py \
+            agents/requirement_manager/tests/test_llm_usage.py \
+            agents/requirement_manager/tests/e2e/test_message_recording_flow.py::TestMessageRecordingIntegration::test_message_deduplication
+          PGPASSWORD="$POSTGRES_PASSWORD" psql -v ON_ERROR_STOP=1 \
+            -h "$POSTGRES_HOST" -p "$POSTGRES_PORT" -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
+            -c "SELECT 'public.pjm_agent_decomposition_records'::regclass, 'public.chat_messages'::regclass, 'public.llm_usage'::regclass"
+          python -m pytest -q tests/integration/test_qa_acceptance_runs_defaults.py --junitxml=/tmp/qa-server-defaults.xml
+          python - <<'PYTEST_GATE'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          cases = ET.parse('/tmp/qa-server-defaults.xml').findall('.//testcase')
+          if len(cases) != 2 or any(case.find('skipped') is not None for case in cases):
+              sys.exit('QA server default tests were skipped or not collected')
+          PYTEST_GATE
       - name: Dev candidate migration rehearsal
         env:
           TEST_DATABASE_URL: postgresql+asyncpg://wisdoverse_cell:wisdoverse_cell@127.0.0.1:5433/wisdoverse_cell_migration_test

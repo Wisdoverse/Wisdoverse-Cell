@@ -16,7 +16,7 @@ from typing import AsyncGenerator
 
 import pytest
 import pytest_asyncio
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession
 
 # Test environment configuration.
 os.environ.setdefault("POSTGRES_HOST", "localhost")
@@ -26,48 +26,15 @@ os.environ.setdefault("POSTGRES_USER", "test")
 os.environ.setdefault("POSTGRES_PASSWORD", "test")
 
 # Import all models so SQLAlchemy registers them.
-from agents.requirement_manager.models import (
-    Base,
-)
+from agents.requirement_manager.models import Base
+from shared.testing.postgres import postgres_test_session
 
 
 @pytest_asyncio.fixture
 async def db_session() -> AsyncGenerator[AsyncSession, None]:
-    """
-    Test database session.
-
-    Each test uses an isolated transaction that is rolled back at teardown.
-    """
-    # Create the test database engine.
-    pg_host = os.environ.get("POSTGRES_HOST", "localhost")
-    pg_port = os.environ.get("POSTGRES_PORT", "5433")
-    pg_db = os.environ.get("POSTGRES_DB", "wisdoverse-cell_test")
-    pg_user = os.environ.get("POSTGRES_USER", "test")
-    pg_password = os.environ.get("POSTGRES_PASSWORD", "test")
-    database_url = f"postgresql+asyncpg://{pg_user}:{pg_password}@{pg_host}:{pg_port}/{pg_db}"
-    engine = create_async_engine(database_url, echo=False)
-
-    # Create tables.
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-
-    # Create the session factory.
-    async_session = async_sessionmaker(
-        engine,
-        class_=AsyncSession,
-        expire_on_commit=False
-    )
-
-    async with async_session() as session:
+    """Use a private PostgreSQL schema for this test."""
+    async with postgres_test_session(Base.metadata) as session:
         yield session
-        # Roll back after the test.
-        await session.rollback()
-
-    # Drop tables after the test.
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.drop_all)
-
-    await engine.dispose()
 
 
 @pytest.fixture

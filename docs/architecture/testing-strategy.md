@@ -93,6 +93,12 @@ handoff. [Handoff test](../../tests/unit/test_delivery_handoff.py)
   3. One test per store method.
   4. Transactions are explicit; tests assert rollback on error.
 
+QA, PJM, and requirement-manager repository fixtures create a private schema
+for each test. The requirement-manager E2E database fixture uses the same
+isolation. Give the fixture role `CONNECT` and `CREATE` on the test database.
+The migration job runs these fixtures before checking the migrated QA server
+defaults in `public`.
+
 ### 2.4 API Contract Tests
 
 - Location: `tests/contract/http/<runtime>/`.
