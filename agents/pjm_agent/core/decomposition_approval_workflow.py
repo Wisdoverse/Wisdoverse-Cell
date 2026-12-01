@@ -11,6 +11,7 @@ from shared.core import request_error
 from shared.core.identifiers import OpenProjectProjectId, WorkPackageId
 from shared.observability.privacy import hash_identifier
 from shared.schemas.event import Event, EventTypes
+from shared.schemas.event_payloads import PMTasksReadyForDevPayload
 from shared.utils.logger import get_logger
 
 from .decomposition_ports import PJMDecompositionStore, PJMDecompositionTransaction
@@ -101,7 +102,21 @@ class DecompositionApprovalWorkflow:
             if not record or record.status != PENDING:
                 return DecompositionApprovalWorkflowResult(None)
             wbs_result = record.decompose_result or {}
+            native = bool(wbs_result.get("delivery_context", {}).get("native_intake"))
+            if native:
+                record = await decomposition.get_by_wp_id(wp_id, for_update=True)
+                if not record or record.status != PENDING:
+                    return DecompositionApprovalWorkflowResult(None)
+                wbs_result = record.decompose_result or {}
             approval_id = wbs_result.get("control_plane_approval_id")
+            if native and not approval_id:
+                return DecompositionApprovalWorkflowResult(
+                    request_error(
+                        "A control-plane approval is required for native intake.",
+                        "control_plane_approval_required",
+                        wp_id=wp_id,
+                    )
+                )
             if approval_id and not approved_by:
                 return DecompositionApprovalWorkflowResult(
                     request_error(
@@ -112,10 +127,17 @@ class DecompositionApprovalWorkflow:
                     )
                 )
             try:
-                await self._approval_gate.approve_for_sensitive_action(
-                    approval_id,
-                    resolved_by=approved_by,
-                )
+                if native:
+                    approval = await self._approval_gate.ensure_approved_for_sensitive_action(
+                        approval_id,
+                    )
+                    if approval is None or not approval.approved:
+                        raise ApprovalRequiredError("control_plane_approval_required")
+                else:
+                    await self._approval_gate.approve_for_sensitive_action(
+                        approval_id,
+                        resolved_by=approved_by,
+                    )
             except ApprovalRequiredError as exc:
                 logger.warning(
                     "decompose_control_plane_approval_required",
@@ -136,14 +158,40 @@ class DecompositionApprovalWorkflow:
             await decomposition.commit()
 
         staged_events: list[StagedPJMEvent] = []
+        native_write = {"requires_reconciliation": True}
         try:
-            story_count, task_count = await self._write_to_openproject(
+            story_count, task_count, op_result = await self._write_to_openproject(
                 wp_id=wp_id,
                 project_id=project_id,
                 assignee_id=assignee_id,
                 wbs_result=wbs_result,
             )
             final_status = APPROVED if task_count > 0 or story_count > 0 else WRITE_FAILED
+            written_tasks = None
+            if native:
+                planned_stories, planned_tasks = story_count, task_count
+                story_count = op_result.get("stories_created", 0)
+                task_count = op_result.get("tasks_created", 0)
+                written_tasks = op_result.get("written_tasks", [])
+                story_ids = op_result.get("story_ids", [])
+                task_ids = [task["id"] for task in written_tasks]
+                provider_ids = [*story_ids, *task_ids]
+                complete = (
+                    task_count == len(written_tasks) == planned_tasks > 0
+                    and story_count == len(story_ids) == planned_stories
+                    and not op_result.get("errors")
+                    and all(
+                        type(value) is int and value > 0 and value != wp_id
+                        for value in provider_ids
+                    )
+                    and len(set(provider_ids)) == len(provider_ids)
+                )
+                final_status = APPROVED if complete else WRITE_FAILED
+                native_write = {
+                    "story_ids": story_ids,
+                    "task_ids": task_ids,
+                    "requires_reconciliation": not complete,
+                }
             completion_event = self._create_event(
                 EventTypes.PM_DECOMPOSE_COMPLETED,
                 {
@@ -157,10 +205,18 @@ class DecompositionApprovalWorkflow:
                 wp_id=wp_id,
                 wbs_result=wbs_result,
                 final_status=final_status,
+                written_tasks=written_tasks,
             )
 
             async with self._decomposition_store.transaction() as decomposition:
-                await decomposition.update_status(wp_id, final_status)
+                if native:
+                    await decomposition.update_status(
+                        wp_id,
+                        final_status,
+                        decompose_result={**wbs_result, "native_write": native_write},
+                    )
+                else:
+                    await decomposition.update_status(wp_id, final_status)
                 await self._stage_event(decomposition, completion_event)
                 staged_events.append(StagedPJMEvent(completion_event, wp_id=wp_id))
                 if dev_event is not None:
@@ -168,7 +224,10 @@ class DecompositionApprovalWorkflow:
                     staged_events.append(StagedPJMEvent(dev_event, wp_id=wp_id))
                 await decomposition.commit()
         except Exception as exc:
-            logger.error("decompose_op_write_failed", wp_id=wp_id, error=str(exc))
+            logger.error("decompose_op_write_failed", wp_id=wp_id, error_type=type(exc).__name__)
+            staged_events.clear()
+            final_status = WRITE_FAILED
+            native_write["requires_reconciliation"] = True
             story_count = 0
             task_count = 0
             completion_event = self._create_event(
@@ -182,7 +241,17 @@ class DecompositionApprovalWorkflow:
             )
             try:
                 async with self._decomposition_store.transaction() as decomposition:
-                    await decomposition.update_status(wp_id, WRITE_FAILED)
+                    if native:
+                        await decomposition.update_status(
+                            wp_id,
+                            WRITE_FAILED,
+                            decompose_result={
+                                **wbs_result,
+                                "native_write": {**native_write, "requires_reconciliation": True},
+                            },
+                        )
+                    else:
+                        await decomposition.update_status(wp_id, WRITE_FAILED)
                     await self._stage_event(decomposition, completion_event)
                     staged_events.append(StagedPJMEvent(completion_event, wp_id=wp_id))
                     await decomposition.commit()
@@ -196,7 +265,11 @@ class DecompositionApprovalWorkflow:
                 await self._push.send_decompose_failure(
                     wp_id=wp_id,
                     subject=wbs_result.get("summary", f"WP#{wp_id}"),
-                    error_message=f"OP write failed: {exc}",
+                    error_message=(
+                        "OpenProject writes require reconciliation."
+                        if native
+                        else f"OP write failed: {exc}"
+                    ),
                 )
             except Exception as notify_exc:
                 logger.warning(
@@ -210,6 +283,7 @@ class DecompositionApprovalWorkflow:
                 "subject": wbs_result.get("summary", ""),
                 "story_count": story_count,
                 "task_count": task_count,
+                **({"status": final_status, "native_write": native_write} if native else {}),
             },
             tuple(staged_events),
         )
@@ -289,7 +363,7 @@ class DecompositionApprovalWorkflow:
         project_id: OpenProjectProjectId,
         assignee_id: int | None,
         wbs_result: dict,
-    ) -> tuple[int, int]:
+    ) -> tuple[int, int, dict]:
         if wbs_result.get("type") == "task_refinement":
             op_result = await self._op_writer.write_task_subtasks(
                 parent_wp_id=wp_id,
@@ -318,7 +392,7 @@ class DecompositionApprovalWorkflow:
             task_count=task_count,
             result_keys=sorted(op_result.keys()),
         )
-        return story_count, task_count
+        return story_count, task_count, op_result
 
     def _build_dev_handoff_event(
         self,
@@ -326,22 +400,25 @@ class DecompositionApprovalWorkflow:
         wp_id: WorkPackageId,
         wbs_result: dict,
         final_status: DecompositionStatus,
+        written_tasks: list[dict] | None = None,
     ) -> Event | None:
         if final_status != APPROVED:
             return None
-        dev_tasks = self._build_dev_tasks(wp_id, wbs_result)
+        dev_tasks = (
+            written_tasks if written_tasks is not None else self._build_dev_tasks(wp_id, wbs_result)
+        )
         if not dev_tasks:
             logger.warning("no_dev_tasks_extracted", wp_id=wp_id)
             return None
+        context = wbs_result.get("delivery_context", {})
+        payload = {"wp_id": wp_id, "tasks": dev_tasks, "delivery_context": context}
+        if written_tasks is not None:
+            payload = PMTasksReadyForDevPayload.model_validate(payload).model_dump(mode="json")
         return Event.create(
             event_type=EventTypes.PM_TASKS_READY_FOR_DEV,
             source_agent="pjm-agent",
-            trace_id=wbs_result.get("delivery_context", {}).get("trace_id"),
-            payload={
-                "wp_id": wp_id,
-                "tasks": dev_tasks,
-                "delivery_context": wbs_result.get("delivery_context", {}),
-            },
+            trace_id=context.get("trace_id"),
+            payload=payload,
         )
 
     def _build_dev_tasks(self, wp_id: WorkPackageId, decompose_result: dict) -> list[dict]:

@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+NATIVE_EXECUTOR_SOURCE = "native_executor"
+
 
 @dataclass(frozen=True, slots=True)
 class MeetingPersistenceDraft:

@@ -1,5 +1,7 @@
 """Ports and immutable replay decisions for an owning runtime's executor ledger."""
 
+import hashlib
+import json
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -18,6 +20,15 @@ class ExecutorClaim:
     acquired: bool
     state: str
     response: ExecutorResponse | None = None
+    request_hash: str | None = None
+
+
+def request_digest(request: ExecutorRequest) -> str:
+    return hashlib.sha256(
+        json.dumps(
+            request.model_dump(mode="json"), sort_keys=True, separators=(",", ":"), allow_nan=False
+        ).encode()
+    ).hexdigest()
 
 
 class NativeExecutorLedger(Protocol):

@@ -35,19 +35,22 @@ class _SqlAlchemyPJMDecompositionTransaction(PJMDecompositionTransaction):
             assignee_id=assignee_id,
         )
 
-    async def get_by_wp_id(self, wp_id: WorkPackageId):
-        return await self._decompositions.get_by_wp_id(wp_id)
+    async def get_by_wp_id(self, wp_id: WorkPackageId, *, for_update: bool = False):
+        return await self._decompositions.get_by_wp_id(wp_id, for_update=for_update)
 
     async def update_status(
         self,
         wp_id: WorkPackageId,
         status: DecompositionStatus,
         approved_by: str | None = None,
+        *,
+        decompose_result: dict | None = None,
     ) -> bool:
         return await self._decompositions.update_status(
             wp_id=wp_id,
             status=status,
             approved_by=approved_by,
+            decompose_result=decompose_result,
         )
 
     async def delete_by_wp_id(self, wp_id: WorkPackageId) -> bool:

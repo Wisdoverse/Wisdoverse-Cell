@@ -133,6 +133,13 @@ class OpenProjectClient:
         """Create a work package under a project."""
         return await self.post(f"/api/v3/projects/{project_id}/work_packages", data)
 
+    async def create_work_package_once(self, project_id: int, data: dict[str, Any]) -> dict:
+        """Submit a create request once when an uncertain effect requires reconciliation."""
+        client = await self._get_client()
+        response = await client.post(f"/api/v3/projects/{project_id}/work_packages", json=data)
+        response.raise_for_status()
+        return response.json()
+
     async def get_project(self, project_id: int) -> dict:
         """Get project information."""
         return await self.get(f"/api/v3/projects/{project_id}")

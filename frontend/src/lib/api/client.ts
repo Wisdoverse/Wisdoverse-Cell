@@ -1,7 +1,10 @@
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL || "/api/v1";
 
 function apiPath(path: string): string {
-  if (path === "/control-plane" || path.startsWith("/control-plane/")) {
+  if (
+    path === "/control-plane" || path.startsWith("/control-plane/") ||
+    /^\/requirements\/[A-Za-z0-9_-]{1,32}\/delivery-(review|confirm|handoff)(?:\?|$)/.test(path)
+  ) {
     return `/api/operator${path}`;
   }
   return `${API_BASE}${path}`;
@@ -17,10 +20,10 @@ class ApiClientError extends Error {
   }
 }
 
-async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+async function request<T>(path: string, options: RequestInit = {}, timeoutMs = 10_000): Promise<T> {
   const url = apiPath(path);
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 10000);
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const res = await fetch(url, {
@@ -84,11 +87,11 @@ function buildQuery(params: object): string {
 export const apiClient = {
   get: <T>(path: string, params?: object) =>
     requestWithRetry<T>(path + buildQuery(params || {})),
-  post: <T>(path: string, body?: unknown) =>
+  post: <T>(path: string, body?: unknown, timeoutMs?: number) =>
     request<T>(path, {
       method: "POST",
       body: body ? JSON.stringify(body) : undefined,
-    }),
+    }, timeoutMs),
   put: <T>(path: string, body?: unknown) =>
     request<T>(path, {
       method: "PUT",

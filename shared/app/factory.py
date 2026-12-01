@@ -24,6 +24,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from shared.api import raise_api_error
 from shared.config import settings
 from shared.core.native_executor import NativeExecutorLedger
 from shared.middleware.internal_auth import verify_internal_key
@@ -302,6 +303,12 @@ def create_agent_app(
             result = await app.state.native_executor_dispatch(request)
             return JSONResponse(content=result.model_dump(mode="json"))
         payload = await request.json()
+        if isinstance(payload, dict) and "_executor_context" in payload:
+            raise_api_error(
+                status_code=422,
+                code="executor.request_invalid",
+                message="executor_input_context_conflict",
+            )
         trace_id = request.headers.get("X-Trace-ID")
         if isinstance(payload, dict) and trace_id and not payload.get("trace_id"):
             payload = {**payload, "trace_id": trace_id}
