@@ -103,6 +103,29 @@ async def test_publish_pending_sync_events_marks_success():
 
 
 @pytest.mark.asyncio
+async def test_runtime_result_is_accepted_after_staging_when_broker_is_down():
+    publisher = MagicMock()
+    publisher.publish = AsyncMock(return_value=False)
+    outbox_store = FakeSyncEventOutboxStore()
+    agent = SyncModule(
+        db=AsyncMock(),
+        bus=MagicMock(),
+        event_publisher=publisher,
+        outbox_store=outbox_store,
+    )
+    event = Event.create(
+        event_type=EventTypes.SYNC_FAILED,
+        source_agent="sync-module",
+        payload={"scope": "invalid", "error": "invalid scope"},
+    )
+
+    assert await agent.publish_event_via_outbox(event) is True
+
+    assert outbox_store.added == [event]
+    assert outbox_store.failed == [(event.event_id, "event_bus_publish_returned_false")]
+
+
+@pytest.mark.asyncio
 async def test_publish_pending_sync_events_marks_failure_and_continues():
     bus = MagicMock()
     bus.publish = AsyncMock(return_value=True)

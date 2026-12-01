@@ -174,8 +174,8 @@ class ChannelGatewayAgent(BaseAgent):
         return await self._application.publish_channel_event_via_outbox(event)
 
     async def publish_event_via_outbox(self, event: Event) -> bool:
-        """Stage a runtime-produced channel event before EventBus delivery."""
-        return await self.publish_channel_event_via_outbox(event)
+        """Accept a runtime-produced channel event after durable staging."""
+        return await self._application.publish_event_via_outbox(event)
 
     async def _publish_staged_channel_event(self, event: Event) -> bool:
         """Publish one event already persisted in the channel outbox."""

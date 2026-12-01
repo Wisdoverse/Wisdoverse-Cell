@@ -62,8 +62,10 @@ class CoordinatorOutboxDeliveryUseCase:
         return {"total": len(rows), "published": published, "failed": failed}
 
     async def publish_event_via_outbox(self, event: Event) -> bool:
+        """Accept a runtime result once it is committed to the outbox."""
         await self._outbox_store.add(event)
-        return await self.publish_staged_event(event)
+        await self.publish_staged_event(event)
+        return True
 
     def event_from_outbox(self, row: Any) -> Event:
         """Rebuild an immutable Event from a Coordinator outbox row."""

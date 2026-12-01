@@ -16,6 +16,7 @@ Design principles (Google SRE / Meta PE standards):
 
 import asyncio
 import time
+from contextlib import aclosing
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -374,49 +375,48 @@ class AgentRuntime:
         max_backoff = 60
         while True:
             try:
-                async for event in bus.subscribe(
-                    self._agent.subscribed_events, group=self.agent_id
-                ):
-                    result_events = None
-                    try:
-                        async with asyncio.timeout(settings.event_handler_timeout_seconds):
-                            result_events = await self._agent.handle_event(event)
-                    except TimeoutError:
-                        EVENT_PROCESSING_ERRORS.labels(
-                            agent_id=self.agent_id,
-                            event_type=event.event_type,
-                        ).inc()
-                        logger.error(
-                            "event_handler_timeout",
-                            agent_id=self.agent_id,
-                            event_type=event.event_type,
-                            event_id=event.event_id,
-                            timeout_seconds=settings.event_handler_timeout_seconds,
-                        )
-                        if not await self._publish_to_dlq(event, "TimeoutError: handler exceeded deadline"):
-                            raise  # No DLQ available (NATS) → re-raise for native redelivery
-                    except Exception as handler_err:
-                        EVENT_PROCESSING_ERRORS.labels(
-                            agent_id=self.agent_id,
-                            event_type=event.event_type,
-                        ).inc()
-                        logger.error(
-                            "event_handler_failed",
-                            agent_id=self.agent_id,
-                            event_type=event.event_type,
-                            event_id=event.event_id,
-                            error=str(handler_err),
-                        )
-                        if not await self._publish_to_dlq(event, str(handler_err)):
-                            raise  # No DLQ available (NATS) → re-raise for native redelivery
-                    # Publish events returned by handle_event.
-                    # Agents with durable outboxes can intercept this through
-                    # publish_event_via_outbox(); legacy agents keep the
-                    # direct EventBus path until their boundary is hardened.
-                    if result_events:
-                        for out_event in result_events:
-                            await self._publish_result_event(bus, out_event)
-                    backoff = 1
+                async with aclosing(
+                    bus.subscribe(self._agent.subscribed_events, group=self.agent_id)
+                ) as events:
+                    async for event in events:
+                        result_events = None
+                        try:
+                            async with asyncio.timeout(settings.event_handler_timeout_seconds):
+                                result_events = await self._agent.handle_event(event)
+                        except TimeoutError:
+                            EVENT_PROCESSING_ERRORS.labels(
+                                agent_id=self.agent_id,
+                                event_type=event.event_type,
+                            ).inc()
+                            logger.error(
+                                "event_handler_timeout",
+                                agent_id=self.agent_id,
+                                event_type=event.event_type,
+                                event_id=event.event_id,
+                                timeout_seconds=settings.event_handler_timeout_seconds,
+                            )
+                            if not await self._publish_to_dlq(
+                                event, "TimeoutError: handler exceeded deadline"
+                            ):
+                                raise
+                        except Exception as handler_err:
+                            EVENT_PROCESSING_ERRORS.labels(
+                                agent_id=self.agent_id,
+                                event_type=event.event_type,
+                            ).inc()
+                            logger.error(
+                                "event_handler_failed",
+                                agent_id=self.agent_id,
+                                event_type=event.event_type,
+                                event_id=event.event_id,
+                                error=str(handler_err),
+                            )
+                            if not await self._publish_to_dlq(event, str(handler_err)):
+                                raise
+                        if result_events:
+                            for out_event in result_events:
+                                await self._publish_result_event(bus, out_event)
+                        backoff = 1
             except asyncio.CancelledError:
                 return
             except Exception as e:
@@ -432,34 +432,29 @@ class AgentRuntime:
     async def _publish_result_event(self, bus, out_event) -> None:
         """Publish one handler-produced event through the agent boundary.
 
-        Durable runtime owners expose publish_event_via_outbox(event) so the
-        generic runtime does not bypass their local outbox transaction.
+        An outbox hook succeeds once it has committed the event. Without an
+        outbox, the broker must accept the event before the input can be acknowledged.
         """
         outbox_publisher = getattr(self._agent, "publish_event_via_outbox", None)
-        if outbox_publisher is not None:
-            try:
-                published = await outbox_publisher(out_event)
-                if published is False:
-                    raise RuntimeError("event_outbox_publish_returned_false")
-                return
-            except Exception as pub_err:
-                logger.error(
-                    "event_outbox_publish_failed",
-                    agent_id=self.agent_id,
-                    event_type=out_event.event_type,
-                    error=str(pub_err),
-                )
-                return
+        publisher = outbox_publisher if outbox_publisher is not None else bus.publish
 
-        try:
-            await bus.publish(out_event)
-        except Exception as pub_err:
-            logger.error(
-                "event_publish_failed",
-                agent_id=self.agent_id,
-                event_type=out_event.event_type,
-                error=str(pub_err),
-            )
+        # Retry the same result with its original ID before replaying the input.
+        for attempt in range(2):
+            try:
+                if await publisher(out_event) is False:
+                    raise RuntimeError("result_event_publish_returned_false")
+                return
+            except Exception as exc:
+                if attempt:
+                    raise
+                logger.warning(
+                    "result_event_publish_retrying",
+                    agent_id=self.agent_id,
+                    event_id=out_event.event_id,
+                    event_type=out_event.event_type,
+                    error=str(exc),
+                )
+                await asyncio.sleep(1)
 
     # ── Dead Letter Queue ───────────────────────────────────────────────────
 
@@ -467,14 +462,14 @@ class AgentRuntime:
         """Best-effort publish of a failed event to the dead letter queue.
 
         Returns True if the DLQ was available and publish succeeded,
-        False if the bus has no DLQ support (e.g. NATS — use native redelivery).
+        False if the DLQ write fails or the bus uses native redelivery.
         """
         try:
             bus = self._get_event_bus()
             if not hasattr(bus, "publish_dlq"):
                 return False
-            await bus.publish_dlq(event, error, self.agent_id)
-            return True
+            published = await bus.publish_dlq(event, error, self.agent_id)
+            return published is not False
         except Exception as exc:
             logger.warning("dlq_publish_attempt_failed", error=str(exc))
             return False

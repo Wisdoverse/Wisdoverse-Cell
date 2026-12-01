@@ -38,6 +38,16 @@ jobs:
   python:
     name: Python lint and tests
     runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:8-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -60,6 +70,40 @@ jobs:
         run: make test-public
       - name: Roadmap runtime and evidence tests
         run: make test-roadmap
+      - name: EventBus delivery unit tests
+        run: python -m pytest -q tests/unit/test_event_bus.py tests/unit/test_runtime_timeout.py shared/infra/tests/test_nats_event_bus.py
+      - name: Redis event recovery must run
+        env:
+          TEST_REDIS_URL: redis://127.0.0.1:6379/0
+        run: |
+          python -m pytest -q tests/integration/test_redis_event_recovery.py --junitxml=/tmp/redis-event-recovery.xml
+          python - <<'PYTEST_GATE'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          cases = ET.parse('/tmp/redis-event-recovery.xml').findall('.//testcase')
+          if len(cases) != 8 or any(case.find('skipped') is not None for case in cases):
+              sys.exit('Redis event recovery tests were skipped or not collected')
+          if any(case.find('failure') is not None or case.find('error') is not None for case in cases):
+              sys.exit('Redis event recovery tests failed')
+          PYTEST_GATE
+      - name: JetStream event recovery must run
+        env:
+          TEST_NATS_URL: nats://127.0.0.1:4222
+        run: |
+          docker run --detach --rm --name cell-ci-jetstream --publish 127.0.0.1:4222:4222 nats:2.10-alpine -js
+          trap 'docker rm --force cell-ci-jetstream >/dev/null' EXIT
+          python -m pytest -q tests/integration/test_nats_event_recovery.py --junitxml=/tmp/nats-event-recovery.xml
+          python - <<'PYTEST_GATE'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          cases = ET.parse('/tmp/nats-event-recovery.xml').findall('.//testcase')
+          if len(cases) != 2 or any(case.find('skipped') is not None for case in cases):
+              sys.exit('JetStream event recovery tests were skipped or not collected')
+          if any(case.find('failure') is not None or case.find('error') is not None for case in cases):
+              sys.exit('JetStream event recovery tests failed')
+          PYTEST_GATE
 
   migrations:
     name: Migration round-trip

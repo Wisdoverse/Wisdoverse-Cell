@@ -16,10 +16,16 @@ Migrate to Redis Streams (XADD/XREADGROUP) which provides:
 - **Native consumer groups** with acknowledgment (XACK)
 - **Message persistence** — messages stay in stream until trimmed
 - **Replay** — consumers can re-read from any position
-- **Pending entries** — acts as dead letter queue for failed processing
+- **Pending entries and dead letters** — inputs stay pending until results
+  are accepted where they can be recovered, or a failure is recorded in
+  `dlq.failed`
 - **Pending reclaim** — consumers use `XAUTOCLAIM` to take over messages left
   pending by crashed or restarted consumers after
-  `EVENT_BUS_PENDING_CLAIM_IDLE_MS`
+  `EVENT_BUS_PENDING_CLAIM_IDLE_MS`. Consumers advance the reclaim
+  cursor across batches and wake at least once per second while idle.
+  An empty scan can still return a cursor for later pending entries.
+  The [Redis recovery tests](../../tests/integration/test_redis_event_recovery.py)
+  check that a subscriber reaches these entries without new traffic.
 - **Observability** — XINFO/XPENDING for monitoring lag and health
 - **Approximate trimming** — MAXLEN ~10000 for bounded memory
 
@@ -39,7 +45,7 @@ Migrate to Redis Streams (XADD/XREADGROUP) which provides:
 - Simpler publish() — single XADD replaces LPUSH + smembers loop
 
 ### Negative
-- Requires Redis 5.0+ (we use Redis 8, so no issue)
+- Pending reclaim requires Redis 6.2+ (deployments use Redis 8)
 - Slightly different error semantics (must XACK after processing)
 - Stream trimming is approximate (~MAXLEN), not exact
 

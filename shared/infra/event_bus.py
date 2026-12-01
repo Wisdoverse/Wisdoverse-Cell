@@ -28,8 +28,10 @@ import asyncio
 import hashlib
 import os
 import socket
-from typing import Any, AsyncGenerator, Optional, Protocol, runtime_checkable
+from contextlib import aclosing
+from typing import AsyncGenerator, Optional, Protocol, runtime_checkable
 from urllib.parse import urlparse, urlunparse
+from uuid import uuid4
 
 import redis.asyncio as redis
 from pydantic import ValidationError
@@ -44,6 +46,26 @@ from ..schemas.event import Event, EventTypes
 from ..utils.logger import get_logger
 
 logger = get_logger("event_bus")
+
+_PENDING_RECLAIM_POLL_MS = 1000
+_RELEASE_PROCESSING_LOCK = """
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+    return redis.call("DEL", KEYS[1])
+end
+return 0
+"""
+
+_ACK_WITH_PROCESSING_LOCK = """
+if redis.call("GET", KEYS[1]) ~= ARGV[1] then
+    return 0
+end
+if ARGV[5] == "1" then
+    redis.call("SET", KEYS[2], "1", "EX", ARGV[4])
+end
+redis.call("XACK", KEYS[3], ARGV[2], ARGV[3])
+redis.call("DEL", KEYS[1])
+return 1
+"""
 
 
 @runtime_checkable
@@ -185,22 +207,6 @@ class EventBus:
             else:
                 raise
 
-    def _decode_xautoclaim_response(self, response: Any) -> list[tuple[str, list]]:
-        """Normalize redis-py XAUTOCLAIM responses to stream result tuples."""
-        if not response:
-            return []
-
-        messages: list = []
-        if isinstance(response, (list, tuple)):
-            # redis-py returns (next_start_id, [(message_id, fields), ...], deleted_ids).
-            if len(response) >= 2 and isinstance(response[1], list):
-                messages = response[1]
-            # Some clients return [(message_id, fields), ...] directly.
-            elif response and all(isinstance(item, (list, tuple)) for item in response):
-                messages = list(response)
-
-        return messages
-
     def _pending_claim_idle_ms(self) -> int:
         """Return a safe pending-claim threshold for the shared runtime."""
         configured_ms = max(1, settings.event_bus_pending_claim_idle_ms)
@@ -213,61 +219,17 @@ class EventBus:
         handler_timeout_seconds = max(1, settings.event_handler_timeout_seconds)
         return max(configured_seconds, handler_timeout_seconds + 60)
 
-    async def _is_processed(self, *, group: str, event_id: str) -> bool:
-        key = self._processed_event_key(group, event_id)
+    async def _release_processing(self, key: str, token: str) -> None:
         try:
-            return bool(await self._redis.get(key))
+            async with asyncio.timeout(1):
+                await self._redis.eval(_RELEASE_PROCESSING_LOCK, 1, key, token)
         except Exception as exc:
-            logger.warning(
-                "event_idempotency_lookup_failed",
-                group=group,
-                event_id=event_id,
-                error=str(exc),
-            )
-            return False
-
-    async def _claim_processing(self, *, group: str, consumer: str, event_id: str) -> bool:
-        key = self._processing_event_key(group, event_id)
-        try:
-            return bool(
-                await self._redis.set(
-                    key,
-                    consumer,
-                    nx=True,
-                    ex=self._processing_lock_ttl_seconds(),
-                )
-            )
-        except Exception as exc:
-            logger.warning(
-                "event_idempotency_claim_failed",
-                group=group,
-                event_id=event_id,
-                error=str(exc),
-            )
-            return True
-
-    async def _mark_processed(self, *, group: str, event_id: str) -> None:
-        key = self._processed_event_key(group, event_id)
-        lock_key = self._processing_event_key(group, event_id)
-        try:
-            await self._redis.set(
-                key,
-                "1",
-                ex=max(1, settings.event_bus_processed_event_ttl_seconds),
-            )
-            await self._redis.delete(lock_key)
-        except Exception as exc:
-            logger.warning(
-                "event_idempotency_mark_failed",
-                group=group,
-                event_id=event_id,
-                error=str(exc),
-            )
+            logger.warning("event_processing_lock_release_failed", error=str(exc))
 
     async def _claim_pending(
         self,
         *,
-        stream_keys: list[str],
+        claim_cursors: dict[str, str],
         group: str,
         consumer: str,
     ) -> list[tuple[str, list]]:
@@ -276,19 +238,16 @@ class EventBus:
         idle_ms = self._pending_claim_idle_ms()
         count = max(1, settings.event_bus_pending_claim_count)
 
-        for stream_key in stream_keys:
+        for stream_key, start_id in claim_cursors.items():
             try:
-                response = await self._redis.xautoclaim(
+                next_id, messages, *_ = await self._redis.xautoclaim(
                     stream_key,
                     group,
                     consumer,
                     min_idle_time=idle_ms,
-                    start_id="0-0",
+                    start_id=start_id,
                     count=count,
                 )
-            except AttributeError:
-                logger.warning("event_pending_claim_unavailable")
-                return []
             except Exception as exc:
                 logger.warning(
                     "event_pending_claim_failed",
@@ -296,9 +255,10 @@ class EventBus:
                     group=group,
                     error=str(exc),
                 )
+                claim_cursors[stream_key] = "0-0"
                 continue
 
-            messages = self._decode_xautoclaim_response(response)
+            claim_cursors[stream_key] = next_id
             if messages:
                 claimed.append((stream_key, messages))
 
@@ -309,43 +269,34 @@ class EventBus:
         results: list[tuple[str, list]],
         *,
         group: str,
-        consumer: str,
     ) -> AsyncGenerator[Event, None]:
-        """Validate, yield, and acknowledge Redis Stream messages."""
+        """Acknowledge only after the consumer resumes or the DLQ records the failure."""
         for stream_key, messages in results:
             for message_id, fields in messages:
                 event_data = fields.get("data", "")
                 try:
                     event = Event.model_validate_json(event_data)
-                except ValidationError as ve:
+                except ValidationError as exc:
+                    error = ", ".join(
+                        item["type"] for item in exc.errors(include_input=False)
+                    )
                     logger.error(
                         "event_validation_failed",
-                        error=str(ve),
+                        error=error,
                         raw_event_data_length=len(event_data),
                     )
                     await self.publish_raw_dlq(
                         raw_event_data=event_data,
-                        error=str(ve),
+                        error=error,
                         agent_id=group,
                     )
-                    # ACK invalid messages to prevent infinite redelivery.
                     await self._redis.xack(stream_key, group, message_id)
                     continue
 
-                if await self._is_processed(group=group, event_id=event.event_id):
-                    logger.info(
-                        "event_duplicate_skipped",
-                        event_id=event.event_id,
-                        event_type=event.event_type,
-                        group=group,
-                    )
-                    await self._redis.xack(stream_key, group, message_id)
-                    continue
-
-                if not await self._claim_processing(
-                    group=group,
-                    consumer=consumer,
-                    event_id=event.event_id,
+                token = uuid4().hex
+                lock_key = self._processing_event_key(group, event.event_id)
+                if not await self._redis.set(
+                    lock_key, token, nx=True, ex=self._processing_lock_ttl_seconds()
                 ):
                     logger.info(
                         "event_duplicate_in_progress",
@@ -355,18 +306,46 @@ class EventBus:
                     )
                     continue
 
-                logger.debug(
-                    "event_received",
-                    event_id=event.event_id,
-                    event_type=event.event_type,
-                    stream_message_id=message_id,
-                )
-
-                yield event
-
-                # ACK after successful processing by the async-for consumer.
-                await self._mark_processed(group=group, event_id=event.event_id)
-                await self._redis.xack(stream_key, group, message_id)
+                try:
+                    processed_key = self._processed_event_key(group, event.event_id)
+                    already_processed = bool(await self._redis.get(processed_key))
+                    if already_processed:
+                        logger.info(
+                            "event_duplicate_skipped",
+                            event_id=event.event_id,
+                            event_type=event.event_type,
+                            group=group,
+                        )
+                    else:
+                        logger.debug(
+                            "event_received",
+                            event_id=event.event_id,
+                            event_type=event.event_type,
+                            stream_message_id=message_id,
+                        )
+                        yield event
+                    acknowledged = await self._redis.eval(
+                        _ACK_WITH_PROCESSING_LOCK,
+                        3,
+                        lock_key,
+                        processed_key,
+                        stream_key,
+                        token,
+                        group,
+                        message_id,
+                        max(1, settings.event_bus_processed_event_ttl_seconds),
+                        int(not already_processed),
+                    )
+                    if not acknowledged:
+                        logger.warning(
+                            "event_processing_lock_lost",
+                            event_id=event.event_id,
+                            event_type=event.event_type,
+                            group=group,
+                        )
+                except BaseException:
+                    await self._release_processing(lock_key, token)
+                    raise
 
     async def publish(self, event: Event) -> bool:
         """
@@ -421,7 +400,7 @@ class EventBus:
 
         Args:
             event_types: Event types to subscribe to.
-            timeout: Wait timeout in seconds. Zero means wait indefinitely.
+            timeout: Maximum blocking read in seconds. Zero uses the reclaim poll interval.
             group: Consumer group identifier. Each group independently consumes the stream.
                    A consumer group is created on the stream if it doesn't exist.
 
@@ -446,47 +425,41 @@ class EventBus:
             consumer=consumer,
         )
 
-        # Convert timeout from seconds to milliseconds for XREADGROUP block param
-        block_ms = timeout * 1000 if timeout > 0 else 0
+        block_ms = _PENDING_RECLAIM_POLL_MS
+        if timeout > 0:
+            block_ms = min(timeout * 1000, block_ms)
+        claim_cursors = dict.fromkeys(streams, "0-0")
 
         while True:
             try:
                 claimed = await self._claim_pending(
-                    stream_keys=list(streams.keys()),
+                    claim_cursors=claim_cursors,
                     group=group_name,
                     consumer=consumer,
                 )
                 if claimed:
-                    async for event in self._yield_stream_results(
-                        claimed,
-                        group=group_name,
-                        consumer=consumer,
-                    ):
-                        yield event
-                    continue
+                    async with aclosing(
+                        self._yield_stream_results(claimed, group=group_name)
+                    ) as pending_events:
+                        async for event in pending_events:
+                            yield event
 
+                # Give new events a turn while advancing incomplete pending scans.
+                more_pending = any(cursor != "0-0" for cursor in claim_cursors.values())
                 results = await self._redis.xreadgroup(
                     groupname=group_name,
                     consumername=consumer,
                     streams=streams,
                     count=1,
-                    block=block_ms,
+                    block=None if more_pending else block_ms,
                 )
+                if results:
+                    async with aclosing(
+                        self._yield_stream_results(results, group=group_name)
+                    ) as new_events:
+                        async for event in new_events:
+                            yield event
 
-                if not results:
-                    continue
-
-                async for event in self._yield_stream_results(
-                    results,
-                    group=group_name,
-                    consumer=consumer,
-                ):
-                    yield event
-
-            except asyncio.CancelledError:
-                # Don't ACK — message will be re-delivered to another consumer
-                logger.info("event_subscription_cancelled")
-                break
             except Exception as e:
                 logger.error("event_receive_failed", error=str(e))
                 await asyncio.sleep(1)  # retry after an error
@@ -544,27 +517,20 @@ class EventBus:
             },
             trace_id=event.metadata.trace_id,
         )
-        try:
-            key = self._get_stream_key(EventTypes.DLQ_FAILED)
-            await self._redis.xadd(
-                key, {"data": dlq_event.model_dump_json()}, maxlen=10_000,
-            )
-            await self._record_dlq_write_metrics(
-                stream_key=key,
-                failure_stage="handler",
-                agent_id=agent_id,
-            )
-            logger.info(
-                "dlq_event_published",
-                event_id=event.event_id,
-                event_type=event.event_type,
-            )
-        except Exception as exc:
-            logger.error(
-                "dlq_publish_failed",
-                event_id=event.event_id,
-                error=str(exc),
-            )
+        key = self._get_stream_key(EventTypes.DLQ_FAILED)
+        await self._redis.xadd(
+            key, {"data": dlq_event.model_dump_json()}, maxlen=10_000,
+        )
+        await self._record_dlq_write_metrics(
+            stream_key=key,
+            failure_stage="handler",
+            agent_id=agent_id,
+        )
+        logger.info(
+            "dlq_event_published",
+            event_id=event.event_id,
+            event_type=event.event_type,
+        )
 
     async def publish_raw_dlq(
         self,
@@ -592,27 +558,20 @@ class EventBus:
                 "error": error[:2000],
             },
         )
-        try:
-            key = self._get_stream_key(EventTypes.DLQ_FAILED)
-            await self._redis.xadd(
-                key, {"data": dlq_event.model_dump_json()}, maxlen=10_000,
-            )
-            await self._record_dlq_write_metrics(
-                stream_key=key,
-                failure_stage="validation",
-                agent_id=agent_id,
-            )
-            logger.info(
-                "dlq_raw_event_published",
-                failure_stage="validation",
-                agent_id=agent_id,
-            )
-        except Exception as exc:
-            logger.error(
-                "dlq_raw_publish_failed",
-                agent_id=agent_id,
-                error=str(exc),
-            )
+        key = self._get_stream_key(EventTypes.DLQ_FAILED)
+        await self._redis.xadd(
+            key, {"data": dlq_event.model_dump_json()}, maxlen=10_000,
+        )
+        await self._record_dlq_write_metrics(
+            stream_key=key,
+            failure_stage="validation",
+            agent_id=agent_id,
+        )
+        logger.info(
+            "dlq_raw_event_published",
+            failure_stage="validation",
+            agent_id=agent_id,
+        )
 
     async def get_dead_letter_count(self) -> int:
         """Return count of events in the dead letter queue stream."""
