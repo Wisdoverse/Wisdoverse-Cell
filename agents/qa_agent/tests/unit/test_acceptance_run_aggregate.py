@@ -59,6 +59,7 @@ def test_acceptance_run_completion_raises_domain_event() -> None:
         gitlab_project_id=34,
         trigger="api",
         level="all",
+        target="shared/capabilities/sync",
         requested_at=completed_at,
     )
     assert run.status is AcceptanceRunStatus.REQUESTED
@@ -81,7 +82,7 @@ def test_acceptance_run_completion_raises_domain_event() -> None:
     event = events[0]
     assert isinstance(event, AcceptanceRunCompleted)
     assert event.run_id == AcceptanceRunId("qarun_test")
-    assert event.target == "agents/dev_agent"
+    assert event.target == "shared/capabilities/sync"
     assert event.verdict.is_blocking is True
     assert event.blocking_findings == [_findings()[0]]
     assert event.completed_at == completed_at

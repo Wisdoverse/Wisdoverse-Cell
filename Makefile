@@ -34,6 +34,9 @@ PYTEST_PUBLIC_PATHS = \
 	tests/control_plane/test_evolution_proposal_store.py \
 	tests/control_plane/test_runtime_projection_stores.py \
 	tests/integration/test_runtime_error_contract.py \
+	agents/qa_agent/tests/unit/test_acceptance_runner.py \
+	agents/qa_agent/tests/unit/test_acceptance_execution_use_cases.py \
+	agents/dev_agent/tests/unit/test_result_collector.py \
 	agents/requirement_manager/tests/integrations/feishu \
 	shared/integrations/feishu/tests \
 	shared/integrations/wecom/tests \
@@ -87,7 +90,9 @@ PYTEST_ROADMAP_PATHS = \
 	tests/integration/test_recurring_work_acceptance.py \
 	tests/integration/test_physical_retention.py \
 	tests/integration/test_requirement_delivery_handoff.py \
-	tests/integration/test_dev_qa_delivery.py
+	tests/integration/test_dev_qa_delivery.py \
+	agents/qa_agent/tests/integration/test_persistence_recovery.py \
+	agents/qa_agent/tests/integration/test_verified_source_postgres.py
 
 PYTEST_E2E_PATHS = \
 	tests/e2e \

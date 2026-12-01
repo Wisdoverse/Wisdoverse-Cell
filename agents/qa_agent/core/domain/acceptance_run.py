@@ -44,6 +44,9 @@ class AcceptanceRunCompleted:
     duration_seconds: float
     report_markdown: str | None
     completed_at: datetime
+    source_evidence: Mapping[str, Any] | None = None
+    source_retryable: bool = False
+    qa_trigger_event_id: str | None = None
 
     @property
     def blocking_findings(self) -> list[Mapping[str, Any]]:
@@ -91,10 +94,10 @@ class AcceptanceRun:
         gitlab_project_id: int | None,
         trigger: str,
         level: str,
+        target: str = "",
         requested_at: datetime | None = None,
     ) -> AcceptanceRun:
         """Create a requested run aggregate before external checks start."""
-        target = f"agents/{agent_name}"
         _validate_run_identity(
             run_id=run_id,
             agent_name=agent_name,
@@ -130,6 +133,7 @@ class AcceptanceRun:
         findings: Sequence[Mapping[str, Any]],
         duration_seconds: float,
         report_markdown: str | None,
+        target: str = "",
         completed_at: datetime | None = None,
     ) -> AcceptanceRun:
         """Create a completed run through the explicit lifecycle transitions."""
@@ -142,6 +146,7 @@ class AcceptanceRun:
             gitlab_project_id=gitlab_project_id,
             trigger=trigger,
             level=level,
+            target=target,
             requested_at=completed_time,
         )
         run.start(started_at=completed_time)
@@ -169,6 +174,9 @@ class AcceptanceRun:
         duration_seconds: float,
         report_markdown: str | None,
         completed_at: datetime | None = None,
+        source_evidence: Mapping[str, Any] | None = None,
+        source_retryable: bool = False,
+        qa_trigger_event_id: str | None = None,
     ) -> None:
         """Complete a running run and raise its completion event."""
         if self.status is not AcceptanceRunStatus.RUNNING:
@@ -207,6 +215,9 @@ class AcceptanceRun:
                 duration_seconds=self.duration_seconds,
                 report_markdown=self.report_markdown,
                 completed_at=completed_time,
+                source_evidence=dict(source_evidence) if source_evidence is not None else None,
+                source_retryable=source_retryable,
+                qa_trigger_event_id=qa_trigger_event_id,
             )
         )
 
@@ -234,8 +245,8 @@ def _validate_run_identity(
         raise InvalidAcceptanceRunError("acceptance run requires run_id")
     if not agent_name:
         raise InvalidAcceptanceRunError("acceptance run requires agent_name")
-    if not target.startswith("agents/"):
-        raise InvalidAcceptanceRunError("acceptance run target must be agent-scoped")
+    if target.startswith("/") or ".." in target.split("/"):
+        raise InvalidAcceptanceRunError("acceptance run target must be repository-relative")
     if not trigger:
         raise InvalidAcceptanceRunError("acceptance run requires trigger")
     if not level:

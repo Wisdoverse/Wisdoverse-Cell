@@ -143,6 +143,11 @@ company operations as well as software delivery.
   goal, work-item, run, artifact, cost and acceptance-audit records back
   through the operator proxy. The company and local-process output are
   synthetic; this is not the Requirement Manager → PJM → Dev → QA flow.
+- The Dev and QA broker test uses Redis Streams, PostgreSQL 18, and synthetic
+  GitLab source. It verifies restart, same-head recovery, verified receipts, and
+  replay. Requirement Manager → PJM → Dev → QA delivery via the operator workbench
+  and live provider acceptance remain open.
+  See the [Dev QA rollout procedure](../runbooks/roadmap-delivery-retention.md#dev-qa-correlation-rollout).
 - Complete create → assign → real run → required review/approval → inspect
   artifact → close through the operator surface on the target business path.
   Persist goal, work-item, role, run, artifact, review and cost links across

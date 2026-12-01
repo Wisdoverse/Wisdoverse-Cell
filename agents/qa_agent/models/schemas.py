@@ -65,6 +65,7 @@ class QARunRequest(BaseModel):
     mr_iid: int | None = Field(default=None, ge=1)
     gitlab_project_id: int | None = Field(default=None, ge=1)
     trigger: Literal["event", "manual", "api", "scheduled"] = "api"
+    source_agent: str | None = None
     requested_by: str = "system"
     reason: str | None = None
 

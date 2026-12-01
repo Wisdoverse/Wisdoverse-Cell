@@ -34,6 +34,7 @@ class DevAgentTask(Base):
         Index("idx_dev_tasks_status", "status", "created_at"),
         Index("idx_dev_tasks_workflow_id", "workflow_id"),
         Index("idx_dev_tasks_mr_iid", "mr_iid"),
+        Index("uq_dev_tasks_gitlab_mr", "gitlab_project_id", "mr_iid", unique=True),
     )
 
     id = Column(String, primary_key=True)
@@ -43,6 +44,8 @@ class DevAgentTask(Base):
     status = Column(String(30), default="pending")
     workflow_id = Column(String)
     mr_iid = Column(Integer)
+    gitlab_project_id = Column(Integer)
+    qa_handoff = Column(JSONB)
     mr_url = Column(Text)
     retry_count = Column(Integer, default=0)
     error_message = Column(Text)

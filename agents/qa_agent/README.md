@@ -97,11 +97,83 @@ Per [`module-boundaries.md`](../../docs/architecture/module-boundaries.md) §2.5
 | Env Var | Default | Description |
 |---------|---------|-------------|
 | `GITLAB_API_URL` | - | GitLab API base URL |
-| `GITLAB_PROJECT_ID` | - | GitLab project ID |
-| `GITLAB_QA_TOKEN` | - | Bot token for MR comments |
+| `GITLAB_PROJECT_ID` | - | Numeric project ID for verified delivery |
+| `GITLAB_QA_TOKEN` | - | Token that can read MR and repository data and write MR comments |
 | `QA_RUNNER_TIMEOUT_SECONDS` | 120 | Runner subprocess timeout |
 | `QA_FEISHU_WEBHOOK_URL` | - | QA-specific Feishu webhook |
 | `QA_HIGH_SEVERITY_CHECKS` | - | Comma-separated L1 checks that trigger Feishu |
+
+## Run scope and verdicts
+
+For API and event requests, use a runtime ID from the [runtime catalog](../../shared/control_plane/agent_catalog.py).
+QA also accepts underscore spellings and the legacy capability aliases in the catalog.
+A non-Dev request without delivery metadata checks the runtime package in the QA environment.
+For local CLI runs, use a source file or directory inside the checkout.
+
+Delivery QA reads an open MR from the configured GitLab API and numeric project.
+The source and target projects must both match that project.
+A Dev request must include the expected full SHA, the project, and the MR IID.
+QA binds the result to the original Dev QA request event ID.
+A manual API request can inspect the provider's current MR head without a Dev event binding.
+Its completion event keeps the MR IID in the receipt and omits the top-level MR IID.
+Any supplied SHA, source branch, or file list must agree with GitLab.
+Delivery QA accepts a full SHA in the commit field and uses provider tree data for the change scope.
+
+QA compares the immutable base and head trees.
+Every change must add or modify a regular Python file in the selected runtime package.
+QA fetches and checks all regular Python files in that runtime at the verified head.
+The pinned tree supplies project import paths and test-directory presence.
+The installed runner and Ruff configuration control the checks.
+A delivery run performs static L0 only, including when the request specifies `all`.
+Use the [GitLab merge request API](https://docs.gitlab.com/api/merge_requests/#retrieve-a-merge-request) and
+[repository API](https://docs.gitlab.com/api/repositories/) to inspect the provider data.
+
+The pinned-source reader limits the tree inventory to 8,000 entries per revision.
+It reads up to 256 Python files, 512 KiB per file, and 8 MiB total.
+The run stores the checked paths in lexical POSIX order with their Git blob IDs and SHA-256 hashes.
+The completion event includes the verified binding, file count, and report and manifest digests.
+Read the full evidence in `GET /api/v1/qa/runs/{run_id}`.
+Static L0 covers the verified Python package.
+Business acceptance also requires the applicable runtime, approval, and outcome evidence.
+
+An unverified or unsupported delivery produces `ERROR`.
+Unverified completions omit the outer MR IID, project ID, and commit SHA.
+The QA run keeps the request identifiers for audit.
+The report sets `source_retryable` when GitLab revisions or source reads are temporarily unavailable.
+For Dev requests, this diagnostic includes the original `qa_trigger_event_id`.
+A replay of the same event returns its stored result.
+A failed transaction leaves the request pending for broker redelivery.
+Source reads can repeat before a commit. A replay after commit uses the stored
+receipt and skips the source reads and notifications.
+A checker failure records an L0 `ERROR` diagnostic.
+A replay of a historical delivery verdict without a checked binding returns `ERROR`.
+The historical row remains available for audit.
+After GitLab recovers, use Dev's `refresh_qa_handoff` command to request QA on the same head.
+Dev stages a new trigger and preserves the task's code rework budget.
+For a manual inspection, submit a new API run after GitLab recovers.
+
+### Deployment order
+
+1. Deploy the Dev consumer that validates the project, MR, head, and trigger receipt.
+2. Verify that Dev rejects historical completions without a verified receipt.
+3. Enable verified source QA after the Dev checks pass.
+
+Keep the Dev receipt checks active during QA rollback. Historical completions can
+still arrive from a pending outbox row or a broker redelivery.
+
+Use `--diff` to limit a local run to changed Python files within the target.
+The runner reads the current checkout.
+Use a local Git revision as the base.
+If you specify a range, its right revision must resolve to the checked-out commit.
+Use `--format both` to include Markdown in JSON from the same check results.
+
+L0 reports `PASS` after source checks run without a blocking finding or execution error.
+Missing files, invalid diffs, and skipped L0 checks cannot produce a passing verdict.
+An L0 finding returns `FAIL` and exit code 1.
+A scope or execution error returns exit code 2.
+A valid L1-only or L2-only CLI run returns exit code 0 and records L0 `ERROR`.
+Treat local checks as diagnostic evidence for the selected checkout.
+Business acceptance requires evidence from the immutable delivery revision.
 
 ## Development
 

@@ -3,9 +3,35 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from agents.dev_agent.core.domain.qa_handoff import DevQAHandoff
 from agents.dev_agent.core.event_use_cases import DevEventUseCase
 from agents.dev_agent.models.schemas import RiskLevel, SanitizedTask
+from shared.core.ids import generate_id, generate_ulid
+from shared.schemas.agent import RetryableEventError
 from shared.schemas.event import Event, EventTypes
+
+_QA_TRIGGER = generate_id("evt")
+_HEAD = "a" * 40
+_CALLBACK = {
+    "run_id": generate_ulid(),
+    "agent_name": "dev-agent",
+    "gitlab_project_id": 42,
+    "mr_iid": 7,
+    "commit_sha": _HEAD,
+    "trigger": "event",
+    "summary": {"l0_gate": "PASS"},
+    "source_evidence": {
+        "gitlab_project_id": 42,
+        "mr_iid": 7,
+        "head_sha": _HEAD,
+        "qa_trigger_event_id": _QA_TRIGGER,
+        "runtime_target": "agents/dev_agent",
+        "report_sha256": "b" * 64,
+        "manifest_sha256": "c" * 64,
+        "files_checked": 1,
+        "scope": "runtime-python-l0",
+    },
+}
 
 
 class _SessionContext:
@@ -192,7 +218,20 @@ async def test_tasks_ready_processes_sanitized_tasks_and_commits() -> None:
 
 @pytest.mark.asyncio
 async def test_qa_result_stages_before_commit_and_eagerly_publishes_after_commit() -> None:
-    task = SimpleNamespace(id="dev-1", status="reviewing", mr_iid=7)
+    handoff = DevQAHandoff(
+        workflow_id="wf-dev-1",
+        wp_id=1,
+        gitlab_project_id=42,
+        mr_iid=7,
+        head_sha=_HEAD,
+        qa_trigger_event_id=_QA_TRIGGER,
+        agent_name="dev-agent",
+        runtime_target="agents/dev_agent",
+    )
+    task = SimpleNamespace(
+        id="dev-1", status="reviewing", mr_iid=7, workflow_id="wf-dev-1", wp_id=1,
+        gitlab_project_id=42, qa_handoff=handoff.model_dump(),
+    )
     repo = AsyncMock()
     repo.lock_by_mr_iid = AsyncMock(return_value=task)
     result_event = Event.create(
@@ -202,6 +241,7 @@ async def test_qa_result_stages_before_commit_and_eagerly_publishes_after_commit
     )
     collector = AsyncMock()
     collector.handle_qa_result = AsyncMock(return_value=[result_event])
+    collector.verify_qa_result.return_value = handoff
     use_case, context = _use_case(repo=repo, collector=collector)
 
     async def add_before_commit(event):
@@ -220,19 +260,22 @@ async def test_qa_result_stages_before_commit_and_eagerly_publishes_after_commit
         Event.create(
             event_type=EventTypes.QA_ACCEPTANCE_COMPLETED,
             source_agent="qa-agent",
-            payload={"mr_iid": 7, "summary": {"l0_gate": "PASS"}},
+            payload=_CALLBACK,
             trace_id="trace-qa",
         )
     )
 
     assert result == []
-    repo.lock_by_mr_iid.assert_awaited_once_with(7)
+    repo.lock_by_mr_iid.assert_awaited_once_with(42, 7)
+    collector.verify_qa_result.assert_awaited_once_with(task, handoff)
+    accepted = repo.save_qa_handoff.await_args.args[1]["accepted_result"]
+    assert accepted["run_id"] == _CALLBACK["run_id"]
     context.uow.outbox.add.assert_awaited_once_with(result_event)
     context.publish_staged_events.assert_awaited_once_with([result_event])
     collector.notify_qa_result.assert_awaited_once_with(task, [result_event])
     collector.handle_qa_result.assert_awaited_once_with(
         task,
-        {"mr_iid": 7, "summary": {"l0_gate": "PASS"}},
+        _CALLBACK,
     )
     context.uow.commit.assert_awaited_once()
     context.uow.rollback.assert_not_awaited()
@@ -257,6 +300,55 @@ async def test_qa_result_missing_mr_iid_returns_no_events() -> None:
     context.uow.rollback.assert_not_awaited()
 
 
+@pytest.mark.parametrize("verdict", ["PASS", "FAIL", "ERROR"])
+@pytest.mark.parametrize("trigger", ["event", "manual"])
+@pytest.mark.parametrize("has_db", [True, False])
+@pytest.mark.asyncio
+async def test_unverified_qa_completion_cannot_update_a_reviewing_task(verdict, trigger, has_db) -> None:
+    repo = AsyncMock()
+    repo.lock_by_mr_iid.return_value = SimpleNamespace(id="dev-1", status="reviewing", mr_iid=7)
+    use_case, context = _use_case(repo=repo, has_db=has_db)
+    payload = {
+        key: value for key, value in _CALLBACK.items()
+        if key != "source_evidence"
+    }
+    payload.update(trigger=trigger, summary={"l0_gate": verdict})
+
+    assert await use_case.handle(Event.create(
+        event_type=EventTypes.QA_ACCEPTANCE_COMPLETED,
+        source_agent="qa-agent",
+        payload=payload,
+        trace_id="trace-qa",
+    )) == []
+
+    repo.lock_by_mr_iid.assert_not_awaited()
+    repo.update_status.assert_not_awaited()
+    context.uow.commit.assert_not_awaited()
+    context.uow.rollback.assert_not_awaited()
+
+
+@pytest.mark.parametrize("payload", [
+    _CALLBACK,
+    {
+        "run_id": generate_ulid(), "agent_name": "dev-agent", "trigger": "event",
+        "summary": {"l0_gate": "ERROR"}, "source_retryable": True, "qa_trigger_event_id": _QA_TRIGGER,
+    },
+])
+@pytest.mark.asyncio
+async def test_correlated_callback_requests_redelivery_until_database_is_initialized(payload) -> None:
+    use_case, context = _use_case(has_db=False)
+    event = Event.create(
+        event_type=EventTypes.QA_ACCEPTANCE_COMPLETED,
+        source_agent="qa-agent",
+        payload=payload,
+    )
+
+    with pytest.raises(RetryableEventError, match="Dev could not persist the QA result"):
+        await use_case.handle(event)
+
+    context.uow.commit.assert_not_awaited()
+
+
 @pytest.mark.asyncio
 async def test_qa_result_ignores_wrong_task_status() -> None:
     repo = AsyncMock()
@@ -270,7 +362,7 @@ async def test_qa_result_ignores_wrong_task_status() -> None:
         Event.create(
             event_type=EventTypes.QA_ACCEPTANCE_COMPLETED,
             source_agent="qa-agent",
-            payload={"mr_iid": 7},
+            payload=_CALLBACK,
         )
     )
 

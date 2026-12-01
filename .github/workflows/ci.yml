@@ -109,6 +109,15 @@ jobs:
     name: Migration round-trip
     runs-on: ubuntu-latest
     services:
+      redis:
+        image: redis:8-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
       postgres:
         image: postgres:18
         env:
@@ -162,9 +171,27 @@ jobs:
           if any(case.find('failure') is not None or case.find('error') is not None for case in cases):
               sys.exit('Native PostgreSQL receiver ownership failed')
           PYTEST_GATE
+      - name: QA source and persistence PostgreSQL acceptance must run
+        env:
+          TEST_DATABASE_URL: postgresql+asyncpg://wisdoverse_cell:wisdoverse_cell@127.0.0.1:5433/wisdoverse_cell_migration_test
+          TEST_QA_VERIFIED_DATABASE_URL: postgresql+asyncpg://wisdoverse_cell:wisdoverse_cell@127.0.0.1:5433/wisdoverse_cell_migration_test
+          TEST_REDIS_URL: redis://127.0.0.1:6379/0
+        run: |
+          python -m pytest -q agents/qa_agent/tests/integration/test_verified_source_postgres.py agents/qa_agent/tests/integration/test_persistence_recovery.py --junitxml=/tmp/qa-source-acceptance.xml
+          python - <<'PYTEST_GATE'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          cases = ET.parse('/tmp/qa-source-acceptance.xml').findall('.//testcase')
+          if len(cases) != 3 or any(case.find('skipped') is not None for case in cases):
+              sys.exit('QA source or persistence acceptance was skipped or not collected')
+          if any(case.find('failure') is not None or case.find('error') is not None for case in cases):
+              sys.exit('QA source or persistence acceptance failed')
+          PYTEST_GATE
       - name: Roadmap PostgreSQL acceptance must run
         env:
           TEST_DATABASE_URL: postgresql+asyncpg://wisdoverse_cell:wisdoverse_cell@127.0.0.1:5433/wisdoverse_cell_migration_test
+          TEST_REDIS_URL: redis://127.0.0.1:6379/0
         run: |
           python -m pytest -q \
             tests/integration/test_company_reuse_acceptance.py \
@@ -179,7 +206,7 @@ jobs:
           import xml.etree.ElementTree as ET
 
           cases = ET.parse('/tmp/roadmap-acceptance.xml').findall('.//testcase')
-          if len(cases) != 21 or any(case.find('skipped') is not None for case in cases):
+          if len(cases) != 31 or any(case.find('skipped') is not None for case in cases):
               sys.exit('Roadmap PostgreSQL acceptance was skipped or not collected')
           if any(case.find('failure') is not None or case.find('error') is not None for case in cases):
               sys.exit('Roadmap PostgreSQL acceptance failed')
@@ -203,7 +230,18 @@ jobs:
         env:
           TEST_DATABASE_URL: postgresql+asyncpg://wisdoverse_cell:wisdoverse_cell@127.0.0.1:5433/wisdoverse_cell_migration_test
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
-        run: python -m pytest -q tests/unit/test_dev_migration_rehearsal.py tests/integration/test_dev_migration_rehearsal.py
+        run: |
+          python -m pytest -q tests/unit/test_dev_migration_rehearsal.py tests/integration/test_dev_migration_rehearsal.py --junitxml=/tmp/dev-migration-contracts.xml
+          python - <<'PYTEST_GATE'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          cases = ET.parse('/tmp/dev-migration-contracts.xml').findall('.//testcase')
+          if len(cases) != 30 or any(case.find('skipped') is not None for case in cases):
+              sys.exit('Dev migration contracts were skipped or not collected')
+          if any(case.find('failure') is not None or case.find('error') is not None for case in cases):
+              sys.exit('Dev migration contracts failed')
+          PYTEST_GATE
       - name: Upload sanitized migration evidence
         if: always()
         uses: actions/upload-artifact@v7

@@ -482,6 +482,16 @@ PostgreSQL MVCC, WAL and backups require their own erasure/retention procedures.
 Native executor receipt ledgers have a separate policy. See the
 [rollout and rollback runbook](docs/runbooks/roadmap-delivery-retention.md).
 
+### Dev QA correlation
+
+Dev stores the GitLab project, merge request IID, head SHA, and integration event ID
+for each current QA handoff. Dev requires matching QA source evidence and checks
+the live GitLab head before an L0 verdict can complete work or trigger rework.
+An operator can stage a new attempt against the current trigger after a transient
+source failure or verified head change. An operator can supersede an undecided
+legacy attempt on the same verified head with the exact current trigger and a reason.
+See the [Dev QA rollout procedure](docs/runbooks/roadmap-delivery-retention.md#dev-qa-correlation-rollout).
+
 ### 7.2 Native Executor Contract
 
 The optional native executor receiver is disabled by default through

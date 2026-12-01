@@ -40,7 +40,7 @@ class SqlAlchemyQAReportStore(QAReportStore):
             "trace_id": trace_id,
             "trigger_event_id": trigger_event_id,
             "agent_name": request.agent_name,
-            "target_path": f"agents/{request.agent_name}",
+            "target_path": result.raw_report.get("target", ""),
             "commit_sha": request.commit_sha,
             "branch": request.branch,
             "mr_iid": request.mr_iid,

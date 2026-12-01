@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from typing import Any, Protocol
 
+from shared.control_plane.agent_catalog import get_runtime_module
 from shared.core.identifiers import AcceptanceRunId
 from shared.core.ids import generate_ulid
+from shared.schemas.agent import RetryableEventError
 from shared.schemas.event import Event, EventTypes
+from shared.schemas.event_payloads import QASourceEvidencePayload
 from shared.utils.logger import get_logger
 
 from ..models.schemas import (
@@ -16,19 +20,35 @@ from ..models.schemas import (
     AcceptanceSummary,
     QARunRequest,
 )
+from .delivery_evidence import read_delivery_evidence, seal_delivery_report
 from .domain.acceptance_run import AcceptanceRun, AcceptanceRunCompleted
 from .domain.acceptance_verdict import AcceptanceVerdict
 from .domain.acceptance_vocabulary import (
     FINDING_LEVEL_L0,
     FINDING_SKIP,
+    GATE_ERROR,
+    GATE_FAIL,
+    GATE_PASS,
+    L1_ERROR,
+    L2_INFO,
     is_blocking_finding,
     is_informational_finding,
     is_warning_finding,
 )
 from .run_store import QAAcceptanceRunRecord, QAAcceptanceRunStore
+from .source_ports import (
+    QADeliverySourcePort,
+    SourceUnavailableError,
+    SourceVerificationError,
+    VerifiedDeliverySource,
+)
 from .unit_of_work_ports import QAUnitOfWorkFactory
 
 logger = get_logger("qa_agent.acceptance_execution")
+
+
+class QAPersistenceError(RetryableEventError):
+    """QA could not confirm a committed run and its outbox events."""
 
 
 def _new_acceptance_run_id() -> AcceptanceRunId:
@@ -49,8 +69,9 @@ class QAAcceptanceRunnerPort(Protocol):
     ) -> dict[str, Any]:
         """Run acceptance and return a JSON-compatible report."""
 
-    async def run_markdown(self, agent_name: str, *, level: str) -> str | None:
-        """Run acceptance and return markdown output for comments."""
+
+    async def run_delivery_source(self, source: VerifiedDeliverySource) -> dict[str, Any]:
+        """Run installed static checks on a verified snapshot."""
 
 
 class QANotifierPort(Protocol):
@@ -88,17 +109,17 @@ class QAAcceptanceExecutionUseCase:
         run_store: QAAcceptanceRunStore,
         publish_staged_events: PublishStagedQAEvents,
         record_metrics: RecordQAMetrics,
+        delivery_source: QADeliverySourcePort | None = None,
         run_id_factory: RunIdFactory | None = None,
-        duplicate_persist_error_types: tuple[type[BaseException], ...] = (),
     ) -> None:
         self._uow_factory = uow_factory
         self._runner = runner
+        self._delivery_source = delivery_source
         self._notifier = notifier
         self._run_store = run_store
         self._publish_staged_events = publish_staged_events
         self._record_metrics = record_metrics
         self._run_id_factory = run_id_factory or _new_acceptance_run_id
-        self._duplicate_persist_error_types = duplicate_persist_error_types
 
     async def run_acceptance(
         self,
@@ -124,12 +145,13 @@ class QAAcceptanceExecutionUseCase:
                 run_id=existing_run.id,
                 agent_name=existing_run.agent_name,
             )
-            return result_from_run(existing_run)
+            return result_from_run(existing_run, request, trigger_event_id)
 
-        result, summary_data, findings_data, report_md = await self._run_checks(
-            request,
-            agent_name,
-        )
+        report, request = await self._run_checks(request, trigger_event_id=trigger_event_id)
+        result = _result_from_report(report)
+        summary_data = report.get("summary", {})
+        findings_data = report.get("results", [])
+        report_md = result.report_markdown
         try:
             run_id, staged_events = await self._persist_result(
                 request,
@@ -141,27 +163,21 @@ class QAAcceptanceExecutionUseCase:
                 trigger_event_id=trigger_event_id,
             )
         except Exception as exc:
-            if not isinstance(exc, self._duplicate_persist_error_types):
-                raise
-            existing_run = await self._get_existing_event_run(trigger_event_id)
-            if existing_run is not None:
-                logger.info(
-                    "qa_run_replay_race_skipped",
-                    trigger_event_id=trigger_event_id,
-                    run_id=existing_run.id,
-                    agent_name=existing_run.agent_name,
-                )
-                return result_from_run(existing_run)
-            logger.error(
-                "persist_failed",
-                error=str(exc),
-                error_type=type(exc).__name__,
-                agent_name=agent_name,
+            try:
+                existing_run = await self._get_existing_event_run(trigger_event_id)
+            except QAPersistenceError:
+                existing_run = None
+            if existing_run is None:
+                raise QAPersistenceError("QA run could not be persisted.") from exc
+            logger.info(
+                "qa_run_replay_race_skipped",
+                trigger_event_id=trigger_event_id,
+                run_id=existing_run.id,
+                agent_name=existing_run.agent_name,
             )
-            run_id = None
-            staged_events = []
+            return result_from_run(existing_run, request, trigger_event_id)
 
-        result.run_id = str(run_id or "")
+        result.run_id = str(run_id)
         eventbus_summary = await self._publish_staged_events(
             staged_events,
             run_id=run_id,
@@ -194,61 +210,47 @@ class QAAcceptanceExecutionUseCase:
     async def _run_checks(
         self,
         request: QARunRequest,
-        agent_name: str,
-    ) -> tuple[AcceptanceExecutionResult, dict[str, Any], list[dict[str, Any]], str | None]:
-        mr_id_str = f"!{request.mr_iid}" if request.mr_iid else ""
-        report = await self._runner.run_json(
-            agent_name,
-            level=request.level,
-            diff_ref=request.diff_ref,
-            mr_id=mr_id_str,
-        )
-
-        report_md = None
-        if request.mr_iid:
-            report_md = await self._runner.run_markdown(
-                agent_name,
-                level=request.level,
+        *,
+        trigger_event_id: str | None,
+    ) -> tuple[dict[str, Any], QARunRequest]:
+        dev_request = _is_dev_request(request)
+        if not dev_request and not _claims_delivery_source(request):
+            report = await self._runner.run_json(
+                request.agent_name, level=request.level, diff_ref=request.diff_ref,
             )
+            return report, request
 
-        summary_data = report.get("summary", {})
-        findings_data = report.get("results", [])
-        verdict = AcceptanceVerdict.from_summary(summary_data)
-        result = AcceptanceExecutionResult(
-            success=not verdict.is_blocking,
-            exit_code=report.get("exit_code", -1),
-            summary=AcceptanceSummary(
-                l0_gate=verdict.l0_gate,
-                l1_check=verdict.l1_status,
-                l2_report=verdict.l2_status,
-                total_checks=summary_data.get("total_checks", 0),
-                l0_failures=verdict.l0_failure_count,
-                l1_warnings=verdict.l1_warning_count,
-            ),
-            findings=[
-                AcceptanceFinding(
-                    level=f.get("level", FINDING_LEVEL_L0),
-                    category=f.get("category", ""),
-                    check=f.get("check", ""),
-                    status=f.get("status", FINDING_SKIP),
-                    details=f.get("details"),
-                    file=f.get("file"),
-                    line=f.get("line"),
-                    severity=derive_severity(f),
-                    is_blocking=is_blocking_finding(
-                        level=f.get("level", FINDING_LEVEL_L0),
-                        status=f.get("status", FINDING_SKIP),
-                    ),
-                )
-                for f in findings_data
-            ],
-            raw_report=report,
-            stdout=report.get("stdout"),
-            stderr=report.get("stderr"),
-            duration_seconds=report.get("duration_seconds", 0),
-            report_markdown=report_md,
-        )
-        return result, summary_data, findings_data, report_md
+        target = _runtime_target(request.agent_name)
+        if (
+            self._delivery_source is None or target is None
+            or request.level not in ("l0", "all")
+            or (dev_request and (
+                not trigger_event_id or not re.fullmatch(r"[0-9a-f]{40}", request.commit_sha or "")
+            ))
+        ):
+            return _unverified_delivery_report(), request
+
+        try:
+            source = await self._delivery_source.read(request, target)
+            report = await self._runner.run_delivery_source(source)
+            seal_delivery_report(report, source, trigger_event_id if dev_request else None)
+        except SourceUnavailableError as exc:
+            report = _unverified_delivery_report(str(exc))
+            report["source_retryable"] = True
+            if dev_request:
+                report["qa_trigger_event_id"] = trigger_event_id
+            return report, request
+        except SourceVerificationError as exc:
+            return _unverified_delivery_report(str(exc)), request
+        except (OSError, ValueError):
+            return _unverified_delivery_report(), request
+        return report, request.model_copy(update={
+            "commit_sha": source.head_sha,
+            "gitlab_project_id": source.project_id,
+            "mr_iid": source.mr_iid,
+            "files_changed": list(source.changed_paths),
+            "level": "l0",
+        })
 
     async def _persist_result(
         self,
@@ -260,48 +262,37 @@ class QAAcceptanceExecutionUseCase:
         *,
         trace_id: str | None,
         trigger_event_id: str | None,
-    ) -> tuple[AcceptanceRunId | None, list[Event]]:
-        try:
-            aggregate = build_acceptance_run(
-                run_id=self._run_id_factory(),
-                request=request,
-                result=result,
-                summary=summary_data,
-                findings=findings_data,
-                report_markdown=report_md,
-            )
-            staged_events = build_acceptance_events_from_run(
-                aggregate,
+    ) -> tuple[AcceptanceRunId, list[Event]]:
+        aggregate = build_acceptance_run(
+            run_id=self._run_id_factory(),
+            request=request,
+            result=result,
+            summary=summary_data,
+            findings=findings_data,
+            report_markdown=report_md,
+        )
+        staged_events = build_acceptance_events_from_run(
+            aggregate,
+            trace_id=trace_id,
+        )
+        async with self._uow_factory() as uow:
+            run = await uow.reports.save_execution_result(
+                request,
+                result,
+                run_id=aggregate.run_id,
                 trace_id=trace_id,
+                trigger_event_id=trigger_event_id,
+                completed_at=aggregate.completed_at,
             )
-            async with self._uow_factory() as uow:
-                run = await uow.reports.save_execution_result(
-                    request,
-                    result,
-                    run_id=aggregate.run_id,
-                    trace_id=trace_id,
-                    trigger_event_id=trigger_event_id,
-                    completed_at=aggregate.completed_at,
+            run_id = AcceptanceRunId(run.id)
+            if run_id != aggregate.run_id:
+                raise RuntimeError(
+                    "persisted QA run id changed across the UOW boundary"
                 )
-                run_id = AcceptanceRunId(run.id)
-                if run_id != aggregate.run_id:
-                    raise RuntimeError(
-                        "persisted QA run id changed across the UOW boundary"
-                    )
-                for event in staged_events:
-                    await uow.outbox.stage(event)
-                await uow.commit()
-                return run_id, staged_events
-        except Exception as exc:
-            if isinstance(exc, self._duplicate_persist_error_types):
-                raise
-            logger.error(
-                "persist_failed",
-                error=str(exc),
-                error_type=type(exc).__name__,
-                agent_name=request.agent_name,
-            )
-            return None, []
+            for event in staged_events:
+                await uow.outbox.stage(event)
+            await uow.commit()
+            return run_id, staged_events
 
     async def _notify(
         self,
@@ -328,8 +319,8 @@ class QAAcceptanceExecutionUseCase:
                 gitlab_project_id=request.gitlab_project_id,
                 trigger=request.trigger,
                 level=request.level,
-                target=f"agents/{agent_name}",
-                report_markdown=report_md,
+                target=result.raw_report.get("target", ""),
+                report_markdown=report_md if result.summary.l0_gate != GATE_ERROR else None,
                 trace_id=trace_id,
                 eventbus_summary=eventbus_summary,
             )
@@ -372,7 +363,10 @@ class QAAcceptanceExecutionUseCase:
     ) -> QAAcceptanceRunRecord | None:
         if not trigger_event_id:
             return None
-        return await self._run_store.get_by_trigger_event_id(trigger_event_id)
+        try:
+            return await self._run_store.get_by_trigger_event_id(trigger_event_id)
+        except Exception as exc:
+            raise QAPersistenceError("QA run receipt could not be read.") from exc
 
 
 def build_acceptance_events(
@@ -407,14 +401,17 @@ def build_acceptance_run(
     report_markdown: str | None,
 ) -> AcceptanceRun:
     """Build and complete the domain aggregate before persistence."""
+    evidence = read_delivery_evidence(result.raw_report)
+    workflow_evidence = evidence if evidence and evidence.qa_trigger_event_id else None
     aggregate = AcceptanceRun.request(
         run_id=run_id,
         agent_name=request.agent_name,
-        commit_sha=request.commit_sha,
-        mr_iid=request.mr_iid,
-        gitlab_project_id=request.gitlab_project_id,
+        commit_sha=workflow_evidence.head_sha if workflow_evidence else None,
+        mr_iid=workflow_evidence.mr_iid if workflow_evidence else None,
+        gitlab_project_id=workflow_evidence.gitlab_project_id if workflow_evidence else None,
         trigger=request.trigger,
         level=request.level,
+        target=result.raw_report.get("target", ""),
     )
     aggregate.start()
     aggregate.record_completion(
@@ -422,6 +419,9 @@ def build_acceptance_run(
         findings=findings,
         duration_seconds=result.duration_seconds,
         report_markdown=report_markdown,
+        source_evidence=evidence.model_dump() if evidence else None,
+        source_retryable=result.raw_report.get("source_retryable") is True,
+        qa_trigger_event_id=result.raw_report.get("qa_trigger_event_id"),
     )
     return aggregate
 
@@ -458,9 +458,9 @@ def _completed_payload(event: AcceptanceRunCompleted) -> dict[str, Any]:
     return {
         "run_id": str(event.run_id),
         "agent_name": event.agent_name,
-        "commit_sha": event.commit_sha,
-        "mr_iid": event.mr_iid,
-        "gitlab_project_id": event.gitlab_project_id,
+        **_delivery_payload(event),
+        **({"source_retryable": True} if event.source_retryable else {}),
+        **({"qa_trigger_event_id": event.qa_trigger_event_id} if event.qa_trigger_event_id else {}),
         "trigger": event.trigger,
         "level": event.level,
         "target": event.target,
@@ -476,9 +476,7 @@ def _gate_failed_payload(event: AcceptanceRunCompleted) -> dict[str, Any]:
     return {
         "run_id": str(event.run_id),
         "agent_name": event.agent_name,
-        "commit_sha": event.commit_sha,
-        "mr_iid": event.mr_iid,
-        "gitlab_project_id": event.gitlab_project_id,
+        **_delivery_payload(event),
         "l0_failure_count": event.verdict.l0_failure_count,
         "blocking_findings": [dict(finding) for finding in event.blocking_findings[:10]],
         "duration_seconds": event.duration_seconds,
@@ -486,8 +484,140 @@ def _gate_failed_payload(event: AcceptanceRunCompleted) -> dict[str, Any]:
     }
 
 
-def result_from_run(run: QAAcceptanceRunRecord) -> AcceptanceExecutionResult:
-    """Rebuild an execution result from a persisted run."""
+def _delivery_payload(event: AcceptanceRunCompleted) -> dict[str, Any]:
+    if not event.source_evidence:
+        return {}
+    payload: dict[str, Any] = {"source_evidence": dict(event.source_evidence)}
+    if event.mr_iid is not None:
+        payload.update(
+            commit_sha=event.commit_sha, mr_iid=event.mr_iid, gitlab_project_id=event.gitlab_project_id
+        )
+    return payload
+
+
+def _runtime_target(agent_name: str) -> str | None:
+    runtime = get_runtime_module(agent_name.replace("_", "-"))
+    return runtime.package_path.replace(".", "/") if runtime and runtime.implemented else None
+
+
+def _is_dev_request(request: QARunRequest) -> bool:
+    return request.trigger == "event" and request.source_agent == "dev-agent"
+
+
+def _claims_delivery_source(request: QARunRequest | QAAcceptanceRunRecord) -> bool:
+    return (
+        request.mr_iid is not None
+        or request.gitlab_project_id is not None
+        or request.commit_sha is not None
+        or request.branch is not None
+        or bool(request.files_changed)
+    )
+
+
+def _unverified_delivery_report(
+    error: str = "QA could not verify the immutable source for this delivery.",
+) -> dict[str, Any]:
+    return {
+        "target": "",
+        "summary": {
+            "l0_gate": GATE_ERROR,
+            "l1_check": L1_ERROR,
+            "l2_report": L2_INFO,
+            "total_checks": 1,
+            "l0_failures": 0,
+            "l1_warnings": 0,
+        },
+        "results": [
+            {
+                "level": FINDING_LEVEL_L0,
+                "category": "meta",
+                "check": "source_binding",
+                "status": FINDING_SKIP,
+                "details": error,
+            }
+        ],
+        "error": error,
+        "exit_code": 2,
+        "markdown": f"## Acceptance Report\n\n**L0 GATE**: {GATE_ERROR}\n\n{error}",
+    }
+
+
+def _result_from_report(report: dict[str, Any]) -> AcceptanceExecutionResult:
+    report_md = report.get("markdown")
+    summary_data = report.get("summary", {})
+    findings_data = report.get("results", [])
+    verdict = AcceptanceVerdict.from_summary(summary_data)
+    return AcceptanceExecutionResult(
+        success=verdict.l0_gate == GATE_PASS,
+        exit_code=report.get("exit_code", -1),
+        summary=AcceptanceSummary(
+            l0_gate=verdict.l0_gate,
+            l1_check=verdict.l1_status,
+            l2_report=verdict.l2_status,
+            total_checks=summary_data.get("total_checks", 0),
+            l0_failures=verdict.l0_failure_count,
+            l1_warnings=verdict.l1_warning_count,
+        ),
+        findings=[
+            AcceptanceFinding(
+                level=f.get("level", FINDING_LEVEL_L0),
+                category=f.get("category", ""),
+                check=f.get("check", ""),
+                status=f.get("status", FINDING_SKIP),
+                details=f.get("details"),
+                file=f.get("file"),
+                line=f.get("line"),
+                severity=derive_severity(f),
+                is_blocking=is_blocking_finding(
+                    level=f.get("level", FINDING_LEVEL_L0),
+                    status=f.get("status", FINDING_SKIP),
+                ),
+            )
+            for f in findings_data
+        ],
+        raw_report=report,
+        error=report.get("error"),
+        stdout=report.get("stdout"),
+        stderr=report.get("stderr"),
+        duration_seconds=report.get("duration_seconds", 0),
+        report_markdown=report_md,
+    )
+
+
+def _matches_delivery_replay(
+    evidence: QASourceEvidencePayload,
+    run: QAAcceptanceRunRecord,
+    request: QARunRequest,
+    trigger_event_id: str | None,
+) -> bool:
+    return (
+        evidence.gitlab_project_id == run.gitlab_project_id == request.gitlab_project_id
+        and evidence.mr_iid == run.mr_iid == request.mr_iid
+        and evidence.head_sha == run.commit_sha
+        and evidence.qa_trigger_event_id == (trigger_event_id if _is_dev_request(request) else None)
+        and evidence.runtime_target == _runtime_target(request.agent_name)
+        and request.level in ("l0", "all")
+        and request.diff_ref is None
+        and (request.commit_sha == evidence.head_sha or (request.commit_sha is None and not _is_dev_request(request)))
+        and (request.branch is None or request.branch == run.branch)
+        and (not request.files_changed or sorted(request.files_changed) == sorted(run.files_changed or []))
+        and (run.raw_report or {}).get("summary", {}).get("l0_gate") == run.l0_status
+    )
+
+
+def result_from_run(
+    run: QAAcceptanceRunRecord, request: QARunRequest, trigger_event_id: str | None = None,
+) -> AcceptanceExecutionResult:
+    """Return persisted results and guard unverified delivery replays."""
+    if run.l0_status in (GATE_PASS, GATE_FAIL) and (
+        _claims_delivery_source(request) or _claims_delivery_source(run) or _is_dev_request(request)
+    ):
+        evidence = read_delivery_evidence(run.raw_report or {})
+        if evidence is None or not _matches_delivery_replay(evidence, run, request, trigger_event_id):
+            result = _result_from_report(_unverified_delivery_report())
+            result.run_id = str(run.id)
+            return result
+
     raw_report = run.raw_report or {}
     findings = []
     for finding in raw_report.get("results", []) or []:
@@ -521,7 +651,7 @@ def result_from_run(run: QAAcceptanceRunRecord) -> AcceptanceExecutionResult:
     )
 
     return AcceptanceExecutionResult(
-        success=not verdict.is_blocking,
+        success=verdict.l0_gate == GATE_PASS,
         exit_code=run.runner_exit_code,
         summary=AcceptanceSummary(
             l0_gate=verdict.l0_gate,
@@ -533,6 +663,7 @@ def result_from_run(run: QAAcceptanceRunRecord) -> AcceptanceExecutionResult:
         ),
         findings=findings,
         raw_report=raw_report,
+        error=raw_report.get("error"),
         duration_seconds=run.duration_seconds,
         report_markdown=run.report_markdown,
         run_id=run.id,

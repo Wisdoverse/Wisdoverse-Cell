@@ -2971,6 +2971,7 @@ def test_dev_agent_event_dispatch_delegates_to_application_use_case() -> None:
     assert "rejects_automatic_delivery" in use_case_source
     assert "task_rejected_critical" in use_case_source
     assert "qa_result_received" in use_case_source
+    assert "qa_result_unverified" in use_case_source
     assert "result_collector_not_available" in use_case_source
 
     assert "DevEventUseCase" in application_source
@@ -2987,6 +2988,7 @@ def test_dev_agent_event_dispatch_delegates_to_application_use_case() -> None:
     assert "TaskInput(" not in service_source
     assert "task_rejected_critical" not in service_source
     assert "qa_result_received" not in service_source
+    assert "qa_result_unverified" not in service_source
 
 
 def test_dev_agent_event_use_case_uses_explicit_unit_of_work() -> None:

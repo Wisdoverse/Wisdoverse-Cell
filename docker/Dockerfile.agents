@@ -126,6 +126,7 @@ COPY --chown=appuser:appgroup services/ /app/services/
 COPY --chown=appuser:appgroup alembic.ini    /app/alembic.ini
 COPY --chown=appuser:appgroup migrations/    /app/migrations/
 COPY --chown=appuser:appgroup .acceptance/   /app/.acceptance/
+COPY --chown=appuser:appgroup pyproject.toml /app/pyproject.toml
 COPY --chown=appuser:appgroup docker/agents-entrypoint.sh /usr/local/bin/wisdoverse-agent
 COPY --chown=appuser:appgroup docker/cell-supervisor.py /usr/local/bin/wisdoverse-cell-supervisor
 

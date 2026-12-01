@@ -6,7 +6,7 @@ use these models as the reference when subscribing to events.
 """
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .coordinator import (
     AgentProgress,
@@ -872,6 +872,23 @@ class QARunRequestedPayload(BaseModel):
     gitlab_project_id: int | None = Field(default=None, ge=1)
     requested_by: str = Field(default="system")
     reason: str | None = None
+    superseded_qa_trigger_event_id: str | None = Field(default=None, min_length=1, max_length=64)
+
+
+class QASourceEvidencePayload(BaseModel):
+    """Receipt for the verified runtime Python L0 source."""
+
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    scope: Literal["runtime-python-l0"]
+    gitlab_project_id: int = Field(gt=0)
+    mr_iid: int = Field(gt=0)
+    head_sha: str = Field(pattern=r"^[0-9a-f]{40}$")
+    qa_trigger_event_id: str | None = Field(min_length=1, max_length=64)
+    runtime_target: str = Field(pattern=r"^(agents|services|shared)/[a-z0-9_/]+$", max_length=255)
+    report_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    manifest_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    files_checked: int = Field(gt=0, le=256)
 
 
 class QAAcceptanceCompletedPayload(BaseModel):
@@ -886,6 +903,9 @@ class QAAcceptanceCompletedPayload(BaseModel):
     trigger: str = Field(..., description="event/manual/api/scheduled")
     level: str = Field(default="all")
     target: str = Field(default="")
+    source_evidence: QASourceEvidencePayload | None = None
+    source_retryable: bool = False
+    qa_trigger_event_id: str | None = Field(default=None, min_length=1, max_length=64)
     summary: AcceptanceSummaryPayload
     findings: list[AcceptanceFindingPayload] = Field(default_factory=list)
     duration_seconds: float = Field(default=0, ge=0)
@@ -893,6 +913,13 @@ class QAAcceptanceCompletedPayload(BaseModel):
     notification_summary: dict = Field(default_factory=dict)
     completed_at: str = Field(default="", description="ISO 8601")
 
+    @model_validator(mode="after")
+    def validate_source_retry(self) -> "QAAcceptanceCompletedPayload":
+        if self.source_retryable and (self.summary.l0_gate != "ERROR" or self.source_evidence):
+            raise ValueError("A retryable source failure requires an unverified L0 ERROR.")
+        if self.qa_trigger_event_id is not None and (not self.source_retryable or self.trigger != "event"):
+            raise ValueError("A retry trigger ID requires a retryable event-driven run.")
+        return self
 
 class QAGateFailedPayload(BaseModel):
     """qa.gate-failed event payload."""
@@ -903,6 +930,7 @@ class QAGateFailedPayload(BaseModel):
     commit_sha: str | None = None
     mr_iid: int | None = None
     gitlab_project_id: int | None = None
+    source_evidence: QASourceEvidencePayload | None = None
     l0_failure_count: int = Field(..., ge=0)
     blocking_findings: list[AcceptanceFindingPayload] = Field(
         default_factory=list,

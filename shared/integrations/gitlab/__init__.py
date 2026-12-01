@@ -1,3 +1,3 @@
-from .client import GitLabClient
+from .client import GitLabClient, GitLabSourceUnavailableError
 
-__all__ = ["GitLabClient"]
+__all__ = ["GitLabClient", "GitLabSourceUnavailableError"]

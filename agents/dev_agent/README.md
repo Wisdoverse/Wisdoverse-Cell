@@ -29,7 +29,7 @@ See [`docs/architecture/module-boundaries.md`](../../docs/architecture/module-bo
 | **Risk level** | Pre-execution risk classification (`LOW / MEDIUM / HIGH / CRITICAL`) produced by the in-process risk assessor. Drives the gating decision for `awaiting_approval`. |
 | **Security scan** | Static analysis step (`security_scanning` state) that must pass before code is committed to a branch. |
 | **MR (Merge Request)** | The GitLab merge request created by the workflow. Recorded by `mr_iid` on the Task; published as `mr.created` for downstream consumers. |
-| **QA trigger** | The handoff to QA Agent. Task moves to `qa_triggered` and Dev consumes `qa.acceptance-completed` / `qa.gate-failed` through the shared QA acceptance Published Language in `shared/core/qa_acceptance.py` to advance or fail. |
+| **QA trigger** | The event ID for a specific GitLab head and runtime target. Dev enters `reviewing` and uses a correlated `qa.acceptance-completed` to complete the task or apply its rework policy. |
 | **Approval gate** | Human-in-the-loop approval required for `HIGH` risk tasks before they execute. `CRITICAL` tasks are rejected from automatic delivery. Backed by `shared/control_plane/approval_gate.py`. |
 
 Cross-link to the company-wide vocabulary:
@@ -46,7 +46,7 @@ Cross-link to the company-wide vocabulary:
 
 Per [`module-boundaries.md`](../../docs/architecture/module-boundaries.md) §2.4:
 
-- **Upstream**: Customer/Supplier to PJM (consumes `decomposition.*`) and QA (consumes `qa.gate-failed` for retry).
+- **Upstream**: Customer/Supplier to PJM (consumes `decomposition.*`) and QA (consumes `qa.acceptance-completed`).
 - **Downstream**: Customer/Supplier to Channel Gateway (emits `mr.*` events).
 - **ACL** to GitLab and AgentForge via `adapters/gitlab_client.py` and `adapters/agentforge_client.py`.
 - **Conformist** to Control Plane on AgentRun / Approval / AuditEvent Published Language.
@@ -67,6 +67,39 @@ authoritative list.
 ## API
 
 See [`docs/guides/api-reference.md`](../../docs/guides/api-reference.md) for the operator-facing Dev REST surface (task listing, workflow status).
+
+### Refresh QA for an existing merge request
+
+Use `get_task_status` to read the task ID and current QA trigger.
+Send the following body to the authenticated Dev `POST /agent/request` endpoint.
+
+```json
+{
+  "action": "refresh_qa_handoff",
+  "task_id": "dev_<task_id>",
+  "expected_qa_trigger_event_id": "evt_<current_qa_trigger>"
+}
+```
+
+Use `null` for the expected trigger before the first handoff. Dev stages QA
+for a verified head when the head becomes available or changes. Dev can also
+retry the same head if `qa_handoff.recovery_reason` reports
+`qa_source_unavailable` or `gitlab_mr_unavailable`. Refresh reuses the task and
+MR and preserves the Forge workflow and rework budget. A `qa_requested`
+response includes the new trigger ID. A `not_staged` response means Dev found
+no eligible head. Read the task again if Dev returns `qa_handoff_trigger_conflict`.
+
+If legacy QA consumed the current trigger without a verified receipt, include
+`supersede_reason` with the exact current trigger. Use a short reason that identifies the operator decision.
+Dev verifies the same workflow, project, branch, runtime, and head. It stages a
+new attempt only while the current handoff awaits a verdict and has no recovery reason.
+The task and request event retain the prior trigger and reason.
+
+Apply the shared Alembic migration before deploying this path to an existing
+database. The `get_task_status` action returns stored QA evidence after restart.
+Dev records the GitLab head that QA inspects and marks Forge provenance unverified.
+For deployment order and recovery of tasks with missing project or handoff data,
+follow the [Dev QA rollout procedure](../../docs/runbooks/roadmap-delivery-retention.md#dev-qa-correlation-rollout).
 
 ## Development
 

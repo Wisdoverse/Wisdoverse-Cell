@@ -194,7 +194,6 @@ async def test_run_acceptance_stages_events_before_notifier():
             "exit_code": 1,
         }
     )
-    runner.run_markdown = AsyncMock(return_value=None)
     notifier = AsyncMock()
     notifier.notify_all = AsyncMock(return_value={"eventbus": {"sent": True}})
     outbox_store = FakeQAEventOutboxStore()

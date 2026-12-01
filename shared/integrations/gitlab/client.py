@@ -6,6 +6,11 @@ Supports marker-based upsert to avoid duplicate comments.
 
 from __future__ import annotations
 
+import json
+import re
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 import httpx
 
 from shared.config import settings
@@ -32,6 +37,26 @@ class GitLabClient:
     @property
     def configured(self) -> bool:
         return bool(self._api_url and self._project_id and self._token)
+
+    @asynccontextmanager
+    async def source_session(self, project_id: int) -> AsyncIterator[GitLabSourceSession]:
+        """Read source from the configured numeric project through one connection."""
+        if not self.configured or self._project_id != str(project_id) or project_id <= 0:
+            raise GitLabSourceReadError("The GitLab project is outside the configured QA scope.")
+        try:
+            url = httpx.URL(self._api_url)
+        except httpx.InvalidURL as exc:
+            raise GitLabSourceReadError("The configured GitLab API URL is invalid.") from exc
+        if (url.scheme not in ("https", "http") or not url.host or url.userinfo
+                or url.query or url.fragment):
+            raise GitLabSourceReadError("The configured GitLab API URL is invalid.")
+        async with httpx.AsyncClient(
+            timeout=10,
+            follow_redirects=False,
+            trust_env=False,
+            headers={"PRIVATE-TOKEN": self._token, "Accept-Encoding": "identity"},
+        ) as client:
+            yield GitLabSourceSession(client, f"{url}/projects/{project_id}")
 
     async def upsert_mr_note(
         self,
@@ -118,3 +143,85 @@ class GitLabClient:
         except Exception as e:
             logger.warning("gitlab_find_note_failed", error=str(e))
         return None
+
+
+class GitLabSourceReadError(ValueError):
+    """A bounded GitLab source read could not finish."""
+
+
+class GitLabSourceUnavailableError(GitLabSourceReadError):
+    """A temporary provider failure interrupted source retrieval."""
+
+
+class GitLabSourceSession:
+    """Read fixed GitLab endpoints for one configured project."""
+
+    def __init__(self, client: httpx.AsyncClient, base_url: str):
+        self._client = client
+        self._base_url = base_url
+
+    async def merge_request(self, mr_iid: int) -> dict:
+        if type(mr_iid) is not int or mr_iid <= 0:
+            raise GitLabSourceReadError("The merge request identifier is invalid.")
+        body, _ = await self._read(f"merge_requests/{mr_iid}", limit=2 * 1024 * 1024)
+        value = json.loads(body)
+        if not isinstance(value, dict):
+            raise GitLabSourceReadError("The merge request response is invalid.")
+        return value
+
+    async def tree(self, sha: str) -> AsyncIterator[dict]:
+        if not re.fullmatch(r"[0-9a-f]{40}", sha):
+            raise GitLabSourceReadError("A full commit SHA is required.")
+        per_page = 100
+        for page in range(1, 81):
+            body, headers = await self._read(
+                "repository/tree",
+                params={"ref": sha, "recursive": "true", "per_page": per_page, "page": page},
+                limit=256 * 1024,
+            )
+            entries = json.loads(body)
+            if not isinstance(entries, list) or len(entries) > per_page:
+                raise GitLabSourceReadError("The repository tree response is invalid.")
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    raise GitLabSourceReadError("The repository tree entry is invalid.")
+                yield entry
+            next_page = headers.get("x-next-page")
+            has_next_link = 'rel="next"' in headers.get("link", "")
+            if next_page and next_page != str(page + 1):
+                raise GitLabSourceReadError("Repository tree pagination is inconsistent.")
+            if not next_page and not has_next_link and (next_page == "" or len(entries) < per_page):
+                return
+        raise GitLabSourceReadError("The repository tree exceeds the QA limit.")
+
+    async def blob(self, sha: str) -> bytes:
+        if not re.fullmatch(r"[0-9a-f]{40}", sha):
+            raise GitLabSourceReadError("A full blob SHA is required.")
+        body, _ = await self._read(f"repository/blobs/{sha}/raw", limit=512 * 1024)
+        return body
+
+    async def _read(
+        self, path: str, *, limit: int, params: dict | None = None
+    ) -> tuple[bytes, httpx.Headers]:
+        try:
+            async with self._client.stream("GET", f"{self._base_url}/{path}", params=params) as response:
+                response.raise_for_status()
+                if response.headers.get("content-encoding", "identity").lower() != "identity":
+                    raise GitLabSourceReadError("GitLab returned an unsupported content encoding.")
+                content = bytearray()
+                async for chunk in response.aiter_raw():
+                    if len(content) + len(chunk) > limit:
+                        raise GitLabSourceReadError("A GitLab source response exceeded the QA limit.")
+                    content.extend(chunk)
+                return bytes(content), response.headers
+        except httpx.TransportError as exc:
+            raise GitLabSourceUnavailableError(
+                "GitLab source retrieval is temporarily unavailable."
+            ) from exc
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code
+            if status in (408, 429) or 500 <= status < 600:
+                raise GitLabSourceUnavailableError(
+                    "GitLab source retrieval is temporarily unavailable."
+                ) from exc
+            raise GitLabSourceReadError("A GitLab source request failed.") from exc

@@ -2,9 +2,10 @@ import asyncio
 from unittest.mock import AsyncMock, call
 
 import pytest
+from structlog.testing import capture_logs
 
 from shared.app.runtime import AgentRuntime
-from shared.schemas.agent import BaseAgent
+from shared.schemas.agent import BaseAgent, RetryableEventError
 from shared.schemas.event import Event
 
 
@@ -97,3 +98,39 @@ async def test_runtime_retries_only_the_failed_result(event, use_outbox):
     assert publish_results.await_args_list == [call(results[0]), call(results[1]), call(results[1])]
     if use_outbox:
         agent._event_bus.publish.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error_type", [RetryableEventError, RuntimeError])
+async def test_runtime_reserves_redelivery_for_explicit_handler_errors(event, error_type):
+    acknowledged = asyncio.Event()
+
+    class Bus:
+        publish_dlq = AsyncMock(return_value=True)
+
+        async def subscribe(self, event_types, group):
+            yield event
+            acknowledged.set()
+            await asyncio.Event().wait()
+
+    agent = FastAgent("test-retry-handler", "Handler", subscribed_events=[event.event_type])
+    agent.handle_event = AsyncMock(side_effect=[error_type("synthetic details"), []])
+    agent._event_bus = Bus()
+    runtime = AgentRuntime(agent)
+    with capture_logs() as logs:
+        runtime.start_event_loop()
+        try:
+            await asyncio.wait_for(acknowledged.wait(), timeout=3)
+        finally:
+            await runtime.shutdown()
+
+    if error_type is RetryableEventError:
+        assert agent.handle_event.await_args_list == [call(event), call(event)]
+        agent._event_bus.publish_dlq.assert_not_awaited()
+        errors = [log["error"] for log in logs if "error" in log]
+        assert errors == ["RetryableEventError", "RetryableEventError"]
+    else:
+        agent.handle_event.assert_awaited_once_with(event)
+        agent._event_bus.publish_dlq.assert_awaited_once_with(
+            event, "synthetic details", agent.agent_id
+        )
