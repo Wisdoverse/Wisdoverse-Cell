@@ -136,12 +136,49 @@ describe("controlPlaneRuntimeForAgent", () => {
     expect(runtime.health).toBe(0);
   });
 
-  it("promotes to running when a run is in flight, regardless of lifecycle", () => {
-    const runtime = controlPlaneRuntimeForAgent(agent("paused"), [run("running")], []);
+  it.each([
+    ["active", "idle"],
+    ["paused", "paused"],
+    ["stopped", "stopped"],
+    ["failed", "error"],
+  ])(
+    "uses in-flight evidence across timestamps and encounter order for a %s role",
+    (lifecycle, lifecycleStatus) => {
+      const inFlightByStatus = {
+        pending: true,
+        running: true,
+        succeeded: false,
+        failed: false,
+        cancelled: false,
+        timed_out: false,
+      } satisfies Record<ControlPlaneAgentRun["status"], boolean>;
+      const statuses = Object.keys(inFlightByStatus) as ControlPlaneAgentRun["status"][];
+      const laterStart = "2026-05-09T08:00:00.000Z";
+      const laterCompletion = "2026-05-09T09:00:00.000Z";
 
-    expect(runtime.status).toBe("running");
-    expect(runtime.health).toBe(100);
-  });
+      for (const older of statuses) {
+        for (const newer of statuses) {
+          const earlierRun = { ...run(older), run_id: "run_earlier" };
+          const laterRun = {
+            ...run(newer),
+            run_id: "run_later",
+            started_at: laterStart,
+            completed_at: inFlightByStatus[newer] ? null : laterCompletion,
+          };
+          const inFlight = inFlightByStatus[older] || inFlightByStatus[newer];
+          const terminalStatus =
+            newer === "failed" || newer === "timed_out" ? "error" : lifecycleStatus;
+          for (const runs of [[earlierRun, laterRun], [laterRun, earlierRun]]) {
+            const runtime = controlPlaneRuntimeForAgent(agent(lifecycle), runs, []);
+            expect(runtime.status, `${older} then ${newer}`).toBe(
+              inFlight ? "running" : terminalStatus,
+            );
+            expect(runtime.last_active_at).toBe(laterRun.completed_at ?? laterStart);
+          }
+        }
+      }
+    },
+  );
 
   it("surfaces runtime failures from runs and work items as error", () => {
     expect(controlPlaneRuntimeForAgent(agent("active"), [run("failed")], []).status).toBe("error");
@@ -176,6 +213,8 @@ describe("summarizeHomeCommandCenter", () => {
       {
         ...run("succeeded"),
         run_id: "run_done",
+        started_at: "2026-05-09T08:00:00.000Z",
+        completed_at: "2026-05-09T08:30:00.000Z",
         cost_usd: 0.75,
         input_tokens: 25,
         output_tokens: 25,
@@ -199,6 +238,7 @@ describe("summarizeHomeCommandCenter", () => {
     expect(summary.unassignedWorkCount).toBe(1);
     expect(summary.goalLinkedWorkCount).toBe(1);
     expect(summary.completedRunCount).toBe(1);
+    expect(summary.latestRun?.run_id).toBe("run_done");
     expect(summary.runCostUsd).toBe(2);
     expect(summary.tokenCount).toBe(200);
   });
