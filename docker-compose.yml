@@ -281,6 +281,9 @@ services:
       API_HOST: "0.0.0.0"
       API_PORT: "8000"
       PM_AGENT_URL: http://127.0.0.1:8012
+      PJM_AGENT_URL: http://127.0.0.1:8012
+      DELIVERY_NATIVE_DEV_BASE_URL: ${DELIVERY_NATIVE_DEV_BASE_URL:-http://127.0.0.1:8015}
+      DELIVERY_RELEASE_API_KEY: ${DELIVERY_RELEASE_API_KEY:-}
       QA_AGENT_URL: http://127.0.0.1:8014
       SYNC_MODULE_HOST: 127.0.0.1
       SYNC_AGENT_HOST: 127.0.0.1
@@ -420,6 +423,9 @@ services:
       EVENT_BUS_CONSUMER_NAME: requirement-manager
       # Inter-service communication
       PM_AGENT_URL: http://pjm-agent:8012
+      PJM_AGENT_URL: http://pjm-agent:8012
+      DELIVERY_NATIVE_DEV_BASE_URL: ${DELIVERY_NATIVE_DEV_BASE_URL:-http://dev-agent:8015}
+      DELIVERY_RELEASE_API_KEY: ${DELIVERY_RELEASE_API_KEY:-}
     expose:
       - "8000"
       - "50051"
@@ -792,6 +798,7 @@ services:
       REDIS_HOST: redis
       REDIS_PORT: "6379"
       REDIS_DB: "2"
+      DELIVERY_RELEASE_API_KEY: ${DELIVERY_RELEASE_API_KEY:-}
       FEISHU_APP_ID: ${FEISHU_APP_ID:-}
       FEISHU_APP_SECRET: ${FEISHU_APP_SECRET:-}
       FEISHU_PM_APP_TOKEN: ${FEISHU_PM_APP_TOKEN:-}

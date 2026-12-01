@@ -16,6 +16,13 @@ class ExecutionDenied(ValueError):
         self.status_code = status_code
 
 
+def execution_identifier(company_id: str, key: str, *, namespace: str = "") -> str:
+    value = f"{company_id}:{key}"
+    if namespace:
+        value = f"{namespace}:{value}"
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
 def bounded_cost(value: Any) -> Decimal:
     try:
         amount = Decimal(str(value))
