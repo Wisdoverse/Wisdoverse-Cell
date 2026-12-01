@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { signIn } from "next-auth/react";
 import { useSearchParams } from "next/navigation";
 import { useLocale, useTranslations } from "next-intl";
@@ -16,6 +16,10 @@ import {
 import { Input } from "@/shared/ui/input";
 import { Label } from "@/shared/ui/label";
 
+const subscribeToHydration = () => () => {};
+const getClientSnapshot = () => true;
+const getServerSnapshot = () => false;
+
 export function LoginPageWidget() {
   const t = useTranslations("auth");
   const tCommon = useTranslations("common");
@@ -28,6 +32,7 @@ export function LoginPageWidget() {
     rawCallback.startsWith("/") && !rawCallback.startsWith("//") ? rawCallback : defaultUrl;
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const hydrated = useSyncExternalStore(subscribeToHydration, getClientSnapshot, getServerSnapshot);
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -66,7 +71,7 @@ export function LoginPageWidget() {
           <CardDescription>{t("loginDescription")}</CardDescription>
         </CardHeader>
         <CardContent>
-          <form onSubmit={handleSubmit} className="space-y-4">
+          <form method="post" onSubmit={handleSubmit} className="space-y-4">
             <div className="space-y-2">
               <Label htmlFor="username">{t("username")}</Label>
               <Input
@@ -90,7 +95,7 @@ export function LoginPageWidget() {
               />
             </div>
             {errorMsg && <p className="text-sm text-destructive">{errorMsg}</p>}
-            <Button type="submit" className="w-full" disabled={loading}>
+            <Button type="submit" className="w-full" disabled={!hydrated || loading}>
               {loading ? t("signingIn") : t("login")}
             </Button>
           </form>
