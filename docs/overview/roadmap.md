@@ -40,6 +40,12 @@ Redis run with synthetic providers. Live business acceptance, observed
 provider cost and Forge commit authorship remain open. See the [joined
 delivery evidence](../evidence/roadmap-engineering-baseline-2026-12-01.md#governed-parent-delivery).
 
+Two independent worker and API processes exercised recurring approvals,
+owner death and restart against PostgreSQL. Two workers from the packaged
+image also delivered two approved reports within the local pilot thresholds.
+The December [recurring-work evidence](../evidence/roadmap-engineering-baseline-2026-12-01.md#governed-recurring-work)
+records the measured scheduler scope and remaining pilot gates.
+
 October baseline: `c387877` (2026-10-01). [PR #393](https://github.com/Wisdoverse/Wisdoverse-Cell/pull/393)
 merged a tree identical to tested head `0be83da`: all six
 [CI jobs](https://github.com/Wisdoverse/Wisdoverse-Cell/actions/runs/36824604748)
@@ -175,8 +181,10 @@ a statistical performance claim. Maps to backend **S5.4**.
 
 ## M1 — Governed, Reliable Recurring Work
 
-The current due-once scheduler and selective deduplication are foundations.
-Production scheduling must have an owner and an explicit worker contract.
+The Control Plane owns each recurring claim and its approval. Replicated
+HTTP workers page opted-in active roles in a company. The [operator
+runbook](../runbooks/product-governance.md#execution-decisions-and-recovery)
+covers role policy changes, recovery, rollout and rollback.
 
 - Atomically claim the selected work item/due execution; bound leases,
   concurrency, timeout, retry/backoff and abandoned-run reconciliation.

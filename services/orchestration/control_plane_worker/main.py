@@ -105,8 +105,12 @@ class HeartbeatWorker:
     def __init__(self, config: WorkerConfig, client: httpx.AsyncClient) -> None:
         self.config = config
         self.client = client
+        self._cursor: str | None = None
 
     async def run_once(self) -> int:
+        body = {"company_id": self.config.company_id, "limit": 500}
+        if self._cursor is not None:
+            body["cursor"] = self._cursor
         headers = {
             "X-Internal-Key": self.config.internal_key,
             "X-Control-Plane-Operator-Token": self.config.operator_token,
@@ -115,7 +119,7 @@ class HeartbeatWorker:
             headers["X-API-Key"] = self.config.api_key
         response = await self.client.post(
             f"{self.config.base_url}{ENDPOINT}",
-            json={"company_id": self.config.company_id, "limit": 500},
+            json=body,
             headers=headers,
         )
         response.raise_for_status()
@@ -124,9 +128,16 @@ class HeartbeatWorker:
             total = result["total"]
             if isinstance(total, bool) or not isinstance(total, int) or total < 0:
                 raise ValueError
+            cursor = result.get("next_cursor")
+            if cursor is not None and (
+                not isinstance(cursor, str) or not 1 <= len(cursor) <= 64
+                or not cursor.strip() or cursor == self._cursor or total == 0
+            ):
+                raise ValueError
         except (ValueError, KeyError, TypeError):
             raise RuntimeError("scheduler returned an invalid response") from None
         write_health_timestamp(self.config.health_file)
+        self._cursor = cursor
         return total
 
     async def run(self, stop_event: asyncio.Event) -> None:
@@ -135,7 +146,7 @@ class HeartbeatWorker:
             try:
                 total = await self.run_once()
                 failures = 0
-                LOGGER.info("heartbeat scheduler completed (due=%d)", total)
+                LOGGER.info("heartbeat scheduler completed (checked=%d)", total)
                 delay = self.config.interval_seconds
             except (httpx.HTTPError, OSError, RuntimeError) as error:
                 failures += 1

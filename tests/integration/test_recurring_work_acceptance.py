@@ -18,12 +18,13 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import event, insert, select, text, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from shared.control_plane.agent_runner import AgentWakeupError, ControlPlaneAgentRunner
 from shared.control_plane.domain.executor_contract import executor_capabilities
+from shared.control_plane.execution_models import ExecutionLeaseTable
 from shared.control_plane.models import (
     AgentRole,
     ApprovalStatus,
@@ -36,7 +37,7 @@ from shared.control_plane.models import (
 )
 from shared.control_plane.scheduler import ControlPlaneHeartbeatScheduler
 from shared.control_plane.store_factory import ControlPlaneStores
-from shared.control_plane.tables import AgentRunTable, control_plane_metadata
+from shared.control_plane.tables import AgentRoleTable, AgentRunTable, control_plane_metadata
 from shared.core.identifiers import CompanyId
 
 
@@ -87,6 +88,134 @@ def _business_effect_command(output_path: Path) -> list[str]:
         "'summary':'recurring business effect recorded','cost_usd':0.02}))"
     )
     return [sys.executable, "-c", source]
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_projection_bounds_idle_reads_and_finds_abandoned_role_runs() -> None:
+    async with _postgres_schema_factory() as factory:
+        company_id = "cmp_idle_heartbeats"
+        checked_at = datetime.now(UTC)
+        agent_ids = [f"enabled-{index:03d}" for index in range(500)]
+        intervals = [60, "120", {"invalid": True}, 60.5, None]
+        async with factory.begin() as session:
+            await ControlPlaneStores(session).companies.create_company(
+                CompanyContext(company_id=company_id, name="Idle heartbeat projection")
+            )
+            await session.execute(
+                insert(AgentRoleTable),
+                [
+                    {
+                        "role_id": f"role_{agent_id}",
+                        "company_id": company_id,
+                        "agent_id": agent_id,
+                        "display_name": agent_id,
+                        "adapter_config": {
+                            "heartbeat_enabled": True,
+                            "heartbeat_interval_seconds": intervals[index % len(intervals)],
+                        },
+                    }
+                    for index, agent_id in enumerate(agent_ids)
+                ]
+                + [
+                    {
+                        "role_id": f"role_disabled_{index}",
+                        "company_id": company_id,
+                        "agent_id": f"disabled-{index}",
+                        "display_name": "Disabled legacy role",
+                        "adapter_config": {"heartbeat_enabled": value},
+                    }
+                    for index, value in enumerate(("true", 1, False, None))
+                ],
+            )
+            await session.execute(
+                insert(AgentRunTable),
+                [
+                    {
+                        "run_id": f"run_{agent_id}",
+                        "company_id": company_id,
+                        "agent_id": agent_id,
+                        "status": "succeeded",
+                        "started_at": checked_at - timedelta(seconds=2),
+                        "completed_at": checked_at - timedelta(seconds=1),
+                    }
+                    for agent_id in agent_ids
+                ],
+            )
+
+        async with factory() as session:
+            statements = []
+
+            def record_select(_conn, _cursor, statement, _parameters, _context, _executemany):
+                if statement.lstrip().upper().startswith(("SELECT", "WITH")):
+                    statements.append(statement)
+
+            engine = session.get_bind()
+            event.listen(engine, "before_cursor_execute", record_select)
+            try:
+                scheduler = ControlPlaneHeartbeatScheduler(ControlPlaneStores(session).agent_operations)
+                for size in (1, 100, 500):
+                    page = await scheduler.run_due_page(
+                        company_id=company_id, limit=size, now=checked_at
+                    )
+                    assert [result.agent_id for result in page.results] == agent_ids[:size]
+                    assert all(
+                        result.skipped_reason == "interval_not_elapsed" for result in page.results
+                    )
+                    assert page.next_cursor == (agent_ids[size - 1] if size < 500 else None)
+                    assert len(statements) == 1
+                    statements.clear()
+            finally:
+                event.remove(engine, "before_cursor_execute", record_select)
+
+        heartbeat, manual = agent_ids[:2]
+        async with factory.begin() as session:
+            work = await ControlPlaneStores(session).work_items.create_work_item(
+                WorkItem(company_id=company_id, title="Newer manual work")
+            )
+            await session.execute(
+                update(AgentRunTable)
+                .where(AgentRunTable.run_id == f"run_{heartbeat}")
+                .values(work_item_id=work.work_item_id)
+            )
+            for agent_id, trigger in (
+                (heartbeat, "scheduled_heartbeat"), (manual, "manual_wakeup"),
+            ):
+                run_id = f"run_old_{agent_id}"
+                await session.execute(
+                    insert(AgentRunTable).values(
+                        run_id=run_id,
+                        company_id=company_id,
+                        agent_id=agent_id,
+                        status="running",
+                        started_at=checked_at - timedelta(minutes=5),
+                        input_event={"payload": {"trigger": trigger}},
+                    )
+                )
+                await session.execute(
+                    insert(ExecutionLeaseTable).values(
+                        execution_id=f"exec_{agent_id}",
+                        company_id=company_id,
+                        resource_id=f"agent:{agent_id}",
+                        intent_hash="test-intent",
+                        run_id=run_id,
+                        owner_id="previous-owner",
+                        state="running",
+                        expires_at=checked_at - timedelta(seconds=1),
+                        created_at=checked_at - timedelta(minutes=5),
+                    )
+                )
+
+        async with factory() as session:
+            candidates = await ControlPlaneStores(session).agent_operations.list_heartbeat_candidates(
+                company_id=CompanyId(company_id), cursor=None, limit=2
+            )
+            assert [
+                (row.agent_id, row.latest_status, row.recovery_run_id)
+                for row in candidates
+            ] == [
+                (heartbeat, "succeeded", f"run_old_{heartbeat}"),
+                (manual, "succeeded", None),
+            ]
 
 
 @pytest.mark.asyncio

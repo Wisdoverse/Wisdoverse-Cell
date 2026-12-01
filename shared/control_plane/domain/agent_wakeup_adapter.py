@@ -6,6 +6,7 @@ import math
 import shlex
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from types import MappingProxyType
 from typing import Any
 
@@ -15,6 +16,48 @@ DEFAULT_AGENT_WAKEUP_ACTION = "wakeup"
 DEFAULT_AGENT_WAKEUP_ADAPTER_TYPE = "builtin"
 DEFAULT_HEARTBEAT_INTERVAL_SECONDS = 300
 MIN_HEARTBEAT_INTERVAL_SECONDS = 60
+SCHEDULED_HEARTBEAT = "scheduled_heartbeat"
+_UNIX_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+
+
+def heartbeat_slot(
+    agent_id: str, interval_seconds: int, now: datetime
+) -> tuple[str, dict[str, Any]]:
+    seconds = (now - _UNIX_EPOCH) // timedelta(seconds=1)
+    starts_at = seconds // interval_seconds * interval_seconds
+    return f"heartbeat:{agent_id}:{interval_seconds}:{starts_at}", {
+        "trigger": "heartbeat",
+        "scheduled_at": (_UNIX_EPOCH + timedelta(seconds=starts_at)).isoformat(),
+        "heartbeat_interval_seconds": interval_seconds,
+    }
+
+
+def legacy_heartbeat_key(agent_id: str, canonical_payload: dict[str, Any]) -> str:
+    """Derive the historical receipt key from a verified heartbeat payload."""
+    starts_at = datetime.fromisoformat(canonical_payload["scheduled_at"])
+    seconds = (starts_at - _UNIX_EPOCH) // timedelta(seconds=1)
+    return f"heartbeat:{agent_id}:{seconds // canonical_payload['heartbeat_interval_seconds']}"
+
+
+def canonical_heartbeat_slot(
+    agent_id: str, payload: Any
+) -> tuple[str, dict[str, Any]] | None:
+    if not isinstance(payload, dict):
+        return None
+    interval = payload.get("heartbeat_interval_seconds")
+    scheduled_at = payload.get("scheduled_at")
+    if type(interval) is not int or interval < MIN_HEARTBEAT_INTERVAL_SECONDS:
+        return None
+    if not isinstance(scheduled_at, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(scheduled_at)
+        if parsed.tzinfo is None:
+            return None
+        key, canonical = heartbeat_slot(agent_id, interval, parsed)
+    except (ValueError, OverflowError):
+        return None
+    return (key, canonical) if canonical == payload else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,13 +119,15 @@ class AgentWakeupAdapterConfig:
         return self.config.get("heartbeat_enabled") is True
 
     def heartbeat_interval_seconds(self) -> int:
-        raw = self.config.get(
-            "heartbeat_interval_seconds",
-            DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
+        return self.normalize_heartbeat_interval_seconds(
+            self.config.get("heartbeat_interval_seconds")
         )
+
+    @staticmethod
+    def normalize_heartbeat_interval_seconds(raw: Any) -> int:
         try:
             value = int(raw)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             value = DEFAULT_HEARTBEAT_INTERVAL_SECONDS
         return max(value, MIN_HEARTBEAT_INTERVAL_SECONDS)
 

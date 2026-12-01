@@ -425,6 +425,16 @@ charges the reservation conservatively. An uncertain HTTP side effect MUST NOT
 be automatically retried; recovery requires operator review. Scheduler polling
 retries do not authorize replay of an uncertain adapter execution.
 
+A due heartbeat awaiting human review MUST keep its original company, role,
+actor, cadence and UTC occurrence across polls and restarts. A changed
+execution policy or lifecycle invalidates that review. The next eligible
+occurrence requires its own decision. An expired heartbeat with unresolved
+effects MUST expose the run ID for operator reconciliation.
+
+Workers page active, opted-in roles in agent ID order within one company.
+The response cursor resumes after the last checked role. A null cursor
+completes the scan. Reading a candidate grants no execution authority.
+
 Self-evolution release controls require signed commands. Comparative evidence
 uses fixed cases with a minimum of 50 samples per arm; this is a protocol
 threshold, not evidence of live-runtime performance or a claim that production

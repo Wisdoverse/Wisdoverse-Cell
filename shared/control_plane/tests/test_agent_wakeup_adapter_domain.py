@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import FrozenInstanceError
+from datetime import UTC, datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -11,6 +12,9 @@ from shared.control_plane.domain.agent_wakeup_adapter import (
     DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
     MIN_HEARTBEAT_INTERVAL_SECONDS,
     AgentWakeupAdapterConfig,
+    canonical_heartbeat_slot,
+    heartbeat_slot,
+    legacy_heartbeat_key,
 )
 
 
@@ -86,3 +90,46 @@ def test_adapter_config_owns_heartbeat_interval_policy() -> None:
         invalid_interval.heartbeat_interval_seconds()
         == DEFAULT_HEARTBEAT_INTERVAL_SECONDS
     )
+
+
+@pytest.mark.parametrize("positive_epoch", [604_801, 1_800_000_000, 253_402_000_000])
+@pytest.mark.parametrize("interval", [60, 300, 301, 604_800])
+def test_heartbeat_slot_encodes_exact_boundaries_across_timezones(
+    positive_epoch: int, interval: int
+) -> None:
+    start = positive_epoch // interval * interval
+    boundary = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(seconds=start)
+    before_boundary = boundary - timedelta(microseconds=1)
+    last_in_slot = boundary + timedelta(seconds=interval, microseconds=-1)
+    next_boundary = boundary + timedelta(seconds=interval)
+    expected = (
+        f"heartbeat:ops:{interval}:{start}",
+        {
+            "trigger": "heartbeat",
+            "scheduled_at": boundary.isoformat(),
+            "heartbeat_interval_seconds": interval,
+        },
+    )
+    for zone in (UTC, timezone(timedelta(minutes=345)), timezone(timedelta(minutes=-210))):
+        assert heartbeat_slot("ops", interval, boundary.astimezone(zone)) == expected
+        assert heartbeat_slot("ops", interval, last_in_slot.astimezone(zone)) == expected
+        assert heartbeat_slot("ops", interval, before_boundary.astimezone(zone))[0] != expected[0]
+        assert heartbeat_slot("ops", interval, next_boundary.astimezone(zone))[0] != expected[0]
+    assert canonical_heartbeat_slot("ops", expected[1]) == expected
+
+
+def test_legacy_heartbeat_quotient_aliases_different_cadences_and_occurrences() -> None:
+    old_start = datetime.fromtimestamp(5_900_000 * 300, UTC)
+    later_start = datetime.fromtimestamp(5_900_000 * 301, UTC)
+    old_key, old_payload = heartbeat_slot("ops", 300, old_start)
+    later_key, later_payload = heartbeat_slot("ops", 301, later_start)
+
+    assert later_start - old_start == timedelta(seconds=5_900_000)
+    assert legacy_heartbeat_key("ops", old_payload) == "heartbeat:ops:5900000"
+    assert legacy_heartbeat_key("ops", later_payload) == "heartbeat:ops:5900000"
+    assert old_key != later_key
+    assert heartbeat_slot("ops", 600, old_start)[0] != old_key
+    assert canonical_heartbeat_slot("ops", {
+        **later_payload,
+        "scheduled_at": later_start.astimezone(timezone(timedelta(hours=2))).isoformat(),
+    }) is None

@@ -49,11 +49,13 @@ class AgentWakeupError(Exception):
         *,
         status_code: int = 400,
         error_category: str = "wakeup_error",
+        run_id: str | None = None,
     ) -> None:
         super().__init__(detail)
         self.detail = detail
         self.status_code = status_code
         self.error_category = error_category
+        self.run_id = run_id
 
 
 @dataclass(frozen=True)
@@ -90,6 +92,7 @@ class ControlPlaneAgentRunner:
         work_item_id: str | None = None,
         trigger: str = "manual_wakeup",
         idempotency_key: str | None = None,
+        scheduled_heartbeat: bool = False,
     ) -> AgentWakeupResult:
         principal = current_operator()
         if principal is not None:
@@ -124,10 +127,14 @@ class ControlPlaneAgentRunner:
                     goal_id=goal_id,
                     actor_id=actor_id,
                     idempotency_key=idempotency_key or run_id,
+                    scheduled_heartbeat=scheduled_heartbeat,
                 )
             except ExecutionDenied as exc:
                 raise AgentWakeupError(
-                    exc.reason, status_code=exc.status_code, error_category="execution_denied"
+                    exc.reason,
+                    status_code=exc.status_code,
+                    error_category="execution_denied",
+                    run_id=exc.run_id,
                 ) from exc
             if ticket.replay:
                 existing = await self._repo.get_agent_run(ticket.run_id)
@@ -138,6 +145,8 @@ class ControlPlaneAgentRunner:
                 events = existing.output_events or []
                 output = events[-1].get("payload", {}).get("output", {}) if events else {}
                 return AgentWakeupResult(run_id=ticket.run_id, output=output)
+            if ticket.heartbeat_payload is not None:
+                input_payload = ticket.heartbeat_payload
         self._ticket = ticket
 
         run_record = await start_agent_wakeup_run(
@@ -215,6 +224,8 @@ class ControlPlaneAgentRunner:
                 error_message=error_message,
                 cancelled=error_category == "cancelled",
             )
+            if scheduled_heartbeat and self._governance is not None:
+                await self._governance.checkpoint()
             if isinstance(exc, AgentWakeupError):
                 raise
             raise AgentWakeupError(
@@ -235,6 +246,8 @@ class ControlPlaneAgentRunner:
             work_item_id=work_item_id,
             trigger=trigger,
         )
+        if scheduled_heartbeat and self._governance is not None:
+            await self._governance.checkpoint()
         return AgentWakeupResult(
             run_id=run.run_id,
             output=output,

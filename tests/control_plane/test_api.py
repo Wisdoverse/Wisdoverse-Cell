@@ -4,6 +4,7 @@ import hashlib
 import json
 import sys
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 import pytest
@@ -2092,6 +2093,81 @@ async def test_control_plane_heartbeat_scheduler_skips_agents_without_opt_in(
     assert scheduled.json()["total"] == 0
     assert scheduled.json()["results"] == []
     assert runs.json()["runs"] == []
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_pages_scan_enabled_roles_and_preserve_latest_run_policy(
+    db_session: AsyncSession,
+):
+    stores = ControlPlaneStores(db_session)
+    company_id, foreign_id = "cmp_page", "cmp_other_page"
+    for company in (company_id, foreign_id):
+        await stores.companies.create_company(CompanyContext(company_id=company, name=company))
+    for agent_id, enabled, interval, status in (
+        ("report-a", True, {"malformed": True}, "active"),
+        ("report-b", True, "60", "active"),
+        ("disabled-missing", None, 60, "active"),
+        ("disabled-string", "true", 60, "active"),
+        ("disabled-number", 1, 60, "active"),
+        ("disabled-false", False, 60, "active"),
+        ("disabled-role", True, 60, "disabled"),
+    ):
+        config = {"heartbeat_interval_seconds": interval}
+        if enabled is not None:
+            config["heartbeat_enabled"] = enabled
+        await stores.agent_registry.create_agent_role(
+            AgentRole(
+                company_id=company_id, agent_id=agent_id, display_name=agent_id,
+                adapter_config=config, status=status,
+            )
+        )
+    await stores.agent_registry.create_agent_role(
+        AgentRole(
+            company_id=foreign_id, agent_id="report-b", display_name="Foreign report",
+            adapter_config={"heartbeat_enabled": True},
+        )
+    )
+    started = datetime.now(UTC) - timedelta(seconds=90)
+    for run_id, company, agent_id, status in (
+        ("run_tie_a", company_id, "report-a", AgentRunStatus.RUNNING),
+        ("run_tie_b", company_id, "report-a", AgentRunStatus.SUCCEEDED),
+        ("run_foreign_report", foreign_id, "report-b", AgentRunStatus.RUNNING),
+    ):
+        await stores.agent_runs.create_agent_run(
+            AgentRun(
+                run_id=run_id, company_id=company, agent_id=agent_id, status=status,
+                started_at=started, input_event={"payload": {"trigger": "manual_wakeup"}},
+            )
+        )
+
+    app = FastAPI()
+    app.include_router(create_control_plane_router(session_provider=_session_provider(db_session)))
+    endpoint = "/api/v1/control-plane/scheduler/heartbeats/run-once"
+    body = {"company_id": company_id, "limit": 1}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        first = await client.post(endpoint, json=body)
+        assert first.status_code == 200, first.text
+        assert first.json()["total"] == 1
+        assert first.json()["next_cursor"] == "report-a"
+        result, = first.json()["results"]
+        assert (result["agent_id"], result["skipped_reason"]) == (
+            "report-a", "interval_not_elapsed"
+        )
+        next_page = await client.post(endpoint, json={**body, "cursor": first.json()["next_cursor"]})
+        assert next_page.status_code == 200, next_page.text
+        assert next_page.json()["total"] == 1
+        assert next_page.json()["next_cursor"] is None
+        result, = next_page.json()["results"]
+        assert result["agent_id"] == "report-b" and result["status"] == "succeeded"
+        fetched = await client.get(f"/api/v1/control-plane/runs/{result['run_id']}")
+        assert fetched.status_code == 200
+        assert fetched.json()["company_id"] == company_id
+        assert fetched.json()["input_event"]["payload"]["input"]["heartbeat_interval_seconds"] == 60
+        restarted_page = await client.post(endpoint, json={**body, "cursor": "report-b"})
+        assert restarted_page.status_code == 200
+        assert restarted_page.json() == {
+            "company_id": company_id, "results": [], "total": 0, "next_cursor": None,
+        }
 
 
 @pytest.mark.asyncio

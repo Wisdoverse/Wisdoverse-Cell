@@ -8,13 +8,20 @@ from decimal import Decimal
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from shared.schemas.event import EventTypes
 
 from .approval_store import SqlAlchemyControlPlaneApprovalStore
 from .audit_event_store import SqlAlchemyControlPlaneAuditEventStore
 from .budget_store import SqlAlchemyControlPlaneBudgetStore
-from .domain.agent_wakeup_adapter import AgentWakeupAdapterConfig
+from .domain.agent_wakeup_adapter import (
+    SCHEDULED_HEARTBEAT,
+    AgentWakeupAdapterConfig,
+    canonical_heartbeat_slot,
+    legacy_heartbeat_key,
+)
 from .domain.audit_retention import audit_detail_for_storage
 from .domain.execution_policy import (
     ExecutionDenied,
@@ -29,7 +36,7 @@ from .domain_records import agent_role_record, work_item_record
 from .execution_control_use_cases import validate_execution_control
 from .execution_models import ExecutionLeaseTable, ExecutionReservationTable
 from .execution_ports import ExecutionTicket
-from .models import ApprovalCategory, ApprovalRequest, AuditEvent, BudgetUsage
+from .models import ApprovalCategory, ApprovalRequest, ApprovalStatus, AuditEvent, BudgetUsage
 from .tables import (
     AgentRoleTable,
     AgentRunTable,
@@ -45,12 +52,63 @@ def _utc(value: datetime) -> datetime:
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
+def _bound_intent(
+    digest: str, key: str, actor_id: str, *, scheduled_heartbeat: bool
+) -> str:
+    value = f"{digest}:{key}:{actor_id}"
+    if scheduled_heartbeat:
+        value = f"{SCHEDULED_HEARTBEAT}:{value}"
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def _heartbeat_run_input(
+    lease: ExecutionLeaseTable, run: AgentRunTable | None, agent_id: str
+) -> dict[str, Any] | None:
+    if (
+        run is None
+        or run.company_id != lease.company_id
+        or run.run_id != lease.run_id
+        or lease.resource_id != f"agent:{agent_id}"
+        or run.agent_id != agent_id
+        or run.work_item_id is not None
+        or run.goal_id is not None
+    ):
+        return None
+    event = run.input_event
+    if not isinstance(event, dict) or event.get("event_type") != EventTypes.AGENT_WAKEUP_REQUESTED:
+        return None
+    payload = event.get("payload")
+    if (
+        not isinstance(payload, dict)
+        or payload.get("trigger") != SCHEDULED_HEARTBEAT
+        or not isinstance(event.get("source_agent"), str)
+        or payload.get("actor_id") != event.get("source_agent")
+        or payload.get("company_id") != run.company_id
+        or payload.get("agent_id") != run.agent_id
+        or payload.get("run_id") != run.run_id
+    ):
+        return None
+    slot = canonical_heartbeat_slot(agent_id, payload.get("input"))
+    if slot is None:
+        return None
+    key, canonical_payload = slot
+    if lease.execution_id in {
+        execution_identifier(run.company_id, key, namespace=SCHEDULED_HEARTBEAT),
+        execution_identifier(run.company_id, legacy_heartbeat_key(agent_id, canonical_payload)),
+    }:
+        return canonical_payload
+    return None
+
+
 class SqlAlchemyExecutionGovernanceStore:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
     async def checkpoint(self) -> None:
         await self._session.commit()
+
+    async def rollback(self) -> None:
+        await self._session.rollback()
 
     async def claim(
         self,
@@ -64,6 +122,7 @@ class SqlAlchemyExecutionGovernanceStore:
         idempotency_key: str,
         lease_duration: timedelta = timedelta(seconds=1000),
         namespace: str = "",
+        scheduled_heartbeat: bool = False,
     ) -> ExecutionTicket:
         try:
             return await self._claim(
@@ -76,9 +135,12 @@ class SqlAlchemyExecutionGovernanceStore:
                 idempotency_key=idempotency_key,
                 lease_duration=lease_duration,
                 namespace=namespace,
+                scheduled_heartbeat=scheduled_heartbeat,
             )
         except ExecutionDenied as exc:
-            if await self._session.get(CompanyContextTable, agent.company_id) is not None:
+            if exc.reason in {"execution_approval_owned_by_another_actor", "heartbeat_occurrence_closed"}:
+                await self.checkpoint()
+            elif await self._session.get(CompanyContextTable, agent.company_id) is not None:
                 resource = f"work:{work_item_id}" if work_item_id else f"agent:{agent.agent_id}"
                 await self._audit(
                     agent.company_id,
@@ -102,13 +164,14 @@ class SqlAlchemyExecutionGovernanceStore:
         idempotency_key: str,
         lease_duration: timedelta = timedelta(seconds=1000),
         namespace: str = "",
+        scheduled_heartbeat: bool = False,
     ) -> ExecutionTicket:
-        now = datetime.now(UTC)
         # A company lock orders claims and multi-policy reservations consistently.
+        # Allow concurrent foreign-key checks while role updates hold a role lock.
         company = await self._session.scalar(
             select(CompanyContextTable)
             .where(CompanyContextTable.company_id == agent.company_id)
-            .with_for_update()
+            .with_for_update(key_share=True)
         )
         if company is None:
             raise ExecutionDenied("company_not_found", 404)
@@ -123,41 +186,78 @@ class SqlAlchemyExecutionGovernanceStore:
         )
         if row is None:
             raise ExecutionDenied("agent_not_found", 404)
+        now = datetime.now(UTC)
         current = agent_role_record(row)
         ceiling = authorize_adapter(current)
         digest = intent_hash(current, payload, work_item_id)
         if digest != intent_hash(agent, payload, work_item_id):
             raise ExecutionDenied("execution_configuration_changed")
-        digest = hashlib.sha256(f"{digest}:{idempotency_key}:{actor_id}".encode()).hexdigest()
+        heartbeat_review = None
+        if scheduled_heartbeat:
+            config = AgentWakeupAdapterConfig.from_agent_role(current)
+            if not config.heartbeat_enabled():
+                raise ExecutionDenied("heartbeat_disabled")
+            if (
+                namespace or work_item_id is not None or goal_id is not None
+                or canonical_heartbeat_slot(agent.agent_id, payload) != (idempotency_key, payload)
+                or payload["heartbeat_interval_seconds"] != config.heartbeat_interval_seconds()
+            ):
+                raise ExecutionDenied("invalid_heartbeat_intent", 400)
+            namespace = SCHEDULED_HEARTBEAT
+            if row.heartbeat_approval_id:
+                heartbeat_review = await self._heartbeat_review(
+                    row, current, actor_id=actor_id, candidate_key=idempotency_key
+                )
+                if heartbeat_review is not None:
+                    _, idempotency_key, payload = heartbeat_review
+                    digest = intent_hash(current, payload, None)
+
+        digest = _bound_intent(digest, idempotency_key, actor_id, scheduled_heartbeat=scheduled_heartbeat)
         execution_id = execution_identifier(agent.company_id, idempotency_key, namespace=namespace)
-        existing = await self._session.get(ExecutionLeaseTable, execution_id)
+        existing = await self._session.get(
+            ExecutionLeaseTable, execution_id, with_for_update=True, populate_existing=True
+        )
+        if existing is None and scheduled_heartbeat:
+            # The historical quotient also aliases other intervals and manual keys.
+            legacy_key = legacy_heartbeat_key(agent.agent_id, payload)
+            legacy_id = execution_identifier(agent.company_id, legacy_key)
+            legacy = await self._session.get(
+                ExecutionLeaseTable, legacy_id, with_for_update=True, populate_existing=True
+            )
+            if legacy is not None:
+                run = await self._session.get(AgentRunTable, legacy.run_id, populate_existing=True)
+                if _heartbeat_run_input(legacy, run, agent.agent_id) == payload:
+                    existing = legacy
+                    digest = _bound_intent(
+                        intent_hash(current, payload, None),
+                        legacy_key,
+                        actor_id,
+                        scheduled_heartbeat=False,
+                    )
         if existing:
             if existing.intent_hash != digest:
                 raise ExecutionDenied("idempotency_key_conflict")
             if existing.state in {"succeeded", "failed"}:
                 return ExecutionTicket(
-                    execution_id, existing.run_id, existing.owner_id, ceiling, True
+                    existing.execution_id, existing.run_id, existing.owner_id, ceiling, True
                 )
-            await self._mark_abandoned(existing, now)
-            raise ExecutionDenied(
-                "execution_recovery_required"
-                if existing.state == "recovery_required"
-                else "execution_in_progress"
+            await self._deny_lease(
+                existing, current.agent_id, now, scheduled_heartbeat=scheduled_heartbeat
             )
         resource = f"work:{work_item_id}" if work_item_id else f"agent:{agent.agent_id}"
         active = await self._session.scalar(
-            select(ExecutionLeaseTable).where(
+            select(ExecutionLeaseTable)
+            .where(
                 ExecutionLeaseTable.company_id == agent.company_id,
                 ExecutionLeaseTable.resource_id == resource,
                 ExecutionLeaseTable.state.in_(["running", "recovery_required"]),
             )
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
         if active:
-            await self._mark_abandoned(active, now)
-            raise ExecutionDenied(
-                "execution_recovery_required"
-                if active.state == "recovery_required"
-                else "execution_in_progress"
+            await self._deny_lease(
+                active, current.agent_id, now, scheduled_heartbeat=scheduled_heartbeat
             )
         if payload.get("trigger") == "heartbeat":
             latest = await self._session.scalar(
@@ -205,29 +305,37 @@ class SqlAlchemyExecutionGovernanceStore:
         )
         approved = None
         if requires_approval:
-            approvals = (
-                await self._session.scalars(
-                    select(ApprovalRequestTable).where(
-                        ApprovalRequestTable.company_id == agent.company_id,
-                        ApprovalRequestTable.source_agent_id == agent.agent_id,
-                        ApprovalRequestTable.metadata_json["execution_intent_hash"].as_string()
-                        == digest,
+            if scheduled_heartbeat:
+                # Only the role's current scheduler review can authorize this slot.
+                review = heartbeat_review[0] if heartbeat_review else None
+                approved = review if review is not None and review.status == "approved" else None
+                needs_review = review is None
+            else:
+                approvals = (
+                    await self._session.scalars(
+                        select(ApprovalRequestTable).where(
+                            ApprovalRequestTable.company_id == agent.company_id,
+                            ApprovalRequestTable.source_agent_id == agent.agent_id,
+                            ApprovalRequestTable.metadata_json["execution_intent_hash"].as_string()
+                            == digest,
+                        )
                     )
+                ).all()
+                valid = [a for a in approvals if a.expires_at and _utc(a.expires_at) > now]
+                approved = next(
+                    (
+                        a
+                        for a in valid
+                        if a.status == "approved"
+                        and not (a.metadata_json or {}).get("consumed_execution_id")
+                    ),
+                    None,
                 )
-            ).all()
-            valid = [a for a in approvals if a.expires_at and _utc(a.expires_at) > now]
-            approved = next(
-                (
-                    a
-                    for a in valid
-                    if a.status == "approved"
-                    and not (a.metadata_json or {}).get("consumed_execution_id")
-                ),
-                None,
-            )
+                needs_review = not any(a.status == "pending" for a in valid)
             if approved is None:
-                if not any(a.status == "pending" for a in valid):
-                    await SqlAlchemyControlPlaneApprovalStore(self._session).request_approval(
+                if needs_review:
+                    approvals_store = SqlAlchemyControlPlaneApprovalStore(self._session)
+                    requested = await approvals_store.request_approval(
                         ApprovalRequest(
                             company_id=agent.company_id,
                             category=ApprovalCategory.TECHNICAL,
@@ -247,9 +355,12 @@ class SqlAlchemyExecutionGovernanceStore:
                                 "reviewed_parameters": audit_detail_for_storage(payload),
                                 "reviewed_adapter_type": agent.adapter_type,
                                 "cost_ceiling_usd": str(ceiling),
+                                **({"execution_namespace": SCHEDULED_HEARTBEAT} if scheduled_heartbeat else {}),
                             },
                         )
                     )
+                    if scheduled_heartbeat:
+                        row.heartbeat_approval_id = requested.approval_id
                 if work:
                     await self._transition_work(work, "awaiting_approval", actor_id)
                 await self._audit(
@@ -340,6 +451,8 @@ class SqlAlchemyExecutionGovernanceStore:
                 "consumed_execution_id": execution_id,
             }
             approved.run_id = run_id
+        if scheduled_heartbeat:
+            row.heartbeat_approval_id = None
         await self._session.flush()
         self._session.add_all(reservations)
         if work:
@@ -355,7 +468,86 @@ class SqlAlchemyExecutionGovernanceStore:
             actor_id,
             {"execution_id": execution_id, "intent_hash": digest, "ceiling_usd": str(ceiling)},
         )
-        return ExecutionTicket(execution_id, run_id, lease.owner_id, ceiling)
+        return ExecutionTicket(
+            execution_id, run_id, lease.owner_id, ceiling,
+            heartbeat_payload=payload if scheduled_heartbeat else None,
+        )
+
+    async def _heartbeat_review(
+        self, row: AgentRoleTable, agent: Any, *, actor_id: str, candidate_key: str
+    ) -> tuple[ApprovalRequestTable, str, dict[str, Any]] | None:
+        approvals = SqlAlchemyControlPlaneApprovalStore(self._session)
+        slot = await approvals.lock_heartbeat_review(row)
+        if slot is None:
+            return None
+        review, key, payload = slot
+        now = datetime.now(UTC)
+        if await approvals.heartbeat_review_closed(review, now=now):
+            if key == candidate_key:
+                raise ExecutionDenied("heartbeat_occurrence_closed")
+            return None
+        if review.status not in {"pending", "approved"} or review.expires_at is None:
+            return None
+        digest = _bound_intent(
+            intent_hash(agent, payload, None), key, review.requested_by, scheduled_heartbeat=True
+        )
+        if digest != review.metadata_json.get("execution_intent_hash"):
+            await approvals.close_pending_heartbeat_review(review, ApprovalStatus.CANCELLED, now=now)
+            row.heartbeat_approval_id = None
+            return None
+        if review.requested_by != actor_id:
+            raise ExecutionDenied("execution_approval_owned_by_another_actor", 403)
+        return slot
+
+    async def _deny_lease(
+        self, lease: ExecutionLeaseTable, agent_id: str, now: datetime, *, scheduled_heartbeat: bool
+    ) -> None:
+        run_id = None
+        if scheduled_heartbeat:
+            run = await self._session.get(AgentRunTable, lease.run_id, populate_existing=True)
+            if _heartbeat_run_input(lease, run, agent_id) is None:
+                raise ExecutionDenied("execution_in_progress")
+            run_id = lease.run_id
+        await self._mark_abandoned(lease, now)
+        raise ExecutionDenied(
+            "execution_recovery_required" if lease.state == "recovery_required" else "execution_in_progress",
+            run_id=run_id,
+        )
+
+    async def heartbeat_recovery_required(
+        self, *, company_id: str, agent_id: str, run_id: str
+    ) -> bool:
+        now = datetime.now(UTC)
+        result = await self._session.execute(
+            select(ExecutionLeaseTable, AgentRunTable)
+            .join(AgentRunTable, AgentRunTable.run_id == ExecutionLeaseTable.run_id)
+            .where(
+                ExecutionLeaseTable.run_id == run_id,
+                ExecutionLeaseTable.company_id == company_id,
+                ExecutionLeaseTable.resource_id == f"agent:{agent_id}",
+                AgentRunTable.company_id == company_id,
+                AgentRunTable.agent_id == agent_id,
+                AgentRunTable.status == "running",
+                AgentRunTable.work_item_id.is_(None),
+                AgentRunTable.goal_id.is_(None),
+                AgentRunTable.input_event["payload"]["trigger"].as_string() == SCHEDULED_HEARTBEAT,
+                or_(
+                    ExecutionLeaseTable.state == "recovery_required",
+                    and_(ExecutionLeaseTable.state == "running", ExecutionLeaseTable.expires_at <= now),
+                ),
+            )
+            .with_for_update(of=ExecutionLeaseTable)
+            .execution_options(populate_existing=True)
+        )
+        candidate = result.one_or_none()
+        if candidate is None:
+            return False
+        lease, run = candidate
+        if _heartbeat_run_input(lease, run, agent_id) is None:
+            return False
+        await self._mark_abandoned(lease, now)
+        await self.checkpoint()
+        return True
 
     async def control_action(self, ticket: ExecutionTicket) -> str:
         value = await self._session.scalar(
@@ -367,8 +559,12 @@ class SqlAlchemyExecutionGovernanceStore:
         return str(value or "terminate")
 
     async def mark_uncertain(self, ticket: ExecutionTicket) -> None:
-        lease = await self._session.get(ExecutionLeaseTable, ticket.execution_id)
-        if lease is None or lease.owner_id != ticket.owner_id:
+        lease = await self._session.get(
+            ExecutionLeaseTable, ticket.execution_id, with_for_update=True, populate_existing=True
+        )
+        if lease is None or (
+            lease.owner_id, lease.run_id, lease.state
+        ) != (ticket.owner_id, ticket.run_id, "running"):
             raise ExecutionDenied("execution_owner_lost")
         lease.state = "recovery_required"
         lease.expires_at = datetime.now(UTC)
@@ -390,6 +586,7 @@ class SqlAlchemyExecutionGovernanceStore:
                 ExecutionLeaseTable.company_id == company_id, ExecutionLeaseTable.run_id == run_id
             )
             .with_for_update()
+            .execution_options(populate_existing=True)
         )
         run = await self._session.get(AgentRunTable, run_id)
         if lease is None or run is None:
@@ -421,6 +618,7 @@ class SqlAlchemyExecutionGovernanceStore:
                 ExecutionLeaseTable.company_id == company_id, ExecutionLeaseTable.run_id == run_id
             )
             .with_for_update()
+            .execution_options(populate_existing=True)
         )
         if lease is None:
             raise ExecutionDenied("execution_not_found", 404)
@@ -429,6 +627,7 @@ class SqlAlchemyExecutionGovernanceStore:
         ) > datetime.now(UTC):
             raise ExecutionDenied("execution_not_abandoned")
         lease.state = "running"
+        lease.owner_id = uuid4().hex
         reservations = (
             await self._session.scalars(
                 select(ExecutionReservationTable).where(
@@ -443,7 +642,7 @@ class SqlAlchemyExecutionGovernanceStore:
             failed=True,
             estimated=True,
         )
-        run = await self._session.get(AgentRunTable, run_id)
+        run = await self._session.get(AgentRunTable, run_id, populate_existing=True)
         if run and run.status == "running":
             from .agent_operation_store import SqlAlchemyControlPlaneAgentOperationStore
             from .domain.lifecycle.agent_run_lifecycle import fail_agent_wakeup_run
@@ -489,19 +688,18 @@ class SqlAlchemyExecutionGovernanceStore:
                 lease.resource_id,
                 "execution.recovery_required",
                 "system",
-                {"execution_id": lease.execution_id, "automatic_replay": False},
+                {"execution_id": lease.execution_id, "run_id": lease.run_id, "automatic_replay": False},
             )
-            await self.checkpoint()
 
     async def settle(
         self, ticket: ExecutionTicket, *, cost_usd: Decimal, failed: bool, estimated: bool = False
     ) -> None:
-        lease = await self._session.scalar(
-            select(ExecutionLeaseTable)
-            .where(ExecutionLeaseTable.execution_id == ticket.execution_id)
-            .with_for_update()
+        lease = await self._session.get(
+            ExecutionLeaseTable, ticket.execution_id, with_for_update=True, populate_existing=True
         )
-        if lease is None or lease.owner_id != ticket.owner_id or lease.state != "running":
+        if lease is None or (
+            lease.owner_id, lease.run_id, lease.state
+        ) != (ticket.owner_id, ticket.run_id, "running"):
             raise ExecutionDenied("execution_owner_lost")
         reservations = (
             await self._session.scalars(

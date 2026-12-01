@@ -10,10 +10,11 @@ from typing import Any
 
 
 class ExecutionDenied(ValueError):
-    def __init__(self, reason: str, status_code: int = 409) -> None:
+    def __init__(self, reason: str, status_code: int = 409, *, run_id: str | None = None) -> None:
         super().__init__(reason)
         self.reason = reason
         self.status_code = status_code
+        self.run_id = run_id
 
 
 def execution_identifier(company_id: str, key: str, *, namespace: str = "") -> str:

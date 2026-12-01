@@ -10,7 +10,7 @@ from shared.core.identifiers import AgentRoleId, CompanyId
 from .agent_operation_ports import ControlPlaneAgentOperationStore
 from .agent_runner import AgentWakeupResult, ControlPlaneAgentRunner
 from .models import AgentRun
-from .scheduler import AgentHeartbeatResult, ControlPlaneHeartbeatScheduler
+from .scheduler import AgentHeartbeatPage, ControlPlaneHeartbeatScheduler
 
 
 class AgentDefinitionNotFoundError(Exception):
@@ -72,11 +72,13 @@ async def run_heartbeat_scheduler_once(
     *,
     company_id: str,
     limit: int = 500,
-) -> list[AgentHeartbeatResult]:
+    cursor: str | None = None,
+) -> AgentHeartbeatPage:
     """Run due heartbeat wakeups for one company."""
     if await store.get_company(CompanyId(company_id)) is None:
         raise AgentOperationCompanyNotFoundError(company_id)
-    return await ControlPlaneHeartbeatScheduler(store).run_due_once(
+    return await ControlPlaneHeartbeatScheduler(store).run_due_page(
         company_id=company_id,
         limit=limit,
+        cursor=cursor,
     )

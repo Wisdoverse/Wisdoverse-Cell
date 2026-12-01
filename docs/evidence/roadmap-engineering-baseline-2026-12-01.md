@@ -286,3 +286,111 @@ December parent-delivery work. The original 148,662-line baseline and its
 74,331-line target continue to use the same filter. The recorded properties
 cover specific histories and state transitions; a full historical defect
 inventory and proofs for every implicit invariant remain open.
+
+## Governed recurring work
+
+The December phase exercised role scheduling from the operator form through
+the Control Plane, PostgreSQL and a versioned HTTP report executor. A role
+must opt in. Each worker authenticates to the same API. The Control Plane
+owns the claim, approval, terminal run, artifact and budget charge.
+
+### Operator and packaged pilot
+
+Two Chromium sessions opened the same paused role through the production
+Next.js build, authenticated proxy and PostgreSQL-backed API. A name-only
+edit preserved the 600-second cadence, approval requirement, grants, budget
+and adapter settings. The second editor received a conflict, reloaded the
+current definition and could save again.
+
+The bundled API, two packaged polling workers and a deterministic HTTP
+report receiver ran on an isolated Docker network. The existing PostgreSQL
+volume retained both earlier role IDs across migration and container
+replacement. The pilot declared a 60-second minimum hold, a 30-second
+approval-to-effect limit and zero duplicate or premature receiver calls.
+
+One worker restarted while the original review was pending. Its approval
+ID and scheduled input survived a 64.94-second observed hold. Two approved
+occurrences produced two POSTs, two successful runs and two linked artifacts.
+Each recorded USD 0.02 against a USD 0.10 ceiling. The report receiver
+appended every POST. It recorded zero calls before approval and zero duplicates.
+
+| Occurrence | Approval request to report | Persisted approval to report | Linked run |
+|---|---:|---:|---|
+| First | 1.690 s | 0.445 s | `run_01m8ry4tmta6tr15bpfk9098x5` |
+| Second | 2.674 s | 1.315 s | `run_01m8ry6vk55gj3kcq7kg5rk5r8` |
+
+Image ID was `sha256:11ce81ba85f652ee172ad8b1146e2d7ecbc429858454d0b6715e2a6d8d5d9794`.
+PostgreSQL 18 also passed upgrade, downgrade by one revision, and upgrade
+again. The role pointer and deferred run foreign key followed the migration
+in both directions. The pilot used synthetic reports and charges. Live
+business ownership, provider billing and target-environment acceptance remain
+open. [Worker deployment](../guides/operations.md) · [Governance runbook](../runbooks/product-governance.md)
+
+### Counterexamples and regression coverage
+
+- **Approval across a restart.** With a 60-second cadence, the previous
+  scheduler created another approval when the first request crossed a slot
+  boundary. Approving the original request could no longer release it. Two
+  real polling processes now reuse the original request after restart. Each
+  subsequent eligible occurrence requires its own approval.
+- **Local settlement after an external effect.** The HTTP fixture persisted
+  its report before the API process was killed with SIGKILL. A second worker
+  observed the existing reservation. The test advanced only the dead owner's
+  lease expiry, then required a scoped operator and an explicit reason.
+  Recovery recorded one failed run at the reserved ceiling. The receiver
+  observed one POST. A newer work-linked run can no longer hide that lease.
+- **Policy changes.** Comparing only the present settings cannot detect a
+  change followed by a return to the original policy. The role and approval
+  are locked before invalidation. Concurrent role edits use an optional timestamp
+  precondition. A stale editor receives `409 agent_role_changed` and must
+  reload the current definition. A frozen clock allowed two stale writes
+  to share a timestamp. A simultaneous pause also revived a terminated role.
+  Under the row lock the new version is at least the previous version plus
+  one microsecond. By induction, each write has a unique later version.
+  Both policy saves and lifecycle commands check the observed version.
+- **Page order.** Two newer opt-out roles previously hid an eligible role
+  from every limit-one poll. Filtering before the limit and resuming by
+  agent ID visits each eligible role once per sweep for a fixed company
+  roster. A newly eligible role behind the cursor is picked up on the next
+  sweep. The claim rechecks role configuration under a lock.
+
+[Multi-process cases](../../tests/integration/test_recurring_worker_runtime.py) ·
+[Claim and settlement cases](../../tests/control_plane/test_execution_governance.py) ·
+[Page and query bounds](../../tests/integration/test_recurring_work_acceptance.py)
+
+For a positive integer cadence `d` and epoch second `t`, Euclidean division
+gives exactly one multiple `s = d * floor(t/d)` with `s <= t < s + d`.
+The scheduler key includes the role, `d` and `s`. For one role, equal keys
+therefore imply equal cadence and slot start. The earlier key included only
+the quotient. For cadence 300 on February 2 and cadence 301 on April 11,
+2026, both quotients were 5,900,000. PostgreSQL cases cover exact historical
+replay and a distinct new execution. Boundary tests exercise UTC offsets and
+microseconds on both sides of a slot. The proof covers representable slot
+starts. Crash recovery and external effects use the process tests above.
+[Occurrence arithmetic](../../shared/control_plane/domain/agent_wakeup_adapter.py) ·
+[Boundary properties](../../shared/control_plane/tests/test_agent_wakeup_adapter_domain.py)
+
+### Idle scan performance
+
+Eight alternating warm pairs per page size ran the production scheduler and
+store against the same PostgreSQL 18.7 fixture on a shared host. The fixture
+had 500 opted-in roles, each with one recently completed run and no leases.
+The base was public trunk `2408351`. The measured scheduler and candidate
+query match the implementation in the links below.
+[Scheduler](../../shared/control_plane/scheduler.py) ·
+[PostgreSQL projection](../../shared/control_plane/agent_operation_store.py)
+
+| Roles checked | Base median | Updated median | SELECTs before → after | Median paired speedup |
+|---:|---:|---:|---:|---:|
+| 10 | 128.19 ms | 44.14 ms | 11 → 1 | 2.64× |
+| 100 | 1,201.37 ms | 42.50 ms | 101 → 1 | 30.11× |
+| 500 | 7,508.13 ms | 65.56 ms | 501 → 1 | 107.93× |
+
+These timings cover idle page reads and scheduler processing. End-to-end
+operator latency, deep lease history, provider execution and multi-tenant
+contention still need representative measurements.
+
+The established source filter counts 154,572 implementation lines in 1,340
+files, up 778 lines from the preceding phase. The original size target is
+74,331 lines. The historical defect inventory and proofs outside the
+documented invariants remain open.

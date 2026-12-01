@@ -355,6 +355,62 @@
         "title": "AgentDefinitionUpdateRequest",
         "type": "object"
       },
+      "AgentHeartbeatResult": {
+        "properties": {
+          "agent_id": {
+            "title": "Agent Id",
+            "type": "string"
+          },
+          "company_id": {
+            "title": "Company Id",
+            "type": "string"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "skipped_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Skipped Reason"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "company_id",
+          "agent_id",
+          "status"
+        ],
+        "title": "AgentHeartbeatResult",
+        "type": "object"
+      },
       "AgentInteractionMode": {
         "enum": [
           "direct",
@@ -1791,6 +1847,19 @@
             ],
             "title": "Company Id"
           },
+          "cursor": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cursor"
+          },
           "limit": {
             "default": 500,
             "maximum": 500.0,
@@ -1800,6 +1869,44 @@
           }
         },
         "title": "HeartbeatRunRequest",
+        "type": "object"
+      },
+      "HeartbeatRunResponse": {
+        "properties": {
+          "company_id": {
+            "title": "Company Id",
+            "type": "string"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/AgentHeartbeatResult"
+            },
+            "title": "Results",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "company_id",
+          "results",
+          "total",
+          "next_cursor"
+        ],
+        "title": "HeartbeatRunResponse",
         "type": "object"
       },
       "KnowledgePublishRequest": {
@@ -6200,7 +6307,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/HeartbeatRunResponse"
+                }
               }
             },
             "description": "Successful Response"

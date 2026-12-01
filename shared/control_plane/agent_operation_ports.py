@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Protocol
 
 from shared.core.identifiers import AgentRoleId, CompanyId
@@ -15,6 +17,15 @@ from .models import (
     BudgetUsage,
     CompanyContext,
 )
+
+
+@dataclass(frozen=True, slots=True)
+class HeartbeatCandidate:
+    agent_id: str
+    interval: Any
+    latest_status: str | None
+    latest_run_at: datetime | None
+    recovery_run_id: str | None
 
 
 class ControlPlaneAgentOperationStore(Protocol):
@@ -36,6 +47,16 @@ class ControlPlaneAgentOperationStore(Protocol):
         limit: int = 100,
     ) -> list[AgentRole]:
         """Return agent roles for one company."""
+
+    async def list_heartbeat_candidates(
+        self, *, company_id: CompanyId, cursor: str | None, limit: int
+    ) -> list[HeartbeatCandidate]:
+        """Return opted-in roles and their latest run, ordered by agent identifier."""
+
+    async def get_heartbeat_roles(
+        self, *, company_id: CompanyId, agent_ids: list[str]
+    ) -> dict[str, AgentRole]:
+        """Hydrate roles that are eligible for dispatch after the due check."""
 
     async def create_agent_run(self, run: AgentRun) -> AgentRun:
         """Create an agent run."""

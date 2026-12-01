@@ -260,6 +260,21 @@ Mounted at `/api/v1/control-plane` when `CONTROL_PLANE_ENABLED=true`.
 Creation endpoints validate that referenced company, goal, work item, and run
 IDs belong to the same company context.
 
+The scheduler checks up to `limit` active roles per call (1–500, default 500).
+Only the JSON boolean `true` opts a role in. Roles are ordered by agent ID
+within the requested company. Send the previous `next_cursor` as `cursor`
+on the next call. A null `next_cursor` ends the sweep. The worker starts the
+following sweep at the beginning. `total` counts all checked roles on the
+page, including skipped roles. The scheduler rechecks policy before dispatch.
+
+For a due heartbeat awaiting review, the result reports `status: "failed"`
+and `error: "execution_approval_required"`. Approve the scheduler's current
+request through the approval endpoint. The scheduler reports
+`execution_approval_owned_by_another_actor` when another actor owns the review.
+It reports `heartbeat_occurrence_closed` when the same slot was rejected or expired.
+A heartbeat paused for operator reconciliation reports `status: "skipped"`,
+`skipped_reason: "execution_recovery_required"`, and the associated `run_id`.
+
 The operator token is a separate server-owned identity mechanism from the
 internal service key. Missing operator configuration fails closed in staging
 and production. Clients MUST NOT send `actor_id` as an authorization claim;

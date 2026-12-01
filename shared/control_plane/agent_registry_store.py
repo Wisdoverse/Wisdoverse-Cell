@@ -11,10 +11,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from shared.core.identifiers import AgentRoleId, CompanyId
 
 from .agent_registry_ports import AgentRoleChangedError, ControlPlaneAgentRegistryStore
+from .approval_store import SqlAlchemyControlPlaneApprovalStore
 from .audit_event_store import SqlAlchemyControlPlaneAuditEventStore
 from .company_store import SqlAlchemyControlPlaneCompanyStore
+from .domain.execution_policy import intent_hash
 from .domain_records import agent_role_record
-from .models import AgentRole, AuditEvent, CompanyContext
+from .models import AgentRole, ApprovalStatus, AuditEvent, CompanyContext
 from .store_utils import model_values, now_utc, to_db_value
 from .tables import AgentRoleTable
 
@@ -116,9 +118,26 @@ class SqlAlchemyControlPlaneAgentRegistryStore(ControlPlaneAgentRegistryStore):
             if expected != persisted:
                 raise AgentRoleChangedError(agent_id)
 
+        before = (
+            (row.status, intent_hash(agent_role_record(row), {}, None))
+            if row.heartbeat_approval_id
+            else None
+        )
         for key, value in values.items():
             db_key = "metadata_json" if key == "metadata" else key
             setattr(row, db_key, to_db_value(value))
+        if before is not None:
+            after = (row.status, intent_hash(agent_role_record(row), {}, None))
+            if before != after:
+                approvals = SqlAlchemyControlPlaneApprovalStore(self._session)
+                review = await approvals.lock_heartbeat_review(row)
+                now = now_utc()
+                if review is None or not await approvals.heartbeat_review_closed(review[0], now=now):
+                    if review is not None:
+                        await approvals.close_pending_heartbeat_review(
+                            review[0], ApprovalStatus.CANCELLED, now=now
+                        )
+                    row.heartbeat_approval_id = None
         # Edit preconditions must advance even when the wall clock repeats or goes backwards.
         row.updated_at = max(now_utc(), persisted + timedelta(microseconds=1))
         await self._session.flush()

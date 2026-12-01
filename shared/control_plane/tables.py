@@ -98,6 +98,13 @@ class AgentRoleTable(ControlPlaneBase):
     permissions: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
     budget_policy_id: Mapped[str | None] = mapped_column(String(48), nullable=True)
     escalation_policy: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    heartbeat_approval_id: Mapped[str | None] = mapped_column(
+        String(48),
+        ForeignKey(
+            "control_plane_approval_requests.approval_id",
+            name="fk_control_role_heartbeat_approval",
+        ),
+    )
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="active", index=True)
     created_by: Mapped[str] = mapped_column(String(128), nullable=False, default="system")
     metadata_json: Mapped[dict] = mapped_column("metadata", JSON, nullable=False, default=dict)
@@ -234,7 +241,16 @@ class ApprovalRequestTable(ControlPlaneBase):
     rollback_note: Mapped[str] = mapped_column(Text, nullable=False)
     affected_resources: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
     artifact_links: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
-    run_id: Mapped[str | None] = mapped_column(String(48), ForeignKey("control_plane_agent_runs.run_id"), nullable=True)
+    run_id: Mapped[str | None] = mapped_column(
+        String(48),
+        ForeignKey(
+            "control_plane_agent_runs.run_id",
+            name="control_plane_approval_requests_run_id_fkey",
+            deferrable=True,
+            initially="DEFERRED",
+        ),
+        nullable=True,
+    )
     work_item_id: Mapped[str | None] = mapped_column(
         String(48), ForeignKey("control_plane_work_items.work_item_id"), nullable=True
     )

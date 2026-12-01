@@ -41,6 +41,10 @@ and R0 staging/cloud acceptance remain open. See the
 [Control Plane metrics](../runbooks/control-plane-metrics.md) runbooks for
 operator boundaries.
 
+The December [recurring-work evidence](../evidence/roadmap-engineering-baseline-2026-12-01.md#governed-recurring-work)
+adds authenticated polling replicas, review across restarts and operator
+reconciliation after a real API process exits. Target staging remains open.
+
 | Stage | Current status | Evidence and remaining work |
 |-------|----------------|-----------------------------|
 | 0. Architecture docs and standards | Implemented | Foundation docs, index and review checklists |

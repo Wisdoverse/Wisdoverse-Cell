@@ -79,6 +79,10 @@ in its authorized system.
 | R0 / S4.2 | Accept one independent runtime in staging when extraction is justified | Release operator + runtime maintainer | S4.1; contracts, outbox, replay, idempotency and dashboards ready | At least 14 days and 1,000 matching requests of realistic staging load within declared SLOs; successful replay and rollback |
 | R0 / S4.3 | Complete the planned Sync deployment split under ADR-0009 when its gates pass | Sync maintainer + release operator | Per-side migration readiness, projection compatibility, baseline observations | Dual-write parity, per-side dispatcher verification, at least 14 days and 1,000 matching staging requests, and tested compatibility fallback |
 
+The [December M1 evidence](../evidence/roadmap-engineering-baseline-2026-12-01.md#governed-recurring-work)
+covers the bundled worker and Control Plane. S4.2 still requires the selected
+independent runtime, target staging load, replay and rollback.
+
 M0 moves first in project delivery order; it can be accepted in the bundled,
 trusted-development topology. R0 preparation proceeds alongside it and still
 blocks production-like promotion. S4.1/S4.2 establish the extraction pattern;
