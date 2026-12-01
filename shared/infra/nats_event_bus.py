@@ -204,7 +204,8 @@ class NATSEventBus:
         try:
             while True:
                 try:
-                    msgs = await sub.fetch(batch=10, timeout=5)
+                    # The serial listener can close after any delivery.
+                    msgs = await sub.fetch(batch=1, timeout=5)
                     for msg in msgs:
                         # Parse separately from yield+ack so handler errors
                         # don't get confused with deserialization errors.

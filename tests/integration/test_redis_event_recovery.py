@@ -70,6 +70,39 @@ async def pending_is(bus, count):
     return state["pending"] == count
 
 
+@pytest.mark.parametrize("claim_count", [1, 2])
+async def test_subscriber_reclaims_past_a_full_scan_of_live_entries(bus, monkeypatch, claim_count):
+    claim_idle_ms = 30_000
+    monkeypatch.setattr(settings, "event_bus_pending_claim_idle_ms", claim_idle_ms)
+    monkeypatch.setattr(settings, "event_bus_pending_claim_count", claim_count)
+    redis = bus._redis
+    stream = bus._get_stream_key(INPUT)
+    await bus._ensure_consumer_group(stream, GROUP)
+
+    # Redis scans at most ten times COUNT on each XAUTOCLAIM call.
+    live_count = 10 * claim_count
+    events = [
+        Event.create(event_type=INPUT, source_agent="test", payload={"position": index})
+        for index in range(live_count + 1)
+    ]
+    for event in events:
+        assert await bus.publish(event) is True
+    [(_, rows)] = await redis.xreadgroup(GROUP, "original", {stream: ">"}, count=len(events))
+    stale_id = rows[-1][0]
+    assert await redis.xclaim(
+        stream, GROUP, "original", 0, [stale_id], idle=claim_idle_ms, justid=True
+    ) == [stale_id]
+
+    async with aclosing(bus.subscribe([INPUT], group=GROUP)) as subscriber:
+        assert await asyncio.wait_for(anext(subscriber), timeout=3) == events[-1]
+        live_entries = await redis.xpending_range(
+            stream, GROUP, "-", "+", count=len(events), consumername="original"
+        )
+        assert [entry["message_id"] for entry in live_entries] == [
+            message_id for message_id, _ in rows[:-1]
+        ]
+
+
 @pytest.mark.parametrize("malformed", [False, True])
 async def test_dlq_write_failure_is_reclaimed_without_new_messages(bus, monkeypatch, malformed):
     dlq = bus._get_stream_key(EventTypes.DLQ_FAILED)

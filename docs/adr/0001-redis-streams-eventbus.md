@@ -23,6 +23,9 @@ Migrate to Redis Streams (XADD/XREADGROUP) which provides:
   pending by crashed or restarted consumers after
   `EVENT_BUS_PENDING_CLAIM_IDLE_MS`. Consumers advance the reclaim
   cursor across batches and wake at least once per second while idle.
+  An empty scan can still return a cursor for later pending entries.
+  The [Redis recovery tests](../../tests/integration/test_redis_event_recovery.py)
+  check that a subscriber reaches these entries without new traffic.
 - **Observability** — XINFO/XPENDING for monitoring lag and health
 - **Approximate trimming** — MAXLEN ~10000 for bounded memory
 

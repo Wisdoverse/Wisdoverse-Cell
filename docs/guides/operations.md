@@ -436,7 +436,16 @@ producer retries can use JetStream duplicate detection. NATS consumers still
 receive at-least-once delivery and must keep handler side effects idempotent by
 `event_id` or a domain-level idempotency key. Closing a pull subscription
 releases its local inbox. The durable consumer retains unacknowledged messages
-for redelivery.
+for redelivery within the consumer's delivery limit. Cell pulls one message
+per serial handler to avoid spending other messages' delivery attempts when
+that handler fails. Deploy this pull change against the existing durable to
+preserve its delivery history.
+
+JetStream uses the durable's `AckWait` and `MaxDeliver` settings. Cell creates
+new durables with a 30-second acknowledgment wait and three delivery attempts.
+Inspect maximum-delivery advisories for entries that exhaust their attempts.
+Use the [JetStream recovery tests](../../tests/integration/test_nats_event_recovery.py)
+to verify that healthy messages still reach the listener after such a failure.
 
 `NATS_STREAM_REPLICAS` controls the JetStream stream replica count. Use `1` for
 single-node local NATS and `3` for the bundled three-node Compose cluster.
