@@ -46,6 +46,14 @@ image also delivered two approved reports within the local pilot thresholds.
 The December [recurring-work evidence](../evidence/roadmap-engineering-baseline-2026-12-01.md#governed-recurring-work)
 records the measured scheduler scope and remaining pilot gates.
 
+The synthetic report operator can recover from a failed run, reassign and
+retry, reject evidence, reload and close only after acceptance. The v1
+company template exporter rejects a roster or portable budget set too large
+to round-trip. The M3 PostgreSQL case also recovers a canary whose receiver
+committed before the acknowledgement was lost, then restores the frozen
+baseline after a regression. The [December maintenance results](../evidence/roadmap-engineering-baseline-2026-12-01.md#december-maintenance-results)
+record the scope of the performance, size and invariant checks.
+
 October baseline: `c387877` (2026-10-01). [PR #393](https://github.com/Wisdoverse/Wisdoverse-Cell/pull/393)
 merged a tree identical to tested head `0be83da`: all six
 [CI jobs](https://github.com/Wisdoverse/Wisdoverse-Cell/actions/runs/36824604748)
