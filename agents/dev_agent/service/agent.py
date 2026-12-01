@@ -26,7 +26,6 @@ from ..core.input_sanitizer import InputSanitizer
 from ..core.notifier import DevNotifier
 from ..core.outbox_ports import DevEventOutboxStore
 from ..core.repositories import DevTaskRepositoryPort, DevWorkflowLogRepositoryPort
-from ..core.result_collector import ResultCollector
 from ..core.risk_assessor import TaskRiskAssessor
 from ..core.security_scanner import SecurityScanner
 from ..core.tool_router import ToolRouter
@@ -93,7 +92,6 @@ class DevAgent(BaseAgent):
         # Legacy per-session repos (kept for backward compat in tests)
         self._repo: DevTaskRepositoryPort | None = None
         self._log_repo: DevWorkflowLogRepositoryPort | None = None
-        self._result_collector: ResultCollector | None = None
         self._approval_gate = ApprovalGateService(source_agent_id=self.agent_id)
         self._application = DevApplicationFacade(
             standard_request_handler=self,
@@ -101,7 +99,6 @@ class DevAgent(BaseAgent):
             risk_assessor=self._risk_assessor,
             has_db=self._has_db,
             uow_factory=self._get_unit_of_work,
-            result_collector_factory=self._get_result_collector,
             event_factory=self,
             approval_gate_provider=lambda: self._approval_gate,
             planner=self._planner,
@@ -146,10 +143,6 @@ class DevAgent(BaseAgent):
     def set_log_repository(self, log_repo: DevWorkflowLogRepositoryPort) -> None:
         """Inject workflow log repository after DB session is available."""
         self._log_repo = log_repo
-
-    def set_result_collector(self, collector: ResultCollector) -> None:
-        """Inject result collector after dependencies are available."""
-        self._result_collector = collector
 
     def _has_db(self) -> bool:
         """Check if database is available (either db_manager or injected repo)."""
@@ -317,18 +310,3 @@ class DevAgent(BaseAgent):
         if "async_session" in vars(db_manager):
             return SqlAlchemyDevUnitOfWorkFactory(db_manager)()
         return SqlAlchemyDevSessionUnitOfWorkFactory(db_manager)()
-
-    def _get_result_collector(self, repo, log_repo) -> ResultCollector | None:
-        """Build a ResultCollector from available dependencies."""
-        if self._result_collector is not None:
-            return self._result_collector
-        if self._gitlab_client is None:
-            return None
-        return ResultCollector(
-            repo=repo,
-            log_repo=log_repo,
-            gitlab=self._gitlab_client,
-            notifier=self._notifier or build_dev_notifier(),
-            security_scanner=self._scanner or SecurityScanner(),
-            config=self._core_config,
-        )

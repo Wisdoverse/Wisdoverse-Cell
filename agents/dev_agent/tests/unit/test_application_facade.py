@@ -20,7 +20,6 @@ def _facade(**overrides) -> DevApplicationFacade:
         "risk_assessor": MagicMock(),
         "has_db": MagicMock(return_value=True),
         "uow_factory": MagicMock(),
-        "result_collector_factory": MagicMock(return_value=None),
         "event_factory": MagicMock(),
         "approval_gate_provider": MagicMock(return_value=MagicMock()),
         "planner": MagicMock(),

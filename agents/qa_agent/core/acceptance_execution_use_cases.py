@@ -46,6 +46,10 @@ from .unit_of_work_ports import QAUnitOfWorkFactory
 logger = get_logger("qa_agent.acceptance_execution")
 
 
+class QAPersistenceError(RuntimeError):
+    """The QA run and its outbox events could not be committed."""
+
+
 def _new_acceptance_run_id() -> AcceptanceRunId:
     """Generate a QA acceptance run identity before persistence."""
     return AcceptanceRunId(generate_ulid())
@@ -160,27 +164,19 @@ class QAAcceptanceExecutionUseCase:
                 trigger_event_id=trigger_event_id,
             )
         except Exception as exc:
-            if not isinstance(exc, self._duplicate_persist_error_types):
-                raise
-            existing_run = await self._get_existing_event_run(trigger_event_id)
-            if existing_run is not None:
-                logger.info(
-                    "qa_run_replay_race_skipped",
-                    trigger_event_id=trigger_event_id,
-                    run_id=existing_run.id,
-                    agent_name=existing_run.agent_name,
-                )
-                return result_from_run(existing_run, request, trigger_event_id)
-            logger.error(
-                "persist_failed",
-                error=str(exc),
-                error_type=type(exc).__name__,
-                agent_name=agent_name,
-            )
-            run_id = None
-            staged_events = []
+            if isinstance(exc, self._duplicate_persist_error_types):
+                existing_run = await self._get_existing_event_run(trigger_event_id)
+                if existing_run is not None:
+                    logger.info(
+                        "qa_run_replay_race_skipped",
+                        trigger_event_id=trigger_event_id,
+                        run_id=existing_run.id,
+                        agent_name=existing_run.agent_name,
+                    )
+                    return result_from_run(existing_run, request, trigger_event_id)
+            raise QAPersistenceError("QA run could not be persisted.") from exc
 
-        result.run_id = str(run_id or "")
+        result.run_id = str(run_id)
         eventbus_summary = await self._publish_staged_events(
             staged_events,
             run_id=run_id,
@@ -265,48 +261,37 @@ class QAAcceptanceExecutionUseCase:
         *,
         trace_id: str | None,
         trigger_event_id: str | None,
-    ) -> tuple[AcceptanceRunId | None, list[Event]]:
-        try:
-            aggregate = build_acceptance_run(
-                run_id=self._run_id_factory(),
-                request=request,
-                result=result,
-                summary=summary_data,
-                findings=findings_data,
-                report_markdown=report_md,
-            )
-            staged_events = build_acceptance_events_from_run(
-                aggregate,
+    ) -> tuple[AcceptanceRunId, list[Event]]:
+        aggregate = build_acceptance_run(
+            run_id=self._run_id_factory(),
+            request=request,
+            result=result,
+            summary=summary_data,
+            findings=findings_data,
+            report_markdown=report_md,
+        )
+        staged_events = build_acceptance_events_from_run(
+            aggregate,
+            trace_id=trace_id,
+        )
+        async with self._uow_factory() as uow:
+            run = await uow.reports.save_execution_result(
+                request,
+                result,
+                run_id=aggregate.run_id,
                 trace_id=trace_id,
+                trigger_event_id=trigger_event_id,
+                completed_at=aggregate.completed_at,
             )
-            async with self._uow_factory() as uow:
-                run = await uow.reports.save_execution_result(
-                    request,
-                    result,
-                    run_id=aggregate.run_id,
-                    trace_id=trace_id,
-                    trigger_event_id=trigger_event_id,
-                    completed_at=aggregate.completed_at,
+            run_id = AcceptanceRunId(run.id)
+            if run_id != aggregate.run_id:
+                raise RuntimeError(
+                    "persisted QA run id changed across the UOW boundary"
                 )
-                run_id = AcceptanceRunId(run.id)
-                if run_id != aggregate.run_id:
-                    raise RuntimeError(
-                        "persisted QA run id changed across the UOW boundary"
-                    )
-                for event in staged_events:
-                    await uow.outbox.stage(event)
-                await uow.commit()
-                return run_id, staged_events
-        except Exception as exc:
-            if isinstance(exc, self._duplicate_persist_error_types):
-                raise
-            logger.error(
-                "persist_failed",
-                error=str(exc),
-                error_type=type(exc).__name__,
-                agent_name=request.agent_name,
-            )
-            return None, []
+            for event in staged_events:
+                await uow.outbox.stage(event)
+            await uow.commit()
+            return run_id, staged_events
 
     async def _notify(
         self,

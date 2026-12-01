@@ -71,7 +71,6 @@ def _use_case(
     session=None,
     repo=None,
     log_repo=None,
-    collector=None,
     task_processor=None,
 ) -> tuple[DevEventUseCase, SimpleNamespace]:
     repo = repo or AsyncMock()
@@ -83,7 +82,6 @@ def _use_case(
         uow=uow,
         repo=repo,
         log_repo=log_repo,
-        collector=collector,
         task_processor=task_processor,
     )
     use_case = DevEventUseCase(
@@ -91,7 +89,6 @@ def _use_case(
         risk_assessor=_RiskAssessor(risk),
         has_db=lambda: has_db,
         uow_factory=lambda: _SessionContext(uow),
-        result_collector_factory=lambda _repo, _log_repo: collector,
         task_processor=task_processor,
         event_factory=_Factory(),
     )
@@ -187,76 +184,33 @@ async def test_tasks_ready_processes_sanitized_tasks_and_commits() -> None:
     assert processor.await_args.kwargs["trace_id"] == "trace-dev"
 
 
+@pytest.mark.parametrize("verdict", ["PASS", "FAIL", "ERROR"])
+@pytest.mark.parametrize("trigger", ["event", "manual"])
 @pytest.mark.asyncio
-async def test_qa_result_handles_reviewing_task_and_commits() -> None:
-    task = SimpleNamespace(id="dev-1", status="reviewing", mr_iid=7)
+async def test_unverified_qa_completion_cannot_update_a_reviewing_task(verdict, trigger) -> None:
     repo = AsyncMock()
-    repo.get_by_mr_iid = AsyncMock(return_value=task)
-    result_event = Event.create(
-        event_type=EventTypes.DEV_TASK_COMPLETED,
-        source_agent="dev-agent",
-        payload={"task_id": "dev-1"},
-    )
-    collector = AsyncMock()
-    collector.handle_qa_result = AsyncMock(return_value=[result_event])
-    use_case, context = _use_case(repo=repo, collector=collector)
-
-    result = await use_case.handle(
-        Event.create(
-            event_type=EventTypes.QA_ACCEPTANCE_COMPLETED,
-            source_agent="qa-agent",
-            payload={"mr_iid": 7, "summary": {"l0_gate": "PASS"}},
-            trace_id="trace-qa",
-        )
-    )
-
-    assert result == [result_event]
-    repo.get_by_mr_iid.assert_awaited_once_with(7)
-    collector.handle_qa_result.assert_awaited_once_with(
-        task,
-        {"mr_iid": 7, "summary": {"l0_gate": "PASS"}},
-    )
-    context.uow.commit.assert_awaited_once()
-    context.uow.rollback.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_qa_result_missing_mr_iid_returns_no_events() -> None:
-    repo = AsyncMock()
+    repo.get_by_mr_iid.return_value = SimpleNamespace(id="dev-1", status="reviewing", mr_iid=7)
     use_case, context = _use_case(repo=repo)
 
     result = await use_case.handle(
         Event.create(
             event_type=EventTypes.QA_ACCEPTANCE_COMPLETED,
             source_agent="qa-agent",
-            payload={},
+            payload={
+                "run_id": "run_legacy",
+                "agent_name": "dev-agent",
+                "mr_iid": 7,
+                "gitlab_project_id": 42,
+                "commit_sha": "a" * 40,
+                "trigger": trigger,
+                "summary": {"l0_gate": verdict},
+            },
+            trace_id="trace-qa",
         )
     )
 
     assert result == []
     repo.get_by_mr_iid.assert_not_awaited()
+    repo.update_status.assert_not_awaited()
     context.uow.commit.assert_not_awaited()
     context.uow.rollback.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_qa_result_ignores_wrong_task_status() -> None:
-    repo = AsyncMock()
-    repo.get_by_mr_iid = AsyncMock(
-        return_value=SimpleNamespace(id="dev-1", status="executing")
-    )
-    collector = AsyncMock()
-    use_case, context = _use_case(repo=repo, collector=collector)
-
-    result = await use_case.handle(
-        Event.create(
-            event_type=EventTypes.QA_ACCEPTANCE_COMPLETED,
-            source_agent="qa-agent",
-            payload={"mr_iid": 7},
-        )
-    )
-
-    assert result == []
-    collector.handle_qa_result.assert_not_awaited()
-    context.uow.commit.assert_not_awaited()
-    context.uow.rollback.assert_awaited_once()

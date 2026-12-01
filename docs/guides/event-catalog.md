@@ -420,7 +420,7 @@ gate, L1/L2, finding, and public API status vocabulary exposed by these events
 is the shared Published Language in `shared/core/qa_acceptance.py`, so
 downstream contexts such as Dev classify QA results without importing QA Agent
 internals. The QA runtime outbox dispatcher retries pending rows if immediate
-post-commit publish fails.
+post-commit publish fails. A failed transaction leaves the request eligible for replay.
 
 A verified GitLab result adds `source_evidence` to `qa.acceptance-completed`
 and, for an L0 failure, `qa.gate-failed`. The outer `run_id` identifies the QA
@@ -441,6 +441,7 @@ and commit SHA. Manual and other inspection results retain identity in
 The stored report contains the complete manifest in lexical POSIX path order.
 An unverified delivery produces an L0 `ERROR` diagnostic without an outer MR IID,
 project ID, or commit SHA.
+The stored QA run retains the request identifiers.
 Incomplete GitLab revisions, transport timeouts, HTTP 408, 429, and 5xx are retryable.
 The completion event sets `source_retryable: true` for these source failures.
 For Dev requests, it also sets the top-level `qa_trigger_event_id` to the failed request ID.

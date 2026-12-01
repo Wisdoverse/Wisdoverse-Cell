@@ -172,18 +172,34 @@ async def test_real_target_returns_json_and_markdown_from_one_run(runner, checko
     assert "**Target**: `agents/dev_agent`" in report["markdown"]
 
 
+@pytest.mark.parametrize(
+    ("source", "checker_available", "gate", "exit_code"),
+    [
+        ("answer = 3\n", True, "PASS", 0),
+        ("missing_name\n", True, "FAIL", 1),
+        ("answer = 3\n", False, "ERROR", 2),
+    ],
+)
 @pytest.mark.asyncio
-async def test_real_ruff_finding_fails_l0_for_explicit_scope(runner, checkout):
+async def test_real_l0_requires_the_installed_checker_to_complete(
+    runner, checkout, monkeypatch, source, checker_available, gate, exit_code,
+):
     (checkout / "ruff.toml").write_text('force-exclude = true\nexclude = ["agents"]\n')
-    (checkout / "agents/dev_agent/app.py").write_text("missing_name\n")
-    report = await runner.run_json("dev-agent", level="l0", diff_ref="HEAD")
+    (checkout / "agents/dev_agent/app.py").write_text(source)
+    if not checker_available:
+        monkeypatch.setenv("PATH", str(checkout))
 
-    assert report["summary"]["l0_gate"] == "FAIL"
-    assert report["exit_code"] == 1
-    assert [result["check"] for result in report["results"] if result["status"] == "FAIL"] == [
-        "ruff_check"
-    ]
-    assert "**L0 GATE**: FAIL" in report["markdown"]
+    report = await runner.run_json("dev-agent", level="l0")
+
+    assert report["summary"]["l0_gate"] == gate
+    assert report["exit_code"] == exit_code
+    assert f"**L0 GATE**: {gate}" in report["markdown"]
+    assert any(check["status"] == "PASS" for check in report["results"])
+    if checker_available:
+        [ruff] = [check for check in report["results"] if check["check"] == "ruff_check"]
+        assert ruff["status"] == gate
+    else:
+        assert report["error"] == "Could not complete check_ruff."
 
 
 @pytest.mark.parametrize(

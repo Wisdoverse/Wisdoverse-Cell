@@ -2962,7 +2962,6 @@ def test_dev_agent_event_dispatch_delegates_to_application_use_case() -> None:
     assert "class DevEventUseCase" in use_case_source
     assert "class DevTaskSanitizerPort(Protocol)" in use_case_source
     assert "class DevRiskAssessorPort(Protocol)" in use_case_source
-    assert "class DevResultCollectorPort(Protocol)" in use_case_source
     assert "class DevEventFactoryPort(Protocol)" in use_case_source
     assert "EventTypes.PM_TASKS_READY_FOR_DEV" in use_case_source
     assert "EventTypes.QA_ACCEPTANCE_COMPLETED" in use_case_source
@@ -2970,8 +2969,7 @@ def test_dev_agent_event_dispatch_delegates_to_application_use_case() -> None:
     assert "DevDeliveryWorkflowPolicy" in use_case_source
     assert "rejects_automatic_delivery" in use_case_source
     assert "task_rejected_critical" in use_case_source
-    assert "qa_result_received" in use_case_source
-    assert "result_collector_not_available" in use_case_source
+    assert "qa_result_unverified" in use_case_source
 
     assert "DevEventUseCase" in application_source
     assert "DevApplicationFacade(" in service_source
@@ -2986,7 +2984,7 @@ def test_dev_agent_event_dispatch_delegates_to_application_use_case() -> None:
     assert "_handle_qa_result" not in service_source
     assert "TaskInput(" not in service_source
     assert "task_rejected_critical" not in service_source
-    assert "qa_result_received" not in service_source
+    assert "qa_result_unverified" not in service_source
 
 
 def test_dev_agent_event_use_case_uses_explicit_unit_of_work() -> None:

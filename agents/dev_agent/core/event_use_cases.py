@@ -9,7 +9,6 @@ from shared.utils.logger import get_logger
 
 from ..models.schemas import SanitizedTask, TaskInput
 from .domain.delivery_policy import DevDeliveryWorkflowPolicy
-from .domain.lifecycle.task_lifecycle import REVIEWING
 from .domain.task_values import RiskLevel
 from .input_sanitizer import InputRejectedError
 from .repositories import DevTaskRepositoryPort, DevWorkflowLogRepositoryPort
@@ -32,17 +31,6 @@ class DevRiskAssessorPort(Protocol):
         """Return the task risk level."""
 
 
-class DevResultCollectorPort(Protocol):
-    """Processes QA callback results for a Dev task."""
-
-    async def handle_qa_result(
-        self,
-        task: Any,
-        qa_payload: dict[str, Any],
-    ) -> list[Event]:
-        """Handle one QA result payload."""
-
-
 class DevEventFactoryPort(Protocol):
     """Event factory owned by the service shell."""
 
@@ -56,10 +44,6 @@ class DevEventFactoryPort(Protocol):
 
 
 DevHasDb = Callable[[], bool]
-DevResultCollectorFactory = Callable[
-    [DevTaskRepositoryPort, DevWorkflowLogRepositoryPort],
-    DevResultCollectorPort | None,
-]
 DevTaskProcessor = Callable[
     [SanitizedTask, RiskLevel, DevTaskRepositoryPort, DevWorkflowLogRepositoryPort],
     Awaitable[list[Event]],
@@ -76,7 +60,6 @@ class DevEventUseCase:
         risk_assessor: DevRiskAssessorPort,
         has_db: DevHasDb,
         uow_factory: DevUnitOfWorkFactory,
-        result_collector_factory: DevResultCollectorFactory,
         task_processor: DevTaskProcessor,
         event_factory: DevEventFactoryPort,
         workflow_policy: DevDeliveryWorkflowPolicy | None = None,
@@ -85,7 +68,6 @@ class DevEventUseCase:
         self._risk_assessor = risk_assessor
         self._has_db = has_db
         self._uow_factory = uow_factory
-        self._result_collector_factory = result_collector_factory
         self._task_processor = task_processor
         self._event_factory = event_factory
         self._workflow_policy = workflow_policy or DevDeliveryWorkflowPolicy()
@@ -94,7 +76,7 @@ class DevEventUseCase:
         if event.event_type == EventTypes.PM_TASKS_READY_FOR_DEV:
             return await self._handle_tasks_ready(event)
         if event.event_type == EventTypes.QA_ACCEPTANCE_COMPLETED:
-            return await self._handle_qa_result(event)
+            logger.info("qa_result_unverified", event_id=event.event_id)
         return []
 
     async def _handle_tasks_ready(self, event: Event) -> list[Event]:
@@ -197,51 +179,6 @@ class DevEventUseCase:
                     )
             await uow.commit()
         return events
-
-    async def _handle_qa_result(self, event: Event) -> list[Event]:
-        logger.info(
-            "qa_result_received",
-            event_id=event.event_id,
-            trace_id=_trace_id(event),
-            payload_keys=sorted(event.payload.keys()),
-        )
-
-        mr_iid = event.payload.get("mr_iid")
-        if mr_iid is None:
-            logger.warning("qa_result_missing_mr_iid")
-            return []
-
-        if not self._has_db():
-            logger.warning("db_not_available", msg="Cannot process QA result")
-            return []
-
-        async with self._uow_factory() as uow:
-            repo = uow.tasks
-            task = await repo.get_by_mr_iid(mr_iid)
-            if task is None:
-                logger.warning("qa_result_task_not_found", mr_iid=mr_iid)
-                return []
-
-            if task.status != REVIEWING:
-                logger.info(
-                    "qa_result_ignored_wrong_status",
-                    mr_iid=mr_iid,
-                    status=task.status,
-                )
-                return []
-
-            log_repo = uow.workflow_logs
-            collector = self._result_collector_factory(repo, log_repo)
-            if not collector:
-                logger.warning(
-                    "result_collector_not_available",
-                    msg="Cannot process QA result - GitLab client not configured",
-                )
-                return []
-
-            result = await collector.handle_qa_result(task, event.payload)
-            await uow.commit()
-            return result
 
 
 def _trace_id(event: Event) -> str | None:

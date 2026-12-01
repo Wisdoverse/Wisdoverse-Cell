@@ -138,9 +138,11 @@ Business acceptance also requires the applicable runtime, approval, and outcome 
 
 An unverified or unsupported delivery produces `ERROR`.
 Unverified completions omit the outer MR IID, project ID, and commit SHA.
+The QA run keeps the request identifiers for audit.
 The report sets `source_retryable` when GitLab revisions or source reads are temporarily unavailable.
 For Dev requests, this diagnostic includes the original `qa_trigger_event_id`.
 A replay of the same event returns its stored result.
+A failed transaction leaves the request eligible for replay.
 A replay of a historical delivery verdict without a checked binding returns `ERROR`.
 The historical row remains available for audit.
 After GitLab recovers, use Dev's `refresh_qa_handoff` command to request QA on the same head.
