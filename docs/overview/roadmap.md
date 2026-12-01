@@ -76,7 +76,7 @@ operator policy and metrics operations.
 
 | Area | Implemented foundation as of this snapshot | Acceptance remains open |
 |------|--------------------------------------------|-------------------------|
-| M0 — report and first outcome | First-success CLI creates a synthetic report through a real local-process boundary. One real-browser run against an isolated PostgreSQL-backed Control Plane completed visible create, reassign, execute, inspect, accept, and close; linked run, artifact, cost usage and acceptance audit records were read back through the operator proxy. | This verifies one synthetic operator outcome, not the Requirement Manager→PJM→Dev→QA business path, a QA-agent verdict, a provider/platform pilot, or a business pilot. The December joined delivery case adds per-child QA and parent acceptance. Live provider and business-owner acceptance remain open. |
+| M0 — report and first outcome | First-success CLI creates a synthetic report through a real local-process boundary. The isolated PostgreSQL-backed browser case covers failure, reassignment, successful retry, artifact rejection, acceptance and close. It reads linked runs, the successful artifact, cost usage and both review audit records through the operator proxy. | The December joined delivery case adds per-child QA and parent acceptance. Live provider and business-owner acceptance remain open. |
 | M1 — ownership and policy | Execution ownership leases/reservations, scoped operator authorization, approval binding, conservative unknown-cost settlement, and an opt-in HTTP heartbeat worker are implemented. Two isolated PostgreSQL acceptance cases cover competing recurring claims/restart and governance denials. | An observed recurring-work pilot, recovery on a selected deployed runtime, and target-environment operational evidence remain open; the two cases are synthetic/injected engineering checks. |
 | M2 — executor boundary | The default-off native HTTP receiver has versioned contracts, four owner-local durable ledgers and bounded dispatch; synthetic four-runtime handler conformance and PostgreSQL replay/concurrency are verified. PostgreSQL and Redis cases cover the verified native intake, confirmed-requirement mapping, approval, and provider-assigned PJM child IDs through loopback HTTP. | The default-off handoff cases use a deterministic OpenProject provider fixture. Dev/QA delivery and production provider acceptance remain open. Live provider/platform pilots, physical retention of the four native receipt ledgers, and R0 deployment acceptance remain open. Separate Control Plane audit/knowledge retention is covered below. The native receiver's [engineering receipt](../evidence/native-executor-engineering-2026-10-01.md) and [runbook](../runbooks/native-executor.md) document its boundary. |
 | M3 — governed evolution | Fixed-case evaluation and signed release commands support approval-gated shadow/canary/promotion/rollback. One isolated PostgreSQL acceptance loop exercises 50 fixed paired synthetic cases and a guarded L1 proposal/release/regression rollback. | No model/provider call or live quality measurement is included. Live model/provider evolution and rollback under target runtime conditions remain open. |
@@ -150,11 +150,14 @@ company operations as well as software delivery.
 - Provide a minimal first-success guide and synthetic company/work fixtures.
   Record setup time and time to accepted output separately. A fixture is not
   general company-template export/import.
-- One isolated real-browser case now completes create → assign → real backend
-  run → inspect artifact → accept with a reason → close, and reads linked
-  goal, work-item, run, artifact, cost and acceptance-audit records back
-  through the operator proxy. The company and local-process output are
-  synthetic; this is not the Requirement Manager → PJM → Dev → QA flow.
+- The [isolated real-browser recovery case](../../frontend/e2e/control-plane-real-api.spec.ts)
+  creates work, runs a subprocess that exits unsuccessfully, reassigns the
+  work and retries with the report executor. It confirms two distinct runs
+  and evidence for each, verifies that the API refuses to accept failed-run
+  diagnostics, and reads both review reasons and artifact hashes after
+  browser reload. The API refuses closure after rejection and the operator
+  closes the work after acceptance. The company and
+  local-process output are synthetic. Backend restart is a separate gate.
 - The [native Chromium case](../../frontend/e2e/native-requirement-intake-real-api.spec.ts)
   confirms a requirement, resolves the linked human WBS approval, starts a
   budgeted parent run, inspects the exact released children's evidence,
@@ -170,8 +173,8 @@ company operations as well as software delivery.
   Verify applicable auth, approval, budget and local-adapter gates on the
   selected path. A denied action must not launch work; richer permission
   models remain M1 work.
-- Demonstrate a failed run, retry/reassignment and rejection/approval-required
-  UI states. Inspect actual artifact and QA evidence: `recorded`, a queued
+- Verify failure recovery and required approvals in the target environment.
+  Inspect actual artifact and QA evidence: `recorded`, a queued
   acknowledgment or a successful process exit alone is not acceptance.
 
 Publish sanitized results for fixed software-delivery, operating-report and
