@@ -11,14 +11,18 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from uuid import uuid4
 
+import httpx
 import pytest
+from fastapi import FastAPI
 from sqlalchemy import select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from shared.config import settings
+from shared.control_plane.api_routes.evolution_releases import create_evolution_release_router
 from shared.control_plane.approval_store import SqlAlchemyControlPlaneApprovalStore
 from shared.control_plane.domain.execution_policy import ExecutionDenied
+from shared.control_plane.evolution_deployment_gateway import HttpEvolutionDeploymentGateway
 from shared.control_plane.evolution_deployment_models import EvolutionDeploymentTable
 from shared.control_plane.evolution_deployment_store import SqlAlchemyEvolutionDeploymentStore
 from shared.control_plane.evolution_evaluation_store import (
@@ -34,13 +38,15 @@ from shared.control_plane.models import (
     EvolutionProposal,
     EvolutionTier,
 )
+from shared.control_plane.operator_auth import OperatorPrincipal, require_operator
 from shared.control_plane.tables import (
     ApprovalRequestTable,
     AuditEventTable,
     control_plane_metadata,
 )
+from shared.control_plane.unit_of_work import ControlPlaneUnitOfWork
 from shared.evolution.db.release_store import SqlAlchemySkillReleaseStore
-from shared.evolution.db.release_tables import EvolutionSkillRelease
+from shared.evolution.db.release_tables import EvolutionSkillRelease, EvolutionSkillReleaseCommand
 from shared.evolution.db.repository import EvolutionRepository
 from shared.evolution.db.tables import (
     EvolutionExperiment,
@@ -53,7 +59,7 @@ from shared.evolution.evaluation_batch import (
     EvaluationBatch,
     EvaluationPolicy,
 )
-from shared.evolution.release_contract import skill_config_hash
+from shared.evolution.release_contract import SkillReleaseCommand, canonical_hash, skill_config_hash
 
 
 @asynccontextmanager
@@ -130,7 +136,9 @@ def _skill(version: int, status: str, prompt: str) -> EvolutionSkillConfig:
 
 
 @pytest.mark.asyncio
-async def test_synthetic_50_case_evolution_release_and_regression_rollback() -> None:
+async def test_synthetic_50_case_evolution_release_and_regression_rollback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     async with _postgres_schema_factory() as (control_plane_factory, evolution_factory):
         company_id = settings.control_plane_company_id
         proposal_id = f"evo_accept_{uuid4().hex[:12]}"
@@ -171,21 +179,22 @@ async def test_synthetic_50_case_evolution_release_and_regression_rollback() -> 
                 evolution_session.add_all([baseline, candidate])
                 await evolution_session.commit()
 
-                async def apply_and_ack(action: str) -> dict:
-                    deployment_store = SqlAlchemyEvolutionDeploymentStore(control_session)
+                release_body = dict(
+                    company_id=company_id,
+                    evaluation_report_id=report.evaluation_report_id,
+                    skill_id=skill_id,
+                    agent_id="writer",
+                    baseline_version=1,
+                    candidate_version=2,
+                    baseline_config_hash=skill_config_hash(baseline),
+                    candidate_config_hash=skill_config_hash(candidate),
+                )
+                deployment_store = SqlAlchemyEvolutionDeploymentStore(control_session)
+
+                async def authorize(action: str) -> None:
                     try:
                         await deployment_store.prepare(
-                            company_id=company_id,
-                            proposal_id=proposal_id,
-                            evaluation_report_id=report.evaluation_report_id,
-                            skill_id=skill_id,
-                            agent_id="writer",
-                            baseline_version=1,
-                            candidate_version=2,
-                            baseline_config_hash=skill_config_hash(baseline),
-                            candidate_config_hash=skill_config_hash(candidate),
-                            action=action,
-                            actor_id=actor,
+                            proposal_id=proposal_id, action=action, actor_id=actor, **release_body,
                         )
                     except ExecutionDenied as exc:
                         if "skill_release_approval_required" not in str(exc):
@@ -203,18 +212,11 @@ async def test_synthetic_50_case_evolution_release_and_regression_rollback() -> 
                             resolved_by="synthetic-review-board",
                         )
                         await control_session.commit()
+
+                async def apply_and_ack(action: str) -> dict:
+                    await authorize(action)
                     command = await deployment_store.prepare(
-                        company_id=company_id,
-                        proposal_id=proposal_id,
-                        evaluation_report_id=report.evaluation_report_id,
-                        skill_id=skill_id,
-                        agent_id="writer",
-                        baseline_version=1,
-                        candidate_version=2,
-                        baseline_config_hash=skill_config_hash(baseline),
-                        candidate_config_hash=skill_config_hash(candidate),
-                        action=action,
-                        actor_id=actor,
+                        proposal_id=proposal_id, action=action, actor_id=actor, **release_body,
                     )
                     response = await SqlAlchemySkillReleaseStore(evolution_session).apply(command)
                     await evolution_session.commit()
@@ -224,7 +226,100 @@ async def test_synthetic_50_case_evolution_release_and_regression_rollback() -> 
 
                 shadow = await apply_and_ack("shadow")
                 assert shadow["state"] == "shadow"
-                canary = await apply_and_ack("canary")
+                await authorize("canary")
+                applied = []
+                looked_up = []
+
+                async def lose_ack(_gateway, command: SkillReleaseCommand) -> None:
+                    async with evolution_factory() as receiver:
+                        await SqlAlchemySkillReleaseStore(receiver).apply(command)
+                        await receiver.commit()
+                    applied.append(command.command_id)
+                    raise httpx.ReadTimeout("canary response lost after receiver commit")
+
+                async def lookup(_gateway, command: SkillReleaseCommand) -> dict | None:
+                    looked_up.append(command.command_id)
+                    async with evolution_factory() as receiver:
+                        receipt = await SqlAlchemySkillReleaseStore(receiver).get_command(
+                            command.command_id,
+                            skill_id=command.skill_id,
+                            baseline_version=command.baseline_version,
+                            candidate_version=command.candidate_version,
+                        )
+                    if receipt is None:
+                        return None
+                    assert receipt["payload_hash"] == canonical_hash(command.model_dump(mode="json"))
+                    assert receipt["deployment_id"] == command.deployment_id
+                    return receipt["response"]
+
+                async def get_uow() -> AsyncIterator[ControlPlaneUnitOfWork]:
+                    async with control_plane_factory() as session:
+                        yield ControlPlaneUnitOfWork(session)
+
+                monkeypatch.setattr(HttpEvolutionDeploymentGateway, "apply", lose_ack)
+                monkeypatch.setattr(HttpEvolutionDeploymentGateway, "lookup", lookup)
+                app = FastAPI()
+                app.include_router(create_evolution_release_router(get_uow=get_uow))
+                app.dependency_overrides[require_operator] = lambda: OperatorPrincipal(
+                    actor, frozenset({company_id}), frozenset({"evolution:release"})
+                )
+                release_path = f"/evolution-proposals/{proposal_id}/release"
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app), base_url="http://control-plane",
+                ) as client:
+                    lost_ack = await client.post(release_path, json={**release_body, "action": "canary"})
+                    assert lost_ack.status_code == 502
+                    assert "evolution_release_pending_reconciliation" in lost_ack.text
+
+                    async with control_plane_factory() as reader:
+                        pending = await SqlAlchemyEvolutionDeploymentStore(reader).pending(
+                            company_id=company_id, proposal_id=proposal_id,
+                        )
+                    assert pending.action == "canary"
+                    assert applied == [pending.command_id]
+
+                    reconciled = await client.post(
+                        f"{release_path}/reconcile", params={"company_id": company_id},
+                    )
+                    assert reconciled.status_code == 200
+                    canary = reconciled.json()
+
+                assert applied == [pending.command_id]
+                assert looked_up == [pending.command_id, pending.command_id]
+                async with control_plane_factory() as reader:
+                    deployment = await reader.get(EvolutionDeploymentTable, pending.deployment_id)
+                    assert deployment is not None and deployment.state == "canary"
+                    assert deployment.command == pending.model_dump(mode="json")
+                    assert deployment.acknowledgement == canary
+                    approvals = await reader.scalars(
+                        select(ApprovalRequestTable).where(
+                            ApprovalRequestTable.company_id == company_id,
+                            ApprovalRequestTable.metadata_json["action"].as_string() == "canary",
+                        )
+                    )
+                    assert approvals.one().approval_id == pending.approval_id
+
+                async with evolution_factory() as reader:
+                    commands = await reader.scalars(
+                        select(EvolutionSkillReleaseCommand).where(
+                            EvolutionSkillReleaseCommand.deployment_id == pending.deployment_id,
+                            EvolutionSkillReleaseCommand.response["state"].as_string() == "canary",
+                        )
+                    )
+                    receipt = commands.one()
+                    assert receipt.command_id == pending.command_id
+                    assert receipt.response == canary
+                    release = await reader.get(EvolutionSkillRelease, pending.deployment_id)
+                    assert release is not None and release.state == "canary"
+                    assert (release.baseline_config_hash, release.candidate_config_hash) == (
+                        release_body["baseline_config_hash"], release_body["candidate_config_hash"],
+                    )
+                    experiments = await reader.scalars(
+                        select(EvolutionExperiment).where(EvolutionExperiment.skill_id == skill_id)
+                    )
+                    experiment = experiments.one()
+                    assert experiment.experiment_id == canary["experiment_id"]
+                    assert (experiment.control_version, experiment.candidate_version) == (1, 2)
                 assert canary["state"] == "canary"
 
                 # Simulated observations pass the canary gate, permitting the
@@ -267,6 +362,8 @@ async def test_synthetic_50_case_evolution_release_and_regression_rollback() -> 
                     {"temperature": 0},
                 )
                 assert retired_candidate is not None and retired_candidate.status == "retired"
+                assert skill_config_hash(restored) == release_body["baseline_config_hash"]
+                assert skill_config_hash(retired_candidate) == release_body["candidate_config_hash"]
                 assert release is not None and release.state == "rolled_back"
 
             audit_rows = (

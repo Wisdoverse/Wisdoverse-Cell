@@ -15,6 +15,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from shared.config import settings
+from shared.evolution.db import release_store
 from shared.evolution.db.release_store import (
     SkillReleaseError,
     SqlAlchemySkillReleaseStore,
@@ -179,10 +180,21 @@ async def test_postgres_different_deployments_cannot_open_two_skill_canaries() -
 
 
 @pytest.mark.asyncio
-async def test_postgres_expired_inflight_command_is_fenced_by_locked_receipt_lookup() -> None:
+async def test_postgres_expired_inflight_command_is_fenced_by_locked_receipt_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    receiver_now = datetime.now(UTC)
+
+    class ReceiverClock:
+        @staticmethod
+        def now(tz):
+            return receiver_now.astimezone(tz)
+
+    monkeypatch.setattr(release_store, "datetime", ReceiverClock)
+
     async with _postgres_schema_factory() as factory:
         baseline, candidate = await _seed_skills(factory)
-        expires_at = datetime.now(UTC) + timedelta(seconds=3)
+        expires_at = receiver_now + timedelta(seconds=3)
         expired_command = _command(baseline, candidate, expires_at=expires_at)
         holder = factory()
         apply_session = factory()
@@ -205,7 +217,23 @@ async def test_postgres_expired_inflight_command_is_fenced_by_locked_receipt_loo
                 .with_for_update()
             )
             apply_pid = await apply_session.scalar(text("SELECT pg_backend_pid()"))
-            assert apply_pid is not None
+            lookup_pid = await lookup_session.scalar(text("SELECT pg_backend_pid()"))
+            assert apply_pid is not None and lookup_pid is not None
+
+            async def wait_on_skill_lock(pid: int) -> None:
+                async with asyncio.timeout(30):
+                    while True:
+                        async with factory() as observer:
+                            waiting = await observer.scalar(
+                                text(
+                                    "SELECT wait_event_type = 'Lock' "
+                                    "FROM pg_stat_activity WHERE pid = :pid"
+                                ),
+                                {"pid": pid},
+                            )
+                        if waiting:
+                            return
+                        await asyncio.sleep(0.01)
 
             async def apply_expired() -> str:
                 try:
@@ -217,28 +245,8 @@ async def test_postgres_expired_inflight_command_is_fenced_by_locked_receipt_loo
                 return "committed"
 
             apply_task = asyncio.create_task(apply_expired())
-            loop = asyncio.get_running_loop()
-            lock_deadline = loop.time() + 2
-            waiting_on_lock = False
-            while loop.time() < lock_deadline:
-                async with factory() as observer:
-                    waiting_on_lock = bool(
-                        await observer.scalar(
-                            text(
-                                "SELECT wait_event_type = 'Lock' "
-                                "FROM pg_stat_activity WHERE pid = :pid"
-                            ),
-                            {"pid": apply_pid},
-                        )
-                    )
-                if waiting_on_lock:
-                    break
-                await asyncio.sleep(0.01)
-            assert waiting_on_lock, "command should be waiting on the held skill locks"
-
-            delay = (expires_at - datetime.now(UTC)).total_seconds() + 0.02
-            assert 0 < delay < 4
-            await asyncio.sleep(delay)
+            await wait_on_skill_lock(apply_pid)
+            receiver_now = expires_at + timedelta(microseconds=1)
             lookup_task = asyncio.create_task(
                 SqlAlchemySkillReleaseStore(lookup_session).get_command(
                     expired_command.command_id,
@@ -247,8 +255,7 @@ async def test_postgres_expired_inflight_command_is_fenced_by_locked_receipt_loo
                     candidate_version=expired_command.candidate_version,
                 )
             )
-            await asyncio.sleep(0.05)
-            assert not lookup_task.done(), "receipt lookup must wait on the same skill locks"
+            await wait_on_skill_lock(lookup_pid)
         finally:
             await holder.rollback()
             if apply_task is not None:
