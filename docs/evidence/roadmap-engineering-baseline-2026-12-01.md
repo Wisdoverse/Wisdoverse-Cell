@@ -421,6 +421,93 @@ files, up 778 lines from the preceding phase. The original size target is
 74,331 lines. The historical defect inventory and proofs outside the
 documented invariants remain open.
 
+## December maintenance results
+
+### Workflow latency and source size
+
+The frozen sequential workflow reference is 516 ms at p50 and 796 ms at
+p95. A 100× improvement would require at most 5.16 ms and 7.96 ms with
+the same accepted evidence, effects and cost. The paired reassignment trial
+verified 16/16 outcomes in each arm, charged $0.02 per outcome and used no
+model tokens. Acceptance p50/p95 increased from 1,936/3,907 ms to
+2,804/8,763 ms in this trial. The PostgreSQL change fixed two concurrent
+write failures and reduced SQL calls per workflow. [Command trial](control-plane-command-connections.md#reassignment-and-blocking-under-concurrent-writes)
+
+The fixture requires a newly launched process to supply its report before
+acceptance. On this shared host, 64 warm CPython 3.12.12 subprocess launches
+with the fixture command, a temporary working directory and verified JSON
+output took at least 21.72 ms, with a median of 83.01 ms. This isolates a
+necessary step for that adapter. Host scheduling and interpreter startup
+are part of this sample. It cannot establish a latency floor on other
+machines or for other adapters. [Synthetic report command](../../scripts/roadmap_acceptance_server.py)
+
+The original size target is 74,331 implementation lines. The same
+`git archive` counter applied to the starting revision and the combined
+code and tests from PRs #503–#515 gives the following totals. The second
+column of measurements excludes this receipt. Its Git tree is
+`6da6f47764a1a250ca9413f4a4858c2ade9b5ff7`.
+
+| Disjoint bucket | Start at `d9cd12628` | Combined | Change |
+|---|---:|---:|---:|
+| Implementation | 154,572 | 154,250 | −322 |
+| Tests | 126,816 | 127,465 | +649 |
+| Documentation | 37,912 | 38,091 | +179 |
+| Generated | 337 | 337 | 0 |
+| Locks | 19,145 | 19,145 | 0 |
+| Other text | 15,322 | 15,323 | +1 |
+| **All tracked text** | **354,104** | **354,611** | **+507** |
+
+The implementation still exceeds the target by 79,919 lines. The largest
+verified removals were unmounted Requirement Manager middleware, an unmounted
+home banner and ten copies of an outbox decoder. The mounted middleware,
+runtime delivery policies and persisted envelope fields have executable
+checks. Runtime entry points, migrations and external integrations require
+evidence from their callers and deployment contracts before removal.
+
+### What the status machines establish
+
+The earlier rank argument bounds the number of status changes. An ordered
+trace follows from the same cases. Starting with an empty buffer, rejection
+and same-status approval replay preserve both state and buffer. An allowed
+edge copies only the status and appends exactly one event with the previous
+status, target and original identity. Induction over a finite sequence gives
+the status after every prefix and the exact list of successful changes in
+order. Draining copies and clears that list. This covers one in-memory
+aggregate, valid enum requests, successful memory operations and calls
+through its public methods. The two-step tests check all 216 AgentRun paths
+and 125 ApprovalRequest paths against independent expected graphs.
+[Run aggregate](../../shared/control_plane/domain/agent_run.py) ·
+[Approval aggregate](../../shared/control_plane/domain/approval_request.py) ·
+[Executable properties](../architecture/testing-strategy.md#21-domain-unit-tests)
+
+The latest run's terminal status cannot establish that an agent is idle.
+A running earlier job and a later successful job are a counterexample.
+The UI property exercises all 288 combinations of two loaded statuses,
+encounter order and role lifecycle. A guarantee about runs outside the
+loaded evidence window would require additional information from the
+server. Native receipt replay has a separate proof with a retained-key and
+terminal-response assumption. [Home status](../overview/product-model.md) ·
+[Receipt retention](../runbooks/native-executor.md)
+
+### Evidence still needed
+
+At the starting revision `d9cd12628` (2026-12-01 14:13:42 UTC), 29 of
+379 public non-merge commit subjects carried a conventional fix prefix.
+A separate GitHub audit found 347 public PRs merged by that cutoff and
+zero closed standalone issues labeled `bug`. Two PRs illustrate why the
+commit count misses fixes. The connection-starvation and deadlock fix was
+squashed with a `perf` subject, and the worker deployment fix lost its
+`fix` prefix on merge. The repository has PostgreSQL command-contention
+tests and worker/Compose contract checks for these cases. Historical
+internal incidents and fixes require their own source inventory before
+a coverage denominator can be established. [Connection contention #487](https://github.com/Wisdoverse/Wisdoverse-Cell/pull/487) ·
+[Worker deployment #500](https://github.com/Wisdoverse/Wisdoverse-Cell/pull/500)
+
+The live pilot still needs a target environment, a responsible business
+reviewer and a source of provider charges. The M3 PostgreSQL case uses
+frozen synthetic evaluations. Target staging observations, release SLOs
+and operator sign-off remain open.
+
 ## Dev workflow history reads
 
 The Dev runtime recovers the first qualifying intake, the last qualifying plan
