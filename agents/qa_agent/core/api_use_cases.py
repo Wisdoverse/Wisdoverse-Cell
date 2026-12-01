@@ -139,7 +139,7 @@ class QAApiUseCase:
                 "run_id": result.run_id,
                 "status": qa_api_status_from_l0_gate(result.summary.l0_gate),
                 "agent_name": command.agent_name,
-                "level": command.level,
+                "level": "l0" if result.raw_report.get("source_evidence") else command.level,
                 "summary": result.summary,
                 "duration_seconds": result.duration_seconds,
                 "notification_summary": result.notification_summary,

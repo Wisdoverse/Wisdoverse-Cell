@@ -44,6 +44,9 @@ class AcceptanceRunCompleted:
     duration_seconds: float
     report_markdown: str | None
     completed_at: datetime
+    source_evidence: Mapping[str, Any] | None = None
+    source_retryable: bool = False
+    qa_trigger_event_id: str | None = None
 
     @property
     def blocking_findings(self) -> list[Mapping[str, Any]]:
@@ -171,6 +174,9 @@ class AcceptanceRun:
         duration_seconds: float,
         report_markdown: str | None,
         completed_at: datetime | None = None,
+        source_evidence: Mapping[str, Any] | None = None,
+        source_retryable: bool = False,
+        qa_trigger_event_id: str | None = None,
     ) -> None:
         """Complete a running run and raise its completion event."""
         if self.status is not AcceptanceRunStatus.RUNNING:
@@ -209,6 +215,9 @@ class AcceptanceRun:
                 duration_seconds=self.duration_seconds,
                 report_markdown=self.report_markdown,
                 completed_at=completed_time,
+                source_evidence=dict(source_evidence) if source_evidence is not None else None,
+                source_retryable=source_retryable,
+                qa_trigger_event_id=qa_trigger_event_id,
             )
         )
 

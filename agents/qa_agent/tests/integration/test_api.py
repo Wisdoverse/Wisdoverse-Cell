@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
 
 from agents.qa_agent.app.main import app
+from agents.qa_agent.core.acceptance_execution_use_cases import QAPersistenceError
 from agents.qa_agent.models.schemas import (
     AcceptanceExecutionResult,
     AcceptanceSummary,
@@ -48,6 +49,7 @@ async def test_trigger_run_success(auth_headers):
         l0_failures=0,
         l1_warnings=0,
     )
+    mock_result.raw_report = {}
     mock_result.duration_seconds = 1.5
     mock_result.run_id = "run_123"
     mock_result.notification_summary = {"feishu": {"sent": True}}
@@ -89,11 +91,15 @@ async def test_trigger_run_timeout_uses_shared_error_contract(auth_headers):
     assert response.headers["x-error-code"] == ApiErrorCode.QA_RUN_TIMEOUT.value
 
 
+@pytest.mark.parametrize("error", [
+    RuntimeError("runner crashed"),
+    QAPersistenceError("QA run could not be persisted."),
+])
 @pytest.mark.asyncio
-async def test_trigger_run_failure_uses_shared_error_contract(auth_headers):
-    """Run failures keep the old detail shape and expose a stable error code."""
+async def test_trigger_run_failure_uses_shared_error_contract(auth_headers, error):
+    """Run failures keep the detail shape and expose a stable error code."""
     mock_agent = AsyncMock()
-    mock_agent.run_acceptance.side_effect = RuntimeError("runner crashed")
+    mock_agent.run_acceptance.side_effect = error
 
     with patch("agents.qa_agent.api.qa.get_agent", return_value=mock_agent):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
@@ -104,7 +110,7 @@ async def test_trigger_run_failure_uses_shared_error_contract(auth_headers):
             )
 
     assert response.status_code == 500
-    assert response.json()["detail"] == "QA acceptance run failed: runner crashed"
+    assert response.json()["detail"] == f"QA acceptance run failed: {error}"
     assert response.headers["x-error-code"] == ApiErrorCode.QA_RUN_FAILED.value
 
 

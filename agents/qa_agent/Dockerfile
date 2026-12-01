@@ -49,6 +49,7 @@ ENV PATH="/opt/venv/bin:$PATH"
 COPY --chown=appuser:appgroup shared/ /app/shared/
 COPY --chown=appuser:appgroup agents/qa_agent/ /app/agents/qa_agent/
 COPY --chown=appuser:appgroup .acceptance/ /app/.acceptance/
+COPY --chown=appuser:appgroup pyproject.toml /app/pyproject.toml
 
 ENV PYTHONPATH=/app \
     PYTHONDONTWRITEBYTECODE=1 \

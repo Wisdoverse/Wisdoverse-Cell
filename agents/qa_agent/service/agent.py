@@ -9,17 +9,17 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from sqlalchemy.exc import IntegrityError
-
 from shared.core import EventPublisher
 from shared.core.identifiers import AcceptanceRunId
 from shared.infra.event_bus import EventBus, event_bus
 from shared.infra.event_publisher import EventBusEventPublisher
+from shared.integrations.gitlab import GitLabClient
 from shared.schemas.agent import BaseAgent
 from shared.schemas.event import Event, EventTypes
 from shared.utils.logger import get_logger
 
 from ..adapters.acceptance_request_acl import QAAcceptanceRequestACL
+from ..adapters.gitlab_source import GitLabDeliverySource
 from ..core.acceptance_execution_use_cases import (
     QAAcceptanceExecutionUseCase,
 )
@@ -34,6 +34,7 @@ from ..core.outbox_ports import QAEventOutboxStore
 from ..core.request_use_cases import QARequestUseCase
 from ..core.run_query_use_cases import QARunQueryUseCase
 from ..core.run_store import QAAcceptanceRunStore
+from ..core.source_ports import QADeliverySourcePort
 from ..db.database import DatabaseManager, db_manager
 from ..db.health_store import SqlAlchemyQAHealthStore
 from ..db.outbox_store import SqlAlchemyQAEventOutboxStore
@@ -63,6 +64,7 @@ class QAAgent(BaseAgent):
         outbox_store: QAEventOutboxStore | None = None,
         run_store: QAAcceptanceRunStore | None = None,
         health_store: QAHealthStore | None = None,
+        delivery_source: QADeliverySourcePort | None = None,
     ):
         super().__init__(
             agent_id="qa-agent",
@@ -95,11 +97,11 @@ class QAAgent(BaseAgent):
         self._acceptance_execution = QAAcceptanceExecutionUseCase(
             uow_factory=self._acceptance_uow_factory,
             runner=self._runner,
+            delivery_source=delivery_source or GitLabDeliverySource(GitLabClient()),
             notifier=self._notifier,
             run_store=self._run_store,
             publish_staged_events=self._outbox_delivery.publish_staged_events,
             record_metrics=self._record_metrics,
-            duplicate_persist_error_types=(IntegrityError,),
         )
         self._application = QAApplicationFacade(
             acceptance_execution=self._acceptance_execution,

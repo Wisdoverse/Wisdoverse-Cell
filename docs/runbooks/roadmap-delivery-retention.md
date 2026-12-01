@@ -39,19 +39,25 @@ runtime logs/readiness and tracing. Logs omit tokens and reviewed content.
 
 ## Dev QA correlation rollout
 
-Pause new Dev intake during the rollout. Record affected work packages with
-their Dev task, Forge workflow, GitLab MR, and latest QA run. Confirm each
-Forge workflow and MR state at the provider before deciding how to resume work.
+Pause new Dev intake during the rollout. Pause any legacy Dev callback consumer
+that accepts verdicts by IID. Record affected work packages with their Dev task,
+Forge workflow, GitLab MR, and latest QA run. Confirm each Forge workflow and MR
+state at the provider before deciding how to resume work.
 
-1. Deploy the fail-closed QA and Dev compatibility release. All QA completions
-   leave tasks at their current status. Active tasks can remain in `mr_created`
-   or `reviewing` until the correlated path is available or an operator closes them.
-2. Apply the shared Alembic migration `20261001_dev_qa_handoff`. Deploy the
-   correlated Dev consumer. Keep intake paused while QA still emits legacy callbacks.
-3. Deploy the QA producer that verifies GitLab source. Confirm the QA outbox
-   emits source evidence for the same project, IID, head, and Dev trigger.
+1. Apply the shared Alembic migration `20261001_dev_qa_handoff`.
+2. Deploy the receipt-aware Dev consumer from the combined Dev and QA release.
+   Confirm that legacy callbacks leave the task awaiting QA.
+3. Deploy the verified-source QA producer from the same release. Confirm the
+   QA outbox emits evidence for the same project, IID, head, and Dev trigger.
 4. Verify one approved delivery through the GitLab read, QA run, and Dev status.
    Confirm the stored evidence after a Dev restart. Resume intake after the operator accepts the result.
+
+This release builds on broker redelivery (#476), atomic Dev outcomes (#477),
+and the operator ingress route (#475). The
+[broker acceptance test](../../tests/integration/test_dev_qa_delivery.py) uses
+PostgreSQL 18, Redis Streams, and synthetic GitLab data served on loopback.
+It checks restart, same-head recovery, verified receipts, and replay.
+The archived four-runtime intake, live provider delivery, and M1 acceptance remain open.
 
 After the migration, use the Dev owner's read-only database access to inventory old tasks.
 Use the Dev API to change individual tasks.
@@ -90,9 +96,10 @@ the latest workflow log lacks task input. Use the replacement path for cutover.
 Keep the original row and callback history. Each replacement must pass the normal
 approval and QA gates.
 
-If rollout verification fails, pause intake and return QA and Dev to the approved
-fail-closed compatibility release. Retain the additive schema and outbox records.
-Reconcile pending requests by their stored triggers before resuming the correlated path.
+If rollout verification fails, pause intake and the verified QA producer.
+Use the approved fail-closed compatibility consumer, if available.
+Otherwise keep the Dev callback consumer stopped. Retain the additive schema and
+outbox records. Reconcile pending requests by their stored triggers before resuming.
 
 ## Physical audit and knowledge retention
 

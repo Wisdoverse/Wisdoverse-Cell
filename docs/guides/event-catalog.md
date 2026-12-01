@@ -420,13 +420,41 @@ gate, L1/L2, finding, and public API status vocabulary exposed by these events
 is the shared Published Language in `shared/core/qa_acceptance.py`, so
 downstream contexts such as Dev classify QA results without importing QA Agent
 internals. The QA runtime outbox dispatcher retries pending rows if immediate
-post-commit publish fails.
+post-commit publish fails. A failed transaction leaves the request pending for
+broker redelivery. Retrying an uncommitted request can repeat bounded source reads.
+An existing committed run prevents another report or completion event.
 
-Delivery requests with unverified source currently produce an L0 `ERROR` in
-`qa.acceptance-completed`. The event records the source diagnostic. Dev marks
-the task complete only after an L0 `PASS`. An L0 `ERROR` leaves the task in
-review without a code rework attempt. See the
-[QA run scope](../../agents/qa_agent/README.md#run-scope-and-verdicts).
+A verified GitLab result adds `source_evidence` to `qa.acceptance-completed`
+and, for an L0 failure, `qa.gate-failed`. The outer `run_id` identifies the QA
+run. A verified Dev result includes the outer GitLab project ID, MR IID,
+and commit SHA. Manual and other inspection results retain identity in
+`source_evidence` and in QA history.
+
+| `source_evidence` field | Value |
+|---|---|
+| `scope` | `runtime-python-l0` |
+| `gitlab_project_id`, `mr_iid`, `head_sha` | Verified same-project MR and full head SHA |
+| `qa_trigger_event_id` | Original Dev QA request event ID, or null for an inspection |
+| `runtime_target` | Verified catalog package path |
+| `files_checked` | Number of Python files passed to the installed L0 runner |
+| `manifest_sha256` | SHA-256 of the complete checked manifest |
+| `report_sha256` | SHA-256 of the canonical report and verified binding |
+
+The stored report contains the complete manifest in lexical POSIX path order.
+An unverified delivery produces an L0 `ERROR` diagnostic without an outer MR IID,
+project ID, or commit SHA.
+The stored QA run retains the request identifiers.
+Incomplete GitLab revisions, transport timeouts, HTTP 408, 429, and 5xx are retryable.
+The completion event sets `source_retryable: true` for these source failures.
+For Dev requests, it also sets the top-level `qa_trigger_event_id` to the failed request ID.
+The diagnostic omits `source_evidence` and leaves the task in review.
+A Dev operator can request a fresh QA trigger for the same verified head with `refresh_qa_handoff`.
+Replaying an old trigger preserves its original receipt and the code rework budget.
+A verified manual inspection keeps the project, MR, and SHA in the receipt.
+Its receipt has a null QA trigger.
+Deploy the Dev consumer that checks the receipt before enabling verified source QA.
+Legacy outbox events can still exist after this change.
+See the [QA run scope](../../agents/qa_agent/README.md#run-scope-and-verdicts).
 
 The dev agent publishes workflow-created, merge-request-created, task-completed,
 and task-failed evidence, and may request QA with `qa.run-requested` after
@@ -440,7 +468,7 @@ Example `qa.run-requested` payload:
 {
   "agent_name": "dev-agent",
   "level": "all",
-  "commit_sha": "abc1234",
+  "commit_sha": "abc1234abc1234abc1234abc1234abc1234abc12",
   "files_changed": ["agents/dev_agent/service/agent.py"],
   "mr_iid": 137,
   "gitlab_project_id": 42,

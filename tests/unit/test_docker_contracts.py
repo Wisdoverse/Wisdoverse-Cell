@@ -102,6 +102,7 @@ def test_qa_runtime_installs_ruff_for_acceptance_checks() -> None:
     dockerfile = Path("docker/Dockerfile.agents").read_text()
     assert "COPY agents/qa_agent/requirements.txt /build/requirements-qa.txt" in dockerfile
     assert "-r /build/requirements-qa.txt" in dockerfile
+    assert "pyproject.toml /app/pyproject.toml" in dockerfile
     assert requirement in Path("agents/qa_agent/requirements.txt").read_text().splitlines()
 
 

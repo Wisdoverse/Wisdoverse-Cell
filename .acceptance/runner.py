@@ -24,6 +24,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG_PATH = Path(__file__).resolve().parent / "config.yaml"
+RUFF_CONFIG_PATH = ROOT / "pyproject.toml"
+SOURCE_INVENTORY: frozenset[str] | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -50,6 +52,7 @@ class AcceptanceReport:
     results: list[dict] = field(default_factory=list)
     duration_seconds: float = 0.0
     error: str | None = None
+    checked_files: list[str] | None = None
 
     def add(self, result: CheckResult) -> None:
         self.results.append(asdict(result))
@@ -151,6 +154,8 @@ def _collect_python_files(target: str, diff_ref: str | None) -> tuple[Path, list
 
     if any(not f.is_file() or f.resolve() != f for f in files):
         raise ValueError("The target contains a Python path that is not a regular file.")
+    if SOURCE_INVENTORY is not None and any(f.stat().st_size > 0 for f in files):
+        return target_path, files
     return target_path, [f for f in files if f.stat().st_size > 0]
 
 
@@ -326,7 +331,7 @@ def check_deprecated_imports(files: list[Path], config: dict) -> list[CheckResul
                             "architecture",
                             "deprecated_imports",
                             "FAIL",
-                            details=f"Deprecated import: {line.strip()}",
+                            details=f"Use the canonical import instead of {pattern}.",
                             file=rel,
                             line=i,
                         )
@@ -366,7 +371,7 @@ def check_event_format(files: list[Path], config: dict) -> list[CheckResult]:
                         "architecture",
                         "event_format",
                         "FAIL",
-                        details=f"Raw event_type string, use EventTypes: {line.strip()[:60]}",
+                        details="Use an EventTypes constant for the event type.",
                         file=rel,
                         line=i,
                     )
@@ -457,15 +462,18 @@ def check_hallucinated_imports(files: list[Path], config: dict) -> list[CheckRes
             if not module:
                 continue
             # Only check project-internal imports
-            if not (module.startswith("shared.") or module.startswith("agents.")):
+            if not module.startswith(("shared.", "agents.", "services.")):
                 continue
             # Convert module path to filesystem path
             module_path = ROOT / module.replace(".", "/")
-            if not (
-                module_path.exists()
-                or module_path.with_suffix(".py").exists()
-                or (module_path / "__init__.py").exists()
-            ):
+            candidates = (module_path, module_path.with_suffix(".py"), module_path / "__init__.py")
+            found_module = any(
+                path.relative_to(ROOT).as_posix() in SOURCE_INVENTORY
+                or f"{path.relative_to(ROOT).as_posix()}/" in SOURCE_INVENTORY
+                if SOURCE_INVENTORY is not None else path.exists()
+                for path in candidates
+            )
+            if not found_module:
                 results.append(
                     CheckResult(
                         "L0",
@@ -490,7 +498,8 @@ def check_ruff(files: list[Path], config: dict) -> list[CheckResult]:
 
     result = subprocess.run(
         [
-            "ruff", "check", *(str(f) for f in files),
+            "ruff", "check", "--config", str(RUFF_CONFIG_PATH), "--no-cache",
+            *(str(f) for f in files),
             "--select", "E,F", "--ignore", "E501", "--no-fix", "--no-force-exclude",
             "--output-format", "json",
         ],
@@ -511,8 +520,15 @@ def check_ruff(files: list[Path], config: dict) -> list[CheckResult]:
             "quality",
             "ruff_check",
             "FAIL",
-            details=f"{issue.get('code', '?')}: {issue.get('message', '?')}",
-            file=issue.get("filename", ""),
+            details=(
+                f"Ruff rule {issue.get('code', '?')}"
+                if SOURCE_INVENTORY is not None
+                else f"{issue.get('code', '?')}: {issue.get('message', '?')}"
+            ),
+            file=(
+                Path(issue["filename"]).relative_to(ROOT).as_posix()
+                if SOURCE_INVENTORY is not None else issue.get("filename", "")
+            ),
             line=issue.get("location", {}).get("row"),
         )
         for issue in issues[:20]
@@ -552,7 +568,12 @@ def check_test_coverage(files: list[Path], config: dict) -> list[CheckResult]:
     results = []
     for agent_name, agent_path in sorted(affected_agents.items()):
         test_dir = agent_path / "tests"
-        if not test_dir.is_dir() or test_dir.is_symlink():
+        has_tests = (
+            f"{test_dir.relative_to(ROOT).as_posix()}/" in SOURCE_INVENTORY
+            if SOURCE_INVENTORY is not None
+            else test_dir.is_dir() and not test_dir.is_symlink()
+        )
+        if not has_tests:
             results.append(
                 CheckResult(
                     "L0",
@@ -876,6 +897,8 @@ def run(target: str, level: str, diff_ref: str | None, mr_id: str) -> Acceptance
     try:
         target_path, files = _collect_python_files(target, diff_ref)
         report.target = target_path.relative_to(ROOT).as_posix()
+        if SOURCE_INVENTORY is not None:
+            report.checked_files = sorted(file.relative_to(ROOT).as_posix() for file in files)
     except ValueError as exc:
         report.error = str(exc)
         files = []
@@ -952,19 +975,33 @@ def run(target: str, level: str, diff_ref: str | None, mr_id: str) -> Acceptance
 
 
 def main():
+    global ROOT, SOURCE_INVENTORY
     parser = argparse.ArgumentParser(description="Acceptance Framework Runner")
     parser.add_argument("--target", default="agents/", help="Directory or file to check")
     parser.add_argument("--level", choices=["l0", "l1", "l2", "all"], default="all")
     parser.add_argument("--diff", default=None, help="Git diff ref (e.g. HEAD~1, origin/main)")
     parser.add_argument("--format", choices=["json", "markdown", "both"], default="json")
     parser.add_argument("--mr-id", default="", help="MR identifier for report")
+    parser.add_argument("--source-root", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--source-inventory", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--output", default=None, help="Output file path (default: stdout)")
     args = parser.parse_args()
+
+    if args.source_root is not None or args.source_inventory is not None:
+        if (
+            args.source_root is None or args.source_inventory is None
+            or args.level != "l0" or args.diff is not None
+        ):
+            parser.error("A verified snapshot requires a source root, inventory, and L0 only.")
+        SOURCE_INVENTORY = frozenset(json.loads(args.source_inventory.read_text()))
+        ROOT = args.source_root.resolve(strict=True)
 
     report = run(args.target, args.level, args.diff, args.mr_id)
 
     if args.format != "markdown":
         data = asdict(report)
+        if data["checked_files"] is None:
+            del data["checked_files"]
         if args.format == "both":
             data["markdown"] = format_markdown(report)
         output = json.dumps(data, indent=2, ensure_ascii=False)

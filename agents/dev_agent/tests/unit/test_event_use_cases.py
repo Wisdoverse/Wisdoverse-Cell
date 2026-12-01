@@ -294,6 +294,32 @@ async def test_qa_result_missing_mr_iid_returns_no_events() -> None:
     context.uow.rollback.assert_not_awaited()
 
 
+@pytest.mark.parametrize("verdict", ["PASS", "FAIL", "ERROR"])
+@pytest.mark.parametrize("trigger", ["event", "manual"])
+@pytest.mark.asyncio
+async def test_unverified_qa_completion_cannot_update_a_reviewing_task(verdict, trigger) -> None:
+    repo = AsyncMock()
+    repo.lock_by_mr_iid.return_value = SimpleNamespace(id="dev-1", status="reviewing", mr_iid=7)
+    use_case, context = _use_case(repo=repo)
+    payload = {
+        key: value for key, value in _CALLBACK.items()
+        if key != "source_evidence"
+    }
+    payload.update(trigger=trigger, summary={"l0_gate": verdict})
+
+    assert await use_case.handle(Event.create(
+        event_type=EventTypes.QA_ACCEPTANCE_COMPLETED,
+        source_agent="qa-agent",
+        payload=payload,
+        trace_id="trace-qa",
+    )) == []
+
+    repo.lock_by_mr_iid.assert_not_awaited()
+    repo.update_status.assert_not_awaited()
+    context.uow.commit.assert_not_awaited()
+    context.uow.rollback.assert_not_awaited()
+
+
 @pytest.mark.asyncio
 async def test_qa_result_ignores_wrong_task_status() -> None:
     repo = AsyncMock()

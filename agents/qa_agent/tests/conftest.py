@@ -31,6 +31,7 @@ os.environ.setdefault("POSTGRES_PASSWORD", "test")
 from agents.qa_agent.models.base import Base
 from agents.qa_agent.models.qa import QAAcceptanceResult, QAAcceptanceRun  # noqa: F401
 from shared.testing import dispose_module_engines
+from tests.helpers.gitlab_source import serve_gitlab_source
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -80,3 +81,9 @@ def mock_event_bus():
     """Mock EventBus"""
     bus = AsyncMock()
     return bus
+
+
+@pytest.fixture
+def gitlab_source_server():
+    with serve_gitlab_source() as server:
+        yield server

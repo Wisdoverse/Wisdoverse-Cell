@@ -89,7 +89,9 @@ PYTEST_ROADMAP_PATHS = \
 	tests/integration/test_recurring_work_acceptance.py \
 	tests/integration/test_physical_retention.py \
 	tests/integration/test_requirement_delivery_handoff.py \
-	tests/integration/test_dev_qa_delivery.py
+	tests/integration/test_dev_qa_delivery.py \
+	agents/qa_agent/tests/integration/test_persistence_recovery.py \
+	agents/qa_agent/tests/integration/test_verified_source_postgres.py
 
 PYTEST_E2E_PATHS = \
 	tests/e2e \

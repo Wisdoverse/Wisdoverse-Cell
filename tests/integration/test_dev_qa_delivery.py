@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+from contextlib import AsyncExitStack, asynccontextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 from unittest.mock import AsyncMock
@@ -10,8 +11,10 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
+from pydantic import SecretStr
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.schema import CreateSchema, DropSchema
 
 from agents.dev_agent.adapters.gitlab_client import GitLabClient
 from agents.dev_agent.core.config import DevCoreConfig
@@ -20,9 +23,17 @@ from agents.dev_agent.core.notifier import DevNotifier
 from agents.dev_agent.db.database import DatabaseManager
 from agents.dev_agent.models.dev import DevAgentEventOutbox, DevAgentTask, DevAgentWorkflowLog
 from agents.dev_agent.service.agent import DevAgent
+from agents.qa_agent.core.delivery_evidence import read_delivery_evidence
+from agents.qa_agent.db.database import DatabaseManager as QADatabaseManager
+from agents.qa_agent.models.qa import QAAcceptanceRun, QAEventOutbox
+from agents.qa_agent.service.agent import QAAgent
+from shared.app.runtime import AgentRuntime
+from shared.config import settings
 from shared.core.ids import generate_id, generate_ulid
+from shared.infra.event_bus import EventBus
 from shared.schemas.agent import RetryableEventError
 from shared.schemas.event import Event, EventTypes
+from tests.helpers.gitlab_source import serve_gitlab_source
 
 DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "")
 _PROJECT = 42
@@ -71,12 +82,12 @@ async def dev_database():
         await database.close()
 
 
-async def _seed_reviewing_task(database, retry_count=0, *, ready=True):
+async def _seed_reviewing_task(database, retry_count=0, *, ready=True, mr_iid=7):
     handoff = DevQAHandoff(
         workflow_id="qa-delivery-workflow",
         wp_id=42,
         gitlab_project_id=_PROJECT,
-        mr_iid=7,
+        mr_iid=mr_iid,
         head_sha=_HEAD,
         qa_trigger_event_id=_TRIGGER,
         agent_name="dev-agent",
@@ -91,8 +102,8 @@ async def _seed_reviewing_task(database, retry_count=0, *, ready=True):
                 workflow_id=handoff.workflow_id,
                 gitlab_project_id=_PROJECT,
                 qa_handoff=handoff.model_dump() if ready else None,
-                mr_iid=7,
-                mr_url="https://gitlab.example.test/merge_requests/7",
+                mr_iid=mr_iid,
+                mr_url=f"https://gitlab.example.test/merge_requests/{mr_iid}",
                 retry_count=retry_count,
             )
         )
@@ -106,8 +117,8 @@ async def _seed_reviewing_task(database, retry_count=0, *, ready=True):
         )
 
 
-def _agent(database, notifier, *, publisher=None, gitlab=None):
-    agent = DevAgent(bus=AsyncMock(), event_publisher=publisher)
+def _agent(database, notifier, *, publisher=None, gitlab=None, bus=None):
+    agent = DevAgent(bus=bus if bus is not None else AsyncMock(), event_publisher=publisher)
     agent._db_manager = database
     agent._core_config = DevCoreConfig.from_values(gitlab_project_id=_PROJECT)
     agent._gitlab_client = gitlab if gitlab is not None else AsyncMock()
@@ -543,6 +554,167 @@ async def test_postgres_live_gitlab_head_and_scoped_callback_correlation(
         assert set(requests) == {("/api/v4/projects/42/merge_requests/7", "synthetic-private-token")}
     finally:
         await gitlab.close()
+
+
+async def test_verified_dev_qa_recovery_crosses_broker_and_survives_restart(dev_database, monkeypatch):
+    dev_db, _ = dev_database
+    qa_db = QADatabaseManager(database_url=DATABASE_URL)
+    qa_schema = f"qa_dev_delivery_test_{uuid4().hex}"
+    qa_db.engine.update_execution_options(schema_translate_map={None: qa_schema})
+    bus = EventBus(redis_url=os.environ["TEST_REDIS_URL"], queue_prefix=f"dev-qa:{uuid4().hex}")
+    await bus.connect()
+    redis = bus._redis
+    dev_notifier = AsyncMock(spec=DevNotifier)
+    qa_notifier = AsyncMock()
+    qa_notifier.notify_all.return_value = {}
+    forge = AsyncMock()
+    await _seed_reviewing_task(dev_db, ready=False, mr_iid=1)
+    status_request = {"action": "get_task_status", "wp_id": 42}
+    refresh = {"action": "refresh_qa_handoff", "task_id": "qa-delivery-task"}
+
+    @asynccontextmanager
+    async def start_runtimes(gitlab):
+        dev_agent = _agent(dev_db, dev_notifier, gitlab=gitlab, bus=bus)
+        dev_agent._forge = forge
+        dev_runtime = AgentRuntime(dev_agent)
+        qa_runtime = AgentRuntime(QAAgent(db=qa_db, bus=bus, notifier=qa_notifier))
+        async with AsyncExitStack() as cleanup:
+            for runtime in (dev_runtime, qa_runtime):
+                await runtime.startup()
+                cleanup.push_async_callback(runtime.shutdown)
+                runtime.start_event_loop()
+            yield dev_runtime.agent
+
+    async def wait_for_ack(group, event):
+        key = bus._processed_event_key(group, event.event_id)
+        async with asyncio.timeout(30):
+            while not await redis.exists(key) or await bus.get_pending_count(event.event_type, group):
+                await asyncio.sleep(0.02)
+
+    async def wait_for_completion(trigger_id):
+        stream = bus._get_stream_key(EventTypes.QA_ACCEPTANCE_COMPLETED)
+        async with asyncio.timeout(30):
+            while True:
+                for _, fields in await redis.xrange(stream):
+                    event = Event.model_validate_json(fields["data"])
+                    evidence = event.payload.get("source_evidence") or {}
+                    if trigger_id in (event.payload.get("qa_trigger_event_id"),
+                                      evidence.get("qa_trigger_event_id")):
+                        await wait_for_ack("dev-agent", event)
+                        return event
+                await asyncio.sleep(0.02)
+
+    try:
+        async with qa_db.engine.begin() as connection:
+            await connection.execute(CreateSchema(qa_schema))
+        await qa_db.create_tables()
+        with serve_gitlab_source() as fixture:
+            monkeypatch.setattr(settings, "gitlab_api_url", fixture.url)
+            monkeypatch.setattr(settings, "gitlab_project_id", "42")
+            monkeypatch.setattr(settings, "gitlab_qa_token", SecretStr("synthetic"))
+            gitlab = GitLabClient(fixture.url.removesuffix("/api/v4"), "synthetic", 42)
+            try:
+                fixture.fault["kind"] = "missing-base"
+                async with start_runtimes(gitlab) as dev:
+                    first = await dev.handle_request(refresh)
+                    assert first["status"] == "qa_requested"
+                    first_trigger = first["qa_trigger_event_id"]
+                    unavailable = await wait_for_completion(first_trigger)
+                    assert unavailable.payload["summary"]["l0_gate"] == "ERROR"
+                    assert unavailable.payload["source_retryable"] is True
+                    assert unavailable.payload.get("source_evidence") is None
+                    held = await dev.handle_request(status_request)
+                    assert held["status"] == "reviewing" and held["retry_count"] == 0
+                    assert held["qa_handoff"]["recovery_reason"] == "qa_source_unavailable"
+
+                    legacy = Event.create(
+                        event_type=EventTypes.QA_ACCEPTANCE_COMPLETED,
+                        source_agent="qa-agent",
+                        payload={"run_id": generate_ulid(), "mr_iid": 1, "agent_name": "dev-agent",
+                                 "trigger": "event", "summary": {"l0_gate": "PASS"}},
+                    )
+                    assert await bus.publish(legacy)
+                    await wait_for_ack("dev-agent", legacy)
+                    assert await dev.handle_request(status_request) == held
+
+                fixture.fault["kind"] = ""
+                async with start_runtimes(gitlab) as dev:
+                    assert await dev.handle_request(status_request) == held
+                    refresh["expected_qa_trigger_event_id"] = first_trigger
+                    competing = await asyncio.gather(dev.handle_request(refresh), dev.handle_request(refresh))
+                    [staged] = [result for result in competing if result.get("status") == "qa_requested"]
+                    assert sum(row.get("error_code") == "qa_handoff_trigger_conflict" for row in competing) == 1
+                    second_trigger = staged["qa_trigger_event_id"]
+                    assert first_trigger != second_trigger
+                    completed = await wait_for_completion(second_trigger)
+                    accepted = await dev.handle_request(status_request)
+                    assert accepted["status"] == "completed" and accepted["retry_count"] == 0
+                    assert accepted["workflow_id"] == held["workflow_id"]
+                    assert accepted["qa_handoff"]["qa_trigger_event_id"] == second_trigger
+                    assert "recovery_reason" not in accepted["qa_handoff"]
+                    assert accepted["qa_handoff"]["forge_source_provenance"] == "unverified"
+                    result = accepted["qa_handoff"]["accepted_result"]
+                    assert result["verdict"] == "PASS" and result["run_id"] == completed.payload["run_id"]
+                    evidence = completed.payload["source_evidence"]
+                    assert result["source_evidence"] == evidence
+                    assert (evidence["gitlab_project_id"], evidence["mr_iid"], evidence["head_sha"]) == (
+                        42, 1, fixture.passing,
+                    )
+
+                    reads = list(fixture.requests)
+                    for event in (unavailable, completed):
+                        await redis.delete(bus._processed_event_key("dev-agent", event.event_id))
+                        assert await bus.publish(event)
+                        await wait_for_ack("dev-agent", event)
+                    assert await dev.handle_request(status_request) == accepted
+                    assert fixture.requests == reads
+                    assert await bus.get_dead_letter_count() == 0
+
+                mr = "/api/v4/projects/42/merge_requests/1"
+                tree = "/api/v4/projects/42/repository/tree"
+                assert [path for path, _ in reads[:6]] == [mr, mr, mr, mr, tree, tree]
+                assert [query["ref"] for path, query in reads if path == tree] == [[fixture.base], [fixture.passing]]
+                assert len(reads[6:-2]) == evidence["files_checked"] == 4
+                assert all(path.startswith("/api/v4/projects/42/repository/blobs/") for path, _ in reads[6:-2])
+                assert [path for path, _ in reads[-2:]] == [mr, mr]
+            finally:
+                await gitlab.close()
+
+        async with qa_db.session() as session:
+            runs = {run.trigger_event_id: run for run in await session.scalars(select(QAAcceptanceRun))}
+            assert set(runs) == {first_trigger, second_trigger}
+            assert runs[first_trigger].id == unavailable.payload["run_id"]
+            assert runs[first_trigger].l0_status == "ERROR"
+            assert runs[second_trigger].id == result["run_id"]
+            assert runs[second_trigger].commit_sha == fixture.passing
+            receipt = read_delivery_evidence(runs[second_trigger].raw_report)
+            assert receipt is not None and receipt.model_dump() == evidence
+            qa_outbox = list(await session.scalars(select(QAEventOutbox)))
+            assert {row.event_id for row in qa_outbox} == {unavailable.event_id, completed.event_id}
+            assert len(qa_outbox) == 2
+            assert all(row.event_type == EventTypes.QA_ACCEPTANCE_COMPLETED for row in qa_outbox)
+            assert {row.status for row in qa_outbox} == {"published"}
+
+        status, dev_outbox = await _read_state(dev_db)
+        assert status == "completed" and len(dev_outbox) == 3
+        requests = [row for row in dev_outbox if row.event_type == EventTypes.QA_RUN_REQUESTED]
+        assert {row.event_id for row in requests} == {first_trigger, second_trigger}
+        assert {row.payload["commit_sha"] for row in requests} == {fixture.passing}
+        assert [row.event_type for row in dev_outbox].count(EventTypes.DEV_TASK_COMPLETED) == 1
+        assert {row.status for row in dev_outbox} == {"published"}
+        assert await bus.get_queue_length(EventTypes.DEV_TASK_COMPLETED) == 1
+        assert qa_notifier.notify_all.await_count == 2
+        dev_notifier.notify_task_completed.assert_awaited_once()
+        dev_notifier.notify_task_failed.assert_not_awaited()
+        assert forge.method_calls == []
+    finally:
+        keys = [key async for key in redis.scan_iter(match=f"{bus.queue_prefix}:*")]
+        if keys:
+            await redis.delete(*keys)
+        await bus.disconnect()
+        async with qa_db.engine.begin() as connection:
+            await connection.execute(DropSchema(qa_schema, cascade=True, if_exists=True))
+        await qa_db.close()
 
 
 async def test_postgres_legacy_qa_cutover_requires_stored_project(dev_database, gitlab_mr_http):
