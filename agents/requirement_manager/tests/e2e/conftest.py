@@ -22,8 +22,11 @@ if str(_project_root) not in sys.path:
 
 import logging
 import os
+from contextlib import asynccontextmanager
+from ipaddress import IPv6Address
 from typing import AsyncGenerator
 from unittest.mock import AsyncMock, patch
+from uuid import uuid4
 
 import pytest
 import pytest_asyncio
@@ -59,6 +62,7 @@ from agents.requirement_manager.service.agent import RequirementManagerAgent
 from shared.infra.event_bus import EventBus
 from shared.infra.llm_gateway import llm_gateway as _llm_gw_instance
 from shared.infra.milvus_store import MilvusVectorStore
+from shared.middleware import RateLimitMiddleware
 from shared.schemas.event import Event
 from shared.testing import dispose_module_engines
 
@@ -91,42 +95,22 @@ def _walk_middleware_tree(node, seen):
             yield from _walk_middleware_tree(child, seen)
 
 
-@pytest.fixture(autouse=True)
-def _reset_rate_limit_state() -> None:
-    """Clear in-memory rate-limit counters before each test.
-
-    `RateLimitMiddleware` keeps a per-client-IP request log on the middleware
-    instance. The FastAPI app is a module singleton, so the log persists across
-    tests; once the concurrency suite has burned through the per-window quota
-    every following test gets 429s.
-
-    Fails loudly if the middleware can't be located — a silent no-op here
-    would let a future Starlette/middleware rename re-introduce the cross-test
-    429 bleed without any signal.
-    """
-    from shared.middleware import RateLimitMiddleware
-
-    # Starlette builds `middleware_stack` lazily on the first ASGI call.
-    # Force a build so the rate limiter instance is reachable from the first
-    # test on — httpx ASGITransport doesn't trigger lifespan, which is the
-    # other path that would build it.
-    if app.middleware_stack is None:
-        app.middleware_stack = app.build_middleware_stack()
-
-    rate_limiters = [
-        node
-        for node in _walk_middleware_tree(app.middleware_stack, set())
-        if isinstance(node, RateLimitMiddleware)
-    ]
-    assert rate_limiters, (
-        "RateLimitMiddleware not reachable from app.middleware_stack — the "
-        "e2e suite relies on resetting its per-IP request log between tests. "
-        "If the middleware was renamed or removed, update this fixture; do "
-        "not just drop the assertion."
+@asynccontextmanager
+async def _isolated_http_transport() -> AsyncGenerator[ASGITransport, None]:
+    """Give each test its own Redis rate-limit identity and middleware connection."""
+    stack = app.build_middleware_stack()
+    limiter = next(
+        (node for node in _walk_middleware_tree(stack, set()) if isinstance(node, RateLimitMiddleware)),
+        None,
     )
-    for instance in rate_limiters:
-        instance._requests.clear()
-        instance._last_gc = 0.0
+    assert limiter is not None, "RateLimitMiddleware missing from the test app"
+    client_ip = str(IPv6Address(uuid4().int))
+    with patch.object(app, "middleware_stack", stack):
+        try:
+            yield ASGITransport(app=app, client=(client_ip, 0))
+        finally:
+            if limiter._redis is not None:
+                await limiter._redis.aclose()
 
 
 # ============ Cross-loop pool isolation ============
@@ -294,8 +278,8 @@ async def client(test_db, test_event_bus) -> AsyncGenerator[AsyncClient, None]:
     with patch("agents.requirement_manager.api.dependencies.get_agent", return_value=test_agent), \
          patch("agents.requirement_manager.app.main.agent", test_agent):
 
-        async with AsyncClient(
-            transport=ASGITransport(app=app),
+        async with _isolated_http_transport() as transport, AsyncClient(
+            transport=transport,
             base_url="http://test",
             follow_redirects=True,
         ) as ac:
@@ -561,8 +545,8 @@ async def traced_client(test_db, test_event_bus, tracer):
     with patch("agents.requirement_manager.api.dependencies.get_agent", return_value=test_agent), \
          patch("agents.requirement_manager.app.main.agent", test_agent):
 
-        async with AsyncClient(
-            transport=ASGITransport(app=app),
+        async with _isolated_http_transport() as transport, AsyncClient(
+            transport=transport,
             base_url="http://test",
             follow_redirects=True,
         ) as client:
