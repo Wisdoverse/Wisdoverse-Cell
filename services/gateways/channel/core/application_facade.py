@@ -115,6 +115,12 @@ class ChannelGatewayApplicationFacade:
             return False
         return await self._outbox_delivery_use_case().publish_event_via_outbox(event)
 
+    async def publish_event_via_outbox(self, event: Event) -> bool:
+        delivery = self._outbox_delivery_use_case()
+        await delivery.stage_event(event)
+        await delivery.publish_staged_event(event)
+        return True
+
     async def publish_staged_channel_event(self, event: Event) -> bool:
         return await self._outbox_delivery_use_case().publish_staged_event(event)
 

@@ -75,6 +75,21 @@ async def test_publish_event_via_outbox_stages_before_publish() -> None:
 
 
 @pytest.mark.asyncio
+async def test_runtime_result_stays_accepted_after_broker_failure() -> None:
+    use_case, outbox_store, _, publisher = _use_case()
+    publisher.publish.return_value = False
+    event = _event()
+
+    assert await use_case.publish_event_via_outbox(event) is True
+
+    outbox_store.add.assert_awaited_once_with(event)
+    outbox_store.mark_failed.assert_awaited_once_with(
+        event.event_id, "event_bus_publish_returned_false"
+    )
+    outbox_store.mark_published.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_publish_pending_events_marks_failure_and_continues() -> None:
     publisher = AsyncMock()
     publisher.publish = AsyncMock(side_effect=[False, True])

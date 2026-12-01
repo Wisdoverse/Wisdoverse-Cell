@@ -5,6 +5,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from shared.schemas.event import Event
+from shared.utils.logger import get_logger
 
 from .event_use_cases import SyncEventUseCase
 from .health_ports import SyncHealthStore
@@ -15,6 +16,9 @@ from .scope_execution_use_cases import SyncScopeExecutionUseCase
 from .sync_ports import SyncEventOutboxStore
 
 SyncScopeRunner = Callable[[], Awaitable[dict[str, Any]]]
+
+
+logger = get_logger("sync_module.application")
 
 
 class SyncApplicationFacade:
@@ -134,7 +138,12 @@ class SyncApplicationFacade:
         return await self._outbox_delivery_use_case().publish_pending_events(limit=limit)
 
     async def publish_event_via_outbox(self, event: Event) -> bool:
-        await self.publish_sync_event_via_outbox(event)
+        delivery = self._outbox_delivery_use_case()
+        await delivery.stage_event(event)
+        try:
+            await delivery.publish_staged_event(event)
+        except Exception as exc:
+            logger.warning("sync_outbox_dispatch_deferred", event_id=event.event_id, error=str(exc))
         return True
 
     def _outbox_delivery_use_case(self) -> SyncOutboxDeliveryUseCase:

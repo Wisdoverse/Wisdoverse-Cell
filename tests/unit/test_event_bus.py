@@ -1,5 +1,6 @@
 """Unit tests for shared.infra.event_bus.EventBus (Redis Streams)."""
 
+import asyncio
 import hashlib
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
@@ -18,7 +19,7 @@ def mock_redis():
     r.xreadgroup = AsyncMock(return_value=[])
     r.get = AsyncMock(return_value=None)
     r.set = AsyncMock(return_value=True)
-    r.delete = AsyncMock(return_value=1)
+    r.eval = AsyncMock(return_value=1)
     r.xlen = AsyncMock(return_value=0)
     r.xpending = AsyncMock(return_value={"pending": 0})
     r.xrevrange = AsyncMock(return_value=[])
@@ -111,7 +112,10 @@ async def test_subscribe_claims_pending_before_reading_new_messages(
         start_id="0-0",
         count=10,
     )
-    mock_redis.xack.assert_any_await(stream_key, "qa-agent", "100-0")
+    completion = mock_redis.eval.await_args_list[0].args
+    assert completion[0] == _event_bus_mod._ACK_WITH_PROCESSING_LOCK
+    assert completion[-4:] == ("qa-agent", "100-0", 604_800, 1)
+    mock_redis.xack.assert_not_awaited()
 
 
 def test_pending_claim_idle_exceeds_handler_timeout(bus, monkeypatch):
@@ -129,13 +133,12 @@ def test_processing_lock_ttl_exceeds_handler_timeout(bus, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_successful_event_is_marked_processed_before_ack(bus, mock_redis):
+async def test_successful_event_is_atomically_marked_and_acked(bus, mock_redis):
     event = _make_event()
     stream_key = bus._get_stream_key("sync.completed")
     generator = bus._yield_stream_results(
         [(stream_key, [("100-0", {"data": event.model_dump_json()})])],
         group="qa-agent",
-        consumer="consumer-1",
     )
 
     received = await anext(generator)
@@ -146,14 +149,21 @@ async def test_successful_event_is_marked_processed_before_ack(bus, mock_redis):
 
     processed_key = f"wisdoverse-cell:events:processed:qa-agent:{event.event_id}"
     processing_key = f"wisdoverse-cell:events:processing:qa-agent:{event.event_id}"
-    mock_redis.set.assert_has_awaits(
-        [
-            call(processing_key, "consumer-1", nx=True, ex=360),
-            call(processed_key, "1", ex=604_800),
-        ]
+    _, token = mock_redis.set.await_args_list[0].args
+    mock_redis.set.assert_awaited_once_with(processing_key, token, nx=True, ex=360)
+    mock_redis.eval.assert_awaited_once_with(
+        _event_bus_mod._ACK_WITH_PROCESSING_LOCK,
+        3,
+        processing_key,
+        processed_key,
+        stream_key,
+        token,
+        "qa-agent",
+        "100-0",
+        604_800,
+        1,
     )
-    mock_redis.delete.assert_awaited_once_with(processing_key)
-    mock_redis.xack.assert_awaited_once_with(stream_key, "qa-agent", "100-0")
+    mock_redis.xack.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -179,8 +189,9 @@ async def test_subscribe_skips_processed_duplicate_and_acks(bus, mock_redis):
     await subscription.aclose()
 
     assert received.event_id == next_event.event_id
-    mock_redis.xack.assert_any_await(stream_key, "qa-agent", "100-0")
-    assert mock_redis.set.await_count == 1
+    assert mock_redis.eval.await_args_list[0].args[-3:] == ("100-0", 604_800, 0)
+    mock_redis.xack.assert_not_awaited()
+    assert all(call.kwargs["nx"] for call in mock_redis.set.await_args_list)
 
 
 @pytest.mark.asyncio
@@ -229,6 +240,83 @@ async def test_subscribe_invalid_pending_message_goes_to_dlq(bus, mock_redis):
     mock_redis.xack.assert_any_await(stream_key, "qa-agent", "100-0")
     dlq_call = mock_redis.xadd.call_args
     assert dlq_call.args[0] == "wisdoverse-cell:events:dlq.failed"
+
+
+@pytest.mark.asyncio
+async def test_failed_raw_dlq_write_leaves_input_unacked(bus, mock_redis):
+    mock_redis.xadd.side_effect = ConnectionError("DLQ unavailable")
+    stream_key = bus._get_stream_key("sync.completed")
+    events = bus._yield_stream_results(
+        [(stream_key, [("100-0", {"data": "{bad-json"})])],
+        group="qa-agent",
+    )
+
+    with pytest.raises(ConnectionError, match="DLQ unavailable"):
+        await anext(events)
+
+    mock_redis.xack.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_failed_completion_releases_lock_without_direct_ack(bus, mock_redis):
+    mock_redis.eval.side_effect = [ConnectionError("completion unavailable"), 1]
+    event = _make_event()
+    stream_key = bus._get_stream_key(event.event_type)
+    events = bus._yield_stream_results(
+        [(stream_key, [("100-0", {"data": event.model_dump_json()})])],
+        group="qa-agent",
+    )
+
+    assert await anext(events) == event
+    with pytest.raises(ConnectionError, match="completion unavailable"):
+        await anext(events)
+
+    mock_redis.xack.assert_not_awaited()
+    assert [command.args[0] for command in mock_redis.eval.await_args_list] == [
+        _event_bus_mod._ACK_WITH_PROCESSING_LOCK,
+        _event_bus_mod._RELEASE_PROCESSING_LOCK,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_subscribe_advances_empty_claim_page_without_blocking(bus, mock_redis):
+    event = _make_event()
+    mock_redis.xautoclaim.side_effect = [
+        ("200-0", [], []),
+        ("0-0", [("200-0", {"data": event.model_dump_json()})], []),
+    ]
+
+    subscription = bus.subscribe(["sync.completed"], group="qa-agent")
+    assert await anext(subscription) == event
+    await subscription.aclose()
+
+    assert [claim.kwargs["start_id"] for claim in mock_redis.xautoclaim.await_args_list] == [
+        "0-0", "200-0",
+    ]
+    mock_redis.xreadgroup.assert_awaited_once()
+    assert mock_redis.xreadgroup.await_args.kwargs["block"] is None
+    mock_redis.xack.assert_not_awaited()
+    mock_redis.eval.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_idle_subscription_propagates_cancellation(bus, mock_redis):
+    entered_read = asyncio.Event()
+
+    async def blocked_read(**kwargs):
+        assert kwargs["block"] == 1000
+        entered_read.set()
+        await asyncio.Event().wait()
+
+    mock_redis.xreadgroup.side_effect = blocked_read
+    subscription = bus.subscribe(["sync.completed"], group="qa-agent")
+    listener = asyncio.create_task(anext(subscription))
+    try:
+        await asyncio.wait_for(entered_read.wait(), timeout=1)
+    finally:
+        listener.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await listener
 
 
 @pytest.mark.asyncio

@@ -109,6 +109,32 @@ async def test_publish_channel_event_via_outbox_stages_before_publish():
 
 
 @pytest.mark.asyncio
+async def test_outbox_runtime_result_distinguishes_stage_and_broker_failure():
+    bus = MagicMock()
+    bus.connect = AsyncMock()
+    bus.publish = AsyncMock(return_value=False)
+    outbox_store = FakeChannelGatewayEventOutboxStore()
+    agent = ChannelGatewayAgent(bus=bus, outbox_store=outbox_store)
+    event = Event.create(
+        event_type=ChannelEventTypes.ADAPTER_STATUS,
+        source_agent="channel-gateway",
+        payload={"channel_id": "fake", "status": "connected", "error_message": None},
+    )
+
+    assert await agent.publish_event_via_outbox(event) is True
+    assert await agent.publish_channel_event_via_outbox(event) is False
+
+    assert outbox_store.added == [event, event]
+    assert outbox_store.failed == [(event.event_id, "event_bus_publish_returned_false")] * 2
+
+    outbox_store.add_error = RuntimeError("database unavailable")
+    with pytest.raises(RuntimeError, match="database unavailable"):
+        await agent.publish_event_via_outbox(event)
+
+    assert bus.publish.await_count == 2
+
+
+@pytest.mark.asyncio
 async def test_publish_pending_channel_events_marks_failure_and_continues():
     bus = MagicMock()
     bus.connect = AsyncMock()
