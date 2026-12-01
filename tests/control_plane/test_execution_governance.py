@@ -18,12 +18,16 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from shared.control_plane.agent_registry_ports import AgentRoleChangedError
+from shared.control_plane.agent_registry_use_cases import update_agent_status_with_audit
 from shared.control_plane.agent_runner import AgentWakeupError, ControlPlaneAgentRunner
+from shared.control_plane.api import create_control_plane_router
 from shared.control_plane.approval_gate import ApprovalGate
 from shared.control_plane.domain.execution_policy import ExecutionDenied
 from shared.control_plane.domain.lifecycle.agent_run_lifecycle import start_agent_wakeup_run
@@ -89,8 +93,24 @@ async def _postgres_schema_factory(
         await root_engine.dispose()
 
 
+async def _wait_for_transaction_lock(
+    writer: AsyncSession,
+    writer_pid: int,
+    blocked_pid: int,
+) -> None:
+    async with asyncio.timeout(10):
+        while writer_pid not in await writer.scalar(
+            text("SELECT pg_blocking_pids(:pid)"), {"pid": blocked_pid}
+        ):
+            await asyncio.sleep(0.01)
+
+
 @pytest.mark.asyncio
-async def test_postgres_concurrent_role_editor_cannot_replace_newer_policy() -> None:
+@pytest.mark.parametrize("clock_offset", [0, -10], ids=["frozen-clock", "regressing-clock"])
+async def test_postgres_concurrent_role_editor_cannot_replace_newer_policy(
+    monkeypatch: pytest.MonkeyPatch,
+    clock_offset: int,
+) -> None:
     company_id = CompanyId("cmp_concurrent_editor")
     agent_id = AgentRoleId("recurring-reviewer")
     async with _postgres_schema_factory("test_role_editor") as factory:
@@ -101,6 +121,10 @@ async def test_postgres_concurrent_role_editor_cannot_replace_newer_policy() -> 
                 AgentRole(company_id=company_id, agent_id=agent_id, display_name="Reviewer")
             )
             await first.commit()
+            monkeypatch.setattr(
+                "shared.control_plane.agent_registry_store.now_utc",
+                lambda: role.updated_at + timedelta(microseconds=clock_offset),
+            )
             first_pid = await first.scalar(text("SELECT pg_backend_pid()"))
             second_pid = await second.scalar(text("SELECT pg_backend_pid()"))
 
@@ -120,11 +144,7 @@ async def test_postgres_concurrent_role_editor_cannot_replace_newer_policy() -> 
                 )
             )
             try:
-                async with asyncio.timeout(10):
-                    while first_pid not in await first.scalar(
-                        text("SELECT pg_blocking_pids(:pid)"), {"pid": second_pid}
-                    ):
-                        await asyncio.sleep(0.01)
+                await _wait_for_transaction_lock(first, first_pid, second_pid)
                 await first.commit()
                 with pytest.raises(AgentRoleChangedError):
                     await competing
@@ -136,6 +156,65 @@ async def test_postgres_concurrent_role_editor_cannot_replace_newer_policy() -> 
             current = await registry.get_agent_role(company_id=company_id, agent_id=agent_id)
             assert current is not None
             assert current.adapter_config == policy
+            assert current.updated_at > role.updated_at
+
+
+@pytest.mark.asyncio
+async def test_postgres_stale_lifecycle_request_cannot_revive_terminal_role() -> None:
+    company_id = CompanyId("cmp_concurrent_lifecycle")
+    agent_id = AgentRoleId("recurring-reviewer")
+    async with _postgres_schema_factory("test_role_lifecycle") as factory:
+        async with factory() as first, factory() as second:
+            registry = ControlPlaneStores(first).agent_registry
+            await registry.create_company(CompanyContext(company_id=company_id, name="Lifecycle test"))
+            await registry.create_agent_role(
+                AgentRole(
+                    company_id=company_id,
+                    agent_id=agent_id,
+                    display_name="Reviewer",
+                    status="paused",
+                )
+            )
+            await first.commit()
+            first_pid = await first.scalar(text("SELECT pg_backend_pid()"))
+            second_pid = await second.scalar(text("SELECT pg_backend_pid()"))
+            await update_agent_status_with_audit(
+                registry,
+                company_id=company_id,
+                agent_id=agent_id,
+                status="terminated",
+                actor_id="first",
+            )
+
+            @asynccontextmanager
+            async def session_provider() -> AsyncIterator[AsyncSession]:
+                yield second
+
+            app = FastAPI()
+            app.include_router(create_control_plane_router(session_provider=session_provider))
+            path = f"/api/v1/control-plane/agents/{agent_id}/status"
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                params = {"company_id": company_id}
+                body = {"status": "active", "actor_id": "second"}
+                competing = asyncio.create_task(client.patch(path, params=params, json=body))
+                try:
+                    await _wait_for_transaction_lock(first, first_pid, second_pid)
+                    await first.commit()
+                    stale = await competing
+                finally:
+                    if not competing.done():
+                        competing.cancel()
+                        await asyncio.gather(competing, return_exceptions=True)
+
+                assert stale.status_code == 409
+                assert stale.json()["detail"] == "agent_role_changed"
+                invalid = await client.patch(path, params=params, json=body)
+                assert invalid.status_code == 400
+                assert invalid.json()["detail"] == "invalid_agent_status_transition"
+
+            current = await registry.get_agent_role(company_id=company_id, agent_id=agent_id)
+            assert current is not None
+            assert current.status == "terminated"
 
 
 async def _seed_agent(

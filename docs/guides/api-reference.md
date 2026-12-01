@@ -351,7 +351,9 @@ The role editor submits `expected_updated_at` from the definition it opened. If
 the role changed, the API returns `409 agent_role_changed`. Reload the current
 definition before applying the intended edits. Clients can omit
 `expected_updated_at` to use an unconditional update. The status endpoint
-controls lifecycle transitions separately.
+controls lifecycle transitions separately and also returns
+`409 agent_role_changed` if the role changes during a transition request.
+Forbidden lifecycle transitions return `400 invalid_agent_status_transition`.
 
 `agent_kind` accepts `organization_role`, `business_runtime_agent`,
 `capability_module`, `integration_gateway`, and `system_worker`. Business

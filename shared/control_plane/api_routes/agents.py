@@ -308,13 +308,6 @@ def create_agent_router(
             raise_control_plane_api_error(status_code=404, detail="agent_not_found")
         except AgentRoleChangedError:
             raise_control_plane_api_error(status_code=409, detail="agent_role_changed")
-        except InvalidAgentRoleStatusError:
-            raise_control_plane_api_error(status_code=400, detail="invalid_agent_status")
-        except InvalidAgentRoleTransitionError:
-            raise_control_plane_api_error(
-                status_code=400,
-                detail="invalid_agent_status_transition",
-            )
         await uow.commit()
         return row_to_dict(row)
 
@@ -379,6 +372,15 @@ def create_agent_router(
             )
         except AgentNotFoundError:
             raise_control_plane_api_error(status_code=404, detail="agent_not_found")
+        except AgentRoleChangedError:
+            raise_control_plane_api_error(status_code=409, detail="agent_role_changed")
+        except InvalidAgentRoleStatusError:
+            raise_control_plane_api_error(status_code=400, detail="invalid_agent_status")
+        except InvalidAgentRoleTransitionError:
+            raise_control_plane_api_error(
+                status_code=400,
+                detail="invalid_agent_status_transition",
+            )
         await uow.commit()
         return row_to_dict(row)
 

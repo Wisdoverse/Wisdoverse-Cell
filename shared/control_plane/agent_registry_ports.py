@@ -63,6 +63,7 @@ class ControlPlaneAgentRegistryStore(Protocol):
         company_id: CompanyId,
         agent_id: AgentRoleId,
         status: str,
+        expected_updated_at: datetime | None = None,
     ) -> AgentRole | None:
         """Update one agent role status."""
 

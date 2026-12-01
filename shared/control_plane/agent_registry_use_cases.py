@@ -190,6 +190,7 @@ async def update_agent_status_with_audit(
         company_id=CompanyId(company_id),
         agent_id=AgentRoleId(agent_id),
         status=aggregate.status.value,
+        expected_updated_at=existing.updated_at,
     )
     if updated is None:
         raise AgentNotFoundError(agent_id)
