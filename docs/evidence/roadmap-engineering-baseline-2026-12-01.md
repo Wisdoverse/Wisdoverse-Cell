@@ -242,3 +242,36 @@ separate Dev/QA test recovered verified source receipts after restart and
 rework. M0 still needs durable child-to-parent correlation and a parent artifact
 accepted once through the operator workbench. Live providers, staging and
 human business acceptance remain open. [M0 evidence and exit criteria](../overview/roadmap.md#m0--first-repeatable-business-outcome)
+
+
+## Governed parent delivery
+
+A Chromium operator sent requirement text, confirmed the reviewed snapshot,
+approved the WBS, started a separately reserved delivery run, expanded the
+QA evidence for both released work packages, accepted the parent artifact and
+closed the work. A refreshed session read the same artifact hash and accepted
+decision. The two work packages had different Dev tasks, Forge workflows, QA
+runs, GitLab MRs and checked heads. Retrying completion returned the same
+receipt. The [browser case](../../frontend/e2e/native-requirement-intake-real-api.spec.ts)
+and its [runtime fixture](../../scripts/native_intake_browser_fixture.py)
+exercise the owner HTTP routes, PostgreSQL, Redis and an actual QA Python L0
+subprocess. The LLM, OpenProject, Forge and GitLab use deterministic fixtures;
+the Dev dependency scan is stubbed. Cost uses the reserved ceiling. Live
+provider charges, Forge authorship and business-owner approval remain open.
+
+| Synthetic browser observation | Value |
+|---|---|
+| Parent work package / released children | 902 / 8814, 8832 |
+| Delivery run | `run_01m8rq6ktks1a6tsj8nwfya5dd` |
+| Artifact | `art_01m8rq77008fqb0nxh7egjn4es` |
+| Artifact SHA-256 | `d5613aa62dc788aa9d192c11b6c1ed7020ddbb67af3f04671a808af0d16e5097` |
+| Human decision | `acc_40d7a0e2cd884df782ae25fb538256c4` |
+
+For the maximum 100-child projection, the Dev repository now reads all tasks
+with one PostgreSQL SELECT. Sixteen alternating warm comparisons on the same
+100 existing rows measured a median of 1,039.3 ms for the 100 single-row
+reads and 22.7 ms for the bulk read, a 45.7-fold reduction in elapsed time.
+The timed scope covers database access and snapshot mapping. The [roster
+regression](../../tests/integration/test_dev_qa_delivery.py) pins one SELECT
+and the caller's requested ordering. Current GitLab head verification is
+bounded to eight concurrent requests and runs after the DB session is released.

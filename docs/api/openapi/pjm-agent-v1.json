@@ -391,6 +391,129 @@
         "title": "HTTPValidationError",
         "type": "object"
       },
+      "NativeDeliveryReleaseRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "company_id": {
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$",
+            "title": "Company Id",
+            "type": "string"
+          },
+          "delivery_run_id": {
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$",
+            "title": "Delivery Run Id",
+            "type": "string"
+          },
+          "goal_id": {
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$",
+            "title": "Goal Id",
+            "type": "string"
+          },
+          "intake_run_id": {
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$",
+            "title": "Intake Run Id",
+            "type": "string"
+          },
+          "wbs_approval_id": {
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$",
+            "title": "Wbs Approval Id",
+            "type": "string"
+          },
+          "work_item_id": {
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$",
+            "title": "Work Item Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "company_id",
+          "goal_id",
+          "work_item_id",
+          "intake_run_id",
+          "delivery_run_id",
+          "wbs_approval_id"
+        ],
+        "title": "NativeDeliveryReleaseRequest",
+        "type": "object"
+      },
+      "NativeDeliveryResponse": {
+        "properties": {
+          "child_task_hashes": {
+            "additionalProperties": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            "title": "Child Task Hashes",
+            "type": "object"
+          },
+          "child_wp_ids": {
+            "items": {
+              "exclusiveMinimum": 0.0,
+              "maximum": 2147483647.0,
+              "type": "integer"
+            },
+            "title": "Child Wp Ids",
+            "type": "array"
+          },
+          "delivery_context": {
+            "additionalProperties": true,
+            "title": "Delivery Context",
+            "type": "object"
+          },
+          "dev_handoff_event_id": {
+            "anyOf": [
+              {
+                "pattern": "^evt_[0-7][0-9a-hjkmnp-tv-z]{25}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dev Handoff Event Id"
+          },
+          "parent_wp_id": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 2147483647.0,
+            "title": "Parent Wp Id",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "pending_approval",
+              "ready_for_release",
+              "writing",
+              "released",
+              "rejected",
+              "reconciliation_required"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "wbs_approval_id": {
+            "anyOf": [
+              {
+                "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wbs Approval Id"
+          }
+        },
+        "required": [
+          "status",
+          "delivery_context",
+          "parent_wp_id",
+          "wbs_approval_id",
+          "dev_handoff_event_id",
+          "child_wp_ids"
+        ],
+        "title": "NativeDeliveryResponse",
+        "type": "object"
+      },
       "PMConfigResponse": {
         "properties": {
           "members": {
@@ -852,6 +975,163 @@
           }
         },
         "summary": "Approve Decomposition",
+        "tags": [
+          "pm"
+        ]
+      }
+    },
+    "/api/v1/pm/decompose/{wp_id}/delivery": {
+      "get": {
+        "description": "Read the status and immutable task roster for an exact intake lineage.",
+        "operationId": "get_native_delivery_api_v1_pm_decompose__wp_id__delivery_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "wp_id",
+            "required": true,
+            "schema": {
+              "exclusiveMinimum": 0,
+              "maximum": 2147483647,
+              "title": "Wp Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "company_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$",
+              "title": "Company Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "goal_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$",
+              "title": "Goal Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "work_item_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$",
+              "title": "Work Item Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "intake_run_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$",
+              "title": "Intake Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "delivery_run_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Delivery Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NativeDeliveryResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Native Delivery",
+        "tags": [
+          "pm"
+        ]
+      }
+    },
+    "/api/v1/pm/decompose/{wp_id}/delivery/release": {
+      "post": {
+        "description": "Release an approved WBS for the control plane's reserved delivery run.",
+        "operationId": "release_native_delivery_api_v1_pm_decompose__wp_id__delivery_release_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "wp_id",
+            "required": true,
+            "schema": {
+              "exclusiveMinimum": 0,
+              "maximum": 2147483647,
+              "title": "Wp Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NativeDeliveryReleaseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NativeDeliveryResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Release Native Delivery",
         "tags": [
           "pm"
         ]

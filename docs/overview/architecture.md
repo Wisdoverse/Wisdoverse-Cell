@@ -117,6 +117,12 @@ roles, runs, decisions, artifacts, approvals, budgets, and audit events. It
 lives under `shared/control_plane/` and is exposed through
 `/api/v1/control-plane/*` when `CONTROL_PLANE_ENABLED=true`.
 
+Native delivery uses one governed parent run. PJM owns its released WBS and
+provider IDs. Dev owns dispatch intent and the validated QA receipts. The
+Control Plane reads both owners over authenticated HTTP before it settles
+the budget and records the reviewable artifact. The operators' workbench
+uses the Control Plane boundary. See [native delivery operations](../runbooks/native-executor.md#review-a-native-requirement-manager-intake).
+
 Key runtime pieces:
 
 | Component | Responsibility |

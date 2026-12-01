@@ -1711,6 +1711,40 @@
         "title": "KnowledgeReviseRequest",
         "type": "object"
       },
+      "ParentDeliverySelector": {
+        "additionalProperties": false,
+        "properties": {
+          "company_id": {
+            "anyOf": [
+              {
+                "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Company Id"
+          },
+          "intake_run_id": {
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$",
+            "title": "Intake Run Id",
+            "type": "string"
+          },
+          "parent_wp_id": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 2147483647.0,
+            "title": "Parent Wp Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "intake_run_id",
+          "parent_wp_id"
+        ],
+        "title": "ParentDeliverySelector",
+        "type": "object"
+      },
       "RetentionCommand": {
         "additionalProperties": false,
         "properties": {
@@ -6557,6 +6591,184 @@
           }
         },
         "summary": "Close Work Item Route",
+        "tags": [
+          "control-plane"
+        ]
+      }
+    },
+    "/api/v1/control-plane/work-items/{work_item_id}/delivery": {
+      "get": {
+        "operationId": "get_parent_delivery_api_v1_control_plane_work_items__work_item_id__delivery_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "work_item_id",
+            "required": true,
+            "schema": {
+              "title": "Work Item Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "company_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Company Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "intake_run_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$",
+              "title": "Intake Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "parent_wp_id",
+            "required": true,
+            "schema": {
+              "exclusiveMinimum": 0,
+              "maximum": 2147483647,
+              "title": "Parent Wp Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Parent Delivery",
+        "tags": [
+          "control-plane"
+        ]
+      }
+    },
+    "/api/v1/control-plane/work-items/{work_item_id}/delivery/complete": {
+      "post": {
+        "operationId": "complete_parent_delivery_api_v1_control_plane_work_items__work_item_id__delivery_complete_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "work_item_id",
+            "required": true,
+            "schema": {
+              "title": "Work Item Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ParentDeliverySelector"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Complete Parent Delivery",
+        "tags": [
+          "control-plane"
+        ]
+      }
+    },
+    "/api/v1/control-plane/work-items/{work_item_id}/delivery/start": {
+      "post": {
+        "operationId": "start_parent_delivery_api_v1_control_plane_work_items__work_item_id__delivery_start_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "work_item_id",
+            "required": true,
+            "schema": {
+              "title": "Work Item Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ParentDeliverySelector"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Start Parent Delivery",
         "tags": [
           "control-plane"
         ]

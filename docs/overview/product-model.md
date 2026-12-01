@@ -161,7 +161,7 @@ links, credentials, customer data and raw production logs.
 |----------|-----------|------------------|------------|------------|
 | P0 / M0 | First repeatable business outcome | Product maintainer + runtime maintainer + QA | Existing commands, surfaces and execution gates | One synthetic real-browser create-to-close case is verified; still require the native business path, QA/required approval, failure and restart cases, and target runtime evidence |
 | P1 / M1 | Reliable recurring work and governance | Control Plane maintainer + operator | M0 and explicit scope/lifecycle policy | Two synthetic PostgreSQL cases cover recurring claims/restart and governance denial; observed pilot, selected-runtime recovery and operational evidence remain open |
-| P1 / M2 | Executor and integration conformance | Runtime/integration maintainer + QA | M0; M1 before broader execution access | Native receiver conformance is synthetic; one default-off Requirement Manager handoff test verifies existing OpenProject IDs and Control Plane links through read-only HTTP, with atomic mapping/outbox. Live platform write/sync and PJM/Dev/QA delivery remain open |
+| P1 / M2 | Executor and integration conformance | Runtime/integration maintainer + QA | M0; M1 before broader execution access | Native receiver conformance is synthetic; one default-off Requirement Manager handoff test verifies existing OpenProject IDs and Control Plane links through read-only HTTP, with atomic mapping/outbox. Live platform write/sync remains open |
 | P1 / M3 | Measured self-evolution | Evolution maintainer + QA + approving role | M0 evaluation baseline and M1 controls | One PostgreSQL loop exercises 50 fixed paired synthetic cases and L1 rollback; live model/provider measurement remains open |
 | P2 / M4 | Company reuse and knowledge | Product maintainer + Control Plane maintainer | Stable contracts, M1 permissions and retention | One synthetic PostgreSQL template and knowledge lifecycle round trip passed; broader target-environment reuse and retention acceptance remain open |
 | Release gate / R0 | Deployment acceptance | Runtime maintainer + release operator | Applicable product milestones and runtime-specific migration readiness | [S4.1–S4.3](../architecture/migration-plan.md#next-delivery-priorities) where extracting: migration rehearsal, at least 14 days and 1,000 matching staging requests, replay and rollback; keep the bundled topology until split gates pass |
@@ -175,13 +175,11 @@ production per-runtime split has been accepted.
 
 R0 preparation and the M0 task-flow work may proceed in parallel. Production
 promotion remains gated; service extraction is not a prerequisite for a
-trusted-development operator flow. Recurring-work pilot, live model/provider
-measurement, live provider/platform integration, QA-agent delivery, operational
-retention/purge sign-off, and R0 remain pending. The handoff test verifies a
-default-off mapping and outbox only; the real-browser test verifies one
-synthetic restricted-process outcome. Native executor handler conformance
-remains at the synthetic engineering boundary; a receipt does not mean a
-four-runtime delivery outcome was accepted. S4.1's historical three-table
+trusted-development operator flow. A separate Chromium case follows the native Requirement Manager,
+PJM, Dev and QA owners through two real child receipts, artifact review and
+close with loopback providers. Recurring-work pilots, live model and provider
+measurement, operational retention sign-off and target deployment remain open.
+S4.1's historical three-table
 cutover proof does not cover the additional native executor ledger.
 
 ## Remaining Product Hardening

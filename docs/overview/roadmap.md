@@ -32,13 +32,13 @@ design inputs, not independently benchmarked results.
 
 ## Verified Baseline and Open Acceptance
 
-The December engineering phase verified two delivery boundaries. The operator
-can confirm a native requirement in Chromium, and PJM releases development
-children after human approval and receipt of every provider ID. In a separate
-worker test, Dev and QA recover evidence for an immutable source revision. M0
-still requires those same children to produce a parent artifact that the
-operator can inspect, accept and close. See the [phase results and measurement
-limits](../evidence/roadmap-engineering-baseline-2026-12-01.md#december-phase-results).
+A Chromium operator completed native requirement intake, approved the WBS,
+inspected two distinct Dev workflows and source-verified QA results, reviewed
+the resulting parent artifact, and closed the work item. Refreshing the page
+preserved the accepted artifact hash. This was an isolated PostgreSQL and
+Redis run with synthetic providers. Live business acceptance, observed
+provider cost and Forge commit authorship remain open. See the [joined
+delivery evidence](../evidence/roadmap-engineering-baseline-2026-12-01.md#governed-parent-delivery).
 
 October baseline: `c387877` (2026-10-01). [PR #393](https://github.com/Wisdoverse/Wisdoverse-Cell/pull/393)
 merged a tree identical to tested head `0be83da`: all six
@@ -51,7 +51,7 @@ repository's existing explicit advisory policy.
 
 | Area | Implemented foundation | Acceptance still needed |
 |------|------------------------|-------------------------|
-| Company operating model | Goals, roles, work items, runs, approvals, budgets, artifacts and audit records; one synthetic PostgreSQL-backed browser flow persists linked outcome evidence; [operator surfaces](./product-model.md#current-operator-surfaces) | Native Requirement Manager→PJM→Dev→QA business delivery and live business acceptance remain open |
+| Company operating model | Goals, roles, work items, runs, approvals, budgets, artifacts and audit records; one synthetic PostgreSQL-backed browser flow persists linked outcome evidence; [operator surfaces](./product-model.md#current-operator-surfaces) | Live business acceptance, metered provider cost and target-environment recovery remain open |
 | Execution | [Registry](../../shared/control_plane/adapter_registry.py) and [runner](../../shared/control_plane/agent_runner.py): HTTP execution and gated local process paths; the native receiver adds owner-local durable receipts for four runtimes | Synthetic native-handler conformance and PostgreSQL replay/concurrency are verified; live provider/platform conformance and safe lifecycle acceptance remain open. `builtin` recording alone does not deliver a task. |
 | Scheduling and recovery | Due-once [heartbeat scheduler](../../shared/control_plane/scheduler.py), per-runtime outboxes and selected deduplication paths | Production scheduler ownership, atomic claims/leases, safe restart and replay across the selected work path |
 | Governance | Approval commands/gates, budget policies/usage, internal authentication and local-adapter restrictions | Enforced operator/tool scopes, approval-to-action binding and concurrent budget behavior on every supported execution path |
@@ -70,7 +70,7 @@ operator policy and metrics operations.
 
 | Area | Implemented foundation as of this snapshot | Acceptance remains open |
 |------|--------------------------------------------|-------------------------|
-| M0 — report and first outcome | First-success CLI creates a synthetic report through a real local-process boundary. One real-browser run against an isolated PostgreSQL-backed Control Plane completed visible create, reassign, execute, inspect, accept, and close; linked run, artifact, cost usage and acceptance audit records were read back through the operator proxy. | This verifies one synthetic operator outcome, not the Requirement Manager→PJM→Dev→QA business path, a QA-agent verdict, a provider/platform pilot, or a business pilot. Verified native intake now reaches a human-approved PJM child handoff in local integration tests. Child Dev/QA evidence, parent acceptance and failure/restart browser acceptance remain open. |
+| M0 — report and first outcome | First-success CLI creates a synthetic report through a real local-process boundary. One real-browser run against an isolated PostgreSQL-backed Control Plane completed visible create, reassign, execute, inspect, accept, and close; linked run, artifact, cost usage and acceptance audit records were read back through the operator proxy. | This verifies one synthetic operator outcome, not the Requirement Manager→PJM→Dev→QA business path, a QA-agent verdict, a provider/platform pilot, or a business pilot. The December joined delivery case adds per-child QA and parent acceptance. Live provider and business-owner acceptance remain open. |
 | M1 — ownership and policy | Execution ownership leases/reservations, scoped operator authorization, approval binding, conservative unknown-cost settlement, and an opt-in HTTP heartbeat worker are implemented. Two isolated PostgreSQL acceptance cases cover competing recurring claims/restart and governance denials. | An observed recurring-work pilot, recovery on a selected deployed runtime, and target-environment operational evidence remain open; the two cases are synthetic/injected engineering checks. |
 | M2 — executor boundary | The default-off native HTTP receiver has versioned contracts, four owner-local durable ledgers and bounded dispatch; synthetic four-runtime handler conformance and PostgreSQL replay/concurrency are verified. PostgreSQL and Redis cases cover the verified native intake, confirmed-requirement mapping, approval, and provider-assigned PJM child IDs through loopback HTTP. | The default-off handoff cases use a deterministic OpenProject provider fixture. Dev/QA delivery and production provider acceptance remain open. Live provider/platform pilots, physical retention of the four native receipt ledgers, and R0 deployment acceptance remain open. Separate Control Plane audit/knowledge retention is covered below. The native receiver's [engineering receipt](../evidence/native-executor-engineering-2026-10-01.md) and [runbook](../runbooks/native-executor.md) document its boundary. |
 | M3 — governed evolution | Fixed-case evaluation and signed release commands support approval-gated shadow/canary/promotion/rollback. One isolated PostgreSQL acceptance loop exercises 50 fixed paired synthetic cases and a guarded L1 proposal/release/regression rollback. | No model/provider call or live quality measurement is included. Live model/provider evolution and rollback under target runtime conditions remain open. |
@@ -149,19 +149,13 @@ company operations as well as software delivery.
   goal, work-item, run, artifact, cost and acceptance-audit records back
   through the operator proxy. The company and local-process output are
   synthetic; this is not the Requirement Manager → PJM → Dev → QA flow.
-- A Chromium operator session submitted native requirement text, received a
-  rejection for a different goal, confirmed the reviewed snapshot, and queued
-  one handoff through Traefik, Next.js and a PostgreSQL-backed Requirement
-  Manager and Control Plane. The extractor used deterministic input and output.
-  The broker test follows that handoff through a separate human WBS approval
-  and checks the exact child IDs returned by a synthetic OpenProject server.
-  See the [browser fixture](../../frontend/README.md#native-intake-browser-fixture)
-  and the [handoff tests](../../tests/integration/test_requirement_delivery_handoff.py).
-- The Dev and QA broker test uses Redis Streams, PostgreSQL 18, and synthetic
-  GitLab source. It verifies restart, same-head recovery, verified receipts, and
-  replay. Requirement Manager → PJM → Dev → QA delivery via the operator workbench
-  and live provider acceptance remain open.
-  See the [Dev QA rollout procedure](../runbooks/roadmap-delivery-retention.md#dev-qa-correlation-rollout).
+- The [native Chromium case](../../frontend/e2e/native-requirement-intake-real-api.spec.ts)
+  confirms a requirement, resolves the linked human WBS approval, starts a
+  budgeted parent run, inspects the exact released children's evidence,
+  accepts the resulting artifact and closes the work. On restart the
+  [worker cases](../../tests/integration/test_dev_qa_delivery.py) exercise
+  current-source checks, safe retry and unknown provider responses.
+  The selected providers are deterministic loopback fixtures.
 - Complete create → assign → real run → required review/approval → inspect
   artifact → close through the operator surface on the target business path.
   Persist goal, work-item, role, run, artifact, review and cost links across

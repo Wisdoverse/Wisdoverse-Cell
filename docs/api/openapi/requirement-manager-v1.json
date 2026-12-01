@@ -611,6 +611,18 @@
             "title": "Description",
             "type": "string"
           },
+          "handoff_wp_id": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Handoff Wp Id"
+          },
           "native_intake": {
             "anyOf": [
               {

@@ -147,24 +147,44 @@ requires the internal key on the review and handoff requests.
    Requirement Manager compares its owner receipt and meeting to the persisted Control
    Plane work-item run before recording the mapping and outbox event. Exact
    handoff replay returns the same receipt and event ID.
-4. Review the PJM WBS and resolve its linked Control Plane approval as a
-   human operator with `approval:resolve`. Then use the existing PJM
-   decomposition approve action to perform the OpenProject write. Native
-   child dispatch requires a complete set of distinct OpenProject IDs.
+4. Read the work item's **Delivery progress** in the workbench. Its API is
+   `GET /api/v1/control-plane/work-items/{work_item_id}/delivery` with
+   `company_id`, `intake_run_id` and `parent_wp_id`. Resolve the exact WBS
+   approval in the Approvals tab. The authenticated reviewer needs
+   `approval:resolve`. A changed WBS or expired approval requires a fresh review.
+5. Choose **Start the approved delivery**. The `/delivery/start` command
+   uses the same selectors in a JSON body and requires `work:execute`.
+   It reserves the PJM budget and records a separate delivery run before
+   releasing the WBS. PJM writes OpenProject and publishes the actual child
+   IDs. Dev verifies each task against the released WBS and live reservation
+   before planning or submitting it to Forge. High-risk plans need their own
+   technical approval. Critical actions require manual handling.
+6. Read each child's Dev task, Forge workflow and QA result. Expand the
+   result to inspect the GitLab project, MR, checked head and manifest/report
+   hashes. QA checks the Python files in the named runtime at that revision.
+   Forge commit authorship and actual provider charges remain unverified.
+7. Choose **Create delivery artifact** when all released children pass.
+   `POST /delivery/complete` commits one settlement and one evidence artifact.
+   Unknown spend is charged at the reserved ceiling and identified as an
+   estimate. Use **Review delivery artifact** to inspect and accept or reject
+   that exact artifact with a reason. Close the parent after acceptance.
 
-If an approved write fails or returns an uncertain result, read
-`GET /api/v1/pm/decompose/{wp_id}` and inspect
-`decompose_result.native_write`. It shows known story and task IDs and
-whether reconciliation is required. A record still in `writing` after
-failure also requires reconciliation. Inspect the provider's parent and
-children before any manual repair. The normal PJM retry action and inbound
-handoff replay preserve the native WBS and issue no further creates.
+Configure an active `pjm-agent` HTTP role with `adapter_config.base_url`
+equal to `PJM_AGENT_URL`, `action=native_delivery_release`, a positive
+`max_cost_usd`, permissions `work.execute`, `adapter:http` and
+`tool:native_delivery_release`, and an applicable funded budget. Add the PJM
+origin to `CONTROL_PLANE_HTTP_ADAPTER_ALLOWLIST`. Set
+`DELIVERY_NATIVE_DEV_BASE_URL` to the private Dev origin. Only the Control
+Plane and PJM need `DELIVERY_RELEASE_API_KEY`; Dev reads child authorization
+through the existing internal service credential. Enable both rollout flags
+on participating runtimes. The operator browser uses its existing proxy.
 
-The [PostgreSQL and Redis integration cases](../../tests/integration/test_requirement_delivery_handoff.py)
-exercise the native intake through PJM with a deterministic OpenProject HTTP
-fixture. The stage ends at the child dispatch event. A complete delivery still
-requires linked Dev execution, verified QA evidence, and human acceptance of
-every child and the parent outcome.
+If a provider write is uncertain, inspect the PJM `native_write` receipt or
+Dev workflow intent and the provider record before any manual repair. A lost
+Forge create response can leave the workflow ID unknown. A known workflow
+ID permits a status read. The seven-day parent lease requires explicit
+operator reconciliation after expiry. Retain the owner records when
+disabling the feature to preserve evidence and prevent duplicate submissions.
 
 ## Migration and rollback
 
