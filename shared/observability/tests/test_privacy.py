@@ -86,6 +86,38 @@ def test_redact_log_event_sanitizes_structlog_event_dict() -> None:
     assert "raw-secret" not in processed["error"]
 
 
+def test_log_redaction_preserves_nested_diagnostic_context() -> None:
+    processed = redact_log_event(
+        None,
+        "warning",
+        {
+            "event": "connection check",
+            "details": [
+                {
+                    "messages": [
+                        "WECOM_ENCODING_AES_KEY=synthetic-platform-key mode=readonly",
+                        "connection postgresql://reader:synthetic-db-pass@db/reports",
+                    ],
+                    "input_tokens": 12,
+                }
+            ],
+        },
+    )
+
+    assert processed == {
+        "event": "connection check",
+        "details": [
+            {
+                "messages": [
+                    "WECOM_ENCODING_AES_KEY=[REDACTED_SECRET] mode=readonly",
+                    "connection postgresql://reader:[REDACTED_SECRET]@db/reports",
+                ],
+                "input_tokens": 12,
+            }
+        ],
+    }
+
+
 def test_configured_logger_redacts_exc_info_traceback(capsys) -> None:
     raw_secret = "token=raw-secret user@example.com"
     try:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from itertools import product
 
 import httpx
 import pytest
@@ -13,6 +14,7 @@ from agents.requirement_manager.core.domain.delivery_handoff import (
     ConfirmedRequirementSnapshot,
     DeliveryHandoffCommand,
 )
+from shared.control_plane.models import WorkItemStatus
 
 
 def _snapshot(
@@ -227,30 +229,67 @@ async def test_http_verifier_redacts_invalid_or_unavailable_responses(failure: s
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "goal_data,work_data",
-    [
-        ({"company_id": "cmp_foreign"}, {"company_id": "cmp_delivery_unit", "goal_id": "goal_reviewed", "status": "ready"}),
-        ({"company_id": "cmp_delivery_unit"}, {"company_id": "cmp_foreign", "goal_id": "goal_reviewed", "status": "ready"}),
-        ({"company_id": "cmp_delivery_unit"}, {"company_id": "cmp_delivery_unit", "goal_id": "goal_other", "status": "ready"}),
-        ({"company_id": "cmp_delivery_unit"}, {"company_id": "cmp_delivery_unit", "goal_id": "goal_reviewed", "status": "done"}),
-        ({"company_id": "cmp_delivery_unit"}, {"company_id": "cmp_delivery_unit", "goal_id": "goal_reviewed", "status": "completed"}),
-        ({"company_id": "cmp_delivery_unit"}, {"company_id": "cmp_delivery_unit", "goal_id": "goal_reviewed", "status": "cancelled"}),
-    ],
+    ("goal_company_matches", "work_company_matches", "work_goal_matches"),
+    product((False, True), repeat=3),
 )
-async def test_http_verifier_rejects_foreign_or_unavailable_delivery_context(
-    goal_data: dict,
-    work_data: dict,
+@pytest.mark.parametrize("status", (*WorkItemStatus, "done"))
+async def test_delivery_context_gates_receipt_and_event(
+    goal_company_matches: bool,
+    work_company_matches: bool,
+    work_goal_matches: bool,
+    status: str,
 ) -> None:
+    snapshot = _snapshot()
+    command = _command(snapshot)
+    store = _MemoryStore({snapshot.requirement_id: snapshot})
+
     async def respond(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("goal_reviewed"):
-            return httpx.Response(200, json=goal_data)
-        return httpx.Response(200, json=work_data)
+            return httpx.Response(
+                200,
+                json={
+                    "company_id": command.company_id if goal_company_matches else "cmp_foreign",
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "company_id": command.company_id if work_company_matches else "cmp_foreign",
+                "goal_id": command.goal_id if work_goal_matches else "goal_other",
+                "status": status,
+            },
+        )
 
     verifier = HttpDeliveryContextVerifier(
         "http://control-plane.test",
         authorization="operator-token",
         transport=httpx.MockTransport(respond),
     )
+    use_case = DeliveryHandoffUseCase(
+        store, company_id=command.company_id, context_verifier=verifier
+    )
+    execution = use_case.execute(
+        snapshot.requirement_id,
+        command,
+        reviewed_by="reviewer",
+        idempotency_key=f"requirement-delivery:{snapshot.requirement_id}",
+        trace_id="trace-unit",
+    )
 
-    with pytest.raises(ValueError, match="delivery_context_mismatch"):
-        await verifier.verify(_command())
+    if (
+        goal_company_matches
+        and work_company_matches
+        and work_goal_matches
+        and status not in {"done", "cancelled", "completed"}
+    ):
+        receipt = await execution
+        assert store.receipts == {snapshot.requirement_id: receipt}
+        (event,) = store.events
+        assert event.event_id == receipt.event_id
+        assert event.event_type == "sync.task-needs-decompose"
+        assert event.metadata.trace_id == "trace-unit"
+    else:
+        with pytest.raises(ValueError, match="^delivery_context_mismatch$"):
+            await execution
+        assert store.receipts == {}
+        assert store.events == []

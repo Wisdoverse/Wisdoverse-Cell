@@ -31,41 +31,51 @@ def _make_record(status: AgentRunStatus) -> AgentRunRecord:
     )
 
 
-@pytest.mark.parametrize(("source", "target"), product(AgentRunStatus, repeat=2))
-def test_agent_run_transition_contract(source: AgentRunStatus, target: AgentRunStatus) -> None:
+@pytest.mark.parametrize(("source", "first", "second"), product(AgentRunStatus, repeat=3))
+def test_agent_run_transition_contract(
+    source: AgentRunStatus, first: AgentRunStatus, second: AgentRunStatus
+) -> None:
     assert set(AgentRunStatus) == _FINISHED | {AgentRunStatus.PENDING, AgentRunStatus.RUNNING}
-
-    starts = source == AgentRunStatus.PENDING and target == AgentRunStatus.RUNNING
-    stops_before_start = source == AgentRunStatus.PENDING and target in {
-        AgentRunStatus.FAILED, AgentRunStatus.CANCELLED,
+    allowed = {
+        AgentRunStatus.PENDING: {
+            AgentRunStatus.RUNNING,
+            AgentRunStatus.FAILED,
+            AgentRunStatus.CANCELLED,
+        },
+        AgentRunStatus.RUNNING: _FINISHED,
     }
-    finishes = source == AgentRunStatus.RUNNING and target in _FINISHED
-
     record = _make_record(source)
     original = record.model_copy(deep=True)
     aggregate = AgentRun.from_record(record)
+    expected_status = source
+    expected_events = []
     assert aggregate.is_terminal == (source in _FINISHED)
-    if starts or stops_before_start or finishes:
-        aggregate.transition_to(target)
-        assert aggregate.status == target
-        assert aggregate.record == original.model_copy(update={"status": target})
-        assert aggregate.is_terminal == (target in _FINISHED)
-        assert aggregate.pull_events() == [
-            AgentRunStatusChanged(
-                run_id=original.run_id,
-                agent_id=original.agent_id,
-                company_id=original.company_id,
-                from_status=source,
-                to_status=target,
-            )
-        ]
-    else:
-        with pytest.raises(InvalidAgentRunTransitionError):
-            aggregate.transition_to(target)
-        assert aggregate.status == source
-        assert aggregate.record is record
 
-    assert record == original
+    for target in (first, second):
+        before = aggregate.record
+        if target in allowed.get(expected_status, ()):
+            aggregate.transition_to(target)
+            expected_events.append(
+                AgentRunStatusChanged(
+                    run_id=original.run_id,
+                    agent_id=original.agent_id,
+                    company_id=original.company_id,
+                    from_status=expected_status,
+                    to_status=target,
+                )
+            )
+            expected_status = target
+        else:
+            with pytest.raises(InvalidAgentRunTransitionError):
+                aggregate.transition_to(target)
+            assert aggregate.record is before
+
+        assert aggregate.status == expected_status
+        assert aggregate.record == original.model_copy(update={"status": expected_status})
+        assert aggregate.is_terminal == (expected_status in _FINISHED)
+        assert record == original
+
+    assert aggregate.pull_events() == expected_events
     assert aggregate.pull_events() == []
 
 

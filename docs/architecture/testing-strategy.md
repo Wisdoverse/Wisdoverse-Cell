@@ -55,22 +55,20 @@ contract + selected integration tests. Full e2e runs on release branches.
   3. Cover every state-machine transition (allowed + illegal).
   4. One test file per aggregate.
 
-AgentRun coverage enumerates all 36 status pairs. A pending run may start,
+AgentRun coverage enumerates all 216 two-step sequences across all starting
+statuses and transition targets. A pending run may start,
 fail before execution, or be cancelled. A running run may succeed, fail, time
 out, or be cancelled. Finished runs reject later transitions. An AgentRun
 rejects a transition to its current status. The tests retain the pre-start
 failure edge. [AgentRun test](../../shared/control_plane/tests/test_agent_run_aggregate.py)
 [fe938b7](https://github.com/Wisdoverse/Wisdoverse-Cell/commit/fe938b74ea16b96167005cd92ef33873ccd0364d)
 
-ApprovalRequest coverage enumerates all 25 status pairs. Only a pending
-request can become approved, rejected, expired, or cancelled. Repeating the
-current status is a no-op. Both tests check event payloads and verify that
-rejected transitions leave the record unchanged and emit no event.
+ApprovalRequest coverage enumerates all 125 two-step sequences. Only a
+pending request can become approved, rejected, expired, or cancelled.
+Repeating the current status is a no-op. Both tests check state after each
+attempt and drain the ordered event list after the second attempt. Rejected
+attempts preserve the record and any previously queued events.
 [ApprovalRequest test](../../shared/control_plane/tests/test_approval_request_aggregate.py)
-
-The existing handoff regression verifies that a completed work item blocks
-handoff. [Handoff test](../../tests/unit/test_delivery_handoff.py)
-[0477f53](https://github.com/Wisdoverse/Wisdoverse-Cell/commit/0477f535f4867337f0059383d21e020f9621efaf)
 
 ### 2.2 Use-Case Tests
 
@@ -82,6 +80,13 @@ handoff. [Handoff test](../../tests/unit/test_delivery_handoff.py)
   2. Assert the sequence of port calls; assert the events written to the
      fake outbox.
   3. Cover happy path + at least one failure path per port.
+
+The delivery handoff regression crosses all eight work-item statuses and
+the legacy `done` value with all eight combinations of goal company, work
+item company, and work item goal matches. The HTTP adapter runs against a
+mock transport. Only a matching, eligible context can stage a receipt and
+event. [Handoff test](../../tests/unit/test_delivery_handoff.py)
+[0477f53](https://github.com/Wisdoverse/Wisdoverse-Cell/commit/0477f535f4867337f0059383d21e020f9621efaf)
 
 ### 2.3 Repository / Store Integration Tests
 

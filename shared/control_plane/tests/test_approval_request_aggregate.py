@@ -40,40 +40,46 @@ def _make_record(status: ApprovalStatus) -> ApprovalRequestRecord:
     )
 
 
-@pytest.mark.parametrize(("source", "target"), product(ApprovalStatus, repeat=2))
-def test_approval_request_transition_contract(source: ApprovalStatus, target: ApprovalStatus) -> None:
+@pytest.mark.parametrize(("source", "first", "second"), product(ApprovalStatus, repeat=3))
+def test_approval_request_transition_contract(
+    source: ApprovalStatus, first: ApprovalStatus, second: ApprovalStatus
+) -> None:
     assert set(ApprovalStatus) == _RESOLVED | {ApprovalStatus.PENDING}
-
     record = _make_record(source)
     original = record.model_copy(deep=True)
     aggregate = ApprovalRequest.from_record(record)
+    expected_status = source
+    expected_events = []
     assert aggregate.is_terminal == (source in _RESOLVED)
-    if source == ApprovalStatus.PENDING and target in _RESOLVED:
-        aggregate.transition_to(target)
-        assert aggregate.record == original.model_copy(update={"status": target})
-        assert aggregate.pull_events() == [
-            ApprovalStatusChanged(
-                approval_id=original.approval_id,
-                company_id=original.company_id,
-                from_status=source,
-                to_status=target,
-            )
-        ]
-        expected_status = target
-    elif source == target:
-        aggregate.transition_to(target)
-        assert aggregate.record is record
-        expected_status = source
-    else:
-        with pytest.raises(InvalidApprovalTransitionError):
-            aggregate.transition_to(target)
-        assert aggregate.record is record
-        expected_status = source
 
-    assert record == original
-    assert aggregate.status == expected_status
-    assert aggregate.is_terminal == (expected_status in _RESOLVED)
-    assert aggregate.is_approved == (expected_status == ApprovalStatus.APPROVED)
+    for target in (first, second):
+        before = aggregate.record
+        if expected_status == ApprovalStatus.PENDING and target in _RESOLVED:
+            aggregate.transition_to(target)
+            expected_events.append(
+                ApprovalStatusChanged(
+                    approval_id=original.approval_id,
+                    company_id=original.company_id,
+                    from_status=expected_status,
+                    to_status=target,
+                )
+            )
+            expected_status = target
+        elif expected_status == target:
+            aggregate.transition_to(target)
+            assert aggregate.record is before
+        else:
+            with pytest.raises(InvalidApprovalTransitionError):
+                aggregate.transition_to(target)
+            assert aggregate.record is before
+
+        assert aggregate.status == expected_status
+        assert aggregate.record == original.model_copy(update={"status": expected_status})
+        assert aggregate.is_terminal == (expected_status in _RESOLVED)
+        assert aggregate.is_approved == (expected_status == ApprovalStatus.APPROVED)
+        assert record == original
+
+    assert aggregate.pull_events() == expected_events
     assert aggregate.pull_events() == []
 
 
