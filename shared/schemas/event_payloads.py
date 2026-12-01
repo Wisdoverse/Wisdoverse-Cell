@@ -6,7 +6,7 @@ use these models as the reference when subscribing to events.
 """
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .coordinator import (
     AgentProgress,
@@ -903,6 +903,8 @@ class QAAcceptanceCompletedPayload(BaseModel):
     level: str = Field(default="all")
     target: str = Field(default="")
     source_evidence: QASourceEvidencePayload | None = None
+    source_retryable: bool = False
+    qa_trigger_event_id: str | None = Field(default=None, min_length=1, max_length=64)
     summary: AcceptanceSummaryPayload
     findings: list[AcceptanceFindingPayload] = Field(default_factory=list)
     duration_seconds: float = Field(default=0, ge=0)
@@ -910,6 +912,13 @@ class QAAcceptanceCompletedPayload(BaseModel):
     notification_summary: dict = Field(default_factory=dict)
     completed_at: str = Field(default="", description="ISO 8601")
 
+    @model_validator(mode="after")
+    def validate_source_retry(self) -> "QAAcceptanceCompletedPayload":
+        if self.source_retryable and (self.summary.l0_gate != "ERROR" or self.source_evidence):
+            raise ValueError("A retryable source failure requires an unverified L0 ERROR.")
+        if self.qa_trigger_event_id is not None and (not self.source_retryable or self.trigger != "event"):
+            raise ValueError("A retry trigger ID requires a retryable event-driven run.")
+        return self
 
 class QAGateFailedPayload(BaseModel):
     """qa.gate-failed event payload."""

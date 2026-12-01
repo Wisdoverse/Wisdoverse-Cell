@@ -898,7 +898,7 @@ def run(target: str, level: str, diff_ref: str | None, mr_id: str) -> Acceptance
         target_path, files = _collect_python_files(target, diff_ref)
         report.target = target_path.relative_to(ROOT).as_posix()
         if SOURCE_INVENTORY is not None:
-            report.checked_files = [file.relative_to(ROOT).as_posix() for file in files]
+            report.checked_files = sorted(file.relative_to(ROOT).as_posix() for file in files)
     except ValueError as exc:
         report.error = str(exc)
         files = []

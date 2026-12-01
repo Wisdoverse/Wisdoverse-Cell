@@ -438,11 +438,18 @@ and commit SHA. Manual and other inspection results retain identity in
 | `manifest_sha256` | SHA-256 of the complete checked manifest |
 | `report_sha256` | SHA-256 of the canonical report and verified binding |
 
-The stored report contains the complete manifest.
-An unverified delivery produces an L0 `ERROR` diagnostic without source evidence.
-An L0 `ERROR` leaves Dev in review without a code rework attempt.
-A verified manual inspection has a null trigger ID and no outer MR IID.
-Deploy the Dev consumer that checks the binding before accepting business verdicts.
+The stored report contains the complete manifest in lexical POSIX path order.
+An unverified delivery produces an L0 `ERROR` diagnostic without an outer MR IID,
+project ID, or commit SHA.
+Incomplete GitLab revisions, transport timeouts, HTTP 408, 429, and 5xx are retryable.
+The completion event sets `source_retryable: true` for these source failures.
+For Dev requests, it also sets the top-level `qa_trigger_event_id` to the failed request ID.
+The diagnostic omits `source_evidence` and leaves the task in review.
+A Dev operator can request a fresh QA trigger for the same verified head with `refresh_qa_handoff`.
+Replaying an old trigger preserves its original receipt and the code rework budget.
+A verified manual inspection keeps the project, MR, and SHA in the receipt.
+Its receipt has a null QA trigger.
+Deploy the Dev consumer that checks the receipt before enabling verified source QA.
 Legacy outbox events can still exist after this change.
 See the [QA run scope](../../agents/qa_agent/README.md#run-scope-and-verdicts).
 

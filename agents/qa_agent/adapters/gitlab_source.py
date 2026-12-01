@@ -8,9 +8,13 @@ import re
 from collections.abc import AsyncIterator
 from pathlib import PurePosixPath
 
-from shared.integrations.gitlab import GitLabClient
+from shared.integrations.gitlab import GitLabClient, GitLabSourceUnavailableError
 
-from ..core.source_ports import SourceVerificationError, VerifiedDeliverySource
+from ..core.source_ports import (
+    SourceUnavailableError,
+    SourceVerificationError,
+    VerifiedDeliverySource,
+)
 from ..models.schemas import QARunRequest
 
 _FULL_SHA = re.compile(r"[0-9a-f]{40}")
@@ -57,7 +61,6 @@ async def _tree_entries(raw_entries: AsyncIterator[dict]) -> dict[str, tuple[str
 
 
 def _revision(mr: dict, request: QARunRequest) -> tuple[str, str]:
-    refs = mr.get("diff_refs")
     if (
         any(
             type(mr.get(key)) is not int or mr[key] != request.gitlab_project_id
@@ -66,26 +69,32 @@ def _revision(mr: dict, request: QARunRequest) -> tuple[str, str]:
         or type(mr.get("iid")) is not int
         or mr["iid"] != request.mr_iid
         or mr.get("state") != "opened"
-        or not isinstance(refs, dict)
+        or (request.branch is not None and request.branch != mr.get("source_branch"))
     ):
         raise SourceVerificationError(
             "GitLab could not verify an open merge request in the QA project."
         )
-    diff_head = refs.get("head_sha")
-    mr_head = mr.get("sha")
-    head = diff_head if diff_head is not None else mr_head
+
+    refs = mr.get("diff_refs")
+    if refs is not None and not isinstance(refs, dict):
+        raise SourceVerificationError("GitLab returned invalid merge request revisions.")
+    refs = refs or {}
     base = refs.get("base_sha")
+    diff_head = refs.get("head_sha")
+    heads = [sha for sha in (mr.get("sha"), diff_head) if sha not in (None, "")]
     if (
-        not isinstance(head, str)
-        or not _FULL_SHA.fullmatch(head)
-        or not isinstance(base, str)
-        or not _FULL_SHA.fullmatch(base)
-        or (diff_head is not None and mr_head is not None and mr_head != diff_head)
-        or (request.commit_sha is not None and request.commit_sha != head)
-        or (request.branch is not None and request.branch != mr.get("source_branch"))
+        any(not isinstance(sha, str) or not _FULL_SHA.fullmatch(sha) for sha in heads)
+        or (base not in (None, "") and (not isinstance(base, str) or not _FULL_SHA.fullmatch(base)))
+    ):
+        raise SourceVerificationError("GitLab returned invalid merge request revisions.")
+    if heads and (
+        len(set(heads)) != 1
+        or (request.commit_sha is not None and request.commit_sha != heads[0])
     ):
         raise SourceVerificationError("The requested delivery does not match the GitLab revision.")
-    return base, head
+    if not base or not diff_head:
+        raise SourceUnavailableError("GitLab has not published the merge request revisions yet.")
+    return base, diff_head
 
 
 class GitLabDeliverySource:
@@ -168,7 +177,11 @@ class GitLabDeliverySource:
                     )
         except SourceVerificationError:
             raise
-        except (ValueError, TimeoutError) as exc:
+        except (GitLabSourceUnavailableError, TimeoutError) as exc:
+            raise SourceUnavailableError(
+                "GitLab source retrieval is temporarily unavailable."
+            ) from exc
+        except ValueError as exc:
             raise SourceVerificationError("GitLab source verification could not finish.") from exc
 
         return VerifiedDeliverySource(

@@ -12,6 +12,10 @@ class SourceVerificationError(ValueError):
     """The delivery source cannot be evaluated under the QA policy."""
 
 
+class SourceUnavailableError(SourceVerificationError):
+    """The provider may supply source evidence on a future attempt."""
+
+
 @dataclass(frozen=True)
 class VerifiedDeliverySource:
     """Regular runtime Python files and their verified Git tree identities."""

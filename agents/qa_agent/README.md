@@ -107,7 +107,7 @@ Per [`module-boundaries.md`](../../docs/architecture/module-boundaries.md) §2.5
 
 For API and event requests, use a runtime ID from the [runtime catalog](../../shared/control_plane/agent_catalog.py).
 QA also accepts underscore spellings and the legacy capability aliases in the catalog.
-A request without delivery metadata checks that runtime package in the QA environment.
+A non-Dev request without delivery metadata checks the runtime package in the QA environment.
 For local CLI runs, use a source file or directory inside the checkout.
 
 Delivery QA reads an open MR from the configured GitLab API and numeric project.
@@ -130,18 +130,31 @@ Use the [GitLab merge request API](https://docs.gitlab.com/api/merge_requests/#r
 
 The pinned-source reader limits the tree inventory to 8,000 entries per revision.
 It reads up to 256 Python files, 512 KiB per file, and 8 MiB total.
-The run stores the checked paths, Git blob IDs, and SHA-256 hashes.
+The run stores the checked paths in lexical POSIX order with their Git blob IDs and SHA-256 hashes.
 The completion event includes the verified binding, file count, and report and manifest digests.
 Read the full evidence in `GET /api/v1/qa/runs/{run_id}`.
 Static L0 covers the verified Python package.
 Business acceptance also requires the applicable runtime, approval, and outcome evidence.
 
 An unverified or unsupported delivery produces `ERROR`.
+Unverified completions omit the outer MR IID, project ID, and commit SHA.
+The report sets `source_retryable` when GitLab revisions or source reads are temporarily unavailable.
+For Dev requests, this diagnostic includes the original `qa_trigger_event_id`.
+A replay of the same event returns its stored result.
 A replay of a historical delivery verdict without a checked binding returns `ERROR`.
 The historical row remains available for audit.
-Submit a new QA request after GitLab source data becomes available.
-Deploy the Dev consumer that verifies the receipt before accepting business verdicts.
-On `ERROR`, Dev keeps the task in review and preserves the code rework budget.
+After GitLab recovers, use Dev's `refresh_qa_handoff` command to request QA on the same head.
+Dev stages a new trigger and preserves the task's code rework budget.
+For a manual inspection, submit a new API run after GitLab recovers.
+
+### Deployment order
+
+1. Deploy the Dev consumer that validates the project, MR, head, and trigger receipt.
+2. Verify that Dev rejects historical completions without a verified receipt.
+3. Enable verified source QA after the Dev checks pass.
+
+Keep the Dev receipt checks active during QA rollback. Historical completions can
+still arrive from a pending outbox row or a broker redelivery.
 
 Use `--diff` to limit a local run to changed Python files within the target.
 The runner reads the current checkout.

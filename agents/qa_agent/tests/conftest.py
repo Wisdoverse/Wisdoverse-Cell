@@ -112,6 +112,9 @@ def gitlab_source_server():
             entry("agents"),
             entry("agents/dev_agent"),
             entry(source_path, app),
+            entry("agents/dev_agent/helpers.py", b"SENTINEL = 1\n"),
+            entry("agents/dev_agent/helpers"),
+            entry("agents/dev_agent/helpers/parser.py", b"SENTINEL = 2\n"),
             entry("agents/dev_agent/ruff.toml", b'lint.ignore = ["F"]\n'),
             entry("agents/dev_agent/tests"),
             entry("agents/dev_agent/tests/__init__.py", b""),
@@ -121,7 +124,11 @@ def gitlab_source_server():
 
     trees = {
         base: tree(b"result = 1\n"),
-        passing: tree(b"from shared.pinned_fixture import sentinel\nresult = sentinel\n"),
+        passing: tree(
+            b"from shared.pinned_fixture import sentinel\n"
+            b"result = sentinel\n"
+            b'raise RuntimeError("The acceptance runner must never execute this file.")\n'
+        ),
         failing: tree(b"missing_variable\n"),
         outside: tree(b"result = 7\n", b"changed outside scope"),
     }
@@ -136,19 +143,46 @@ def gitlab_source_server():
             requests.append((path.path, query))
             assert self.headers["PRIVATE-TOKEN"] == "synthetic"
             route = path.path.removeprefix("/api/v4/projects/42/")
+            kind = fault["kind"]
+            if kind == "connection-closed":
+                self.close_connection = True
+                return
+            if kind.startswith("http-"):
+                self.send_error(int(kind.removeprefix("http-")))
+                return
             if route.startswith("merge_requests/"):
                 iid = int(route.split("/")[-1])
                 revision = {1: passing, 2: failing, 3: outside}[iid]
                 payload = {
                     "iid": iid,
                     "project_id": 42,
-                    "source_project_id": 43 if fault["kind"] == "fork" else 42,
+                    "source_project_id": 43 if kind in {"fork", "fork-missing-base"} else 42,
                     "target_project_id": 42,
                     "source_branch": "feature",
-                    "state": "opened",
-                    "sha": base if fault["kind"] == "head-mismatch" else revision,
+                    "state": "closed" if kind == "closed-missing-base" else "opened",
+                    "sha": base if kind in {"head-mismatch", "head-mismatch-missing-base"} else revision,
                     "diff_refs": {"base_sha": base, "head_sha": revision},
                 }
+                if kind == "missing-refs":
+                    payload.pop("diff_refs")
+                elif kind == "malformed-refs":
+                    payload["diff_refs"] = []
+                elif kind == "malformed-base":
+                    payload["diff_refs"]["base_sha"] = "invalid"
+                elif kind in {"missing-head", "missing-diff-head"}:
+                    if kind == "missing-head":
+                        payload["sha"] = ""
+                    payload["diff_refs"]["head_sha"] = None
+                elif kind.endswith("missing-base"):
+                    payload["diff_refs"].pop("base_sha")
+                elif kind in {"late-unavailable", "late-mismatch"} and sum(
+                    request_path == path.path for request_path, _ in requests
+                ) > 1:
+                    if kind == "late-unavailable":
+                        payload["diff_refs"] = None
+                    else:
+                        payload["sha"] = failing
+                        payload["diff_refs"]["head_sha"] = failing
                 body = json.dumps(payload).encode()
             elif route == "repository/tree":
                 body = json.dumps(trees[query["ref"][0]]).encode()

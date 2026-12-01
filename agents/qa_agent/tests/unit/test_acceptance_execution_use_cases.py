@@ -403,13 +403,19 @@ async def test_verified_gitlab_heads_run_exact_l0_and_replay(gitlab_source_serve
     passing = await use_case.run_acceptance(request, trigger_event_id="evt_passing")
     assert passing.summary.l0_gate == "PASS", passing.error
     assert passing.raw_report["source_changed_paths"] == [fixture.source_path]
-    assert passing.raw_report["checked_files"] == [fixture.source_path, "agents/dev_agent/tests/__init__.py"]
-    assert len(passing.raw_report["source_manifest"]) == 2
+    expected_paths = [
+        fixture.source_path,
+        "agents/dev_agent/helpers.py",
+        "agents/dev_agent/helpers/parser.py",
+        "agents/dev_agent/tests/__init__.py",
+    ]
+    assert passing.raw_report["checked_files"] == expected_paths
+    assert [entry["path"] for entry in passing.raw_report["source_manifest"]] == expected_paths
     [event] = context.uow.outbox.staged
     bound = QAAcceptanceCompletedPayload.model_validate(event.payload)
     assert bound.commit_sha == fixture.passing
     assert bound.level == "l0"
-    assert bound.source_evidence.files_checked == 2
+    assert bound.source_evidence.files_checked == len(expected_paths)
     assert bound.source_evidence.runtime_target == "agents/dev_agent"
     assert bound.source_evidence.qa_trigger_event_id == "evt_passing"
     assert bound.source_evidence.model_dump() == passing.raw_report["source_evidence"]
@@ -454,9 +460,45 @@ async def test_verified_gitlab_heads_run_exact_l0_and_replay(gitlab_source_serve
     assert len(fixture.requests) == previous_http_reads
 
 
-@pytest.mark.parametrize("case", ["outside", "mismatch", "head-mismatch", "fork", "incomplete", "redirect", "unknown", "advisory", "dev-without-sha", "unconfigured-project", "no-trigger"])
+@pytest.mark.parametrize(
+    ("case", "retryable"),
+    [
+        ("missing-refs", True),
+        ("missing-base", True),
+        ("missing-head", True),
+        ("missing-diff-head", True),
+        ("late-unavailable", True),
+        ("connection-closed", True),
+        ("http-408", True),
+        ("http-429", True),
+        ("http-503", True),
+        ("malformed-refs", False),
+        ("malformed-base", False),
+        ("head-mismatch-missing-base", False),
+        ("mismatch-missing-base", False),
+        ("fork-missing-base", False),
+        ("closed-missing-base", False),
+        ("late-mismatch", False),
+        ("http-403", False),
+        ("outside", False),
+        ("mismatch", False),
+        ("head-mismatch", False),
+        ("fork", False),
+        ("incomplete", False),
+        ("redirect", False),
+        ("unknown", False),
+        ("advisory", False),
+        ("dev-without-sha", False),
+        ("unconfigured-project", False),
+        ("no-trigger", False),
+    ],
+)
 @pytest.mark.asyncio
-async def test_delivery_scope_errors_have_no_verified_terminal_receipt(gitlab_source_server, case):
+async def test_delivery_scope_errors_have_no_verified_terminal_receipt(
+    gitlab_source_server, case, retryable,
+):
+    from shared.schemas.event_payloads import QAAcceptanceCompletedPayload
+
     fixture = gitlab_source_server
     fixture.fault["kind"] = case
     use_case, context = _use_case(delivery_source=_real_source(fixture))
@@ -468,6 +510,7 @@ async def test_delivery_scope_errors_have_no_verified_terminal_receipt(gitlab_so
         commit_sha={
             "outside": fixture.outside,
             "mismatch": fixture.failing,
+            "mismatch-missing-base": fixture.failing,
             "dev-without-sha": None,
         }.get(case, fixture.passing),
         level="l1" if case == "advisory" else "all",
@@ -478,9 +521,13 @@ async def test_delivery_scope_errors_have_no_verified_terminal_receipt(gitlab_so
 
     assert result.summary.l0_gate == "ERROR"
     assert "source_evidence" not in result.raw_report
+    assert result.raw_report.get("source_retryable", False) is retryable
     [event] = context.uow.outbox.staged
-    assert event.payload["commit_sha"] is None
-    assert "source_evidence" not in event.payload
+    payload = QAAcceptanceCompletedPayload.model_validate(event.payload)
+    assert {"commit_sha", "mr_iid", "gitlab_project_id"}.isdisjoint(event.payload)
+    assert payload.source_evidence is None
+    assert payload.source_retryable is retryable
+    assert payload.qa_trigger_event_id == ("evt_scope" if retryable else None)
     assert all(path != "/outside" for path, _ in fixture.requests)
     context.runner.run_delivery_source.assert_not_awaited()
 
@@ -506,9 +553,7 @@ async def test_inspection_verifies_head_without_dev_binding(gitlab_source_server
     assert evidence["head_sha"] == fixture.passing
     assert evidence["qa_trigger_event_id"] is None
     [event] = context.uow.outbox.staged
-    assert event.payload["mr_iid"] is None
-    assert event.payload["gitlab_project_id"] is None
-    assert event.payload["commit_sha"] is None
+    assert {"commit_sha", "mr_iid", "gitlab_project_id"}.isdisjoint(event.payload)
     assert event.payload["source_evidence"]["mr_iid"] == 1
 
 
@@ -529,3 +574,4 @@ async def test_delivery_receipt_requires_only_known_static_checks(gitlab_source_
     assert result.summary.l0_gate == "ERROR"
     assert "static runner" in result.error
     assert "source_evidence" not in result.raw_report
+    assert "source_retryable" not in result.raw_report

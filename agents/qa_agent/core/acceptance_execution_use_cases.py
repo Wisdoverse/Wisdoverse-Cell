@@ -35,7 +35,12 @@ from .domain.acceptance_vocabulary import (
     is_warning_finding,
 )
 from .run_store import QAAcceptanceRunRecord, QAAcceptanceRunStore
-from .source_ports import QADeliverySourcePort, SourceVerificationError, VerifiedDeliverySource
+from .source_ports import (
+    QADeliverySourcePort,
+    SourceUnavailableError,
+    SourceVerificationError,
+    VerifiedDeliverySource,
+)
 from .unit_of_work_ports import QAUnitOfWorkFactory
 
 logger = get_logger("qa_agent.acceptance_execution")
@@ -232,6 +237,12 @@ class QAAcceptanceExecutionUseCase:
             source = await self._delivery_source.read(request, target)
             report = await self._runner.run_delivery_source(source)
             seal_delivery_report(report, source, trigger_event_id if dev_request else None)
+        except SourceUnavailableError as exc:
+            report = _unverified_delivery_report(str(exc))
+            report["source_retryable"] = True
+            if dev_request:
+                report["qa_trigger_event_id"] = trigger_event_id
+            return report, request
         except SourceVerificationError as exc:
             return _unverified_delivery_report(str(exc)), request
         except (OSError, ValueError):
@@ -420,6 +431,8 @@ def build_acceptance_run(
         duration_seconds=result.duration_seconds,
         report_markdown=report_markdown,
         source_evidence=evidence.model_dump() if evidence else None,
+        source_retryable=result.raw_report.get("source_retryable") is True,
+        qa_trigger_event_id=result.raw_report.get("qa_trigger_event_id"),
     )
     return aggregate
 
@@ -456,10 +469,9 @@ def _completed_payload(event: AcceptanceRunCompleted) -> dict[str, Any]:
     return {
         "run_id": str(event.run_id),
         "agent_name": event.agent_name,
-        "commit_sha": event.commit_sha,
-        "mr_iid": event.mr_iid,
-        "gitlab_project_id": event.gitlab_project_id,
-        **({"source_evidence": dict(event.source_evidence)} if event.source_evidence else {}),
+        **_delivery_payload(event),
+        **({"source_retryable": True} if event.source_retryable else {}),
+        **({"qa_trigger_event_id": event.qa_trigger_event_id} if event.qa_trigger_event_id else {}),
         "trigger": event.trigger,
         "level": event.level,
         "target": event.target,
@@ -475,15 +487,23 @@ def _gate_failed_payload(event: AcceptanceRunCompleted) -> dict[str, Any]:
     return {
         "run_id": str(event.run_id),
         "agent_name": event.agent_name,
-        "commit_sha": event.commit_sha,
-        "mr_iid": event.mr_iid,
-        "gitlab_project_id": event.gitlab_project_id,
-        **({"source_evidence": dict(event.source_evidence)} if event.source_evidence else {}),
+        **_delivery_payload(event),
         "l0_failure_count": event.verdict.l0_failure_count,
         "blocking_findings": [dict(finding) for finding in event.blocking_findings[:10]],
         "duration_seconds": event.duration_seconds,
         "report_markdown": event.report_markdown,
     }
+
+
+def _delivery_payload(event: AcceptanceRunCompleted) -> dict[str, Any]:
+    if not event.source_evidence:
+        return {}
+    payload: dict[str, Any] = {"source_evidence": dict(event.source_evidence)}
+    if event.mr_iid is not None:
+        payload.update(
+            commit_sha=event.commit_sha, mr_iid=event.mr_iid, gitlab_project_id=event.gitlab_project_id
+        )
+    return payload
 
 
 def _runtime_target(agent_name: str) -> str | None:

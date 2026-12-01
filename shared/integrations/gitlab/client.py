@@ -149,6 +149,10 @@ class GitLabSourceReadError(ValueError):
     """A bounded GitLab source read could not finish."""
 
 
+class GitLabSourceUnavailableError(GitLabSourceReadError):
+    """A temporary provider failure interrupted source retrieval."""
+
+
 class GitLabSourceSession:
     """Read fixed GitLab endpoints for one configured project."""
 
@@ -210,5 +214,14 @@ class GitLabSourceSession:
                         raise GitLabSourceReadError("A GitLab source response exceeded the QA limit.")
                     content.extend(chunk)
                 return bytes(content), response.headers
-        except httpx.HTTPError as exc:
+        except httpx.TransportError as exc:
+            raise GitLabSourceUnavailableError(
+                "GitLab source retrieval is temporarily unavailable."
+            ) from exc
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code
+            if status in (408, 429) or 500 <= status < 600:
+                raise GitLabSourceUnavailableError(
+                    "GitLab source retrieval is temporarily unavailable."
+                ) from exc
             raise GitLabSourceReadError("A GitLab source request failed.") from exc
