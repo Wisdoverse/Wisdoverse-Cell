@@ -139,6 +139,12 @@ handoff. [Handoff test](../../tests/unit/test_delivery_handoff.py)
      a valid response.
   3. Uses real services in a docker-compose test stack.
 
+The [gateway smoke suite](../../tests/integration/test_docker_integration.py)
+expects HTTP 503 for WeCom without verification settings. For a gateway
+with synthetic WeCom verification settings, set
+`INTEGRATION_WECOM_VERIFICATION_MODE=configured` in the test runner.
+The configured check expects HTTP 403 for its invalid signature.
+
 ### 2.8 Regression Tests
 
 - Location: beside the related unit/use-case test.

@@ -12,6 +12,7 @@ Environment variables:
 - INTEGRATION_TEST=1: CI mode (services already running)
 - DOCKER_INTEGRATION=1: Docker Compose mode (legacy support)
 - Neither: Local development mode (conftest starts services)
+- INTEGRATION_WECOM_VERIFICATION_MODE: "disabled" (default) or "configured"
 """
 import os
 import time
@@ -108,8 +109,15 @@ class TestGatewayRoutes:
         assert data.get("challenge") == "test-challenge-token"
 
     def test_wecom_webhook_verification(self):
-        """WeCom webhook verification endpoint should respond."""
-        # WeCom sends GET for verification
+        """Check readiness or reject an invalid verification signature."""
+        mode = os.environ.get("INTEGRATION_WECOM_VERIFICATION_MODE", "disabled")
+        expected = {
+            "disabled": (503, "wecom is not configured"),
+            "configured": (403, "verification failed"),
+        }
+        assert mode in expected, "Use disabled or configured for INTEGRATION_WECOM_VERIFICATION_MODE"
+        expected_status, expected_body = expected[mode]
+
         resp = requests.get(
             f"{GATEWAY_URL}/api/wecom/webhook",
             params={
@@ -119,8 +127,8 @@ class TestGatewayRoutes:
                 "echostr": "test-echostr",
             },
         )
-        # 200/400/403 if wecom is configured, 404 if wecom is disabled
-        assert resp.status_code in [200, 400, 403, 404]
+        assert (resp.status_code, resp.text) == (expected_status, expected_body)
+        assert resp.headers["Content-Type"].split(";", 1)[0] == "text/plain"
 
 
 class TestRequirementManagerAPI:
