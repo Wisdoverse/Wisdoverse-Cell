@@ -176,7 +176,7 @@ def test_operator_proxy_compose_contract(
     router = "traefik.http.routers.web-auth"
     assert (
         f'{router}.rule=PathPrefix(`/api/auth`) || Path(`/api/operator/control-plane`) || '
-        'PathPrefix(`/api/operator/control-plane/`)"'
+        'PathPrefix(`/api/operator/control-plane/`) || PathPrefix(`/api/operator/requirements/`)"'
     ) in web
     assert f"{router}.entrypoints=web" in web
     assert f"{router}.priority=300" in web

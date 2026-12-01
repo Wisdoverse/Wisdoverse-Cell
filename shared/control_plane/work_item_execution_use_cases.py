@@ -62,6 +62,7 @@ async def run_work_item_with_agent(
             goal_id=work_item.goal_id,
             work_item_id=work_item.work_item_id,
             idempotency_key=idempotency_key,
+            trigger="work_item_run",
         )
     except AgentDefinitionNotFoundError:
         raise

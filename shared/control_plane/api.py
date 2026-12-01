@@ -43,27 +43,34 @@ def create_control_plane_router(
     router = APIRouter(prefix="/api/v1/control-plane", tags=["control-plane"],
                       dependencies=[Depends(authorize_control_plane_request)])
 
-    async def get_stores() -> AsyncGenerator[ControlPlaneStores, None]:
-        async with provider() as session:
-            yield ControlPlaneStores(session)
-
-    async def get_uow() -> AsyncGenerator[ControlPlaneUnitOfWork, None]:
-        if session_provider is None:
-            session_context = control_plane_db_manager.async_session()
-        else:
-            session_context = provider()
-
+    async def get_session(request: Request) -> AsyncGenerator[AsyncSession, None]:
+        # Resource authorization and the route share FastAPI's request-scoped dependency.
+        session_context = (
+            control_plane_db_manager.async_session()
+            if session_provider is None and request.method not in {"GET", "HEAD"}
+            else provider()
+        )
         async with session_context as session:
-            uow = ControlPlaneUnitOfWork(session)
-            try:
-                yield uow
-            except Exception:
-                if not uow.completed:
-                    await uow.rollback()
-                raise
-            finally:
-                if not uow.completed:
-                    await uow.rollback()
+            yield session
+
+    async def get_stores(
+        session: AsyncSession = Depends(get_session),
+    ) -> AsyncGenerator[ControlPlaneStores, None]:
+        yield ControlPlaneStores(session)
+
+    async def get_uow(
+        session: AsyncSession = Depends(get_session),
+    ) -> AsyncGenerator[ControlPlaneUnitOfWork, None]:
+        uow = ControlPlaneUnitOfWork(session)
+        try:
+            yield uow
+        except Exception:
+            if not uow.completed:
+                await uow.rollback()
+            raise
+        finally:
+            if not uow.completed:
+                await uow.rollback()
 
     def resolve_company(company_id: str | None) -> str:
         return company_id or settings.control_plane_company_id

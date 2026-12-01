@@ -47,6 +47,13 @@ class OpenProjectWorkPackagePort(Protocol):
     ) -> OpenProjectWorkPackage:
         """Create a work package inside an OpenProject project."""
 
+    async def create_work_package_once(
+        self,
+        project_id: int,
+        data: dict[str, Any],
+    ) -> OpenProjectWorkPackage:
+        """Create a work package with a single request, including on uncertain results."""
+
     async def close(self) -> None:
         """Release adapter resources."""
 

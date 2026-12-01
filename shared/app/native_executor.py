@@ -1,25 +1,16 @@
 """Bounded native dispatch with durable intent, exact replay and honest receipts."""
 
 import asyncio
-import hashlib
 import json
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from shared.core.native_executor import NativeExecutorError, NativeExecutorLedger
+from shared.core.native_executor import NativeExecutorError, NativeExecutorLedger, request_digest
 from shared.protocols.executor import ExecutorRequest, ExecutorResponse
 from shared.utils.logger import get_logger
 
 logger = get_logger("native.executor")
 MAX_EXECUTOR_BYTES = 1000000
-
-
-def request_digest(request: ExecutorRequest) -> str:
-    return hashlib.sha256(
-        json.dumps(
-            request.model_dump(mode="json"), sort_keys=True, separators=(",", ":"), allow_nan=False
-        ).encode()
-    ).hexdigest()
 
 
 class NativeExecutorUseCase:

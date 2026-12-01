@@ -37,7 +37,9 @@ class PJMDecompositionTransaction(Protocol):
     ) -> PJMDecompositionRecord:
         """Create a decomposition record."""
 
-    async def get_by_wp_id(self, wp_id: WorkPackageId) -> PJMDecompositionRecord | None:
+    async def get_by_wp_id(
+        self, wp_id: WorkPackageId, *, for_update: bool = False
+    ) -> PJMDecompositionRecord | None:
         """Fetch one decomposition record by OpenProject work-package id."""
 
     async def update_status(
@@ -45,6 +47,8 @@ class PJMDecompositionTransaction(Protocol):
         wp_id: WorkPackageId,
         status: DecompositionStatus,
         approved_by: str | None = None,
+        *,
+        decompose_result: dict[str, Any] | None = None,
     ) -> bool:
         """Update decomposition status."""
 

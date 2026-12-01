@@ -368,6 +368,18 @@ Replayed `sync.task-needs-decompose` events must not delete or rerun records in
 write attempts explicitly through the PJM retry API, which republishes
 `sync.task-needs-decompose` after deleting the stale record.
 
+The native Requirement Manager handoff adds an optional `native_intake`
+object to `sync.task-needs-decompose` with `control_plane_run_id` and
+`native_request_hash`. The requirement hash, company ID, goal ID, parent
+Control Plane work item ID, and original trace identify the reviewed mapping.
+PJM retains that context in the WBS. After a successful approved OpenProject
+write it includes the same provenance in
+`pm.tasks-ready-for-dev.delivery_context.native_intake` with the handoff event
+ID. Every task ID in that native event comes from the OpenProject response.
+An incomplete or uncertain write remains available for operator reconciliation
+through the WBS and emits no native Dev handoff. The explicit PJM retry action
+preserves the native WBS.
+
 PJM decomposition API actions that mutate local decomposition state stage their
 cross-boundary events in `pjm_agent_event_outbox` in the same local transaction
 before publishing. The runtime outbox dispatcher retries pending PJM events when
