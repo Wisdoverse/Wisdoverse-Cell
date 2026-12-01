@@ -33,6 +33,8 @@ import { Input } from "@/shared/ui/input";
 import { Label } from "@/shared/ui/label";
 import { Textarea } from "@/shared/ui/textarea";
 
+import { ParentDeliveryReview } from "./parent-delivery";
+
 interface NativeIntakeProps {
   scope: NativeDeliveryScope;
   activeRun?: ControlPlaneAgentRun;
@@ -41,10 +43,11 @@ interface NativeIntakeProps {
   approvedExecutionKey?: string;
   onRun: (id: string, body: ControlPlaneWorkItemRunRequest) => Promise<ControlPlaneWorkItemRunResult>;
   onSelectRun: (id: string) => void;
+  onSelectEvidence: (id: string) => void;
 }
 
 export function NativeRequirementIntake({
-  scope, activeRun, canRun, busy, approvedExecutionKey, onRun, onSelectRun,
+  scope, activeRun, canRun, busy, approvedExecutionKey, onRun, onSelectRun, onSelectEvidence,
 }: NativeIntakeProps) {
   const t = useTranslations("nativeRequirementIntake");
   const headingId = useId();
@@ -116,6 +119,7 @@ export function NativeRequirementIntake({
           scope={scope}
           binding={run.binding}
           requirementIds={run.requirementIds}
+          onSelectEvidence={onSelectEvidence}
         />
       )}
     </section>
@@ -123,8 +127,8 @@ export function NativeRequirementIntake({
 }
 
 function DeliveryReview({
-  scope, binding, requirementIds,
-}: { scope: NativeDeliveryScope; binding: NativeIntakeBinding; requirementIds: string[] }) {
+  scope, binding, requirementIds, onSelectEvidence,
+}: { scope: NativeDeliveryScope; binding: NativeIntakeBinding; requirementIds: string[]; onSelectEvidence: (id: string) => void }) {
   const t = useTranslations("nativeRequirementIntake");
   const requirements = useTranslations("requirements");
   const common = useTranslations("common");
@@ -133,7 +137,7 @@ function DeliveryReview({
   const projectField = useRef<HTMLInputElement>(null);
   const [id, setId] = useState(requirementIds[0]);
   const [review, setReview] = useState<NativeDeliveryReview>();
-  const [queued, setQueued] = useState<ReadonlySet<string>>(() => new Set());
+  const [queued, setQueued] = useState<ReadonlyMap<string, number>>(() => new Map());
   const [pending, setPending] = useState(false);
   const [confirmationOpen, setConfirmationOpen] = useState(false);
   const [project, setProject] = useState("");
@@ -141,6 +145,7 @@ function DeliveryReview({
   const [reason, setReason] = useState("");
   const [error, setError] = useState<"reviewFailed" | "confirmationFailed" | "handoffFailed">();
 
+  const parentWpId = queued.get(id) ?? review?.handoff_wp_id;
   const projectId = Number(project);
   const workPackageId = Number(workPackage);
   const confirmed = review?.status === "confirmed" && Boolean(review.confirmed_by?.trim());
@@ -191,7 +196,7 @@ function DeliveryReview({
 
   async function handoff(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (inFlight.current || queued.has(id) || !canQueue || !review) return;
+    if (inFlight.current || parentWpId || !canQueue || !review) return;
     inFlight.current = true;
     setPending(true);
     setError(undefined);
@@ -204,7 +209,7 @@ function DeliveryReview({
         requirement_hash: review.requirement_hash,
         native_intake: review.native_intake,
       });
-      setQueued((previous) => new Set(previous).add(id));
+      setQueued((previous) => new Map(previous).set(id, workPackageId));
     } catch {
       setReview(undefined);
       setError("handoffFailed");
@@ -231,12 +236,17 @@ function DeliveryReview({
           }}>
           {requirementIds.map((value) => <option key={value} value={value}>{value}</option>)}
         </select>
-        <Button type="button" size="sm" variant="outline" disabled={pending || queued.has(id)}
+        <Button type="button" size="sm" variant="outline" disabled={pending || Boolean(parentWpId)}
           onClick={() => void loadReview()}>{t("loadReview")}</Button>
       </div>
       {error && <p role="alert" className="text-sm text-destructive">{t(error)}</p>}
-      {queued.has(id) ? (
-        <p role="status" className="text-sm">{t("queued")}</p>
+      {parentWpId ? (
+        <>
+          <p role="status" className="text-sm">{t("queued")}</p>
+          <ParentDeliveryReview key={`${id}:${parentWpId}`}
+            scope={{ ...scope, intake_run_id: binding.control_plane_run_id, parent_wp_id: parentWpId }}
+            onSelectEvidence={onSelectEvidence} />
+        </>
       ) : review && (
         <div className="space-y-3">
           <div className="space-y-1">

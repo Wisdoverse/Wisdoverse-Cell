@@ -1,4 +1,5 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import type { ParentDelivery } from "../src/entities/control-plane/api/parent-delivery";
 import { loginAsAdmin } from "./helpers/auth";
 import { confirmReviewedIntake } from "./helpers/native-intake";
 
@@ -6,11 +7,31 @@ const enabled = process.env.E2E_NATIVE_INTAKE_REAL === "1";
 const companyId = "cmp_native_browser";
 const goalId = "g_native_browser";
 const workItemId = "work_native_browser";
+const workPath = `/api/operator/control-plane/work-items/${workItemId}`;
+const deliveryPath = `${workPath}/delivery`;
+const digest = /^[a-f0-9]{64}$/;
+const reviewerReason = "Verified both current GitLab QA reports and accepted the delivery evidence.";
+
+async function clickForMutation(page: Page, button: Locator, pathname: string) {
+  const [response] = await Promise.all([
+    page.waitForResponse((response) =>
+      response.request().method() === "POST" && new URL(response.url()).pathname === pathname,
+    ),
+    button.click(),
+  ]);
+  expect(response.ok(), await response.text()).toBe(true);
+  return response;
+}
+
 
 test.describe.configure({ timeout: 180_000 });
 test.skip(!enabled, "Set E2E_NATIVE_INTAKE_REAL=1 against the isolated native intake fixture.");
 
-test("records, confirms, and queues a scoped native requirement through the real Workflow Desk", async ({ page }) => {
+test("delivers a native requirement through WBS approval, verified QA, artifact review, and close", async ({ page }, testInfo) => {
+  const browserOrigin = new URL(
+    process.env.PLAYWRIGHT_BASE_URL ?? `http://127.0.0.1:${process.env.PLAYWRIGHT_PORT ?? "3100"}`,
+  ).origin;
+  await page.setExtraHTTPHeaders({ origin: browserOrigin });
   await loginAsAdmin(page, "/en/workflows");
   await page.getByRole("button", { name: /^Export\b/ }).click();
   await page.getByRole("button", { name: /Native browser intake/ }).click();
@@ -62,4 +83,193 @@ test("records, confirms, and queues a scoped native requirement through the real
     project_id: 71, wp_id: 902, native_intake: binding, status: "queued_for_decomposition",
   });
   await expect(page.getByText("Handoff queued for decomposition.")).toBeVisible();
+
+  const selectors = { company_id: companyId, intake_run_id: run.run_id as string, parent_wp_id: 902 };
+  const parent = page.getByRole("region", { name: "Parent delivery" });
+  const loadProgress = parent.getByRole("button", { name: "Load delivery progress" });
+  const readDelivery = () => page.request.get(deliveryPath, { params: selectors });
+
+  await expect.poll(async () => {
+    const response = await readDelivery();
+    return response.ok() ? (await response.json()).status : response.status();
+  }, { timeout: 60_000 }).toBe("pending_approval");
+
+  await loadProgress.click();
+  await expect(parent.getByRole("status")).toHaveText("Waiting for WBS approval");
+  const pending = await readDelivery();
+  expect(pending.status(), await pending.text()).toBe(200);
+  const { wbs_approval_id: approvalId, child_wp_ids: pendingChildren } = await pending.json() as ParentDelivery;
+  expect(approvalId).toBeTruthy();
+  expect(pendingChildren).toEqual([]);
+  await expect(parent.getByText(`WBS approval ${approvalId}`, { exact: true })).toBeVisible();
+  await expect(parent.getByRole("button", { name: "Start the approved delivery" })).toHaveCount(0);
+
+  const approvalsPath = "/api/operator/control-plane/approvals";
+  const approvalsResponse = await page.request.get(approvalsPath, {
+    params: { company_id: companyId, work_item_id: workItemId, limit: 50 },
+  });
+  expect(approvalsResponse.status(), await approvalsResponse.text()).toBe(200);
+  const { approvals } = await approvalsResponse.json();
+  const linkedApprovals = approvals.filter((approval: { source_agent_id: string }) => approval.source_agent_id === "pjm-agent");
+  expect(linkedApprovals).toHaveLength(1);
+  expect(linkedApprovals[0]).toMatchObject({
+    approval_id: approvalId, company_id: companyId, goal_id: goalId, work_item_id: workItemId,
+    run_id: run.run_id, status: "pending", proposed_action: "Write approved decomposition for OP WP#902",
+  });
+
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await page.getByRole("tab", { name: "Approvals", exact: true }).click();
+  const approvalsPanel = page.getByRole("tabpanel", { name: "Approvals", exact: true });
+  const wbsCard = approvalsPanel.getByText("Write approved decomposition for OP WP#902", { exact: true })
+    .locator("xpath=ancestor::div[.//button][1]");
+  await clickForMutation(page, wbsCard.getByRole("button", { name: "Approve", exact: true }), `${approvalsPath}/${approvalId}/approve`);
+  await loadProgress.click();
+  await expect(parent.getByRole("status")).toHaveText("WBS approved");
+
+  const started = await clickForMutation(
+    page, parent.getByRole("button", { name: "Start the approved delivery" }), `${deliveryPath}/start`,
+  );
+  const startView: ParentDelivery = await started.json();
+  expect(startView.delivery_run_id).toBeTruthy();
+  expect(startView.delivery_run_id).not.toBe(run.run_id);
+
+  await expect.poll(async () => {
+    const response = await readDelivery();
+    return response.ok() ? (await response.json()).status : response.status();
+  }, { timeout: 60_000 }).toBe("ready_to_complete");
+  await loadProgress.click();
+  await expect(parent.getByRole("status")).toHaveText("All released children passed QA");
+  const readyResponse = await readDelivery();
+  expect(readyResponse.status(), await readyResponse.text()).toBe(200);
+  const ready: ParentDelivery = await readyResponse.json();
+  expect(ready).toMatchObject({
+    company_id: companyId, goal_id: goalId, work_item_id: workItemId, intake_run_id: run.run_id,
+    parent_wp_id: 902, delivery_run_id: startView.delivery_run_id, wbs_approval_id: approvalId,
+    dev_handoff_event_id: expect.stringMatching(/^evt_/), child_wp_ids: [8814, 8832],
+    status: "ready_to_complete",
+  });
+
+  const released = parent.getByRole("list", { name: "Released work packages" });
+  await expect(released.getByRole("listitem")).toHaveCount(2);
+  expect(ready.children.map((child) => child.child_wp_id)).toEqual([8814, 8832]);
+  for (const child of ready.children) {
+    const qa = child.qa_receipt!;
+    expect(child).toMatchObject({
+      status: "completed", task_id: expect.any(String), workflow_id: expect.any(String),
+      forge_source_provenance: "unverified", cost: { status: "unknown" },
+      qa_receipt: {
+        verdict: "PASS", gitlab_project_id: 42, run_id: expect.any(String),
+        source_evidence: {
+          head_sha: child.child_wp_id.toString(16).padStart(40, "0"),
+          report_sha256: expect.stringMatching(digest), manifest_sha256: expect.stringMatching(digest),
+          scope: "runtime-python-l0",
+        },
+      },
+    });
+    expect(qa.source_evidence.files_checked).toBeGreaterThan(0);
+    const row = released.getByRole("listitem").filter({
+      hasText: `Work package ${child.child_wp_id} · Completed`,
+    });
+    await expect(row.getByText(`Dev task ${child.task_id}`, { exact: true })).toBeVisible();
+    await expect(row.getByText(`Forge workflow ${child.workflow_id}`, { exact: true })).toBeVisible();
+    await row.getByText(`QA PASS · GitLab 42!${qa.mr_iid}`, { exact: true }).click();
+    for (const evidence of [qa.run_id, qa.source_evidence.head_sha, qa.source_evidence.report_sha256, qa.source_evidence.manifest_sha256]) {
+      await expect(row.getByText(evidence, { exact: true })).toBeVisible();
+    }
+  }
+  expect(new Set(ready.children.map((child) => child.task_id)).size).toBe(2);
+  expect(new Set(ready.children.map((child) => child.workflow_id)).size).toBe(2);
+  expect(new Set(ready.children.map((child) => child.qa_receipt?.run_id)).size).toBe(2);
+  expect(ready.children.map((child) => child.qa_receipt?.mr_iid).sort()).toEqual([1, 2]);
+
+  const created = await clickForMutation(
+    page, parent.getByRole("button", { name: "Create delivery artifact" }), `${deliveryPath}/complete`,
+  );
+  const terminal: ParentDelivery = await created.json();
+  expect(terminal).toMatchObject({
+    ...ready, status: "completed", evidence_artifact_id: expect.any(String),
+    evidence_artifact_hash: expect.stringMatching(digest),
+  });
+  await expect(parent.getByRole("status")).toHaveText("Delivery artifact ready for review");
+  await expect(parent.getByText(terminal.evidence_artifact_id!, { exact: true })).toBeVisible();
+  await expect(parent.getByText(terminal.evidence_artifact_hash!, { exact: true })).toBeVisible();
+
+  await parent.getByRole("button", { name: "Review delivery artifact" }).click();
+  await expect(page.getByRole("tab", { name: "Artifacts", exact: true })).toHaveAttribute("aria-selected", "true");
+  const artifactsResponse = await page.request.get("/api/operator/control-plane/artifacts", {
+    params: { work_item_id: workItemId, run_id: terminal.delivery_run_id!, limit: 20 },
+  });
+  expect(artifactsResponse.status(), await artifactsResponse.text()).toBe(200);
+  const { artifacts } = await artifactsResponse.json();
+  expect(artifacts).toHaveLength(1);
+  const [artifact] = artifacts;
+  expect(artifact).toMatchObject({
+    company_id: companyId, goal_id: goalId, work_item_id: workItemId,
+    artifact_id: terminal.evidence_artifact_id, run_id: terminal.delivery_run_id,
+    artifact_type: "run_walkthrough", content_hash: terminal.evidence_artifact_hash,
+  });
+  const budgetResponse = await page.request.get("/api/operator/control-plane/budgets/usage", {
+    params: { run_id: terminal.delivery_run_id!, limit: 20 },
+  });
+  expect(budgetResponse.status(), await budgetResponse.text()).toBe(200);
+  const { usage } = await budgetResponse.json();
+  expect(usage.some((row: { run_id: string; cost_usd: number }) =>
+    row.run_id === terminal.delivery_run_id && row.cost_usd > 0,
+  )).toBe(true);
+
+  const artifactPanel = page.getByRole("tabpanel", { name: "Artifacts", exact: true });
+  await expect(artifactPanel.getByText(artifact.uri, { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Close accepted work" })).toHaveCount(0);
+  await artifactPanel.getByLabel("Reviewer reason").fill(reviewerReason);
+  const accepted = await clickForMutation(
+    page, artifactPanel.getByRole("button", { name: "Accept artifact" }), `${workPath}/accept`,
+  );
+  expect((await accepted.json()).acceptance).toMatchObject({
+    artifact_id: terminal.evidence_artifact_id, artifact_hash: terminal.evidence_artifact_hash,
+    run_id: terminal.delivery_run_id, verdict: "accepted", reason: reviewerReason,
+  });
+  const close = await clickForMutation(page, page.getByRole("button", { name: "Close accepted work" }), `${workPath}/close`);
+  expect(await close.json()).toMatchObject({
+    work_item_id: workItemId, status: "completed", metadata: { accepted_artifact_id: terminal.evidence_artifact_id },
+  });
+
+  await page.reload();
+  await page.getByRole("button", { name: /^Export\b/ }).click();
+  const workButton = page.getByRole("button", { name: /Native browser intake/ });
+  await expect(workButton).toContainText("Completed");
+  await workButton.click();
+  await loadProgress.click();
+  await expect(parent.getByRole("status")).toHaveText("Delivery artifact ready for review");
+  await expect(parent.getByText(terminal.evidence_artifact_hash!, { exact: true })).toBeVisible();
+  const reloaded = await readDelivery();
+  expect(reloaded.status(), await reloaded.text()).toBe(200);
+  expect(await reloaded.json()).toEqual(terminal);
+  const replay = await page.request.post(`${deliveryPath}/complete`, { data: selectors, headers: { origin: browserOrigin } });
+  expect(replay.status(), await replay.text()).toBe(200);
+  expect(await replay.json()).toEqual(terminal);
+
+  await testInfo.attach("native-parent-delivery-receipts", {
+    contentType: "application/json",
+    body: JSON.stringify({
+      requirement_id: requirementId,
+      intake_run_id: run.run_id,
+      parent_wp_id: terminal.parent_wp_id,
+      wbs_approval_id: terminal.wbs_approval_id,
+      delivery_run_id: terminal.delivery_run_id,
+      dev_handoff_event_id: terminal.dev_handoff_event_id,
+      children: terminal.children.map((child) => ({
+        work_package_id: child.child_wp_id,
+        task_id: child.task_id,
+        workflow_id: child.workflow_id,
+        qa_run_id: child.qa_receipt?.run_id,
+        gitlab_project_id: child.qa_receipt?.gitlab_project_id,
+        mr_iid: child.qa_receipt?.mr_iid,
+        checked_commit: child.qa_receipt?.source_evidence.head_sha,
+        report_sha256: child.qa_receipt?.source_evidence.report_sha256,
+      })),
+      artifact_id: terminal.evidence_artifact_id,
+      artifact_hash: terminal.evidence_artifact_hash,
+      work_status: "completed",
+    }, null, 2),
+  });
 });

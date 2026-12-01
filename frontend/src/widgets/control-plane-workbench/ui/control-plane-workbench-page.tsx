@@ -42,7 +42,7 @@ import {
 import { useControlPlaneWorkbench, type ControlPlaneWorkbenchState } from "@/features/control-plane-operations";
 import { EvolutionEvaluationReleasePanel } from "@/features/evolution-operations";
 import { ExecutionControlsPanel } from "@/features/execution-controls";
-import { NativeRequirementIntake } from "@/features/native-requirement-intake";
+import { NativeRequirementIntake, ParentDeliveryReview } from "@/features/native-requirement-intake";
 import { OperatingMetricsPanel } from "./operating-metrics-panel";
 import { EmptyState } from "@/shared/ui/empty-state";
 import { Badge } from "@/shared/ui/badge";
@@ -1146,7 +1146,7 @@ function WorkQueue({ workbench }: { workbench: Workbench }) {
   );
 }
 
-function WorkItemActions({ workbench }: { workbench: Workbench }) {
+function WorkItemActions({ workbench, openDeliveryEvidence }: { workbench: Workbench; openDeliveryEvidence: (runId: string) => void }) {
   const t = useTranslations("controlPlane");
   const [reason, setReason] = useState("");
   const item = workbench.selectedWorkItem;
@@ -1165,24 +1165,32 @@ function WorkItemActions({ workbench }: { workbench: Workbench }) {
   )?.metadata.execution_key as string | undefined;
   const canRun = item.status === "ready" || item.status === "queued" || (item.status === "awaiting_approval" && Boolean(approvedExecutionKey));
   const canRetry = item.status === "failed";
-  const nativeScope = item.owner_agent_id === "requirement-manager" &&
-    item.goal_id && workbench.selectedGoal?.goal_id === item.goal_id &&
+  const nativeScope = item.goal_id && workbench.selectedGoal?.goal_id === item.goal_id &&
     workbench.selectedGoal.company_id === item.company_id
     ? { company_id: item.company_id, goal_id: item.goal_id, work_item_id: item.work_item_id }
     : undefined;
+
+  const intakeRunId = item.metadata.native_delivery_intake_run_id;
+  const parentWpId = item.metadata.native_delivery_parent_wp_id;
+  const parentScope = nativeScope && typeof intakeRunId === "string" &&
+    typeof parentWpId === "number" && Number.isSafeInteger(parentWpId) && parentWpId > 0
+    ? { ...nativeScope, intake_run_id: intakeRunId, parent_wp_id: parentWpId } : undefined;
+  const showIntake = Boolean(nativeScope && item.owner_agent_id === "requirement-manager" && !parentScope);
 
   return (
     <div className="mt-3 space-y-2 rounded-lg border p-3">
       {workbench.workItemError && <p role="alert" className="text-sm text-destructive">{workbench.workItemError}</p>}
       {workbench.activeRun?.metadata?.adapter_type === "builtin" && <p className="text-xs text-muted-foreground">{t("builtinRecordedOnly")}</p>}
       <div className="flex flex-wrap gap-2">
-        {!nativeScope && (canRun || canRetry) && <Button size="sm" disabled={busy} onClick={() => void (canRetry ? workbench.retryWorkItem(item.work_item_id, { company_id: item.company_id, actor_id: "human:operator" }) : workbench.runWorkItem(item.work_item_id, { company_id: item.company_id, actor_id: "human:operator" }, approvedExecutionKey)).catch(() => undefined)}>{busy ? <Loader2 className="size-4 animate-spin" /> : <Play className="size-4" />}{canRetry ? t("retryWork") : t("runWork")}</Button>}
+        {!showIntake && !parentScope && (canRun || canRetry) && <Button size="sm" disabled={busy} onClick={() => void (canRetry ? workbench.retryWorkItem(item.work_item_id, { company_id: item.company_id, actor_id: "human:operator" }) : workbench.runWorkItem(item.work_item_id, { company_id: item.company_id, actor_id: "human:operator" }, approvedExecutionKey)).catch(() => undefined)}>{busy ? <Loader2 className="size-4 animate-spin" /> : <Play className="size-4" />}{canRetry ? t("retryWork") : t("runWork")}</Button>}
         {item.status !== "blocked" && item.status !== "completed" && <Button variant="outline" size="sm" disabled={busy || !reason.trim()} onClick={() => void workbench.blockWorkItem(item.work_item_id, { company_id: item.company_id, reason: reason.trim(), actor_id: "human:operator" }).then(() => setReason("")).catch(() => undefined)}>{t("blockWork")}</Button>}
         {canClose && item.status !== "completed" && <Button variant="outline" size="sm" disabled={busy} onClick={() => void workbench.closeWorkItem(item.work_item_id, { company_id: item.company_id, actor_id: "human:operator", reason: t("acceptedArtifactCloseReason") }).catch(() => undefined)}><Check className="size-4" />{t("closeWork")}</Button>}
       </div>
       {item.status !== "blocked" && item.status !== "completed" && <Input aria-label={t("actionReason")} value={reason} onChange={(event) => setReason(event.target.value)} placeholder={t("blockReasonPlaceholder")} />}
       {item.status === "awaiting_approval" && <p className="text-sm text-amber-700">{approvedExecutionKey ? t("approvedExecutionBound") : approvedForItem ? t("approvedExecutionKeyMissing") : t("approvalRequiredState")}</p>}
-      {nativeScope && (
+      {parentScope && <ParentDeliveryReview key={[parentScope.work_item_id, parentScope.intake_run_id, parentScope.parent_wp_id].join(":")}
+        scope={parentScope} onSelectEvidence={openDeliveryEvidence} />}
+      {nativeScope && showIntake && (
         <NativeRequirementIntake
           key={[nativeScope.company_id, nativeScope.goal_id, nativeScope.work_item_id].join(":")}
           scope={nativeScope}
@@ -1192,13 +1200,14 @@ function WorkItemActions({ workbench }: { workbench: Workbench }) {
           approvedExecutionKey={approvedExecutionKey}
           onRun={workbench.runWorkItem}
           onSelectRun={workbench.selectRun}
+          onSelectEvidence={openDeliveryEvidence}
         />
       )}
     </div>
   );
 }
 
-function EvidencePanel({ workbench }: { workbench: Workbench }) {
+function EvidencePanel({ workbench, tab, onTabChange }: { workbench: Workbench; tab: string; onTabChange: (tab: string) => void }) {
   const t = useTranslations("controlPlane");
   const locale = useLocale();
 
@@ -1207,7 +1216,7 @@ function EvidencePanel({ workbench }: { workbench: Workbench }) {
   }
 
   return (
-    <Tabs defaultValue="timeline" className="h-full">
+    <Tabs value={tab} onValueChange={onTabChange} className="h-full">
       <div className="rounded-lg border border-zinc-200/80 bg-zinc-50/70 p-3 dark:border-white/10 dark:bg-white/[0.035]">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0">
@@ -1549,6 +1558,10 @@ function ArtifactList({
   const t = useTranslations("controlPlane");
   const [reason, setReason] = useState("");
   const [artifactId, setArtifactId] = useState("");
+  const nativeRun = workbench.selectedWorkItem?.metadata.native_delivery_run_id;
+  const nativeArtifact = workbench.activeRun?.run_id === nativeRun
+    ? workbench.activeRun?.metadata.native_delivery_evidence_artifact_id : undefined;
+
 
   if (artifacts.length === 0) {
     return <EmptyState message={t("noArtifacts")} />;
@@ -1578,11 +1591,12 @@ function ArtifactList({
             <span>{formatDate(artifact.created_at, locale)}</span>
           </div>
           </a>
-          {artifact.work_item_id === workbench.selectedWorkItem?.work_item_id && (
+          {artifact.work_item_id === workbench.selectedWorkItem?.work_item_id &&
+            (!nativeRun || (artifact.run_id === nativeRun && artifact.artifact_id === nativeArtifact)) && (
             <div className="mt-3 flex flex-wrap gap-2">
               <Input aria-label={t("reviewReason")} value={artifactId === artifact.artifact_id ? reason : ""} onChange={(event) => { setArtifactId(artifact.artifact_id); setReason(event.target.value); }} placeholder={t("reviewReasonRequired")} />
-              <Button size="sm" disabled={!reason.trim() || workbench.workItemAction === artifact.work_item_id} onClick={() => void workbench.acceptWorkItemArtifact(artifact.work_item_id!, { company_id: artifact.company_id, artifact_id: artifact.artifact_id, actor_id: "human:operator", verdict: "accepted", reason: reason.trim() }).then(() => setReason("")).catch(() => undefined)}>{t("acceptArtifact")}</Button>
-              <Button size="sm" variant="outline" disabled={!reason.trim() || workbench.workItemAction === artifact.work_item_id} onClick={() => void workbench.acceptWorkItemArtifact(artifact.work_item_id!, { company_id: artifact.company_id, artifact_id: artifact.artifact_id, actor_id: "human:operator", verdict: "rejected", reason: reason.trim() }).then(() => setReason("")).catch(() => undefined)}>{t("rejectArtifact")}</Button>
+              <Button size="sm" disabled={artifactId !== artifact.artifact_id || !reason.trim() || workbench.workItemAction === artifact.work_item_id} onClick={() => void workbench.acceptWorkItemArtifact(artifact.work_item_id!, { company_id: artifact.company_id, artifact_id: artifact.artifact_id, actor_id: "human:operator", verdict: "accepted", reason: reason.trim() }).then(() => setReason("")).catch(() => undefined)}>{t("acceptArtifact")}</Button>
+              <Button size="sm" variant="outline" disabled={artifactId !== artifact.artifact_id || !reason.trim() || workbench.workItemAction === artifact.work_item_id} onClick={() => void workbench.acceptWorkItemArtifact(artifact.work_item_id!, { company_id: artifact.company_id, artifact_id: artifact.artifact_id, actor_id: "human:operator", verdict: "rejected", reason: reason.trim() }).then(() => setReason("")).catch(() => undefined)}>{t("rejectArtifact")}</Button>
             </div>
           )}
         </div>
@@ -1708,6 +1722,7 @@ function WorkbenchError({ onRetry }: { onRetry: () => void }) {
 }
 
 export function ControlPlaneWorkbenchPage() {
+  const [evidenceTab, setEvidenceTab] = useState("timeline");
   const t = useTranslations("controlPlane");
   const workbench = useControlPlaneWorkbench();
 
@@ -1808,11 +1823,15 @@ export function ControlPlaneWorkbenchPage() {
             }
           >
             <WorkQueue workbench={workbench} />
-            <WorkItemActions workbench={workbench} />
+            <WorkItemActions workbench={workbench} openDeliveryEvidence={(runId) => {
+              workbench.selectRun(runId);
+              setEvidenceTab("artifacts");
+              workbench.refresh();
+            }} />
           </ColumnShell>
 
           <ColumnShell title={t("evidence")} icon={FileText}>
-            <EvidencePanel workbench={workbench} />
+            <EvidencePanel workbench={workbench} tab={evidenceTab} onTabChange={setEvidenceTab} />
           </ColumnShell>
         </div>
       </div>
