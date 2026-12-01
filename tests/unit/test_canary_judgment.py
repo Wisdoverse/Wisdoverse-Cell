@@ -24,6 +24,7 @@ async def test_comparable_candidate_scores_wait_for_promotion_approval(control, 
     router = CanaryRouter(repo=repo)
 
     assert await router.check_experiment("agent-1", "skill-1") == "promotion_pending"
+    assert experiment.status == "running"
     repo.conclude_experiment.assert_not_called()
     repo.promote_skill.assert_not_called()
 
