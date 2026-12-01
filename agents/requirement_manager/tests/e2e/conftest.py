@@ -59,12 +59,14 @@ from agents.requirement_manager.app.main import app
 from agents.requirement_manager.db.database import DatabaseManager
 from agents.requirement_manager.db.vector_store import VectorStore
 from agents.requirement_manager.service.agent import RequirementManagerAgent
+from shared.config import settings
 from shared.infra.event_bus import EventBus
 from shared.infra.llm_gateway import llm_gateway as _llm_gw_instance
 from shared.infra.milvus_store import MilvusVectorStore
 from shared.middleware import RateLimitMiddleware
 from shared.schemas.event import Event
 from shared.testing import dispose_module_engines
+from shared.testing.postgres import isolated_postgres_schema
 
 logger = logging.getLogger(__name__)
 
@@ -134,20 +136,14 @@ async def _isolate_module_pools() -> AsyncGenerator[None, None]:
 
 @pytest_asyncio.fixture(scope="function")
 async def test_db() -> AsyncGenerator[DatabaseManager, None]:
-    """Test database, reset before each test."""
-    db = DatabaseManager(
-        database_url=f"postgresql+asyncpg://{_POSTGRES_USER}:{_POSTGRES_PASSWORD}@{_POSTGRES_HOST}:{_POSTGRES_PORT}/{_POSTGRES_DB}"
-    )
-
-    # Recreate tables.
-    await db.drop_tables()
-    await db.create_tables()
-
-    yield db
-
-    # Cleanup.
-    await db.drop_tables()
-    await db.close()
+    """Use a private schema through the injected database manager."""
+    with patch.object(settings, "db_read_host", None):
+        db = DatabaseManager(
+            database_url=f"postgresql+asyncpg://{_POSTGRES_USER}:{_POSTGRES_PASSWORD}@{_POSTGRES_HOST}:{_POSTGRES_PORT}/{_POSTGRES_DB}"
+        )
+    async with isolated_postgres_schema(db.engine):
+        await db.create_tables()
+        yield db
 
 
 # ============ Redis Fixtures ============

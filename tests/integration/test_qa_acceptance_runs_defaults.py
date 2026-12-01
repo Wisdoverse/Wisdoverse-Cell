@@ -11,8 +11,9 @@ the row back. Without the migration the insert would raise
 NotNullViolation; with it the row gets ``[]`` and ``{}``.
 
 Precondition: ``alembic upgrade head`` against the test database. The
-``migration-test`` CI job satisfies this. Locally, run ``make
-migration-test`` or ``alembic upgrade head`` before this file.
+migration CI job runs these checks after the migration round trip and the
+owner fixtures. Locally, run ``make migration-test`` or ``alembic upgrade head``
+before this file.
 """
 
 from __future__ import annotations
@@ -39,7 +40,7 @@ def _test_database_url() -> str:
 
 async def _ensure_table(engine, table: str) -> None:
     async with engine.connect() as conn:
-        present = await conn.run_sync(lambda c: sa.inspect(c).has_table(table))
+        present = await conn.run_sync(lambda c: sa.inspect(c).has_table(table, schema="public"))
     if not present:
         pytest.skip(
             f"{table} not present — run `alembic upgrade head` against the "
@@ -58,7 +59,7 @@ async def test_insert_with_omitted_jsonb_columns_uses_server_defaults():
             await conn.execute(
                 sa.text(
                     """
-                    INSERT INTO qa_acceptance_runs (
+                    INSERT INTO public.qa_acceptance_runs (
                         id, agent_name, target_path, trigger, level,
                         l0_status, l1_status, l2_status,
                         total_checks, l0_failure_count, l1_warning_count,
@@ -80,7 +81,7 @@ async def test_insert_with_omitted_jsonb_columns_uses_server_defaults():
                 await conn.execute(
                     sa.text(
                         "SELECT files_changed, notification_summary "
-                        "FROM qa_acceptance_runs WHERE id = :id"
+                        "FROM public.qa_acceptance_runs WHERE id = :id"
                     ),
                     {"id": run_id},
                 )
@@ -95,7 +96,7 @@ async def test_insert_with_omitted_jsonb_columns_uses_server_defaults():
 
         async with engine.begin() as conn:
             await conn.execute(
-                sa.text("DELETE FROM qa_acceptance_runs WHERE id = :id"),
+                sa.text("DELETE FROM public.qa_acceptance_runs WHERE id = :id"),
                 {"id": run_id},
             )
     finally:
@@ -115,7 +116,7 @@ async def test_qa_acceptance_runs_server_defaults_declared_in_schema():
             columns = await conn.run_sync(
                 lambda c: {
                     col["name"]: col
-                    for col in sa.inspect(c).get_columns("qa_acceptance_runs")
+                    for col in sa.inspect(c).get_columns("qa_acceptance_runs", schema="public")
                 }
             )
     finally:
