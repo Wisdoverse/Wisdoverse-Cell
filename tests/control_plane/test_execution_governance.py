@@ -29,8 +29,14 @@ from shared.control_plane.agent_registry_use_cases import update_agent_status_wi
 from shared.control_plane.agent_runner import AgentWakeupError, ControlPlaneAgentRunner
 from shared.control_plane.api import create_control_plane_router
 from shared.control_plane.approval_gate import ApprovalGate
-from shared.control_plane.domain.execution_policy import ExecutionDenied
+from shared.control_plane.domain.agent_wakeup_adapter import (
+    SCHEDULED_HEARTBEAT,
+    heartbeat_slot,
+    legacy_heartbeat_key,
+)
+from shared.control_plane.domain.execution_policy import ExecutionDenied, execution_identifier
 from shared.control_plane.domain.lifecycle.agent_run_lifecycle import start_agent_wakeup_run
+from shared.control_plane.domain.parent_delivery import DELIVERY_TRIGGER
 from shared.control_plane.execution_models import (
     ExecutionLeaseTable,
     ExecutionReservationTable,
@@ -39,6 +45,8 @@ from shared.control_plane.execution_ports import ExecutionTicket
 from shared.control_plane.execution_store import SqlAlchemyExecutionGovernanceStore
 from shared.control_plane.models import (
     AgentRole,
+    AgentRun,
+    AgentRunStatus,
     ApprovalStatus,
     BudgetPeriod,
     BudgetPolicy,
@@ -48,8 +56,10 @@ from shared.control_plane.models import (
     WorkItem,
     WorkItemStatus,
 )
+from shared.control_plane.operator_auth import OperatorPrincipal, _current_operator
+from shared.control_plane.scheduler import ControlPlaneHeartbeatScheduler
 from shared.control_plane.store_factory import ControlPlaneStores
-from shared.control_plane.tables import control_plane_metadata
+from shared.control_plane.tables import AgentRunTable, ApprovalRequestTable, control_plane_metadata
 from shared.core.identifiers import AgentRoleId, AgentRunId, BudgetPolicyId, CompanyId
 
 
@@ -1096,6 +1106,7 @@ async def test_postgres_heartbeat_claim_rechecks_recent_completion_under_company
                         "heartbeat_interval_seconds": 60,
                     },
                 )
+
             )
             first = await ControlPlaneAgentRunner(stores.agent_operations).wake(
                 agent,
@@ -1126,6 +1137,591 @@ async def test_postgres_heartbeat_claim_rechecks_recent_completion_under_company
                     actor_id="control-plane:scheduler",
                     idempotency_key="heartbeat-adjacent-fresh-key",
                 )
+
+
+async def _tick_heartbeat(
+    factory: async_sessionmaker[AsyncSession], company_id: str, now: datetime
+) -> list:
+    async with factory() as session:
+        results = await ControlPlaneHeartbeatScheduler(
+            ControlPlaneStores(session).agent_operations
+        ).run_due_once(company_id=company_id, now=now)
+        await session.commit()
+        return results
+
+
+@pytest.mark.asyncio
+async def test_postgres_heartbeat_review_keeps_original_slot_through_denial_and_restart(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    company_id, agent_id = "cmp_heartbeat_review", "review-runner"
+    base = datetime.now(UTC)
+    original_key, original_payload = heartbeat_slot(agent_id, 60, base)
+    calls = []
+
+    async def execute(_runner, _agent, *, input_payload, **_kwargs):
+        calls.append(input_payload)
+        return {"summary": "Reviewed", "cost_usd": "0.10"}
+
+    monkeypatch.setattr(ControlPlaneAgentRunner, "_execute_adapter", execute)
+    async with _postgres_schema_factory("test_durable_heartbeat") as factory:
+        async with factory() as session:
+            stores = ControlPlaneStores(session)
+            await stores.companies.create_company(CompanyContext(company_id=company_id, name="Test"))
+            await stores.agent_registry.create_agent_role(
+                AgentRole(
+                    company_id=company_id,
+                    agent_id=agent_id,
+                    display_name="Review Runner",
+                    adapter_type="http",
+                    adapter_config={
+                        "heartbeat_enabled": True,
+                        "heartbeat_interval_seconds": 60,
+                        "max_cost_usd": 0.1,
+                    },
+                    permissions=["work.execute", "adapter:http", "tool:wakeup"],
+                    escalation_policy={"approval_required": True},
+                )
+            )
+            await session.commit()
+
+        concurrent = await asyncio.gather(
+            _tick_heartbeat(factory, company_id, base),
+            _tick_heartbeat(factory, company_id, base),
+        )
+        assert all(batch[0].error == "execution_approval_required" for batch in concurrent)
+        async with factory() as session:
+            await ControlPlaneStores(session).agent_registry.update_agent_role(
+                company_id=CompanyId(company_id),
+                agent_id=AgentRoleId(agent_id),
+                values={"display_name": "Renamed Runner"},
+            )
+            await session.commit()
+        across_slots = await _tick_heartbeat(factory, company_id, base + timedelta(minutes=3))
+        assert across_slots[0].error == "execution_approval_required"
+        assert calls == []
+        async with factory() as session:
+            stores = ControlPlaneStores(session)
+            approvals = await stores.approvals.list_approvals(company_id=CompanyId(company_id))
+            assert len(approvals) == 1
+            approval = approvals[0]
+            assert approval.metadata["execution_key"] == original_key
+            assert approval.metadata["reviewed_parameters"] == original_payload
+            await ApprovalGate(stores.approvals).approve(approval.approval_id, resolved_by="reviewer")
+            await session.commit()
+
+        denied = await _tick_heartbeat(factory, company_id, base + timedelta(minutes=4))
+        assert denied[0].error == "execution_budget_required"
+        assert calls == []
+        async with factory() as session:
+            stores = ControlPlaneStores(session)
+            assert (await stores.approvals.get_approval(approval.approval_id)).run_id is None
+            await stores.budgets.create_budget_policy(
+                BudgetPolicy(
+                    company_id=company_id,
+                    scope=BudgetScope.COMPANY,
+                    period=BudgetPeriod.TOTAL,
+                    limit_usd=1,
+                )
+            )
+            await session.commit()
+
+        resumed = await asyncio.gather(
+            *[_tick_heartbeat(factory, company_id, base + timedelta(minutes=5)) for _ in range(2)]
+        )
+        assert calls == [original_payload]
+        run_id = next(batch[0].run_id for batch in resumed if batch[0].status == "succeeded")
+        async with factory() as session:
+            stores = ControlPlaneStores(session)
+            assert len(await stores.agent_operations.list_agent_runs(
+                company_id=CompanyId(company_id), agent_id=agent_id
+            )) == 1
+            assert len(await stores.agent_operations.list_budget_usage(
+                company_id=CompanyId(company_id), run_id=run_id
+            )) == 1
+            consumed = await stores.approvals.get_approval(approval.approval_id)
+            assert consumed.run_id == run_id
+            assert consumed.metadata["consumed_execution_id"]
+            run = await session.get(AgentRunTable, run_id)
+            assert run.input_event["payload"]["input"] == original_payload
+            run.completed_at = base - timedelta(minutes=2)
+            await session.commit()
+
+        later = await _tick_heartbeat(factory, company_id, base + timedelta(minutes=7))
+        assert later[0].error == "execution_approval_required"
+        async with factory() as session:
+            approvals = await ControlPlaneStores(session).approvals.list_approvals(
+                company_id=CompanyId(company_id)
+            )
+            assert len(approvals) == 2
+            assert approvals[0].metadata["execution_key"] != original_key
+        assert calls == [original_payload]
+
+@pytest.mark.parametrize(
+    "old_state",
+    ["legacy", "rejected", "expired", "pending_expired", "restored", "lifecycle", "pending_restored",
+     "pending_lifecycle"],
+)
+@pytest.mark.asyncio
+async def test_scheduler_requests_new_review_when_prior_review_is_ineligible(
+    execution_session_factory, old_state,
+) -> None:
+    company_id, agent_id = "cmp_regovern", "heartbeat-runner"
+    base = datetime.now(UTC)
+    interval = 7 * 24 * 3600
+    factory = execution_session_factory
+    async with factory() as session:
+        stores = ControlPlaneStores(session)
+        await stores.companies.create_company(CompanyContext(company_id=company_id, name="Test"))
+        agent = await stores.agent_registry.create_agent_role(
+            AgentRole(
+                company_id=company_id,
+                agent_id=agent_id,
+                display_name="Test Runner",
+                adapter_config={"heartbeat_enabled": True, "heartbeat_interval_seconds": interval},
+                escalation_policy={"approval_required": True},
+            )
+        )
+        await session.commit()
+        if old_state == "legacy":
+            key, payload = heartbeat_slot(agent_id, interval, base)
+            with pytest.raises(AgentWakeupError, match="execution_approval_required"):
+                await ControlPlaneAgentRunner(stores.agent_operations).wake(
+                    agent, input_payload=payload, actor_id="control-plane:scheduler",
+                    trigger=SCHEDULED_HEARTBEAT, idempotency_key=key,
+                )
+    if old_state != "legacy":
+        initial = await _tick_heartbeat(factory, company_id, base)
+        assert initial[0].error == "execution_approval_required"
+
+    async with factory() as session:
+        stores = ControlPlaneStores(session)
+        previous = (await stores.approvals.list_approvals(company_id=CompanyId(company_id)))[0]
+        gate = ApprovalGate(stores.approvals)
+        if old_state == "rejected":
+            await gate.reject(previous.approval_id, resolved_by="reviewer")
+        elif not old_state.startswith("pending_"):
+            await gate.approve(previous.approval_id, resolved_by="reviewer")
+        if old_state.endswith("expired"):
+            review = await session.get(ApprovalRequestTable, previous.approval_id)
+            review.expires_at = base - timedelta(seconds=1)
+        if old_state.endswith("restored"):
+            for enabled in (False, True):
+                await stores.agent_registry.update_agent_role(
+                    company_id=CompanyId(company_id),
+                    agent_id=AgentRoleId(agent_id),
+                    values={"adapter_config": {**agent.adapter_config, "heartbeat_enabled": enabled}},
+                )
+                await session.commit()
+        if old_state.endswith("lifecycle"):
+            for status in ("paused", "active"):
+                await stores.agent_registry.update_agent_role_status(
+                    company_id=CompanyId(company_id), agent_id=AgentRoleId(agent_id), status=status
+                )
+                await session.commit()
+        await session.commit()
+
+    if old_state in {"rejected", "expired", "pending_expired"}:
+        repeated_slot = await _tick_heartbeat(factory, company_id, base)
+        assert repeated_slot[0].error == "heartbeat_occurrence_closed"
+        async with factory() as session:
+            assert len(await ControlPlaneStores(session).approvals.list_approvals(
+                company_id=CompanyId(company_id)
+            )) == 1
+            for enabled in (False, True):
+                await ControlPlaneStores(session).agent_registry.update_agent_role(
+                    company_id=CompanyId(company_id),
+                    agent_id=AgentRoleId(agent_id),
+                    values={"adapter_config": {**agent.adapter_config, "heartbeat_enabled": enabled}},
+                )
+            await session.commit()
+        after_reset = await _tick_heartbeat(factory, company_id, base)
+        assert after_reset[0].error == "heartbeat_occurrence_closed"
+        base += timedelta(seconds=interval)
+    repeated = await _tick_heartbeat(factory, company_id, base)
+    assert repeated[0].error == "execution_approval_required"
+    async with factory() as session:
+        stores = ControlPlaneStores(session)
+        reviews = await stores.approvals.list_approvals(company_id=CompanyId(company_id))
+        assert len(reviews) == 2
+        assert reviews[0].approval_id != previous.approval_id
+        assert reviews[0].status == "pending"
+        assert reviews[1].run_id is None
+        assert not await stores.agent_operations.list_agent_runs(company_id=CompanyId(company_id))
+        terminal_status = {
+            "pending_expired": "expired",
+            "pending_restored": "cancelled",
+            "pending_lifecycle": "cancelled",
+            "rejected": "rejected",
+        }.get(old_state, "approved")
+        assert reviews[1].status == terminal_status
+        if old_state.startswith("pending_"):
+            events = await stores.agent_operations.list_audit_events(company_id=CompanyId(company_id))
+            transitions = [
+                event for event in events
+                if event.target_id == previous.approval_id
+                and event.action == f"approval.{terminal_status}"
+            ]
+            assert len(transitions) == 1
+            assert transitions[0].detail["from_status"] == "pending"
+
+
+@pytest.mark.asyncio
+async def test_postgres_foreign_scheduler_actor_preserves_the_original_decision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    company_id, agent_id = "cmp_heartbeat_actor", "heartbeat-runner"
+    base = datetime.now(UTC)
+    key, payload = heartbeat_slot(agent_id, 60, base)
+    calls = []
+
+    async def execute(_runner, _agent, *, input_payload, **_kwargs):
+        calls.append(input_payload)
+        return {"summary": "Reviewed", "cost_usd": "0"}
+
+    monkeypatch.setattr(ControlPlaneAgentRunner, "_execute_adapter", execute)
+    async with _postgres_schema_factory("test_heartbeat_actor") as factory:
+        async with factory() as session:
+            stores = ControlPlaneStores(session)
+            await stores.companies.create_company(CompanyContext(company_id=company_id, name="Test"))
+            agent = await stores.agent_registry.create_agent_role(
+                AgentRole(
+                    company_id=company_id,
+                    agent_id=agent_id,
+                    display_name=agent_id,
+                    adapter_config={"heartbeat_enabled": True, "heartbeat_interval_seconds": 60},
+                    escalation_policy={"approval_required": True},
+                )
+            )
+            await session.commit()
+
+        async def tick_as(actor: str, now: datetime):
+            token = _current_operator.set(
+                OperatorPrincipal(actor, frozenset({company_id}), frozenset())
+            )
+            try:
+                return (await _tick_heartbeat(factory, company_id, now))[0]
+            finally:
+                _current_operator.reset(token)
+
+        assert (await tick_as("scheduler:a", base)).error == "execution_approval_required"
+        assert (await tick_as("scheduler:b", base)).error == "execution_approval_owned_by_another_actor"
+        async with factory() as session:
+            stores = ControlPlaneStores(session)
+            review, = await stores.approvals.list_approvals(company_id=CompanyId(company_id))
+            assert review.requested_by == "scheduler:a"
+            await ApprovalGate(stores.approvals).approve(review.approval_id, resolved_by="reviewer")
+            await session.commit()
+
+        later = base + timedelta(minutes=4)
+        assert (await tick_as("scheduler:b", later)).error == "execution_approval_owned_by_another_actor"
+        async with factory() as session:
+            stores = ControlPlaneStores(session)
+            with pytest.raises(AgentWakeupError, match="execution_approval_required"):
+                await ControlPlaneAgentRunner(stores.agent_operations).wake(
+                    agent, input_payload=payload, actor_id="scheduler:a", idempotency_key=key,
+                )
+        assert calls == []
+        resumed = await tick_as("scheduler:a", later)
+        assert resumed.status == "succeeded"
+        assert calls == [payload]
+        async with factory() as session:
+            stores = ControlPlaneStores(session)
+            reviews = await stores.approvals.list_approvals(company_id=CompanyId(company_id))
+            scheduled = [r for r in reviews if r.metadata.get("execution_namespace") == SCHEDULED_HEARTBEAT]
+            assert [r.approval_id for r in scheduled] == [review.approval_id]
+            assert scheduled[0].run_id == resumed.run_id
+            assert scheduled[0].resolved_by == "reviewer"
+            assert [r.status for r in reviews].count("approved") == 1
+            events = await stores.agent_operations.list_audit_events(company_id=CompanyId(company_id))
+            assert [
+                event.target_id for event in events if event.action == "approval.granted"
+            ] == [review.approval_id]
+            assert not any(
+                event.detail.get("reason") == "execution_approval_owned_by_another_actor"
+                for event in events
+            )
+
+
+@pytest.mark.asyncio
+async def test_postgres_heartbeat_cadence_change_distinguishes_legacy_collision_from_replay(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    company_id, agent_id = "cmp_slot_cadence", "heartbeat-runner"
+    epoch = datetime(1970, 1, 1, tzinfo=UTC)
+    index = (datetime.now(UTC) - epoch) // timedelta(seconds=301) - 10
+    old_start = epoch + timedelta(seconds=index * 300)
+    new_start = epoch + timedelta(seconds=index * 301)
+    old_key, old_payload = heartbeat_slot(agent_id, 300, old_start)
+    new_key, new_payload = heartbeat_slot(agent_id, 301, new_start)
+    legacy_key = legacy_heartbeat_key(agent_id, old_payload)
+    assert legacy_heartbeat_key(agent_id, new_payload) == legacy_key
+    calls = []
+
+    async def execute(_runner, _agent, *, input_payload, **_kwargs):
+        calls.append(input_payload)
+        return {"summary": "Finished", "cost_usd": "0"}
+
+    monkeypatch.setattr(ControlPlaneAgentRunner, "_execute_adapter", execute)
+    async with _postgres_schema_factory("test_heartbeat_key_rollout") as factory:
+        async with factory() as session:
+            stores = ControlPlaneStores(session)
+            await stores.companies.create_company(CompanyContext(company_id=company_id, name="Test"))
+            agent = await stores.agent_registry.create_agent_role(
+                AgentRole(
+                    company_id=company_id,
+                    agent_id=agent_id,
+                    display_name=agent_id,
+                    adapter_config={"heartbeat_enabled": True, "heartbeat_interval_seconds": 300},
+                )
+            )
+            await session.commit()
+            runner = ControlPlaneAgentRunner(stores.agent_operations)
+            legacy = await runner.wake(
+                agent, input_payload=old_payload, actor_id="control-plane:scheduler",
+                idempotency_key=legacy_key, trigger=SCHEDULED_HEARTBEAT,
+            )
+            await session.commit()
+            replay = await runner.wake(
+                agent, input_payload=old_payload, actor_id="control-plane:scheduler",
+                idempotency_key=old_key, trigger=SCHEDULED_HEARTBEAT, scheduled_heartbeat=True,
+            )
+            assert replay.run_id == legacy.run_id
+            with pytest.raises(AgentWakeupError, match="idempotency_key_conflict"):
+                await runner.wake(
+                    agent, input_payload=old_payload, actor_id="other-scheduler",
+                    idempotency_key=old_key, trigger=SCHEDULED_HEARTBEAT, scheduled_heartbeat=True,
+                )
+            agent = await stores.agent_registry.update_agent_role(
+                company_id=CompanyId(company_id),
+                agent_id=AgentRoleId(agent_id),
+                values={"adapter_config": {**agent.adapter_config, "heartbeat_interval_seconds": 301}},
+            )
+            await session.commit()
+            with pytest.raises(AgentWakeupError, match="heartbeat_interval_not_elapsed"):
+                await runner.wake(
+                    agent, input_payload=new_payload, actor_id="control-plane:scheduler",
+                    idempotency_key=new_key, trigger=SCHEDULED_HEARTBEAT, scheduled_heartbeat=True,
+                )
+            historical = await session.get(AgentRunTable, legacy.run_id)
+            historical.started_at = old_start
+            historical.completed_at = old_start + timedelta(seconds=1)
+            await session.commit()
+
+        assert calls == [old_payload]
+        later, = await _tick_heartbeat(factory, company_id, new_start)
+        assert later.status == "succeeded"
+        assert later.run_id != legacy.run_id
+        async with factory() as session:
+            stores = ControlPlaneStores(session)
+            runner = ControlPlaneAgentRunner(stores.agent_operations)
+            replay = await runner.wake(
+                agent, input_payload=new_payload, actor_id="control-plane:scheduler",
+                idempotency_key=new_key, trigger=SCHEDULED_HEARTBEAT, scheduled_heartbeat=True,
+            )
+            assert replay.run_id == later.run_id
+            assert calls == [old_payload, new_payload]
+            assert await session.get(
+                ExecutionLeaseTable,
+                execution_identifier(company_id, new_key, namespace=SCHEDULED_HEARTBEAT),
+            ) is not None
+            manual = await runner.wake(
+                agent, input_payload={"task": "manual"}, actor_id="operator", idempotency_key=new_key,
+            )
+            assert manual.run_id != later.run_id
+            await session.commit()
+            work = await stores.work_items.create_work_item(
+                WorkItem(company_id=company_id, title="Native fixture", status=WorkItemStatus.READY)
+            )
+            native = await stores.executions.claim(
+                agent, run_id="run_native_namespace", payload={"intent": "native"},
+                work_item_id=work.work_item_id, goal_id=None, actor_id="operator",
+                idempotency_key=new_key, namespace=DELIVERY_TRIGGER,
+            )
+            assert not native.replay
+            assert native.execution_id == execution_identifier(company_id, new_key, namespace=DELIVERY_TRIGGER)
+            assert len({
+                execution_identifier(company_id, new_key, namespace=SCHEDULED_HEARTBEAT),
+                execution_identifier(company_id, new_key),
+                native.execution_id,
+            }) == 3
+
+
+@pytest.mark.parametrize("historical", [False, True])
+@pytest.mark.asyncio
+async def test_postgres_scheduler_reports_only_abandoned_heartbeat_and_fences_old_owner(
+    historical: bool,
+) -> None:
+    company_id = "cmp_heartbeat_recovery"
+    base = datetime.now(UTC)
+    async with _postgres_schema_factory("test_scheduled_recovery") as factory:
+        tickets = {}
+        async with factory() as session:
+            stores = ControlPlaneStores(session)
+            await stores.companies.create_company(CompanyContext(company_id=company_id, name="Test"))
+            for agent_id, scheduled in [("heartbeat-owner", True), ("manual-owner", False)]:
+                agent = await stores.agent_registry.create_agent_role(
+                    AgentRole(
+                        company_id=company_id,
+                        agent_id=agent_id,
+                        display_name=agent_id,
+                        adapter_config={"heartbeat_enabled": True, "heartbeat_interval_seconds": 60},
+                    )
+                )
+                key, payload = heartbeat_slot(agent_id, 60, base)
+                if historical and scheduled:
+                    key = legacy_heartbeat_key(agent_id, payload)
+                run_id = f"run_{agent_id}"
+                tickets[agent_id] = await stores.executions.claim(
+                    agent, run_id=run_id, payload=payload, work_item_id=None, goal_id=None,
+                    actor_id="control-plane:scheduler", idempotency_key=key,
+                    scheduled_heartbeat=scheduled and not historical,
+                )
+                await start_agent_wakeup_run(
+                    stores.agent_operations, agent, input_payload=payload,
+                    actor_id="control-plane:scheduler", trace_id="trace_abandoned",
+                    goal_id=None, work_item_id=None,
+                    trigger=SCHEDULED_HEARTBEAT if scheduled else "manual_wakeup",
+                    run_id=run_id,
+                )
+            await session.commit()
+
+        assert {
+            outcome.skipped_reason for outcome in await _tick_heartbeat(factory, company_id, base)
+        } == {"already_running"}
+        async with factory() as session:
+            stores = ControlPlaneStores(session)
+            work = await stores.work_items.create_work_item(
+                WorkItem(company_id=company_id, title="Independent work for the heartbeat role")
+            )
+            # A work-linked run can finish while the same role owns a heartbeat lease.
+            await stores.agent_runs.create_agent_run(
+                AgentRun(
+                    company_id=company_id, agent_id="heartbeat-owner",
+                    work_item_id=work.work_item_id, status=AgentRunStatus.SUCCEEDED,
+                    completed_at=datetime.now(UTC),
+                )
+            )
+            for ticket in tickets.values():
+                lease = await session.get(ExecutionLeaseTable, ticket.execution_id)
+                lease.expires_at = base - timedelta(seconds=1)
+            await session.commit()
+
+        owned, manual = tickets["heartbeat-owner"], tickets["manual-owner"]
+        async with factory() as stale_session:
+            stale_lease = await stale_session.get(ExecutionLeaseTable, owned.execution_id)
+            assert stale_lease.state == "running"
+            outcomes = {r.agent_id: r for r in await _tick_heartbeat(factory, company_id, base)}
+            assert outcomes["heartbeat-owner"].status == "skipped"
+            assert outcomes["heartbeat-owner"].skipped_reason == "execution_recovery_required"
+            assert outcomes["heartbeat-owner"].run_id == owned.run_id
+            assert outcomes["manual-owner"].skipped_reason == "already_running"
+            assert outcomes["manual-owner"].run_id is None
+
+            async with factory() as session:
+                untouched = await session.get(ExecutionLeaseTable, manual.execution_id)
+                assert untouched.state == "running"
+                store = SqlAlchemyExecutionGovernanceStore(session)
+                await store.recover(
+                    run_id=owned.run_id, company_id=company_id,
+                    reason="Verified downstream outcome", actor_id="reviewer",
+                )
+                await session.commit()
+            with pytest.raises(ExecutionDenied, match="execution_owner_lost"):
+                await SqlAlchemyExecutionGovernanceStore(stale_session).mark_uncertain(owned)
+            assert stale_lease.state == "failed"
+            assert stale_lease.owner_id != owned.owner_id
+            stale_manual = await stale_session.get(ExecutionLeaseTable, manual.execution_id)
+            assert stale_manual.state == "running"
+            async with factory() as session:
+                await SqlAlchemyExecutionGovernanceStore(session).settle(
+                    manual, cost_usd=manual.ceiling_usd, failed=False
+                )
+                await session.commit()
+            with pytest.raises(ExecutionDenied, match="execution_owner_lost"):
+                await SqlAlchemyExecutionGovernanceStore(stale_session).mark_uncertain(manual)
+            assert stale_manual.state == "succeeded"
+            assert stale_manual.owner_id == manual.owner_id
+
+
+@pytest.mark.parametrize("first_status", ["succeeded", "failed"])
+@pytest.mark.asyncio
+async def test_postgres_heartbeat_settles_before_next_role_and_recovers_from_database_error(
+    monkeypatch: pytest.MonkeyPatch, first_status: str,
+) -> None:
+    company_id = CompanyId("cmp_heartbeat_boundary")
+    paused = asyncio.Event()
+    resume = asyncio.Event()
+    visited = []
+
+    async def execute(_runner, _agent, **_kwargs):
+        if len(visited) == 1 and first_status == "failed":
+            raise AgentWakeupError("synthetic_adapter_failure", status_code=502)
+        return {"summary": "Finished", "cost_usd": "0.10"}
+
+    monkeypatch.setattr(ControlPlaneAgentRunner, "_execute_adapter", execute)
+    async with _postgres_schema_factory("test_heartbeat_commit") as factory:
+        async with factory() as session:
+            stores = ControlPlaneStores(session)
+            await stores.companies.create_company(CompanyContext(company_id=company_id, name="Test"))
+            await stores.budgets.create_budget_policy(
+                BudgetPolicy(
+                    company_id=company_id, scope=BudgetScope.COMPANY, period=BudgetPeriod.TOTAL,
+                    limit_usd=1,
+                )
+            )
+            for agent_id in ("first", "second", "third"):
+                await stores.agent_registry.create_agent_role(
+                    AgentRole(
+                        company_id=company_id,
+                        agent_id=agent_id,
+                        display_name=agent_id,
+                        adapter_type="http",
+                        adapter_config={"heartbeat_enabled": True, "max_cost_usd": 0.1},
+                        permissions=["work.execute", "adapter:http", "tool:wakeup"],
+                    )
+                )
+            await session.commit()
+
+            class BoundaryRunner(ControlPlaneAgentRunner):
+                async def wake(self, agent, **kwargs):
+                    visited.append(agent.agent_id)
+                    if len(visited) == 2:
+                        paused.set()
+                        await resume.wait()
+                        await session.execute(text("SELECT 1 / 0"))
+                    return await super().wake(agent, **kwargs)
+
+            async def tick():
+                results = await ControlPlaneHeartbeatScheduler(
+                    stores.agent_operations, runner=BoundaryRunner(stores.agent_operations)
+                ).run_due_once(company_id=company_id)
+                await session.commit()
+                return results
+
+            async with asyncio.TaskGroup() as tasks:
+                running = tasks.create_task(tick())
+                await asyncio.wait_for(paused.wait(), timeout=10)
+                async with factory() as reader:
+                    reader_stores = ControlPlaneStores(reader)
+                    first_run, = await reader_stores.agent_operations.list_agent_runs(
+                        company_id=company_id, agent_id=visited[0]
+                    )
+                    assert first_run.status == first_status
+                    assert len(await reader_stores.artifacts.list_artifacts(
+                        company_id=company_id, run_id=first_run.run_id
+                    )) == 1
+                    charge, = await reader_stores.agent_operations.list_budget_usage(
+                        company_id=company_id, run_id=first_run.run_id
+                    )
+                    assert charge.cost_usd == pytest.approx(0.1)
+                    assert not await reader_stores.agent_operations.list_agent_runs(
+                        company_id=company_id, agent_id=visited[1]
+                    )
+                resume.set()
+            results = running.result()
+            assert [result.status for result in results] == [first_status, "failed", "succeeded"]
+            assert results[1].error == "heartbeat_execution_failed"
 
 
 @pytest.mark.parametrize("ceiling", [0.0, 0.3])

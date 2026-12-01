@@ -1,6 +1,8 @@
 """SQLAlchemy adapter for control-plane approval persistence."""
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -8,11 +10,14 @@ from shared.core.identifiers import ApprovalRequestId, CompanyId
 
 from .approval_ports import ControlPlaneApprovalStore
 from .company_store import SqlAlchemyControlPlaneCompanyStore
+from .domain.agent_wakeup_adapter import SCHEDULED_HEARTBEAT, canonical_heartbeat_slot
+from .domain.approval_request import ApprovalRequest as ApprovalRequestAggregate
 from .domain.approval_request import InvalidApprovalTransitionError
+from .domain_event_audit import DomainEventAuditContext, append_control_plane_domain_event_audits
 from .domain_records import approval_request_record
-from .models import ApprovalRequest, ApprovalStatus, AuditEvent
+from .models import ApprovalCategory, ApprovalRequest, ApprovalStatus, AuditEvent
 from .store_utils import model_values, now_utc
-from .tables import ApprovalRequestTable
+from .tables import AgentRoleTable, ApprovalRequestTable
 
 
 class SqlAlchemyControlPlaneApprovalStore(ControlPlaneApprovalStore):
@@ -83,13 +88,73 @@ class SqlAlchemyControlPlaneApprovalStore(ControlPlaneApprovalStore):
         if row.status != "pending":
             raise InvalidApprovalTransitionError("approval_already_resolved")
         status_value = status.value if isinstance(status, ApprovalStatus) else status
-        row.status = status_value
-        row.resolved_by = resolved_by
-        now = now_utc()
-        row.resolved_at = now
-        row.updated_at = now
+        self._resolve_row(row, status_value, resolved_by=resolved_by, now=now_utc())
         await self._session.flush()
         return approval_request_record(row)
+
+    @staticmethod
+    def _resolve_row(
+        row: ApprovalRequestTable, status: str, *, resolved_by: str, now: datetime
+    ) -> None:
+        row.status = status
+        row.resolved_by = resolved_by
+        row.resolved_at = now
+        row.updated_at = now
+
+    async def lock_heartbeat_review(
+        self, role: AgentRoleTable
+    ) -> tuple[ApprovalRequestTable, str, dict] | None:
+        if role.heartbeat_approval_id is None:
+            return None
+        row = await self._get_approval_row(ApprovalRequestId(role.heartbeat_approval_id), lock=True)
+        if (
+            row is None
+            or row.company_id != role.company_id
+            or row.source_agent_id != role.agent_id
+            or row.category != ApprovalCategory.TECHNICAL.value
+            or row.run_id is not None
+            or row.work_item_id is not None
+            or row.goal_id is not None
+        ):
+            return None
+        metadata = row.metadata_json or {}
+        slot = canonical_heartbeat_slot(role.agent_id, metadata.get("reviewed_parameters"))
+        if (
+            slot is None
+            or slot[0] != metadata.get("execution_key")
+            or metadata.get("execution_namespace") != SCHEDULED_HEARTBEAT
+            or metadata.get("consumed_execution_id")
+        ):
+            return None
+        return row, *slot
+
+    async def heartbeat_review_closed(
+        self, row: ApprovalRequestTable, *, now: datetime
+    ) -> bool:
+        """Expire a pending review when due and report whether its slot is closed."""
+        if row.status in {"rejected", "expired"}:
+            return True
+        if row.status not in {"pending", "approved"} or row.expires_at is None:
+            return False
+        expiry = row.expires_at
+        if (expiry.replace(tzinfo=UTC) if expiry.tzinfo is None else expiry) > now:
+            return False
+        await self.close_pending_heartbeat_review(row, ApprovalStatus.EXPIRED, now=now)
+        return True
+
+    async def close_pending_heartbeat_review(
+        self, row: ApprovalRequestTable, status: ApprovalStatus, *, now: datetime
+    ) -> None:
+        if row.status != "pending":
+            return
+        aggregate = ApprovalRequestAggregate.from_record(approval_request_record(row))
+        aggregate.transition_to(status)
+        self._resolve_row(row, status.value, resolved_by="control-plane:scheduler", now=now)
+        await append_control_plane_domain_event_audits(
+            self,
+            aggregate.pull_events(),
+            DomainEventAuditContext(actor_id="control-plane:scheduler"),
+        )
 
     async def append_audit_event(self, event: AuditEvent) -> AuditEvent:
         return await self._companies.append_audit_event(event)

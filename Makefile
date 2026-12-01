@@ -95,6 +95,7 @@ PYTEST_ROADMAP_PATHS = \
 	tests/unit/test_delivery_retention_migration.py \
 	tests/integration/test_company_reuse_acceptance.py \
 	tests/integration/test_evolution_loop_acceptance.py \
+	tests/integration/test_recurring_worker_runtime.py \
 	tests/integration/test_recurring_work_acceptance.py \
 	tests/integration/test_physical_retention.py \
 	tests/integration/test_requirement_delivery_handoff.py \

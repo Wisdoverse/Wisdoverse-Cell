@@ -1,6 +1,5 @@
 """Agent registry and operation HTTP routes for the Control Plane API."""
 
-from dataclasses import asdict
 from datetime import datetime
 from typing import Any
 
@@ -41,6 +40,7 @@ from ..agent_runner import AgentWakeupError
 from ..api_serialization import row_to_dict
 from ..domain.agent_role import InvalidAgentRoleStatusError, InvalidAgentRoleTransitionError
 from ..models import AgentInteractionMode, AgentKind, AgentRole
+from ..scheduler import AgentHeartbeatResult
 from ..store_factory import ControlPlaneStores
 from ..unit_of_work import ControlPlaneUnitOfWork
 from .dependencies import (
@@ -165,6 +165,14 @@ class AgentWakeupRequest(BaseModel):
 class HeartbeatRunRequest(BaseModel):
     company_id: str | None = Field(default=None, min_length=1, max_length=48)
     limit: int = Field(default=500, ge=1, le=500)
+    cursor: str | None = Field(default=None, min_length=1, max_length=64)
+
+
+class HeartbeatRunResponse(BaseModel):
+    company_id: str
+    results: list[AgentHeartbeatResult]
+    total: int
+    next_cursor: str | None
 
 
 def create_agent_router(
@@ -427,23 +435,25 @@ def create_agent_router(
     async def run_heartbeat_scheduler_once(
         body: HeartbeatRunRequest,
         uow: ControlPlaneUnitOfWork = Depends(get_uow),
-    ):
+    ) -> HeartbeatRunResponse:
         stores = uow.stores
         store = stores.agent_operations
         company_id = resolve_company(body.company_id)
         try:
-            results = await run_heartbeat_scheduler_once_from_store(
+            page = await run_heartbeat_scheduler_once_from_store(
                 store,
                 company_id=company_id,
                 limit=body.limit,
+                cursor=body.cursor,
             )
         except AgentOperationCompanyNotFoundError:
             raise_control_plane_api_error(status_code=404, detail="company_not_found")
         await uow.commit()
-        return {
-            "company_id": company_id,
-            "results": [asdict(item) for item in results],
-            "total": len(results),
-        }
+        return HeartbeatRunResponse(
+            company_id=company_id,
+            results=page.results,
+            total=len(page.results),
+            next_cursor=page.next_cursor,
+        )
 
     return router

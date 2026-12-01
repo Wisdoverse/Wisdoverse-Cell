@@ -12,6 +12,7 @@ class ExecutionTicket:
     owner_id: str
     ceiling_usd: Decimal
     replay: bool = False
+    heartbeat_payload: dict[str, Any] | None = None
 
 
 class ExecutionGovernanceStore(Protocol):
@@ -25,9 +26,16 @@ class ExecutionGovernanceStore(Protocol):
         goal_id: str | None,
         actor_id: str,
         idempotency_key: str,
+        scheduled_heartbeat: bool = False,
     ) -> ExecutionTicket: ...
 
+    async def heartbeat_recovery_required(
+        self, *, company_id: str, agent_id: str, run_id: str
+    ) -> bool: ...
+
     async def checkpoint(self) -> None: ...
+
+    async def rollback(self) -> None: ...
 
     async def control_action(self, ticket: ExecutionTicket) -> str: ...
 

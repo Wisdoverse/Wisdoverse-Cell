@@ -137,6 +137,12 @@ Key runtime pieces:
 | `shared/control_plane/approval_gate.py` | Human-in-the-loop approval creation and resolution helpers |
 | `shared/control_plane/budget_guard.py` | Budget enforcement and usage evidence for LLM/tool work |
 
+The optional heartbeat worker polls the Control Plane over HTTP. The Control
+Plane owns the approval, execution lease, run, evidence and budget settlement.
+Multiple workers can scan the same company. The Control Plane checks the caller and
+current policy when granting each claim. The worker only retains a page cursor in
+memory and can restart from the first page. [Execution governance](../runbooks/product-governance.md#execution-decisions-and-recovery)
+
 The backend is Rust + Python. Rust owns the edge gateway under `rust/gateway/`,
 while Python owns the agent runtime, control-plane ledger, LLM orchestration,
 and support capability modules. Rust gateway service clients are generated from

@@ -721,7 +721,9 @@ or a production-like operator flow.
 2. **P1 / M1–M3: governed autonomy and measured improvement.** Prove atomic
    execution ownership, scheduler recovery, permissions/budget enforcement,
    executor conformance and an integrated approved evolution experiment.
-   Records and component tests do not establish whole-flow acceptance.
+   The [December M1 evidence](../evidence/roadmap-engineering-baseline-2026-12-01.md#governed-recurring-work)
+   records process-level recovery for the recurring HTTP path. A target
+   operating pilot and the integrated evolution experiment remain open.
 3. **R0 / S4.1–S4.3: deployment acceptance.** Prepare per-runtime migration
    cutover, accept Dev or QA in staging when justified, and complete the Sync split per
    [ADR-0009](../adr/0009-sync-sub-runtime-split.md). Each cutover needs its

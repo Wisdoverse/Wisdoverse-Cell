@@ -60,6 +60,48 @@ def test_run_once_posts_scheduler_contract_with_configured_auth_headers(tmp_path
 
 
 @pytest.mark.public
+def test_worker_retries_same_page_and_wraps_after_last_or_legacy_response(tmp_path):
+    seen = []
+    responses = iter(
+        [
+            httpx.Response(200, json={"total": 500, "next_cursor": "role-a"}),
+            httpx.Response(503),
+            httpx.Response(200, json={"total": 500, "next_cursor": 123}),
+            httpx.Response(200, json={"total": 500, "next_cursor": "role-a"}),
+            httpx.Response(200, json={"total": 20, "next_cursor": None}),
+            httpx.Response(200, json={"total": 500, "next_cursor": "role-b"}),
+            httpx.Response(200, json={"total": 120}),
+            httpx.Response(200, json={"total": 0, "next_cursor": None}),
+        ]
+    )
+
+    def handler(request):
+        seen.append(request.read())
+        return next(responses)
+
+    async def scenario():
+        health = tmp_path / "health"
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            worker = HeartbeatWorker(worker_config(health), client)
+            assert await worker.run_once() == 500
+            stamp = health.stat().st_mtime_ns
+            with pytest.raises(httpx.HTTPStatusError):
+                await worker.run_once()
+            for _ in range(2):
+                with pytest.raises(RuntimeError, match="invalid response"):
+                    await worker.run_once()
+            assert health.stat().st_mtime_ns == stamp
+            for total in (20, 500, 120, 0):
+                assert await worker.run_once() == total
+
+    asyncio.run(scenario())
+    first = b'{"company_id":"cmp_test","limit":500}'
+    page_a = b'{"company_id":"cmp_test","limit":500,"cursor":"role-a"}'
+    page_b = b'{"company_id":"cmp_test","limit":500,"cursor":"role-b"}'
+    assert seen == [first, page_a, page_a, page_a, page_a, first, page_b, first]
+
+
+@pytest.mark.public
 def test_retry_uses_bounded_exponential_backoff_and_stops_without_sleep(tmp_path):
     assert backoff_delay(1, jitter=1.0) == 1
     assert backoff_delay(3, jitter=1.2) == pytest.approx(4.8)

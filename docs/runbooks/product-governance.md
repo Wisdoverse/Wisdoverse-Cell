@@ -28,11 +28,41 @@ once. Before dispatch, the budget ledger reserves the declared maximum cost.
 When an attempt fails or has an uncertain outcome and measured cost is
 unavailable, the reservation is charged conservatively.
 
+For a heartbeat that requires review, approve the current scheduler request.
+The scheduler keeps that request's original slot and parameters across polls
+and restarts. One approved slot can dispatch once. Missed intervals coalesce
+while review is pending, and a later eligible slot requires a new approval.
+Only the actor that requested the review can dispatch the approved slot.
+Rejection and expiry close the slot until the next eligible occurrence.
+A role lifecycle or execution policy change cancels pending reviews and
+invalidates approved reviews even if the previous settings are restored.
+Requests created before the heartbeat review migration remain in history and
+require a fresh review.
+
+New heartbeat receipts use `heartbeat:<role>:<interval_seconds>:<utc_start_epoch_seconds>`.
+The earlier `heartbeat:<role>:<slot_index>` key used a cadence-specific quotient.
+The scheduler checks the recorded input before treating an earlier receipt as
+a replay of the same occurrence.
+
 An uncertain HTTP adapter result can represent a side effect that already
 happened. Do not replay it automatically. The current execution path marks
 uncertain outcomes for recovery and requires operator-reviewed handoff. The
 scheduler worker's bounded retry applies to heartbeat polling only; it does
 not retry an uncertain adapter action.
+When the scheduler finds an expired heartbeat lease, it reports
+`execution_recovery_required` and the run ID. Use that run ID for operator
+reconciliation. Budget stays reserved until settlement.
+
+For rollout, stop the polling workers and let active calls settle. Apply the
+heartbeat review migration before starting upgraded API instances. Switch all
+scheduler traffic to those instances before restarting the workers. Compare
+any old pending reviews with the fresh requests. The scheduler requires a
+fresh decision for reviews created before the migration.
+
+For rollback, stop the workers first. Resolve outstanding leases and decisions
+on the upgraded API. Keep the migrated schema while restoring the previous
+API and worker images. Downgrading the migration drops each role’s review
+pointer, so preserve the approval history for operator reconciliation.
 
 Local process execution uses an isolated temporary working directory, a
 restricted environment, bounded execution time/output, and process-group
