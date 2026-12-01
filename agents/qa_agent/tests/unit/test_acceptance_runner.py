@@ -4,19 +4,20 @@ import asyncio
 import json
 import shutil
 import subprocess
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 import yaml
 
 from agents.qa_agent.core import acceptance_runner
 from agents.qa_agent.core.acceptance_runner import AcceptanceRunnerService
+from agents.qa_agent.core.config import QACoreConfig
 from shared.core.qa_acceptance import is_qa_acceptance_passed
 
 
 @pytest.fixture
 def runner():
-    return AcceptanceRunnerService(timeout=10)
+    return AcceptanceRunnerService()
 
 
 class TestRunJson:
@@ -64,20 +65,28 @@ class TestRunJson:
         assert "JSON parse failed" in result["error"]
 
     @pytest.mark.asyncio
-    async def test_timeout_returns_error(self, runner):
-        async def slow_communicate():
-            await asyncio.sleep(100)
-            return (b"", b"")
+    async def test_timeout_returns_error_and_reaps_child(self):
+        runner = AcceptanceRunnerService(config=QACoreConfig(runner_timeout_seconds=37))
+        mock_proc = MagicMock()
+        mock_proc.communicate = AsyncMock()
+        mock_proc.wait = AsyncMock()
 
-        mock_proc = AsyncMock()
-        mock_proc.communicate = slow_communicate
-        mock_proc.kill = MagicMock()
+        async def expire(communication, *, timeout):
+            communication.close()
+            assert timeout == 37
+            raise asyncio.TimeoutError
 
-        with patch("asyncio.create_subprocess_exec", return_value=mock_proc):
+        with (
+            patch("asyncio.create_subprocess_exec", return_value=mock_proc),
+            patch.object(acceptance_runner.asyncio, "wait_for", side_effect=expire) as wait_for,
+        ):
             result = await runner.run_json("pjm_agent")
 
+        wait_for.assert_awaited_once()
+        assert mock_proc.mock_calls == [call.communicate(), call.kill(), call.wait()]
+        mock_proc.wait.assert_awaited_once()
         assert result["summary"]["l0_gate"] == "ERROR"
-        assert "timed out" in result["error"]
+        assert result["error"] == "Runner timed out after 37s"
 
     @pytest.mark.asyncio
     async def test_diff_ref_passed_to_command(self, runner):

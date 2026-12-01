@@ -188,6 +188,10 @@ pytest agents/qa_agent/tests/ -v
 python .acceptance/runner.py --target agents/qa_agent --level all
 ```
 
+Real-child acceptance runner tests use the production default runner budget
+(120 seconds). The unit timeout test injects expiry and verifies the configured
+deadline, process kill, and cleanup without waiting for wall-clock time.
+
 ## Architecture
 
 ```
