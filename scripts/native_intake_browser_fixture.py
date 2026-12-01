@@ -39,6 +39,7 @@ from shared.app import create_agent_app
 from shared.app.runtime import AgentRuntime
 from shared.config import settings
 from shared.control_plane.agent_prompt_config import resolve_agent_system_prompt
+from shared.control_plane.api_routes.internal_delivery import create_internal_delivery_router
 from shared.control_plane.database import control_plane_db_manager
 from shared.control_plane.domain.parent_delivery import DELIVERY_ACTION
 from shared.control_plane.models import AgentRole, BudgetPeriod, BudgetPolicy, BudgetScope
@@ -134,6 +135,7 @@ async def serve_native_delivery(*, port: int = 0):
             _operator_token(patch, companies=[company_id], scopes=[
                 "work:execute", "work:write", "control-plane:read", "approval:resolve",
             ])
+            app.include_router(create_internal_delivery_router(session_provider=sessions))
             app.state.runtime.use(RequirementOutboxDispatcherPlugin(interval=1))
             provider_url = await stack.enter_async_context(_listen(create_delivery_provider(source.push_branch)))
             op = OpenProjectClient(base_url=provider_url, api_key="synthetic-op-key")
