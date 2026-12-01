@@ -1,0 +1,73 @@
+# Control Plane command connections
+
+Baseline revision `430bdf8673f5630d43203ca64942362a25304784`. The candidate shares a request-scoped session between authorization and the route. Resource GETs retain their existing shared read session.
+
+The baseline needed two simultaneous connections for one reassign request and returned HTTP 500 with a one-connection pool. PostgreSQL also detected a different failure when concurrent runs acquired implicit foreign-key key-share locks during settlement. Each final work-item status update then tried to take `FOR UPDATE` on the same company row. The candidate uses `FOR NO KEY UPDATE` for that company lock, which permits the key-share locks and still serializes company writers. Work-item locks, transaction boundaries, and company-first ordering remain intact. [PostgreSQL row-level locks](https://www.postgresql.org/docs/18/explicit-locking.html#LOCKING-ROWS)
+
+## Reproduction
+
+Use a disposable PostgreSQL database and set `TEST_DATABASE_URL`. Install the project's Python requirements. Run the same measurement driver from each worktree.
+
+~~~bash
+candidate="$PWD"
+baseline="$(dirname "$PWD")/cell-command-baseline"
+driver="$candidate/scripts/measure_control_plane_commands.py"
+git worktree add --detach "$baseline" 430bdf8673f5630d43203ca64942362a25304784
+
+# Alternate baseline/candidate, then candidate/baseline for each concurrency.
+# Set samples=28 for concurrency=1, or samples=16 for concurrency=4.
+# Set revision to the appropriate worktree path for each batch.
+(
+  cd "$revision"
+  PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}" python "$driver" \
+    --pool 8 --concurrency "$concurrency" --samples "$samples" --warmups 2
+) > "$report"
+~~~
+
+Repeat with `--pool 1 --pool-timeout 1 --concurrency 1 --samples 1 --warmups 0` for the connection boundary. Repeat with `--pool 8 --concurrency 4 --samples 4 --warmups 0 --align-run-finalization` for deterministic lock competition. Aligned runs wait after settlement writes and before the existing status update.
+
+The driver starts the existing acceptance server over loopback HTTP. Each process creates and drops its own UUID-named PostgreSQL schema. The same seeds, scoped operator, local process adapter, and zero-overflow pool apply to both revisions.
+
+Each workflow creates and reassigns work, runs it with a unique idempotency key, fetches its artifact, accepts it with a reason, and closes it. Acceptance and close timings stop at their committed API responses. Verification runs after the timed batch. It checks unique runs and artifacts, matching recomputed and stored hashes, a single $0.02 charge, and the linked acceptance audit and completed work item.
+
+SQLAlchemy cursor events count the six timed requests' statements and exclude evidence readbacks. Separate connection events count transaction begins, commits, and rollbacks. Pool peak counts simultaneous checked-out connections. The report lists each attempt, including the stage and elapsed time of a failure.
+
+## Measured results
+
+Two independent batches per revision ran in baseline, candidate, candidate, baseline order. Each batch used a fresh schema and two untimed warmups. All warmups completed. The shared host's CPU load varied.
+
+| Workers | Revision | Verified / attempted | Pool peak | Attempts/s | Verified/s |
+|---:|---|---:|---:|---:|---:|
+| 1 | Baseline | 56 / 56 | 2 | 1.50 | 1.50 |
+| 1 | Candidate | 56 / 56 | 1 | 1.42 | 1.42 |
+| 4 | Baseline | 9 / 32 | 8 | 1.12 | 0.31 |
+| 4 | Candidate | 27 / 32 | 4 | 1.92 | 1.62 |
+
+All 23 baseline failures at four workers were PostgreSQL deadlocks during Run. The five candidate failures returned HTTP 502 during Run. A separate 48-attempt diagnostic run reproduced the HTTP 502 and recorded `ConnectionResetError: Connection lost` on the failed process execution.
+
+The one-connection baseline failed on reassign with a pool checkout timeout. The candidate completed the same workflow. With four aligned runs and an eight-connection pool, the baseline completed one and the candidate completed all four.
+
+| Workers | Revision | Acceptance p50 / p95 (ms) | Acceptance range (ms) | Close p50 / p95 (ms) | Close range (ms) |
+|---:|---|---:|---:|---:|---:|
+| 1 | Baseline | 516 / 796 | 375–921 | 628 / 965 | 452–1,047 |
+| 1 | Candidate | 586 / 713 | 420–730 | 712 / 856 | 524–881 |
+| 4 | Baseline | 3,119 / 4,473 | 2,072–4,473 | 4,111 / 4,603 | 2,210–4,603 |
+| 4 | Candidate | 1,888 / 2,511 | 1,008–2,781 | 2,063 / 3,003 | 1,175–3,011 |
+
+Whole-workflow percentiles cover verified completions. Failure counts and throughput include every attempt. Baseline C4 failure time was 1,754–4,170 ms. Candidate C4 failure time was 891–1,824 ms.
+
+The candidate's sequential acceptance median rose 70 ms. Its p95 fell 83 ms. Baseline batch acceptance medians were 445 and 612 ms. Candidate batch medians were 569 and 633 ms. Create and artifact GET also moved despite identical SQL and transaction counts for those operations. This sample establishes the connection reduction. The sequential latency difference remains uncertain on the shared host.
+
+Per-stage medians include every attempt that reached the stage. Values are baseline → candidate.
+
+| Operation | SQL statements on success | Transactions / checkouts on success | C1 p50 (ms) | C4 p50 (ms) |
+|---|---:|---:|---:|---:|
+| Create | 4 | 1 → 1 | 68 → 73 | 120 → 170 |
+| Reassign | 9 | 2 → 1 | 84 → 94 | 197 → 203 |
+| Run | 47 | 3 → 2 | 217 → 245 | 1,877 → 1,001 |
+| Artifact GET | 2 | 1 → 1 | 58 → 63 | 60 → 95 |
+| Accept | 8 | 2 → 1 | 81 → 90 | 102 → 144 |
+| Close | 14 | 2 → 1 | 98 → 111 | 138 → 213 |
+| **Successful workflow** | **84** | **11 → 7** | | |
+
+Run uses a second transaction after the execution checkpoint. On C4, artifact through close had nine baseline observations and 27 candidate observations. The repeated latest-run read occurs during close, after the acceptance timing window.
