@@ -7,7 +7,7 @@ from importlib import import_module
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from shared.app.native_executor import NativeExecutorUseCase, request_digest
@@ -144,3 +144,60 @@ async def test_postgres_native_uncertain_intent_is_not_reclaimed_after_restart(o
                 ),
             )
         assert (await fresh.lookup(command.company_id, command.run_id)).state == "uncertain"
+
+
+@pytest.mark.parametrize(("state", "native_result"), [
+    ("recorded", {"status": "ok", "items": ["one", "two"]}),
+    ("failed", {"status": "failed", "error": "native failure", "items": ["one"]}),
+])
+async def test_postgres_native_terminal_receipt_preserves_canonical_request(state, native_result):
+    owner, action = OWNERS[0]
+    async with _ledger(owner) as (ledger, sessions, table):
+        parts = [{"title": "first", "metadata": {"a": 1, "b": 2}}, {"title": "second"}]
+        reordered = [{"metadata": {"b": 2, "a": 1}, "title": "first"}, parts[1]]
+        command = _command(action).model_copy(update={
+            "input": {"action": action, "context": {"parts": parts, "locale": "en"}},
+        })
+        equivalent = command.model_copy(update={
+            "input": {"context": {"locale": "en", "parts": reordered}, "action": action},
+        })
+        effects = []
+
+        async def handler(native):
+            effects.append(native["context"]["parts"])
+            return native_result
+
+        result = await _use_case(ledger, handler, action).execute(command, command.run_id)
+        digest = request_digest(command)
+        payload = result.model_dump(mode="json")
+        assert result.status == state
+        assert payload["output"]["native_result"] == native_result
+        assert payload["output"]["executor_receipt"]["request_hash"] == digest
+
+        for retry, conflict in (
+            (equivalent, False),
+            (command.model_copy(update={
+                "input": {"action": action, "context": {"parts": parts[::-1], "locale": "en"}},
+            }), True),
+            (command, False),
+            (command.model_copy(update={
+                "input": {"action": action, "context": {
+                    "parts": [parts[0], {"title": "changed"}], "locale": "en",
+                }},
+            }), True),
+            (equivalent, False),
+        ):
+            fresh = SqlAlchemyNativeExecutorLedger(sessions, table)
+            use_case = _use_case(fresh, handler, action)
+            if conflict:
+                with pytest.raises(NativeExecutorError, match="executor_request_conflict") as exc:
+                    await use_case.execute(retry, command.run_id)
+                assert exc.value.status_code == 409
+            else:
+                replay = await use_case.execute(retry, command.run_id)
+                assert replay.model_dump(mode="json") == payload
+
+            async with sessions() as session:
+                row = (await session.execute(select(table))).mappings().one()
+            assert (row["request_hash"], row["state"], row["response"]) == (digest, state, payload)
+            assert effects == [parts]
