@@ -45,16 +45,20 @@ async def test_api_info_returns_correct_name():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["GET", "POST", "PUT", "DELETE", "PATCH"])
 @pytest.mark.parametrize(
     ("request_path", "expected_path"),
     [
         ("/api", "/api/v1"),
         ("/api/", "/api/v1"),
+        ("/api///", "/api/v1"),
+        ("/api//meetings/status", "/api/v1/meetings/status"),
+        ("/api/v1", "/api/v1"),
         ("/api/requirements", "/api/v1/requirements"),
         ("/api/v1/requirements", "/api/v1/requirements"),
     ],
 )
-async def test_api_v1_redirect(request_path: str, expected_path: str):
+async def test_api_v1_redirect(method: str, request_path: str, expected_path: str):
     from agents.requirement_manager.app.routes import api_v1_redirect_router
 
     app = FastAPI()
@@ -62,6 +66,7 @@ async def test_api_v1_redirect(request_path: str, expected_path: str):
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test", follow_redirects=False
     ) as c:
-        r = await c.get(request_path)
-    assert r.status_code == 307
-    assert r.headers["location"] == f"http://test{expected_path}"
+        for query in ("", "?tag=first&tag=second&empty=", "?encoded=%2F%26&plus=a+b"):
+            response = await c.request(method, f"{request_path}{query}")
+            assert response.status_code == 307
+            assert response.headers["location"] == f"http://test{expected_path}{query}"

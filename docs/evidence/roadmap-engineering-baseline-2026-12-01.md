@@ -126,6 +126,20 @@ changes to current evidence and identifies open properties.
 | CI, schema, Compose, lockfiles, and runtime nonces (`02c8726`, `c387877`, `141c721`, `96091c6`, `feeb5ae`, `b186caf`, `4ddfb59`, `7a6022e`, `21c77da`) | [CI](../../.github/workflows/ci.yml), [Compose contracts](../../tests/unit/test_docker_contracts.py), and [QA schema integration tests](../../tests/integration/test_qa_acceptance_runs_defaults.py) check current build, dependency, and configuration contracts. |
 | LiteLLM pins (`7344ed4`) | The [Compose contracts](../../tests/unit/test_docker_contracts.py) check one LiteLLM version across the bundled runtime inputs. Provider compatibility needs runtime evidence. |
 
+### Historical boundary follow-up on 2026-12-01
+
+| Historical change | Executable boundary and remaining scope |
+|---|---|
+| `5bd32de` | [Redirect cases](../../agents/requirement_manager/tests/test_routes.py) exercise seven paths, five methods, and three query shapes through the requirement service router. The 307 destination preserves the raw query, including repeated keys, blank values, and escaped separators. Versioned input retains its original path. This exercises the router in-process. |
+| `5d7d386` | [Repository lifecycle cases](../../agents/requirement_manager/tests/unit/test_requirement_lifecycle.py) exercise all two-decision confirm/reject sequences over the four starting states. Rejected transitions preserve the record and skip flushing. Accepted transitions record the acting reviewer and append one history entry. Persistence calls use a session double. [Existing QA notifier cases](../../agents/qa_agent/tests/unit/test_notifier.py) already assert the outbox summary contract and the absence of a direct EventBus publish. |
+| `68e851a` | [Meeting source](../../agents/requirement_manager/tests/unit/test_meeting_source_metadata.py) and [meeting ingest](../../agents/requirement_manager/tests/unit/test_meeting_ingest_workflow.py) already verify immutable source data, boundary copies, and relationships returned by the persistence drafts. The Dev route and service boundary also has [architecture checks](../../tests/unit/test_architecture_boundaries.py). This audit adds no meeting commit-failure or generalized replay claim. |
+| `81b9566` | [Dev unit-of-work cases](../../agents/dev_agent/tests/unit/test_unit_of_work.py) inject a commit failure in both session adapters and require rollback before a new unit of work can commit. [Existing PostgreSQL delivery cases](../../tests/integration/test_dev_qa_delivery.py) exercise real reconciliation and outbox recovery. The injected commit failure checks application ordering with a session double. |
+| `3686ea5` | [Existing table cases](../../frontend/src/shared/ui/data-table.test.tsx) exercise the headers, rows, pagination and row actions carried through the TanStack migration. Browser layout and sizing under resize remain outside these tests. |
+
+Isolated mutations confirmed that the redirect cases detect dropped query
+strings, lifecycle cases reject bypassed decision guards, and both unit of work
+adapters detect skipped rollback after commit failure.
+
 ### Public fix-subject inventory at `d9cd12628`
 
 Of the 379 non-merge commits reachable from this revision, 29 subjects start
