@@ -4,6 +4,35 @@ from httpx import ASGITransport, AsyncClient
 
 
 @pytest.mark.asyncio
+async def test_requirement_manager_uses_shared_http_stack() -> None:
+    from agents.requirement_manager.app.main import app
+    from shared.middleware import (
+        AccessLogMiddleware,
+        APIKeyMiddleware,
+        RateLimitMiddleware,
+        RequestTracingMiddleware,
+        SecurityHeadersMiddleware,
+    )
+
+    assert {
+        AccessLogMiddleware,
+        APIKeyMiddleware,
+        RateLimitMiddleware,
+        RequestTracingMiddleware,
+        SecurityHeadersMiddleware,
+    } <= {middleware.cls for middleware in app.user_middleware}
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/metrics", headers={"X-Trace-ID": "test-trace"})
+
+    assert response.status_code == 200
+    assert response.headers["X-Trace-ID"] == "test-trace"
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+    assert "# HELP wisdoverse_cell_http_requests_total" in response.text
+    assert "# HELP wisdoverse_cell_http_request_duration_seconds" in response.text
+
+
+@pytest.mark.asyncio
 async def test_api_info_returns_correct_name():
     from agents.requirement_manager.app.routes import api_info_router
 
