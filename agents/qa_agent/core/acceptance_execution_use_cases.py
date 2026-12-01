@@ -9,6 +9,7 @@ from typing import Any, Protocol
 from shared.control_plane.agent_catalog import get_runtime_module
 from shared.core.identifiers import AcceptanceRunId
 from shared.core.ids import generate_ulid
+from shared.schemas.agent import RetryableEventError
 from shared.schemas.event import Event, EventTypes
 from shared.schemas.event_payloads import QASourceEvidencePayload
 from shared.utils.logger import get_logger
@@ -46,8 +47,8 @@ from .unit_of_work_ports import QAUnitOfWorkFactory
 logger = get_logger("qa_agent.acceptance_execution")
 
 
-class QAPersistenceError(RuntimeError):
-    """The QA run and its outbox events could not be committed."""
+class QAPersistenceError(RetryableEventError):
+    """QA could not confirm a committed run and its outbox events."""
 
 
 def _new_acceptance_run_id() -> AcceptanceRunId:
@@ -110,7 +111,6 @@ class QAAcceptanceExecutionUseCase:
         record_metrics: RecordQAMetrics,
         delivery_source: QADeliverySourcePort | None = None,
         run_id_factory: RunIdFactory | None = None,
-        duplicate_persist_error_types: tuple[type[BaseException], ...] = (),
     ) -> None:
         self._uow_factory = uow_factory
         self._runner = runner
@@ -120,7 +120,6 @@ class QAAcceptanceExecutionUseCase:
         self._publish_staged_events = publish_staged_events
         self._record_metrics = record_metrics
         self._run_id_factory = run_id_factory or _new_acceptance_run_id
-        self._duplicate_persist_error_types = duplicate_persist_error_types
 
     async def run_acceptance(
         self,
@@ -164,17 +163,19 @@ class QAAcceptanceExecutionUseCase:
                 trigger_event_id=trigger_event_id,
             )
         except Exception as exc:
-            if isinstance(exc, self._duplicate_persist_error_types):
+            try:
                 existing_run = await self._get_existing_event_run(trigger_event_id)
-                if existing_run is not None:
-                    logger.info(
-                        "qa_run_replay_race_skipped",
-                        trigger_event_id=trigger_event_id,
-                        run_id=existing_run.id,
-                        agent_name=existing_run.agent_name,
-                    )
-                    return result_from_run(existing_run, request, trigger_event_id)
-            raise QAPersistenceError("QA run could not be persisted.") from exc
+            except QAPersistenceError:
+                existing_run = None
+            if existing_run is None:
+                raise QAPersistenceError("QA run could not be persisted.") from exc
+            logger.info(
+                "qa_run_replay_race_skipped",
+                trigger_event_id=trigger_event_id,
+                run_id=existing_run.id,
+                agent_name=existing_run.agent_name,
+            )
+            return result_from_run(existing_run, request, trigger_event_id)
 
         result.run_id = str(run_id)
         eventbus_summary = await self._publish_staged_events(
@@ -362,7 +363,10 @@ class QAAcceptanceExecutionUseCase:
     ) -> QAAcceptanceRunRecord | None:
         if not trigger_event_id:
             return None
-        return await self._run_store.get_by_trigger_event_id(trigger_event_id)
+        try:
+            return await self._run_store.get_by_trigger_event_id(trigger_event_id)
+        except Exception as exc:
+            raise QAPersistenceError("QA run receipt could not be read.") from exc
 
 
 def build_acceptance_events(

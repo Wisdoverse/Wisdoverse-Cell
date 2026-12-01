@@ -2,6 +2,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from sqlalchemy.exc import IntegrityError
 
 from agents.qa_agent.core.acceptance_execution_use_cases import (
     QAAcceptanceExecutionUseCase,
@@ -140,7 +141,6 @@ def _use_case(
     publish_staged=None,
     record_metrics=None,
     run_id_factory=None,
-    duplicate_error_types: tuple[type[BaseException], ...] = (),
     delivery_source=None,
 ) -> tuple[QAAcceptanceExecutionUseCase, SimpleNamespace]:
     if runner is None:
@@ -193,7 +193,6 @@ def _use_case(
         publish_staged_events=publish_staged,
         record_metrics=record_metrics,
         run_id_factory=run_id_factory,
-        duplicate_persist_error_types=duplicate_error_types,
     )
     return use_case, context
 
@@ -325,24 +324,18 @@ async def test_replayed_unbound_historical_verdict_cannot_decide_delivery(
     context.notifier.notify_all.assert_not_awaited()
 
 
+@pytest.mark.parametrize(
+    "error", [IntegrityError(None, None, Exception("duplicate")), OSError("commit response lost")]
+)
 @pytest.mark.asyncio
-async def test_duplicate_persist_race_returns_existing_run() -> None:
-    class DuplicatePersistError(Exception):
-        pass
-
+async def test_persist_failure_returns_committed_run_when_readable(error) -> None:
     run_store = AsyncMock()
     run_store.get_by_trigger_event_id = AsyncMock(
         side_effect=[None, _run_record(id="run_existing")]
     )
     report_store = AsyncMock()
-    report_store.save_execution_result = AsyncMock(
-        side_effect=DuplicatePersistError("duplicate")
-    )
-    use_case, context = _use_case(
-        run_store=run_store,
-        report_store=report_store,
-        duplicate_error_types=(DuplicatePersistError,),
-    )
+    report_store.save_execution_result = AsyncMock(side_effect=error)
+    use_case, context = _use_case(run_store=run_store, report_store=report_store)
 
     result = await use_case.run_acceptance(
         _request(),
@@ -356,21 +349,21 @@ async def test_duplicate_persist_race_returns_existing_run() -> None:
     context.notifier.notify_all.assert_not_awaited()
     context.publish_staged.assert_not_awaited()
 
-
-
-@pytest.mark.parametrize("trigger_event_id", ["evt_no_concurrent_winner", None])
+@pytest.mark.parametrize(
+    ("trigger_event_id", "readback"),
+    [
+        ("evt_no_concurrent_winner", None),
+        ("evt_unavailable_store", OSError("private readback detail")),
+        (None, None),
+    ],
+)
 @pytest.mark.asyncio
-async def test_integrity_failure_without_existing_run_propagates(trigger_event_id) -> None:
-    class DuplicatePersistError(Exception):
-        pass
-
-    error = DuplicatePersistError("private database detail")
+async def test_integrity_failure_without_readable_winner_propagates(trigger_event_id, readback) -> None:
+    error = IntegrityError(None, None, Exception("private database detail"))
     report_store = AsyncMock()
     report_store.save_execution_result.side_effect = error
-    use_case, context = _use_case(
-        report_store=report_store,
-        duplicate_error_types=(DuplicatePersistError,),
-    )
+    use_case, context = _use_case(report_store=report_store)
+    context.run_store.get_by_trigger_event_id.side_effect = [None, readback]
 
     with pytest.raises(QAPersistenceError, match="QA run could not be persisted") as raised:
         await use_case.run_acceptance(_request(), trigger_event_id=trigger_event_id)
@@ -380,6 +373,20 @@ async def test_integrity_failure_without_existing_run_propagates(trigger_event_i
     context.uow.commit.assert_not_awaited()
     context.publish_staged.assert_not_awaited()
     context.notifier.notify_all.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_initial_receipt_read_failure_requests_redelivery_before_source_reads() -> None:
+    use_case, context = _use_case()
+    context.run_store.get_by_trigger_event_id.side_effect = OSError("private database detail")
+
+    with pytest.raises(QAPersistenceError, match="QA run receipt could not be read"):
+        await use_case.run_acceptance(_request(), trigger_event_id="evt_read_before_work")
+
+    context.runner.run_json.assert_not_awaited()
+    context.runner.run_delivery_source.assert_not_awaited()
+    context.report_store.save_execution_result.assert_not_awaited()
+    context.publish_staged.assert_not_awaited()
 
 
 def test_build_acceptance_events_adds_gate_failed_for_l0_failures() -> None:

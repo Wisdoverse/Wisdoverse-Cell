@@ -9,8 +9,6 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from sqlalchemy.exc import IntegrityError
-
 from shared.core import EventPublisher
 from shared.core.identifiers import AcceptanceRunId
 from shared.infra.event_bus import EventBus, event_bus
@@ -104,7 +102,6 @@ class QAAgent(BaseAgent):
             run_store=self._run_store,
             publish_staged_events=self._outbox_delivery.publish_staged_events,
             record_metrics=self._record_metrics,
-            duplicate_persist_error_types=(IntegrityError,),
         )
         self._application = QAApplicationFacade(
             acceptance_execution=self._acceptance_execution,

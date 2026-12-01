@@ -35,8 +35,6 @@ PYTEST_PUBLIC_PATHS = \
 	tests/integration/test_runtime_error_contract.py \
 	agents/qa_agent/tests/unit/test_acceptance_runner.py \
 	agents/qa_agent/tests/unit/test_acceptance_execution_use_cases.py \
-	agents/qa_agent/tests/unit/test_acceptance_runner.py \
-	agents/qa_agent/tests/unit/test_acceptance_execution_use_cases.py \
 	agents/dev_agent/tests/unit/test_result_collector.py \
 	agents/requirement_manager/tests/integrations/feishu \
 	shared/integrations/feishu/tests \

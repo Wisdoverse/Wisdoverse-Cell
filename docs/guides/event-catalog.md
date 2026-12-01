@@ -420,7 +420,9 @@ gate, L1/L2, finding, and public API status vocabulary exposed by these events
 is the shared Published Language in `shared/core/qa_acceptance.py`, so
 downstream contexts such as Dev classify QA results without importing QA Agent
 internals. The QA runtime outbox dispatcher retries pending rows if immediate
-post-commit publish fails. A failed transaction leaves the request eligible for replay.
+post-commit publish fails. A failed transaction leaves the request pending for
+broker redelivery. Retrying an uncommitted request can repeat bounded source reads.
+An existing committed run prevents another report or completion event.
 
 A verified GitLab result adds `source_evidence` to `qa.acceptance-completed`
 and, for an L0 failure, `qa.gate-failed`. The outer `run_id` identifies the QA

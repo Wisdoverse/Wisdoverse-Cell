@@ -6,37 +6,58 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
+import pytest_asyncio
 import sqlalchemy as sa
 from httpx import ASGITransport, AsyncClient
 from pydantic import SecretStr
 
 from agents.qa_agent.app.main import app
 from agents.qa_agent.db.database import DatabaseManager
+from agents.qa_agent.db.unit_of_work import SqlAlchemyQAUnitOfWork
 from agents.qa_agent.models.qa import QAAcceptanceRun, QAEventOutbox
 from agents.qa_agent.service.agent import QAAgent
+from shared.app.runtime import AgentRuntime
 from shared.config import settings
+from shared.infra.event_bus import EventBus
 from shared.schemas.event import Event, EventTypes
 from shared.schemas.event_payloads import QAAcceptanceCompletedPayload
 
 pytestmark = [pytest.mark.requires_infra, pytest.mark.asyncio]
 
 
-async def test_verified_source_persists_event_and_manual_api_receipts(
-    gitlab_source_server, monkeypatch
-):
+@pytest_asyncio.fixture
+async def verified_database():
     database_url = os.environ.get("TEST_QA_VERIFIED_DATABASE_URL")
     if not database_url or not database_url.startswith("postgresql+asyncpg://"):
         pytest.skip("Set TEST_QA_VERIFIED_DATABASE_URL to an isolated PostgreSQL database.")
-    fixture = gitlab_source_server
-    monkeypatch.setattr(settings, "gitlab_api_url", fixture.url)
-    monkeypatch.setattr(settings, "gitlab_project_id", "42")
-    monkeypatch.setattr(settings, "gitlab_qa_token", SecretStr("synthetic"))
-    monkeypatch.setattr(settings, "internal_service_key", "synthetic-qa-key")
     db = DatabaseManager(database_url=database_url)
     schema = f"qa_verified_{uuid4().hex}"
     db.engine.update_execution_options(schema_translate_map={None: schema})
     async with db.engine.begin() as connection:
         await connection.execute(sa.schema.CreateSchema(schema))
+    try:
+        await db.create_tables()
+        yield db
+    finally:
+        async with db.engine.begin() as connection:
+            await connection.execute(sa.schema.DropSchema(schema, cascade=True))
+        await db.close()
+
+
+@pytest.fixture
+def verified_gitlab(gitlab_source_server, monkeypatch):
+    monkeypatch.setattr(settings, "gitlab_api_url", gitlab_source_server.url)
+    monkeypatch.setattr(settings, "gitlab_project_id", "42")
+    monkeypatch.setattr(settings, "gitlab_qa_token", SecretStr("synthetic"))
+    return gitlab_source_server
+
+
+async def test_verified_source_persists_event_and_manual_api_receipts(
+    verified_gitlab, verified_database, monkeypatch
+):
+    fixture = verified_gitlab
+    db = verified_database
+    monkeypatch.setattr(settings, "internal_service_key", "synthetic-qa-key")
     notifier = AsyncMock()
     notifier.notify_all.return_value = {}
     publisher = AsyncMock()
@@ -57,7 +78,6 @@ async def test_verified_source_persists_event_and_manual_api_receipts(
         },
     )
     try:
-        await db.create_tables()
         fixture.fault["kind"] = "missing-base"
         await qa.handle_event(event)
         unavailable = QAAcceptanceCompletedPayload.model_validate(
@@ -161,6 +181,113 @@ async def test_verified_source_persists_event_and_manual_api_receipts(
             assert "qa_trigger_event_id" not in report
             assert "source_evidence" not in report
     finally:
-        async with db.engine.begin() as connection:
-            await connection.execute(sa.schema.DropSchema(schema, cascade=True))
         await db.close()
+
+
+async def test_verified_request_remains_pending_until_qa_commits_after_restart(
+    verified_gitlab, verified_database, monkeypatch
+):
+    redis_url = os.environ.get("TEST_REDIS_URL")
+    if not redis_url:
+        pytest.skip("Set TEST_REDIS_URL to an isolated Redis server.")
+    monkeypatch.setattr(settings, "event_handler_timeout_seconds", 6)
+    monkeypatch.setattr(settings, "event_bus_pending_claim_idle_ms", 50)
+
+    fixture = verified_gitlab
+    db = verified_database
+    bus = EventBus(redis_url=redis_url, queue_prefix=f"qa-verified:{uuid4().hex}")
+    await bus.connect()
+    redis = bus._redis
+    notifier = AsyncMock()
+    notifier.notify_all.return_value = {}
+    first = AgentRuntime(QAAgent(db=db, bus=bus, notifier=notifier))
+    group = first.agent_id
+    event = Event.create(
+        event_type=EventTypes.QA_RUN_REQUESTED,
+        source_agent="dev-agent",
+        payload={
+            "agent_name": "dev-agent",
+            "gitlab_project_id": 42,
+            "mr_iid": 1,
+            "commit_sha": fixture.passing,
+            "level": "l0",
+        },
+        trace_id="trace-qa-retry",
+    )
+    input_stream = bus._get_stream_key(event.event_type)
+    completion_stream = bus._get_stream_key(EventTypes.QA_ACCEPTANCE_COMPLETED)
+    failed_commit = asyncio.Event()
+
+    async def fail_commit(uow):
+        failed_commit.set()
+        raise OSError("Synthetic database commit failure.")
+
+    async def wait_for_input_to_settle():
+        async with asyncio.timeout(18):
+            while True:
+                state = next(g for g in await redis.xinfo_groups(input_stream) if g["name"] == group)
+                if state["lag"] == 0 and state["pending"] == 0:
+                    return
+                await asyncio.sleep(0.02)
+
+    try:
+        with monkeypatch.context() as fault:
+            fault.setattr(SqlAlchemyQAUnitOfWork, "commit", fail_commit)
+            await first.startup()
+            first.start_event_loop()
+            try:
+                assert await bus.publish(event) is True
+                async with asyncio.timeout(10):
+                    await failed_commit.wait()
+                    lock = bus._processing_event_key(group, event.event_id)
+                    while await redis.exists(lock):
+                        await asyncio.sleep(0.02)
+                assert await bus.get_pending_count(event.event_type, group) == 1
+                assert await bus.get_dead_letter_count() == 0
+                assert await redis.xlen(completion_stream) == 0
+                notifier.notify_all.assert_not_awaited()
+                async with db.session() as session:
+                    assert not (await session.scalars(sa.select(QAAcceptanceRun))).all()
+                    assert not (await session.scalars(sa.select(QAEventOutbox))).all()
+            finally:
+                await asyncio.wait_for(first.shutdown(), timeout=2)
+
+        failed_reads = len(fixture.requests)
+        replacement_bus = EventBus(redis_url=redis_url, queue_prefix=bus.queue_prefix)
+        replacement = AgentRuntime(QAAgent(db=db, bus=replacement_bus, notifier=notifier))
+        await replacement.startup()
+        replacement.start_event_loop()
+        try:
+            await wait_for_input_to_settle()
+            assert len(fixture.requests) > failed_reads > 0
+            committed_reads = len(fixture.requests)
+
+            # The durable receipt still prevents rereads after the broker marker expires.
+            await redis.delete(bus._processed_event_key(group, event.event_id))
+            assert await bus.publish(event) is True
+            await wait_for_input_to_settle()
+            assert len(fixture.requests) == committed_reads
+            notifier.notify_all.assert_awaited_once()
+            assert await bus.get_dead_letter_count() == 0
+            [(_, fields)] = await redis.xrange(completion_stream)
+            completion = Event.model_validate_json(fields["data"])
+            receipt = QAAcceptanceCompletedPayload.model_validate(completion.payload)
+            assert receipt.summary.l0_gate == "PASS"
+            assert receipt.source_evidence.qa_trigger_event_id == event.event_id
+            assert completion.metadata.trace_id == event.metadata.trace_id
+
+            async with db.session() as session:
+                run = (await session.scalars(sa.select(QAAcceptanceRun))).one()
+                delivery = (await session.scalars(sa.select(QAEventOutbox))).one()
+                assert run.trigger_event_id == event.event_id
+                assert run.id == receipt.run_id
+                assert delivery.event_id == completion.event_id
+                assert delivery.status == "published"
+        finally:
+            await asyncio.wait_for(replacement.shutdown(), timeout=2)
+            await replacement_bus.disconnect()
+    finally:
+        keys = [key async for key in redis.scan_iter(match=f"{bus.queue_prefix}:*")]
+        if keys:
+            await redis.delete(*keys)
+        await bus.disconnect()
