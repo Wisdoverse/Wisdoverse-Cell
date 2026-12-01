@@ -9,6 +9,7 @@ from shared.api import raise_control_plane_api_error
 from ..company_template_store import ExistingStoresCompanyTemplateAdapter
 from ..company_template_use_cases import (
     CompanyTemplateCompanyNotFoundError,
+    CompanyTemplateExportLimitError,
     CompanyTemplateNameCollisionError,
     CompanyTemplatePermissionsReviewRequiredError,
     export_company_template_for_company,
@@ -38,6 +39,10 @@ def create_company_template_router(
             )
         except CompanyTemplateCompanyNotFoundError:
             raise_control_plane_api_error(status_code=404, detail="company_not_found")
+        except CompanyTemplateExportLimitError:
+            raise_control_plane_api_error(
+                status_code=422, detail="company_template_export_limit_exceeded"
+            )
         except CompanyTemplateError:
             raise_control_plane_api_error(status_code=422, detail="invalid_company_template")
         return template.model_dump(mode="json")

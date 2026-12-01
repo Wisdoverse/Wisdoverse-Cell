@@ -60,6 +60,7 @@ class SqlAlchemyControlPlaneBudgetStore(ControlPlaneBudgetStore):
         *,
         company_id: CompanyId,
         scope: BudgetScope | str | None = None,
+        exclude_scope: BudgetScope | None = None,
         scope_id: str | None = None,
         period: BudgetPeriod | str | None = None,
         status: str | None = None,
@@ -68,6 +69,8 @@ class SqlAlchemyControlPlaneBudgetStore(ControlPlaneBudgetStore):
         query = select(BudgetPolicyTable).where(BudgetPolicyTable.company_id == company_id)
         if scope:
             query = query.where(BudgetPolicyTable.scope == to_db_value(scope))
+        if exclude_scope is not None:
+            query = query.where(BudgetPolicyTable.scope != exclude_scope.value)
         if scope_id:
             query = query.where(BudgetPolicyTable.scope_id == scope_id)
         if period:

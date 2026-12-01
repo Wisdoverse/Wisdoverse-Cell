@@ -147,12 +147,19 @@ class CompanyTemplatePlaybook(_TemplateModel):
         return _portable_text(value)
 
 
+MAX_TEMPLATE_GOALS = 500
+MAX_TEMPLATE_ROLES = 200
+MAX_TEMPLATE_BUDGETS = 500
+
+
 class CompanyTemplate(_TemplateModel):
     schema_version: Literal["1.0"] = "1.0"
     company: CompanyTemplateCompany
-    goals: list[CompanyTemplateGoal] = Field(default_factory=list, max_length=500)
-    roles: list[CompanyTemplateRole] = Field(default_factory=list, max_length=200)
-    budgets: list[CompanyTemplateBudget] = Field(default_factory=list, max_length=500)
+    goals: list[CompanyTemplateGoal] = Field(default_factory=list, max_length=MAX_TEMPLATE_GOALS)
+    roles: list[CompanyTemplateRole] = Field(default_factory=list, max_length=MAX_TEMPLATE_ROLES)
+    budgets: list[CompanyTemplateBudget] = Field(
+        default_factory=list, max_length=MAX_TEMPLATE_BUDGETS
+    )
     playbooks: list[CompanyTemplatePlaybook] = Field(default_factory=list, max_length=100)
 
     @model_validator(mode="after")

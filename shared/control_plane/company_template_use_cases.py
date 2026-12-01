@@ -10,6 +10,9 @@ from shared.core.ids import IDPrefix, generate_id
 
 from .company_template_ports import ControlPlaneCompanyTemplateStore
 from .domain.company_template import (
+    MAX_TEMPLATE_BUDGETS,
+    MAX_TEMPLATE_GOALS,
+    MAX_TEMPLATE_ROLES,
     CompanyTemplate,
     CompanyTemplateError,
     export_company_template,
@@ -28,6 +31,10 @@ from .models import (
 
 class CompanyTemplateCompanyNotFoundError(LookupError):
     """Raised when exporting a missing company."""
+
+
+class CompanyTemplateExportLimitError(CompanyTemplateError):
+    """Raised when exporting a company would exceed the portable template limits."""
 
 
 class CompanyTemplateNameCollisionError(ValueError):
@@ -51,12 +58,21 @@ async def export_company_template_for_company(
     *,
     company_id: str,
 ) -> CompanyTemplate:
-    company = await store.get_company(CompanyId(company_id))
+    company_key = CompanyId(company_id)
+    company = await store.get_company(company_key)
     if company is None:
         raise CompanyTemplateCompanyNotFoundError(company_id)
-    goals = await store.list_goals(company_id=CompanyId(company_id), limit=500)
-    roles = await store.list_agent_roles(company_id=CompanyId(company_id), limit=200)
-    budgets = await store.list_budget_policies(company_id=CompanyId(company_id), limit=500)
+    goals = await store.list_goals(company_id=company_key, limit=MAX_TEMPLATE_GOALS + 1)
+    roles = await store.list_agent_roles(company_id=company_key, limit=MAX_TEMPLATE_ROLES + 1)
+    budgets = await store.list_portable_budget_policies(
+        company_id=company_key, limit=MAX_TEMPLATE_BUDGETS + 1
+    )
+    if (
+        len(goals) > MAX_TEMPLATE_GOALS
+        or len(roles) > MAX_TEMPLATE_ROLES
+        or len(budgets) > MAX_TEMPLATE_BUDGETS
+    ):
+        raise CompanyTemplateExportLimitError("company_template_export_limit_exceeded")
     portable_roles = [
         {
             "company_id": role.company_id,
@@ -238,6 +254,7 @@ async def import_company_template(
 
 __all__ = [
     "CompanyTemplateCompanyNotFoundError",
+    "CompanyTemplateExportLimitError",
     "CompanyTemplateImportResult",
     "CompanyTemplateNameCollisionError",
     "CompanyTemplatePermissionsReviewRequiredError",

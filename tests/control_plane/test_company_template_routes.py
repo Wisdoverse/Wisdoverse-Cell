@@ -1,6 +1,7 @@
 """HTTP acceptance for portable company-template import and export."""
 
 from collections.abc import AsyncGenerator
+from typing import Literal
 
 import pytest
 from fastapi import FastAPI
@@ -193,6 +194,96 @@ async def test_template_export_import_creates_paused_unprivileged_records(
     assert round_trip.json()["budgets"] == payload["budgets"]
     assert round_trip.json()["roles"] == payload["roles"]
     assert round_trip.json()["goals"] == payload["goals"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("section", "limit"), [("goals", 500), ("roles", 200), ("budgets", 500)])
+async def test_template_export_accepts_the_limit_and_rejects_overflow(
+    db_session: AsyncSession,
+    section: Literal["goals", "roles", "budgets"],
+    limit: int,
+) -> None:
+    stores = ControlPlaneStores(db_session)
+    company = await stores.companies.create_company(
+        CompanyContext(company_id="cmp_template_limits", name="Template Limits")
+    )
+
+    async def add_record(index: int) -> None:
+        if section == "goals":
+            await stores.goals.create_goal(
+                Goal(company_id=company.company_id, title=f"Goal {index}")
+            )
+        elif section == "roles":
+            await stores.agent_registry.create_agent_role(
+                AgentRole(
+                    company_id=company.company_id,
+                    agent_id=f"private-agent-{index}",
+                    display_name=f"Role {index}",
+                    role="operator",
+                )
+            )
+        else:
+            await stores.budgets.create_budget_policy(
+                BudgetPolicy(
+                    company_id=company.company_id,
+                    scope=BudgetScope.COMPANY,
+                    period=BudgetPeriod.MONTHLY,
+                    limit_usd=index + 1.0,
+                )
+            )
+
+    for index in range(limit):
+        await add_record(index)
+    if section == "budgets":
+        work_budget = await stores.budgets.create_budget_policy(
+            BudgetPolicy(
+                company_id=company.company_id,
+                scope=BudgetScope.WORK_ITEM,
+                scope_id="private-work-item",
+                period=BudgetPeriod.MONTHLY,
+                limit_usd=1.0,
+            )
+        )
+        await stores.agent_registry.create_agent_role(
+            AgentRole(
+                company_id=company.company_id,
+                agent_id="private-scoped-agent",
+                display_name="Scoped Role",
+                role="operator",
+                budget_policy_id=work_budget.budget_id,
+            )
+        )
+    await db_session.commit()
+
+    endpoint = f"/companies/{company.company_id}/template"
+    async with AsyncClient(
+        transport=ASGITransport(app=_app(db_session)), base_url="http://test"
+    ) as client:
+        at_limit = await client.get(endpoint)
+        assert at_limit.status_code == 200
+        assert len(at_limit.json()[section]) == limit
+        assert company.company_id not in at_limit.text
+        assert "private-agent-" not in at_limit.text
+        assert "private-work-item" not in at_limit.text
+        if section == "budgets":
+            assert all(budget["scope"] == "company" for budget in at_limit.json()["budgets"])
+            assert at_limit.json()["roles"][0]["budget_key"] is None
+
+        await add_record(limit)
+        await db_session.commit()
+        overflow = await client.get(endpoint)
+        assert overflow.status_code == 422
+        assert overflow.json() == {"detail": "company_template_export_limit_exceeded"}
+        assert (
+            overflow.headers["X-Error-Code"]
+            == "control_plane.company_template_export_limit_exceeded"
+        )
+        assert not db_session.in_transaction()
+
+        # The read-only failure does not alter any of the persisted records.
+        retry = await client.get(endpoint)
+        assert retry.status_code == overflow.status_code
+        assert retry.json() == overflow.json()
 
 
 @pytest.mark.asyncio
