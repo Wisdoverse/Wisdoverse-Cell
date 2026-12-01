@@ -337,6 +337,20 @@ async def _exercise_delivery(factory, monkeypatch, *, concurrent=False):
             json={"company_id": seeded.work.company_id, "agent_id": "pjm-agent"},
         )
         assert other_run.status_code == 409 and "work_item_bound_to_native_delivery" in other_run.text
+        async with factory() as session:
+            original = await session.get(ArtifactTable, artifact_id)
+            duplicate = await client.post("/api/v1/control-plane/artifacts", json={
+                "company_id": seeded.work.company_id, "artifact_type": "run_walkthrough",
+                "title": original.title, "uri": original.uri, "content_hash": original.content_hash,
+                "run_id": original.run_id, "goal_id": original.goal_id, "work_item_id": original.work_item_id,
+                "created_by_agent_id": original.created_by_agent_id, "metadata": original.metadata_json,
+            })
+        assert duplicate.status_code == 201, duplicate.text
+        other_artifact = await client.post(scoped_url.removesuffix("/delivery") + "/accept", json={
+            "company_id": seeded.work.company_id, "artifact_id": duplicate.json()["artifact_id"],
+            "verdict": "accepted", "reason": "A copy with identical bytes.",
+        })
+        assert other_artifact.status_code == 409 and "native_delivery_artifact_required" in other_artifact.text
         outcome = await client.post(
             scoped_url.removesuffix("/delivery") + "/accept",
             json={
