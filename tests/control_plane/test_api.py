@@ -1,5 +1,7 @@
 """Tests for the control-plane operator API router."""
 
+import hashlib
+import json
 import sys
 from contextlib import asynccontextmanager
 from unittest.mock import patch
@@ -10,6 +12,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.api import ERROR_CODE_HEADER
+from shared.config import settings
 from shared.control_plane.api import create_control_plane_router
 from shared.control_plane.models import (
     AgentRole,
@@ -23,6 +26,7 @@ from shared.control_plane.models import (
     BudgetScope,
     BudgetUsage,
     CompanyContext,
+    WorkItem,
 )
 from shared.control_plane.store_factory import ControlPlaneStores
 from shared.middleware import internal_auth as _internal_auth_mod
@@ -155,6 +159,46 @@ async def test_control_plane_commands_commit_success_and_rollback_failure(
     assert duplicate.status_code == 409
     assert tracking_session.commits == 1
     assert tracking_session.rollbacks == 1
+
+
+@pytest.mark.asyncio
+async def test_resource_authorization_checks_path_owner_before_reads_and_commands(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+):
+    own, foreign = "cmp_command_operator", "cmp_command_foreign"
+    token = "synthetic-command-operator"
+    stores = ControlPlaneStores(db_session)
+    for company_id in (own, foreign):
+        await stores.companies.create_company(CompanyContext(company_id=company_id, name=company_id))
+    hidden = await stores.work_items.create_work_item(
+        WorkItem(company_id=foreign, title="Foreign work item")
+    )
+    monkeypatch.setattr(settings, "control_plane_company_id", own)
+    monkeypatch.setattr(settings, "control_plane_operators_json", json.dumps([{
+        "actor_id": "test-command-operator",
+        "token_sha256": hashlib.sha256(token.encode()).hexdigest(),
+        "companies": [own],
+        "scopes": ["control-plane:read", "work:write"],
+    }]))
+
+    app = FastAPI()
+    app.include_router(create_control_plane_router(session_provider=_session_provider(db_session)))
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test",
+        headers={"X-Control-Plane-Operator-Token": token},
+    ) as client:
+        path = f"/api/v1/control-plane/work-items/{hidden.work_item_id}"
+        read = await client.get(path)
+        mutation = await client.post(path + "/reassign", json={"owner_agent_id": "qa-agent"})
+        missing = await client.post(
+            "/api/v1/control-plane/work-items/work_missing/reassign",
+            json={"owner_agent_id": "qa-agent"},
+        )
+
+    assert read.status_code == mutation.status_code == 403
+    assert read.json()["detail"] == mutation.json()["detail"] == "operator_scope_denied"
+    assert missing.status_code == 404
+    assert missing.json()["detail"] == "work_item_not_found"
 
 
 @pytest.mark.asyncio
