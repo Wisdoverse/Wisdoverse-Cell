@@ -477,6 +477,7 @@ def create_work_item_router(
         work_item_id: str,
         body: WorkItemCloseRequest,
         uow: ControlPlaneUnitOfWork = Depends(get_uow),
+        principal: OperatorPrincipal = Depends(require_operator),
     ):
         stores = uow.stores
         try:
@@ -485,7 +486,7 @@ def create_work_item_router(
                 company_id=resolve_company(body.company_id),
                 work_item_id=work_item_id,
                 status=body.status,
-                actor_id=body.actor_id,
+                actor_id=principal.actor_id,
                 reason=body.reason,
             )
         except WorkItemNotFoundError:

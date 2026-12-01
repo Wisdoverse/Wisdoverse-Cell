@@ -402,7 +402,7 @@ The implemented route contracts include:
 
 | Route | Contract |
 |-------|----------|
-| `POST /work-items/{work_item_id}/accept` | Accepts a successful run's linked artifact with a non-empty artifact hash and explicit reviewer reason. The accepted hash and run are recorded; acceptance is valid only for the latest run. |
+| `POST /work-items/{work_item_id}/accept` | Accepts a successful run's linked artifact with a non-empty artifact hash and explicit reviewer reason. An identical retry by the same reviewer returns the same decision while it is current. Changing the verdict or reason creates a new decision on open work. Closing and retrying a close both validate the accepted artifact against the latest run. One close transition creates one audit event. |
 | `GET /companies/{company_id}/template`, `POST /company-templates/import` | Exports portable company structure with secret scrubbing and imports roles paused for explicit review. |
 | `POST /knowledge`, `POST /knowledge/{knowledge_id}/publish`, `GET /knowledge/{knowledge_id}`, `DELETE /knowledge/{knowledge_id}` | Operates on a same-company artifact URI reference only. Provenance is immutable; publication is versioned; reads require owner or granted reader-role access; deletion creates an inaccessible tombstone. |
 | `GET /audit-export` | Requires `audit:export`, exact company scope, and an explicit time range within the 90-day export window. Returns redacted, paginated audit snapshots, not unredacted records. Physical audit/knowledge cleanup is an explicit default-off contract; WAL/backup erasure remains an operational policy. |

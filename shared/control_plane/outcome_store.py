@@ -36,7 +36,7 @@ class SqlAlchemyOutcomeStore:
         await self._session.scalar(
             select(CompanyContextTable)
             .where(CompanyContextTable.company_id == company_id)
-            .with_for_update()
+            .with_for_update(key_share=True)
         )
         work = await self._session.scalar(
             select(WorkItemTable)
@@ -48,7 +48,7 @@ class SqlAlchemyOutcomeStore:
         )
         if work is None:
             raise ExecutionDenied("work_item_not_found", 404)
-        artifact = await self._session.get(ArtifactTable, artifact_id)
+        artifact = await self._session.get(ArtifactTable, artifact_id, populate_existing=True)
         if artifact is None or not artifact.run_id:
             raise ExecutionDenied("artifact_not_found", 404)
         run = await self._session.scalar(
@@ -58,24 +58,57 @@ class SqlAlchemyOutcomeStore:
             )
             .order_by(AgentRunTable.started_at.desc(), AgentRunTable.run_id.desc())
             .limit(1)
+            .execution_options(populate_existing=True)
         )
         if run is None:
             raise ExecutionDenied("acceptance_run_required", 400)
+        metadata = dict(work.metadata_json or {})
+        reason = reason.strip()
+        previous_id = metadata.get("last_outcome_review_id") or metadata.get("acceptance_id")
+        previous = (
+            await self._session.get(OutcomeAcceptanceTable, previous_id)
+            if previous_id
+            else await self._session.scalar(
+                select(OutcomeAcceptanceTable)
+                .where(
+                    OutcomeAcceptanceTable.company_id == company_id,
+                    OutcomeAcceptanceTable.work_item_id == work_item_id,
+                )
+                .order_by(
+                    OutcomeAcceptanceTable.created_at.desc(),
+                    OutcomeAcceptanceTable.acceptance_id.desc(),
+                )
+                .limit(1)
+            )
+        )
+        replay = (
+            previous is not None
+            and previous.company_id == company_id
+            and previous.work_item_id == work_item_id
+            and previous.artifact_id == artifact_id
+            and previous.artifact_hash == artifact.content_hash
+            and previous.run_id == run.run_id
+            and previous.verdict == verdict
+            and previous.actor_id == actor_id
+            and previous.reason == reason
+            and (
+                not metadata.get("acceptance_id")
+                if verdict == "rejected"
+                else metadata.get("acceptance_id") == previous.acceptance_id
+                and metadata.get("accepted_artifact_id") == artifact_id
+            )
+        )
         validate_outcome(
             work_item_record(work),
             agent_run_record(run),
             artifact_record(artifact),
             reason=reason,
             verdict=verdict,
+            replay=replay,
         )
-        evidence = (artifact.metadata_json or {}).get("evidence")
-        if evidence is not None and (
-            hash_evidence(evidence) != artifact.content_hash
-            or evidence.get("run_id") != run.run_id
-            or evidence.get("status") != "succeeded"
-        ):
-            raise ExecutionDenied("artifact_evidence_integrity_failed", 400)
-        self._require_payload_integrity(evidence, run)
+        self._validate_evidence(artifact, run)
+        if previous is not None and replay:
+            return self._response(work, previous)
         acceptance_id = f"acc_{uuid4().hex}"
         acceptance = OutcomeAcceptanceTable(
             acceptance_id=acceptance_id,
@@ -86,11 +119,11 @@ class SqlAlchemyOutcomeStore:
             artifact_hash=artifact.content_hash,
             verdict=verdict,
             actor_id=actor_id,
-            reason=reason.strip(),
+            reason=reason,
             created_at=datetime.now(UTC),
         )
         self._session.add(acceptance)
-        metadata = dict(work.metadata_json or {})
+        metadata["last_outcome_review_id"] = acceptance_id
         if verdict == "accepted":
             metadata.update(accepted_artifact_id=artifact_id, acceptance_id=acceptance_id)
         else:
@@ -110,21 +143,25 @@ class SqlAlchemyOutcomeStore:
                 detail={
                     "acceptance_id": acceptance_id,
                     "artifact_hash": artifact.content_hash,
-                    "reason": reason.strip(),
+                    "reason": reason,
                 },
             )
         )
         await self._session.flush()
+        return self._response(work, acceptance)
+
+    @staticmethod
+    def _response(work: WorkItemTable, review: OutcomeAcceptanceTable) -> dict[str, Any]:
         return {
             "work_item": work_item_record(work).model_dump(mode="json"),
             "acceptance": {
-                "acceptance_id": acceptance_id,
-                "artifact_id": artifact_id,
-                "artifact_hash": artifact.content_hash,
-                "run_id": run.run_id,
-                "verdict": verdict,
-                "actor_id": actor_id,
-                "reason": reason.strip(),
+                "acceptance_id": review.acceptance_id,
+                "artifact_id": review.artifact_id,
+                "artifact_hash": review.artifact_hash,
+                "run_id": review.run_id,
+                "verdict": review.verdict,
+                "actor_id": review.actor_id,
+                "reason": review.reason,
             },
         }
 
@@ -133,7 +170,9 @@ class SqlAlchemyOutcomeStore:
             OutcomeAcceptanceTable, (work.metadata_json or {}).get("acceptance_id", "")
         )
         artifact = (
-            await self._session.get(ArtifactTable, acceptance.artifact_id) if acceptance else None
+            await self._session.get(ArtifactTable, acceptance.artifact_id, populate_existing=True)
+            if acceptance
+            else None
         )
         latest_run_id = await self._session.scalar(
             select(AgentRunTable.run_id)
@@ -150,6 +189,7 @@ class SqlAlchemyOutcomeStore:
             or artifact is None
             or acceptance.company_id != work.company_id
             or acceptance.work_item_id != work.work_item_id
+            or (work.metadata_json or {}).get("accepted_artifact_id") != artifact.artifact_id
             or acceptance.artifact_hash != artifact.content_hash
             or acceptance.run_id != latest_run_id
         ):
@@ -157,13 +197,28 @@ class SqlAlchemyOutcomeStore:
         run = await self._session.get(AgentRunTable, acceptance.run_id, populate_existing=True)
         if run is None:
             raise ExecutionDenied("accepted_artifact_required", 409)
-        evidence = (artifact.metadata_json or {}).get("evidence")
-        if evidence is not None and hash_evidence(evidence) != artifact.content_hash:
-            raise ExecutionDenied("artifact_evidence_integrity_failed", 409)
-        self._require_payload_integrity(evidence, run)
+        validate_outcome(
+            work_item_record(work),
+            agent_run_record(run),
+            artifact_record(artifact),
+            reason=acceptance.reason,
+            verdict=acceptance.verdict,
+            replay=True,
+        )
+        self._validate_evidence(artifact, run, status_code=409)
 
     @staticmethod
-    def _require_payload_integrity(evidence: dict[str, Any] | None, run: AgentRunTable) -> None:
+    def _validate_evidence(
+        artifact: ArtifactTable, run: AgentRunTable, status_code: int = 400
+    ) -> None:
+        evidence = (artifact.metadata_json or {}).get("evidence")
+        if evidence is not None and (
+            not isinstance(evidence, dict)
+            or hash_evidence(evidence) != artifact.content_hash
+            or evidence.get("run_id") != run.run_id
+            or evidence.get("status") != "succeeded"
+        ):
+            raise ExecutionDenied("artifact_evidence_integrity_failed", status_code)
         # Historical envelopes lack payload hashes; new run proofs bind the
         # entire stored input/output without duplicating sensitive payloads.
         if evidence is None:

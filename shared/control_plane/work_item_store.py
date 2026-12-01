@@ -43,11 +43,36 @@ class SqlAlchemyControlPlaneWorkItemStore(ControlPlaneWorkItemStore):
         row = await self._get_work_item_row(work_item_id)
         return work_item_record(row) if row is not None else None
 
+    async def get_work_item_for_update(
+        self, company_id: str, work_item_id: WorkItemId
+    ) -> WorkItem | None:
+        row = await self._lock_work_item(company_id, work_item_id)
+        return work_item_record(row) if row is not None else None
+
     async def _get_work_item_row(self, work_item_id: WorkItemId) -> WorkItemTable | None:
         result = await self._session.execute(
             select(WorkItemTable).where(WorkItemTable.work_item_id == work_item_id)
         )
         return result.scalar_one_or_none()
+
+    async def _lock_work_item(
+        self, company_id: str, work_item_id: WorkItemId
+    ) -> WorkItemTable | None:
+        # FOR NO KEY UPDATE preserves company-first ordering and permits FK key-share locks
+        # already held by concurrent execution settlement.
+        await self._session.scalar(
+            select(CompanyContextTable)
+            .where(CompanyContextTable.company_id == company_id)
+            .with_for_update(key_share=True)
+        )
+        return await self._session.scalar(
+            select(WorkItemTable)
+            .where(
+                WorkItemTable.company_id == company_id, WorkItemTable.work_item_id == work_item_id
+            )
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
 
     async def list_work_items(
         self,
@@ -97,19 +122,7 @@ class SqlAlchemyControlPlaneWorkItemStore(ControlPlaneWorkItemStore):
         row = await self._get_work_item_row(work_item_id)
         if row is None:
             return None
-        # FOR NO KEY UPDATE preserves company-first ordering and permits FK key-share locks
-        # already held by concurrent execution settlement.
-        await self._session.scalar(
-            select(CompanyContextTable)
-            .where(CompanyContextTable.company_id == row.company_id)
-            .with_for_update(key_share=True)
-        )
-        row = await self._session.scalar(
-            select(WorkItemTable)
-            .where(WorkItemTable.work_item_id == work_item_id)
-            .with_for_update()
-            .execution_options(populate_existing=True)
-        )
+        row = await self._lock_work_item(row.company_id, work_item_id)
         if row is None:
             return None
         from .domain.execution_policy import ExecutionDenied
@@ -131,6 +144,12 @@ class SqlAlchemyControlPlaneWorkItemStore(ControlPlaneWorkItemStore):
             from .outcome_store import SqlAlchemyOutcomeStore
 
             await SqlAlchemyOutcomeStore(self._session).require_accepted(row)
+        if (
+            row.status == status
+            and owner_agent_id in (None, row.owner_agent_id)
+            and owner_user_id in (None, row.owner_user_id)
+        ):
+            return work_item_record(row)
         row.status = status
         if owner_agent_id is not None:
             row.owner_agent_id = owner_agent_id

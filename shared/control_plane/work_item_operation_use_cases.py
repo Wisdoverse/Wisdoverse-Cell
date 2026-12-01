@@ -78,14 +78,13 @@ async def close_work_item(
     """Close a work item with a terminal status."""
     if not is_work_item_close_status(status):
         raise WorkItemCloseStatusError(status)
-    existing = await _get_company_work_item(store, company_id, work_item_id)
     return await update_work_item_status_with_audit(
         store,
         company_id=company_id,
         work_item_id=work_item_id,
         status=status,
-        owner_agent_id=existing.owner_agent_id,
-        owner_user_id=existing.owner_user_id,
+        owner_agent_id=None,
+        owner_user_id=None,
         actor_id=actor_id,
         command="close",
         reason=reason,

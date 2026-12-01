@@ -1,8 +1,11 @@
 """Business outcome review stays bound to intact, latest-run evidence."""
 
+import asyncio
 from datetime import UTC, datetime, timedelta
+from itertools import groupby, product
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.control_plane.domain.execution_policy import ExecutionDenied
@@ -18,10 +21,13 @@ from shared.control_plane.models import (
     WorkItem,
     WorkItemStatus,
 )
+from shared.control_plane.outcome_models import OutcomeAcceptanceTable
 from shared.control_plane.outcome_store import SqlAlchemyOutcomeStore
 from shared.control_plane.run_evidence import hash_evidence
 from shared.control_plane.store_factory import ControlPlaneStores
-from shared.control_plane.tables import AgentRunTable, ArtifactTable, WorkItemTable
+from shared.control_plane.tables import AgentRunTable, ArtifactTable, AuditEventTable, WorkItemTable
+from shared.control_plane.work_item_operation_use_cases import close_work_item
+from tests.control_plane.test_execution_governance import _postgres_schema_factory
 
 
 async def _seed_reviewable(
@@ -106,7 +112,10 @@ async def test_artifact_evidence_tampering_is_rejected_before_acceptance(
     )
     artifact_row = await db_session.get(ArtifactTable, artifact.artifact_id)
     assert artifact_row is not None
-    artifact_row.metadata_json["evidence"]["status"] = "failed"
+    artifact_row.metadata_json = {
+        **artifact_row.metadata_json,
+        "evidence": {**artifact_row.metadata_json["evidence"], "status": "failed"},
+    }
     await db_session.flush()
 
     with pytest.raises(ExecutionDenied, match="artifact_evidence_integrity_failed"):
@@ -300,3 +309,72 @@ async def test_modified_run_payload_cannot_be_reviewed_or_closed(
                 verdict="accepted",
                 reason="Review the claimed original report.",
             )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verdicts", product(("accepted", "rejected"), repeat=3))
+async def test_review_history_is_invariant_under_adjacent_retries(db_session, verdicts):
+    work, _, artifact = await _seed_reviewable(db_session, output={"report": "reviewable"})
+    outcomes = SqlAlchemyOutcomeStore(db_session)
+    seen = []
+    for verdict in verdicts:
+        review = await outcomes.review(
+            company_id=work.company_id,
+            work_item_id=work.work_item_id,
+            artifact_id=artifact.artifact_id,
+            actor_id="reviewer",
+            verdict=verdict,
+            reason="  Read the report.  ",
+        )
+        seen.append(review["acceptance"]["acceptance_id"])
+    assert [len(list(group)) for _, group in groupby(seen)] == [
+        len(list(group)) for _, group in groupby(verdicts)
+    ]
+    rows = (await db_session.scalars(select(OutcomeAcceptanceTable.acceptance_id))).all()
+    assert set(rows) == set(seen)
+    assert len(rows) == sum(1 for _ in groupby(verdicts))
+
+
+@pytest.mark.asyncio
+async def test_postgres_concurrent_review_and_close_have_one_effect():
+    async with _postgres_schema_factory("review_replay") as factory:
+        async with factory.begin() as session:
+            work, _, artifact = await _seed_reviewable(session, output={"report": "reviewable"})
+        scope = {"company_id": work.company_id, "work_item_id": work.work_item_id}
+
+        async def review(actor="reviewer", reason="Reviewed the report."):
+            async with factory.begin() as session:
+                return await SqlAlchemyOutcomeStore(session).review(
+                    **scope,
+                    artifact_id=artifact.artifact_id,
+                    actor_id=actor,
+                    verdict="accepted",
+                    reason=reason,
+                )
+
+        async def close():
+            async with factory.begin() as session:
+                return await close_work_item(
+                    ControlPlaneStores(session).work_items,
+                    **scope,
+                    actor_id="reviewer",
+                    status=WorkItemStatus.COMPLETED,
+                    reason="Accepted.",
+                )
+
+        reviews = await asyncio.gather(review(), review(), review())
+        assert len({r["acceptance"]["acceptance_id"] for r in reviews}) == 1
+        closes = await asyncio.gather(close(), close(), close())
+        assert len({r.updated_at for r in closes}) == 1
+        assert all(r.status == "completed" for r in closes)
+        assert (await review())["acceptance"] == reviews[0]["acceptance"]
+        for actor, reason in (
+            ("other", "Reviewed the report."),
+            ("reviewer", "A different decision."),
+        ):
+            with pytest.raises(ExecutionDenied, match="work_item_closed"):
+                await review(actor, reason)
+        async with factory() as session:
+            audits = (await session.scalars(select(AuditEventTable))).all()
+            assert [a.action for a in audits].count("outcome.accepted") == 1
+            assert len([a for a in audits if a.detail.get("command") == "close"]) == 1
