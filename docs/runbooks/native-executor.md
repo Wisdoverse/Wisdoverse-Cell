@@ -106,6 +106,23 @@ returns that ceiling as `cost_usd` with `cost_is_estimate: true`; this ledger
 does not meter actual runtime cost. Treat it as a conservative reservation,
 not observed spend.
 
+### V1 receipt retention invariant
+
+For each owner, a run starts with no receipt. The first claim inserts its
+unique run ID and commits the `running` intent before invoking the handler.
+Inductively, once that row exists, every later claim loses the insert and
+either rejects the request or replays the saved terminal response. Completion
+and uncertainty change the row's state while preserving the unique run ID.
+Keeping the row therefore prevents a second handler invocation for the run.
+
+Deleting the run ID breaks that invariant. An ordinary retry would find no row,
+claim the run again, and could repeat its effects. Keeping just the run ID and
+request hash still blocks that claim, but loses exact replay. The same request
+can produce a recorded result in one execution and a failed result in another.
+Their run ID and request hash are identical, so replay cannot distinguish the
+two without retaining their outcome and response. Under v1, keep the claim and
+the complete terminal response for as long as that run ID can be retried.
+
 ## Review a native Requirement Manager intake
 
 Deploy the updated PJM consumer before turning on native handoffs. Older PJM

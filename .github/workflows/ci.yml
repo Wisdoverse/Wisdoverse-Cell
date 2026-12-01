@@ -197,7 +197,7 @@ jobs:
           import xml.etree.ElementTree as ET
 
           cases = ET.parse('/tmp/native-executor-concurrency.xml').findall('.//testcase')
-          if len(cases) != 8 or any(case.find('skipped') is not None for case in cases):
+          if len(cases) != 10 or any(case.find('skipped') is not None for case in cases):
               sys.exit('Native PostgreSQL receiver tests were skipped or not collected')
           if any(case.find('failure') is not None or case.find('error') is not None for case in cases):
               sys.exit('Native PostgreSQL receiver ownership failed')

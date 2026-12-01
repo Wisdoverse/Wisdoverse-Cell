@@ -126,6 +126,32 @@ changes to current evidence and identifies open properties.
 | CI, schema, Compose, lockfiles, and runtime nonces (`02c8726`, `c387877`, `141c721`, `96091c6`, `feeb5ae`, `b186caf`, `4ddfb59`, `7a6022e`, `21c77da`) | [CI](../../.github/workflows/ci.yml), [Compose contracts](../../tests/unit/test_docker_contracts.py), and [QA schema integration tests](../../tests/integration/test_qa_acceptance_runs_defaults.py) check current build, dependency, and configuration contracts. |
 | LiteLLM pins (`7344ed4`) | The [Compose contracts](../../tests/unit/test_docker_contracts.py) check one LiteLLM version across the bundled runtime inputs. Provider compatibility needs runtime evidence. |
 
+### Public fix-subject inventory at `d9cd12628`
+
+Of the 379 non-merge commits reachable from this revision, 29 subjects start
+with a conventional fix prefix. The preceding table identifies 22 of those
+commits. The seven additions below complete that subject-based inventory.
+
+| Fix | Executable evidence | Coverage boundary |
+|---|---|---|
+| `039beb8` artifact review and close | [Outcome acceptance](../../tests/control_plane/test_outcome_acceptance.py) | Twelve sequential close replays vary the terminal state, actor and reason. A separate PostgreSQL test exercises concurrent commands. |
+| `75a9a07` decomposition retry | [Decomposition approval](../../agents/pjm_agent/tests/test_decomposition_approval.py) and [concurrent handoff](../../tests/integration/test_requirement_delivery_handoff.py) | Status and lineage are rechecked before a failed decomposition is retried. The two-writer schedule exercises competing retries. |
+| `27f8d29` workflow history recovery | [PostgreSQL Dev delivery](../../tests/integration/test_dev_qa_delivery.py) | Covers the first intake, latest plan and historical trace, including tied, undated and unrelated rows. |
+| `53cd392` login hydration | [Login widget](../../frontend/src/widgets/auth/ui/login-page-widget.test.tsx) | Checks server-rendered form and hydrated submission state. The browser acceptance also signs in. |
+| `430bdf8` public workbench ingress | [Operator proxy route](../../frontend/src/app/api/operator/control-plane/%5B...path%5D/route.test.ts) and [Compose contracts](../../tests/unit/test_docker_contracts.py) | Route and configuration regressions. Target ingress acceptance requires a deployed environment. |
+| `17d1a91` terminal Dev/QA outcomes | [Dev event tests](../../agents/dev_agent/tests/unit/test_event_use_cases.py) and [PostgreSQL Dev delivery](../../tests/integration/test_dev_qa_delivery.py) | A transient QA write failure rolls back; replay persists the outcome and its events. |
+| `916c042` durable input recovery | [Redis](../../tests/integration/test_redis_event_recovery.py) and [JetStream](../../tests/integration/test_nats_event_recovery.py) recovery tests | These broker tests exercise pending delivery and acknowledgements under selected faults. Other failure schedules remain open. |
+
+Reproduce the subject set with
+`git log --no-merges --format='%h %s' d9cd12628 | rg -i '^[0-9a-f]+ (fix|bugfix)(\(|:|!)'`.
+For example, the durable native receiver fix in `07c9ece` has a feature
+subject. Its [receipt properties and retention argument](../runbooks/native-executor.md)
+cover canonical request identity and exact replay through a reopened ledger.
+Several entries in the inventory are build or dependency repairs whose
+observable checks are compilation, migration or dependency resolution.
+A commit may also fix several defects. The count measures inspected subjects,
+and does not establish a total defect count or property coverage percentage.
+
 ### Full Python suite follow-up on 2026-12-01
 
 Four tests failed in the full run at `a73d2b7` and reproduced on `7235a97`.
