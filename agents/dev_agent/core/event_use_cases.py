@@ -244,7 +244,7 @@ class DevEventUseCase:
         ):
             return []
         if event.payload.get("source_retryable") is True:
-            if summary.get("l0_gate") == QA_GATE_ERROR and self._has_db():
+            if summary.get("l0_gate") == QA_GATE_ERROR:
                 await self._record_retryable_qa_source(event.payload)
             return []
         if not (is_qa_acceptance_passed(summary) or is_qa_acceptance_failed(summary)):
@@ -256,8 +256,7 @@ class DevEventUseCase:
             return []
 
         if not self._has_db():
-            logger.warning("db_not_available", msg="Cannot process QA result")
-            return []
+            raise DevStorageUnavailable("Dev database is not initialized")
 
         async with self._uow_factory() as uow:
             repo = uow.tasks
@@ -316,6 +315,8 @@ class DevEventUseCase:
             completion = RetryableQASourceResult.model_validate(payload)
         except ValidationError:
             return
+        if not self._has_db():
+            raise DevStorageUnavailable("Dev database is not initialized")
         async with self._uow_factory() as uow:
             repo = uow.tasks
             task = await repo.lock_by_qa_trigger(completion.qa_trigger_event_id)

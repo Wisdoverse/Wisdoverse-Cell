@@ -31,6 +31,7 @@ from shared.app.runtime import AgentRuntime
 from shared.config import settings
 from shared.core.ids import generate_id, generate_ulid
 from shared.infra.event_bus import EventBus
+from shared.observability.metrics import EVENT_PROCESSING_ERRORS
 from shared.schemas.agent import RetryableEventError
 from shared.schemas.event import Event, EventTypes
 from tests.helpers.gitlab_source import serve_gitlab_source
@@ -556,6 +557,7 @@ async def test_postgres_live_gitlab_head_and_scoped_callback_correlation(
         await gitlab.close()
 
 
+@pytest.mark.skipif(not os.environ.get("TEST_REDIS_URL"), reason="TEST_REDIS_URL must provide disposable Redis")
 async def test_verified_dev_qa_recovery_crosses_broker_and_survives_restart(dev_database, monkeypatch):
     dev_db, _ = dev_database
     qa_db = QADatabaseManager(database_url=DATABASE_URL)
@@ -571,6 +573,8 @@ async def test_verified_dev_qa_recovery_crosses_broker_and_survives_restart(dev_
     await _seed_reviewing_task(dev_db, ready=False, mr_iid=1)
     status_request = {"action": "get_task_status", "wp_id": 42}
     refresh = {"action": "refresh_qa_handoff", "task_id": "qa-delivery-task"}
+    monkeypatch.setattr(settings, "event_handler_timeout_seconds", 12)
+    monkeypatch.setattr(settings, "event_bus_pending_claim_idle_ms", 50)
 
     @asynccontextmanager
     async def start_runtimes(gitlab):
@@ -582,8 +586,8 @@ async def test_verified_dev_qa_recovery_crosses_broker_and_survives_restart(dev_
             for runtime in (dev_runtime, qa_runtime):
                 await runtime.startup()
                 cleanup.push_async_callback(runtime.shutdown)
-                runtime.start_event_loop()
-            yield dev_runtime.agent
+            dev_runtime.start_event_loop()
+            yield dev_runtime.agent, qa_runtime
 
     async def wait_for_ack(group, event):
         key = bus._processed_event_key(group, event.event_id)
@@ -600,7 +604,6 @@ async def test_verified_dev_qa_recovery_crosses_broker_and_survives_restart(dev_
                     evidence = event.payload.get("source_evidence") or {}
                     if trigger_id in (event.payload.get("qa_trigger_event_id"),
                                       evidence.get("qa_trigger_event_id")):
-                        await wait_for_ack("dev-agent", event)
                         return event
                 await asyncio.sleep(0.02)
 
@@ -615,11 +618,13 @@ async def test_verified_dev_qa_recovery_crosses_broker_and_survives_restart(dev_
             gitlab = GitLabClient(fixture.url.removesuffix("/api/v4"), "synthetic", 42)
             try:
                 fixture.fault["kind"] = "missing-base"
-                async with start_runtimes(gitlab) as dev:
+                async with start_runtimes(gitlab) as (dev, qa_runtime):
+                    qa_runtime.start_event_loop()
                     first = await dev.handle_request(refresh)
                     assert first["status"] == "qa_requested"
                     first_trigger = first["qa_trigger_event_id"]
                     unavailable = await wait_for_completion(first_trigger)
+                    await wait_for_ack("dev-agent", unavailable)
                     assert unavailable.payload["summary"]["l0_gate"] == "ERROR"
                     assert unavailable.payload["source_retryable"] is True
                     assert unavailable.payload.get("source_evidence") is None
@@ -638,7 +643,7 @@ async def test_verified_dev_qa_recovery_crosses_broker_and_survives_restart(dev_
                     assert await dev.handle_request(status_request) == held
 
                 fixture.fault["kind"] = ""
-                async with start_runtimes(gitlab) as dev:
+                async with start_runtimes(gitlab) as (dev, qa_runtime):
                     assert await dev.handle_request(status_request) == held
                     refresh["expected_qa_trigger_event_id"] = first_trigger
                     competing = await asyncio.gather(dev.handle_request(refresh), dev.handle_request(refresh))
@@ -646,7 +651,21 @@ async def test_verified_dev_qa_recovery_crosses_broker_and_survives_restart(dev_
                     assert sum(row.get("error_code") == "qa_handoff_trigger_conflict" for row in competing) == 1
                     second_trigger = staged["qa_trigger_event_id"]
                     assert first_trigger != second_trigger
+                    dev._db_manager = None
+                    processing_errors = EVENT_PROCESSING_ERRORS.labels(
+                        agent_id="dev-agent", event_type=EventTypes.QA_ACCEPTANCE_COMPLETED,
+                    )
+                    previous_errors = processing_errors._value.get()
+                    qa_runtime.start_event_loop()
                     completed = await wait_for_completion(second_trigger)
+                    async with asyncio.timeout(30):
+                        while processing_errors._value.get() == previous_errors:
+                            await asyncio.sleep(0.02)
+                    assert await bus.get_pending_count(completed.event_type, "dev-agent") == 1
+                    assert await bus.get_dead_letter_count() == 0
+                    assert (await _read_state(dev_db))[0] == "reviewing"
+                    dev._db_manager = dev_db
+                    await wait_for_ack("dev-agent", completed)
                     accepted = await dev.handle_request(status_request)
                     assert accepted["status"] == "completed" and accepted["retry_count"] == 0
                     assert accepted["workflow_id"] == held["workflow_id"]

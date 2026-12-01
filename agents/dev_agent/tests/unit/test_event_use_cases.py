@@ -7,6 +7,7 @@ from agents.dev_agent.core.domain.qa_handoff import DevQAHandoff
 from agents.dev_agent.core.event_use_cases import DevEventUseCase
 from agents.dev_agent.models.schemas import RiskLevel, SanitizedTask
 from shared.core.ids import generate_id, generate_ulid
+from shared.schemas.agent import RetryableEventError
 from shared.schemas.event import Event, EventTypes
 
 _QA_TRIGGER = generate_id("evt")
@@ -296,11 +297,12 @@ async def test_qa_result_missing_mr_iid_returns_no_events() -> None:
 
 @pytest.mark.parametrize("verdict", ["PASS", "FAIL", "ERROR"])
 @pytest.mark.parametrize("trigger", ["event", "manual"])
+@pytest.mark.parametrize("has_db", [True, False])
 @pytest.mark.asyncio
-async def test_unverified_qa_completion_cannot_update_a_reviewing_task(verdict, trigger) -> None:
+async def test_unverified_qa_completion_cannot_update_a_reviewing_task(verdict, trigger, has_db) -> None:
     repo = AsyncMock()
     repo.lock_by_mr_iid.return_value = SimpleNamespace(id="dev-1", status="reviewing", mr_iid=7)
-    use_case, context = _use_case(repo=repo)
+    use_case, context = _use_case(repo=repo, has_db=has_db)
     payload = {
         key: value for key, value in _CALLBACK.items()
         if key != "source_evidence"
@@ -318,6 +320,28 @@ async def test_unverified_qa_completion_cannot_update_a_reviewing_task(verdict, 
     repo.update_status.assert_not_awaited()
     context.uow.commit.assert_not_awaited()
     context.uow.rollback.assert_not_awaited()
+
+
+@pytest.mark.parametrize("payload", [
+    _CALLBACK,
+    {
+        "run_id": generate_ulid(), "agent_name": "dev-agent", "trigger": "event",
+        "summary": {"l0_gate": "ERROR"}, "source_retryable": True, "qa_trigger_event_id": _QA_TRIGGER,
+    },
+])
+@pytest.mark.asyncio
+async def test_correlated_callback_requests_redelivery_until_database_is_initialized(payload) -> None:
+    use_case, context = _use_case(has_db=False)
+    event = Event.create(
+        event_type=EventTypes.QA_ACCEPTANCE_COMPLETED,
+        source_agent="qa-agent",
+        payload=payload,
+    )
+
+    with pytest.raises(RetryableEventError, match="Dev could not persist the QA result"):
+        await use_case.handle(event)
+
+    context.uow.commit.assert_not_awaited()
 
 
 @pytest.mark.asyncio

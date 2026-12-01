@@ -184,12 +184,11 @@ async def test_verified_source_persists_event_and_manual_api_receipts(
         await db.close()
 
 
+@pytest.mark.skipif(not os.environ.get("TEST_REDIS_URL"), reason="TEST_REDIS_URL must provide disposable Redis")
 async def test_verified_request_remains_pending_until_qa_commits_after_restart(
     verified_gitlab, verified_database, monkeypatch
 ):
-    redis_url = os.environ.get("TEST_REDIS_URL")
-    if not redis_url:
-        pytest.skip("Set TEST_REDIS_URL to an isolated Redis server.")
+    redis_url = os.environ["TEST_REDIS_URL"]
     monkeypatch.setattr(settings, "event_handler_timeout_seconds", 6)
     monkeypatch.setattr(settings, "event_bus_pending_claim_idle_ms", 50)
 

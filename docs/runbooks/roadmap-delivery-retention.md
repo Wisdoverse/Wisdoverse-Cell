@@ -57,7 +57,12 @@ the operator ingress route (#475), and the shared outbox lifecycle (#483). The
 [broker acceptance test](../../tests/integration/test_dev_qa_delivery.py) uses
 PostgreSQL 18, Redis Streams, and synthetic GitLab data served on loopback.
 It checks restart, same-head recovery, verified receipts, and replay.
-The archived four-runtime intake, live provider delivery, and M1 acceptance remain open.
+Requirement Manager → PJM → Dev → QA delivery via the operator workbench remains open.
+Live provider delivery and M1 acceptance also remain open.
+
+A Dev consumer that runs before its database initializes leaves valid QA callbacks
+pending for redelivery. A database-free process can inspect QA reports through the QA API.
+Run the Dev delivery consumer only with its task database configured.
 
 After the migration, use the Dev owner's read-only database access to inventory old tasks.
 Use the Dev API to change individual tasks.

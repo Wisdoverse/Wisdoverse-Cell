@@ -145,7 +145,8 @@ company operations as well as software delivery.
   synthetic; this is not the Requirement Manager → PJM → Dev → QA flow.
 - The Dev and QA broker test uses Redis Streams, PostgreSQL 18, and synthetic
   GitLab source. It verifies restart, same-head recovery, verified receipts, and
-  replay. The archived four-runtime intake and live provider acceptance remain open.
+  replay. Requirement Manager → PJM → Dev → QA delivery via the operator workbench
+  and live provider acceptance remain open.
   See the [Dev QA rollout procedure](../runbooks/roadmap-delivery-retention.md#dev-qa-correlation-rollout).
 - Complete create → assign → real run → required review/approval → inspect
   artifact → close through the operator surface on the target business path.
