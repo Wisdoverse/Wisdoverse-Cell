@@ -22,6 +22,7 @@ from .domain.acceptance_vocabulary import (
     FINDING_LEVEL_L0,
     FINDING_SKIP,
     GATE_ERROR,
+    GATE_FAIL,
     GATE_PASS,
     L1_ERROR,
     L2_INFO,
@@ -33,6 +34,10 @@ from .run_store import QAAcceptanceRunRecord, QAAcceptanceRunStore
 from .unit_of_work_ports import QAUnitOfWorkFactory
 
 logger = get_logger("qa_agent.acceptance_execution")
+
+
+class QAPersistenceError(RuntimeError):
+    """The QA run and its outbox events could not be committed."""
 
 
 def _new_acceptance_run_id() -> AcceptanceRunId:
@@ -142,27 +147,19 @@ class QAAcceptanceExecutionUseCase:
                 trigger_event_id=trigger_event_id,
             )
         except Exception as exc:
-            if not isinstance(exc, self._duplicate_persist_error_types):
-                raise
-            existing_run = await self._get_existing_event_run(trigger_event_id)
-            if existing_run is not None:
-                logger.info(
-                    "qa_run_replay_race_skipped",
-                    trigger_event_id=trigger_event_id,
-                    run_id=existing_run.id,
-                    agent_name=existing_run.agent_name,
-                )
-                return result_from_run(existing_run, request)
-            logger.error(
-                "persist_failed",
-                error=str(exc),
-                error_type=type(exc).__name__,
-                agent_name=agent_name,
-            )
-            run_id = None
-            staged_events = []
+            if isinstance(exc, self._duplicate_persist_error_types):
+                existing_run = await self._get_existing_event_run(trigger_event_id)
+                if existing_run is not None:
+                    logger.info(
+                        "qa_run_replay_race_skipped",
+                        trigger_event_id=trigger_event_id,
+                        run_id=existing_run.id,
+                        agent_name=existing_run.agent_name,
+                    )
+                    return result_from_run(existing_run, request)
+            raise QAPersistenceError("QA run could not be persisted.") from exc
 
-        result.run_id = str(run_id or "")
+        result.run_id = str(run_id)
         eventbus_summary = await self._publish_staged_events(
             staged_events,
             run_id=run_id,
@@ -197,7 +194,7 @@ class QAAcceptanceExecutionUseCase:
         request: QARunRequest,
         agent_name: str,
     ) -> tuple[AcceptanceExecutionResult, dict[str, Any], list[dict[str, Any]], str | None]:
-        if _claims_delivery_source(request):
+        if _is_dev_request(request) or _claims_delivery_source(request):
             report = _unverified_delivery_report()
         else:
             report = await self._runner.run_json(
@@ -218,48 +215,37 @@ class QAAcceptanceExecutionUseCase:
         *,
         trace_id: str | None,
         trigger_event_id: str | None,
-    ) -> tuple[AcceptanceRunId | None, list[Event]]:
-        try:
-            aggregate = build_acceptance_run(
-                run_id=self._run_id_factory(),
-                request=request,
-                result=result,
-                summary=summary_data,
-                findings=findings_data,
-                report_markdown=report_md,
-            )
-            staged_events = build_acceptance_events_from_run(
-                aggregate,
+    ) -> tuple[AcceptanceRunId, list[Event]]:
+        aggregate = build_acceptance_run(
+            run_id=self._run_id_factory(),
+            request=request,
+            result=result,
+            summary=summary_data,
+            findings=findings_data,
+            report_markdown=report_md,
+        )
+        staged_events = build_acceptance_events_from_run(
+            aggregate,
+            trace_id=trace_id,
+        )
+        async with self._uow_factory() as uow:
+            run = await uow.reports.save_execution_result(
+                request,
+                result,
+                run_id=aggregate.run_id,
                 trace_id=trace_id,
+                trigger_event_id=trigger_event_id,
+                completed_at=aggregate.completed_at,
             )
-            async with self._uow_factory() as uow:
-                run = await uow.reports.save_execution_result(
-                    request,
-                    result,
-                    run_id=aggregate.run_id,
-                    trace_id=trace_id,
-                    trigger_event_id=trigger_event_id,
-                    completed_at=aggregate.completed_at,
+            run_id = AcceptanceRunId(run.id)
+            if run_id != aggregate.run_id:
+                raise RuntimeError(
+                    "persisted QA run id changed across the UOW boundary"
                 )
-                run_id = AcceptanceRunId(run.id)
-                if run_id != aggregate.run_id:
-                    raise RuntimeError(
-                        "persisted QA run id changed across the UOW boundary"
-                    )
-                for event in staged_events:
-                    await uow.outbox.stage(event)
-                await uow.commit()
-                return run_id, staged_events
-        except Exception as exc:
-            if isinstance(exc, self._duplicate_persist_error_types):
-                raise
-            logger.error(
-                "persist_failed",
-                error=str(exc),
-                error_type=type(exc).__name__,
-                agent_name=request.agent_name,
-            )
-            return None, []
+            for event in staged_events:
+                await uow.outbox.stage(event)
+            await uow.commit()
+            return run_id, staged_events
 
     async def _notify(
         self,
@@ -417,9 +403,6 @@ def _completed_payload(event: AcceptanceRunCompleted) -> dict[str, Any]:
     return {
         "run_id": str(event.run_id),
         "agent_name": event.agent_name,
-        "commit_sha": event.commit_sha,
-        "mr_iid": event.mr_iid,
-        "gitlab_project_id": event.gitlab_project_id,
         "trigger": event.trigger,
         "level": event.level,
         "target": event.target,
@@ -435,14 +418,15 @@ def _gate_failed_payload(event: AcceptanceRunCompleted) -> dict[str, Any]:
     return {
         "run_id": str(event.run_id),
         "agent_name": event.agent_name,
-        "commit_sha": event.commit_sha,
-        "mr_iid": event.mr_iid,
-        "gitlab_project_id": event.gitlab_project_id,
         "l0_failure_count": event.verdict.l0_failure_count,
         "blocking_findings": [dict(finding) for finding in event.blocking_findings[:10]],
         "duration_seconds": event.duration_seconds,
         "report_markdown": event.report_markdown,
     }
+
+
+def _is_dev_request(request: QARunRequest) -> bool:
+    return request.trigger == "event" and request.source_agent == "dev-agent"
 
 
 def _claims_delivery_source(request: QARunRequest | QAAcceptanceRunRecord) -> bool:
@@ -528,8 +512,8 @@ def result_from_run(
     run: QAAcceptanceRunRecord, request: QARunRequest
 ) -> AcceptanceExecutionResult:
     """Return persisted results and guard unverified delivery replays."""
-    if run.l0_status == GATE_PASS and (
-        _claims_delivery_source(request) or _claims_delivery_source(run)
+    if run.l0_status in (GATE_PASS, GATE_FAIL) and (
+        _claims_delivery_source(request) or _claims_delivery_source(run) or _is_dev_request(request)
     ):
         result = _result_from_report(_unverified_delivery_report())
         result.run_id = str(run.id)

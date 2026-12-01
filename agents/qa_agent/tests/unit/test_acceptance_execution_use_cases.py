@@ -5,6 +5,7 @@ import pytest
 
 from agents.qa_agent.core.acceptance_execution_use_cases import (
     QAAcceptanceExecutionUseCase,
+    QAPersistenceError,
     build_acceptance_events,
     derive_severity,
 )
@@ -239,6 +240,7 @@ async def test_run_acceptance_persists_stages_publishes_and_notifies() -> None:
 @pytest.mark.parametrize(
     "metadata",
     [
+        {},
         {"mr_iid": 12, "gitlab_project_id": 34},
         {"mr_iid": 12, "gitlab_project_id": 34, "commit_sha": "a" * 40, "diff_ref": "HEAD"},
         {"commit_sha": "b" * 40},
@@ -250,7 +252,7 @@ async def test_unverified_delivery_reports_nonpassing_completion_for_dev(metadat
     use_case, context = _use_case()
 
     result = await use_case.run_acceptance(
-        _request(agent_name="dev-agent", trigger="event", requested_by="dev-agent", **metadata),
+        _request(agent_name="dev-agent", trigger="event", source_agent="dev-agent", **metadata),
         trigger_event_id="evt_dev_qa",
     )
 
@@ -263,6 +265,9 @@ async def test_unverified_delivery_reports_nonpassing_completion_for_dev(metadat
     assert event.event_type == EventTypes.QA_ACCEPTANCE_COMPLETED
     assert not is_qa_acceptance_passed(event.payload["summary"])
     assert event.payload["findings"][0]["check"] == "source_binding"
+    assert {"commit_sha", "mr_iid", "gitlab_project_id"}.isdisjoint(event.payload)
+    saved_request = context.report_store.save_execution_result.await_args.args[0]
+    assert saved_request.model_dump(include=set(metadata)) == metadata
     assert event.payload["report_markdown"] == result.report_markdown
     assert context.notifier.notify_all.await_args.kwargs["report_markdown"] is None
 
@@ -285,14 +290,24 @@ async def test_replayed_event_returns_existing_run_without_side_effects() -> Non
     context.notifier.notify_all.assert_not_awaited()
 
 
-@pytest.mark.parametrize("record_mr", [None, 12])
+@pytest.mark.parametrize("verdict", ["PASS", "FAIL"])
+@pytest.mark.parametrize(
+    ("record_mr", "request_fields"),
+    [
+        (None, {"mr_iid": 12}),
+        (12, {}),
+        (None, {"trigger": "event", "source_agent": "dev-agent"}),
+    ],
+)
 @pytest.mark.asyncio
-async def test_replayed_unbound_historical_pass_cannot_pass_delivery(record_mr) -> None:
-    historical = _run_record(mr_iid=record_mr)
+async def test_replayed_unbound_historical_verdict_cannot_decide_delivery(
+    verdict, record_mr, request_fields,
+) -> None:
+    historical = _run_record(mr_iid=record_mr, l0_status=verdict)
     run_store = AsyncMock()
     run_store.get_by_trigger_event_id = AsyncMock(return_value=historical)
     use_case, context = _use_case(run_store=run_store)
-    request = _request(mr_iid=12 if record_mr is None else None)
+    request = _request(**request_fields)
 
     result = await use_case.run_acceptance(request, trigger_event_id="evt_old_delivery")
 
@@ -301,7 +316,7 @@ async def test_replayed_unbound_historical_pass_cannot_pass_delivery(record_mr) 
     assert result.summary.l0_gate == "ERROR"
     assert result.raw_report["target"] == ""
     assert "immutable source" in result.report_markdown
-    assert historical.l0_status == "PASS"
+    assert historical.l0_status == verdict
     context.runner.run_json.assert_not_awaited()
     context.report_store.save_execution_result.assert_not_awaited()
     context.publish_staged.assert_not_awaited()
@@ -340,6 +355,31 @@ async def test_duplicate_persist_race_returns_existing_run() -> None:
     context.publish_staged.assert_not_awaited()
 
 
+
+@pytest.mark.parametrize("trigger_event_id", ["evt_no_concurrent_winner", None])
+@pytest.mark.asyncio
+async def test_integrity_failure_without_existing_run_propagates(trigger_event_id) -> None:
+    class DuplicatePersistError(Exception):
+        pass
+
+    error = DuplicatePersistError("private database detail")
+    report_store = AsyncMock()
+    report_store.save_execution_result.side_effect = error
+    use_case, context = _use_case(
+        report_store=report_store,
+        duplicate_error_types=(DuplicatePersistError,),
+    )
+
+    with pytest.raises(QAPersistenceError, match="QA run could not be persisted") as raised:
+        await use_case.run_acceptance(_request(), trigger_event_id=trigger_event_id)
+
+    assert raised.value.__cause__ is error
+    context.uow.rollback.assert_awaited_once()
+    context.uow.commit.assert_not_awaited()
+    context.publish_staged.assert_not_awaited()
+    context.notifier.notify_all.assert_not_awaited()
+
+
 def test_build_acceptance_events_adds_gate_failed_for_l0_failures() -> None:
     report = _report("FAIL")
     result = AcceptanceExecutionResult(
@@ -371,6 +411,10 @@ def test_build_acceptance_events_adds_gate_failed_for_l0_failures() -> None:
         EventTypes.QA_GATE_FAILED,
     ]
     assert events[0].metadata.trace_id == "trace-qa"
+    assert all(
+        {"commit_sha", "mr_iid", "gitlab_project_id"}.isdisjoint(event.payload)
+        for event in events
+    )
     assert events[1].payload["blocking_findings"] == report["results"]
 
 

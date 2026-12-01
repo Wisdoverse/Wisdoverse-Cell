@@ -56,13 +56,16 @@ Per [`module-boundaries.md`](../../docs/architecture/module-boundaries.md) §2.4
 | Event | Direction | Description |
 |-------|-----------|-------------|
 | `pm.tasks-ready-for-dev` | Subscribe | Decomposition output handed to Dev |
-| `qa.acceptance-completed` | Subscribe | QA verdict for a Dev-produced MR |
+| `qa.acceptance-completed` | Subscribe | Historical verdicts leave the Dev task in review |
 | `dev.task-failed` | Publish | Task transitioned to `failed` |
 | `mr.created` | Publish | GitLab MR created for a Task |
 
 Event payloads live in `shared/schemas/event_payloads.py`; the Event Catalog at
 [`docs/guides/event-catalog.md`](../../docs/guides/event-catalog.md) is the
 authoritative list.
+
+Native delivery callbacks require a receipt-aware Dev consumer before they can change task status.
+Manual QA inspections remain available through the QA API.
 
 ## API
 

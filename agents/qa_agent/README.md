@@ -107,15 +107,15 @@ Per [`module-boundaries.md`](../../docs/architecture/module-boundaries.md) §2.5
 
 For API and event requests, use a runtime ID from the [runtime catalog](../../shared/control_plane/agent_catalog.py).
 QA also accepts underscore spellings and the legacy capability aliases in the catalog.
-A request without delivery metadata checks that runtime package in the QA environment.
+A standalone request without delivery metadata checks the runtime package in the QA environment.
 For local CLI runs, use a source file or directory inside the checkout.
 
-A request with an MR, a project ID, a commit, a branch, or a file list needs verified source.
+Dev events and requests with an MR, project ID, commit, branch, or file list need verified source.
 QA currently records `ERROR` for these requests until it can read the immutable delivery revision.
 The run and completion event retain the diagnostic.
-Dev requires L0 `PASS` before marking a task complete.
-On `ERROR`, Dev keeps the task in review and preserves the code rework budget.
-A replay of a historical delivery `PASS` returns the diagnostic and preserves the stored record.
+The completion event carries the diagnostic. QA history retains the requested project, MR, and commit.
+Dev preserves the review state and code rework budget until a receipt-aware consumer verifies the result.
+A replay of a historical delivery verdict returns the diagnostic and preserves the stored record.
 Verify historical events against the delivery revision before using them as acceptance evidence.
 
 Use `--diff` to limit a local run to changed Python files within the target.

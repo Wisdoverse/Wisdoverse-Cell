@@ -15,7 +15,6 @@ from .outbox_delivery_use_cases import DevOutboxDeliveryUseCase
 from .outbox_ports import DevEventOutboxStore
 from .repositories import DevTaskRepositoryPort, DevWorkflowLogRepositoryPort
 from .request_use_cases import DevRequestBoundaryUseCase, DevRequestUseCase
-from .result_collector import ResultCollector
 from .unit_of_work_ports import DevUnitOfWorkFactory
 from .workflow_execution_use_cases import DevWorkflowExecutionUseCase
 
@@ -31,10 +30,6 @@ class DevApplicationFacade:
         risk_assessor: Any,
         has_db: Callable[[], bool],
         uow_factory: DevUnitOfWorkFactory,
-        result_collector_factory: Callable[
-            [DevTaskRepositoryPort, DevWorkflowLogRepositoryPort],
-            ResultCollector | None,
-        ],
         event_factory: Any,
         approval_gate_provider: Callable[[], Any],
         planner: Any,
@@ -56,7 +51,6 @@ class DevApplicationFacade:
         self._risk_assessor = risk_assessor
         self._has_db = has_db
         self._uow_factory = uow_factory
-        self._result_collector_factory = result_collector_factory
         self._event_factory = event_factory
         self._approval_gate_provider = approval_gate_provider
         self._planner = planner
@@ -82,7 +76,6 @@ class DevApplicationFacade:
             risk_assessor=self._risk_assessor,
             has_db=self._has_db,
             uow_factory=self._uow_factory,
-            result_collector_factory=self._result_collector_factory,
             task_processor=self.process_single_task,
             event_factory=self._event_factory,
         )

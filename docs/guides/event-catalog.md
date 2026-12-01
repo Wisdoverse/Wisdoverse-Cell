@@ -420,12 +420,13 @@ gate, L1/L2, finding, and public API status vocabulary exposed by these events
 is the shared Published Language in `shared/core/qa_acceptance.py`, so
 downstream contexts such as Dev classify QA results without importing QA Agent
 internals. The QA runtime outbox dispatcher retries pending rows if immediate
-post-commit publish fails.
+post-commit publish fails. A failed transaction leaves the request eligible for replay.
 
 Delivery requests with unverified source currently produce an L0 `ERROR` in
-`qa.acceptance-completed`. The event records the source diagnostic. Dev marks
-the task complete only after an L0 `PASS`. An L0 `ERROR` leaves the task in
-review without a code rework attempt. See the
+`qa.acceptance-completed`. The event records the source diagnostic. The stored QA run retains the delivery identifiers.
+Deploy the Dev guard before relying on this producer change to protect historical outbox messages.
+Dev keeps native tasks in review until a receipt-aware consumer verifies delivery evidence.
+Enable that consumer before enabling verified QA results. See the
 [QA run scope](../../agents/qa_agent/README.md#run-scope-and-verdicts).
 
 The dev agent publishes workflow-created, merge-request-created, task-completed,
