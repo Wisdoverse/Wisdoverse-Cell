@@ -172,6 +172,189 @@
         "title": "AgentDefinitionCreateRequest",
         "type": "object"
       },
+      "AgentDefinitionUpdateRequest": {
+        "properties": {
+          "adapter_config": {
+            "additionalProperties": true,
+            "title": "Adapter Config",
+            "type": "object"
+          },
+          "adapter_type": {
+            "default": "builtin",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Adapter Type",
+            "type": "string"
+          },
+          "agent_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9._-]*$",
+            "title": "Agent Id",
+            "type": "string"
+          },
+          "agent_kind": {
+            "$ref": "#/components/schemas/AgentKind",
+            "default": "organization_role"
+          },
+          "budget_policy_id": {
+            "anyOf": [
+              {
+                "maxLength": 48,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Budget Policy Id"
+          },
+          "capabilities": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 50,
+            "title": "Capabilities",
+            "type": "array"
+          },
+          "company_id": {
+            "anyOf": [
+              {
+                "maxLength": 48,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Company Id"
+          },
+          "context_sources": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 50,
+            "title": "Context Sources",
+            "type": "array"
+          },
+          "created_by": {
+            "default": "api",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Created By",
+            "type": "string"
+          },
+          "display_name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Display Name",
+            "type": "string"
+          },
+          "domain": {
+            "default": "operations",
+            "maxLength": 64,
+            "title": "Domain",
+            "type": "string"
+          },
+          "escalation_policy": {
+            "additionalProperties": true,
+            "title": "Escalation Policy",
+            "type": "object"
+          },
+          "expected_updated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Updated At"
+          },
+          "interaction_mode": {
+            "$ref": "#/components/schemas/AgentInteractionMode",
+            "default": "routed"
+          },
+          "metadata": {
+            "additionalProperties": true,
+            "title": "Metadata",
+            "type": "object"
+          },
+          "permissions": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 50,
+            "title": "Permissions",
+            "type": "array"
+          },
+          "published_events": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Published Events",
+            "type": "array"
+          },
+          "reports_to_agent_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reports To Agent Id"
+          },
+          "responsibilities": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 50,
+            "title": "Responsibilities",
+            "type": "array"
+          },
+          "role": {
+            "default": "worker",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Role",
+            "type": "string"
+          },
+          "status": {
+            "default": "active",
+            "maxLength": 32,
+            "minLength": 1,
+            "title": "Status",
+            "type": "string"
+          },
+          "subscribed_events": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Subscribed Events",
+            "type": "array"
+          },
+          "title": {
+            "default": "",
+            "maxLength": 128,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent_id",
+          "display_name"
+        ],
+        "title": "AgentDefinitionUpdateRequest",
+        "type": "object"
+      },
       "AgentInteractionMode": {
         "enum": [
           "direct",
@@ -2641,7 +2824,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/AgentDefinitionCreateRequest"
+                "$ref": "#/components/schemas/AgentDefinitionUpdateRequest"
               }
             }
           },
