@@ -64,9 +64,9 @@ operator policy and metrics operations.
 
 | Area | Implemented foundation as of this snapshot | Acceptance remains open |
 |------|--------------------------------------------|-------------------------|
-| M0 — report and first outcome | First-success CLI creates a synthetic report through a real local-process boundary. One real-browser run against an isolated PostgreSQL-backed Control Plane completed visible create, reassign, execute, inspect, accept, and close; linked run, artifact, cost usage and acceptance audit records were read back through the operator proxy. | This verifies one synthetic operator outcome, not the Requirement Manager→PJM→Dev→QA business path, a QA-agent verdict, a provider/platform pilot, or a business pilot. Native four-runtime delivery and failure/restart browser acceptance remain open. |
+| M0 — report and first outcome | First-success CLI creates a synthetic report through a real local-process boundary. One real-browser run against an isolated PostgreSQL-backed Control Plane completed visible create, reassign, execute, inspect, accept, and close; linked run, artifact, cost usage and acceptance audit records were read back through the operator proxy. | This verifies one synthetic operator outcome, not the Requirement Manager→PJM→Dev→QA business path, a QA-agent verdict, a provider/platform pilot, or a business pilot. Verified native intake now reaches a human-approved PJM child handoff in local integration tests. Child Dev/QA evidence, parent acceptance and failure/restart browser acceptance remain open. |
 | M1 — ownership and policy | Execution ownership leases/reservations, scoped operator authorization, approval binding, conservative unknown-cost settlement, and an opt-in HTTP heartbeat worker are implemented. Two isolated PostgreSQL acceptance cases cover competing recurring claims/restart and governance denials. | An observed recurring-work pilot, recovery on a selected deployed runtime, and target-environment operational evidence remain open; the two cases are synthetic/injected engineering checks. |
-| M2 — executor boundary | The default-off native HTTP receiver has versioned contracts, four owner-local durable ledgers and bounded dispatch; synthetic four-runtime handler conformance and PostgreSQL replay/concurrency are verified. One PostgreSQL Requirement Manager handoff case verifies confirmed-requirement mapping to existing OpenProject project/work-package IDs and Control Plane company/goal/work links through read-only HTTP checks, with an atomic local mapping/outbox. | The handoff is a default-off synthetic contract test: it queues an event and does not write to a live OpenProject instance or establish PJM/Dev/QA delivery. Live provider/platform pilots, physical retention of the four native receipt ledgers, and R0 deployment acceptance remain open. Separate Control Plane audit/knowledge retention is covered below. The native receiver's [engineering receipt](../evidence/native-executor-engineering-2026-10-01.md) and [runbook](../runbooks/native-executor.md) document its boundary. |
+| M2 — executor boundary | The default-off native HTTP receiver has versioned contracts, four owner-local durable ledgers and bounded dispatch; synthetic four-runtime handler conformance and PostgreSQL replay/concurrency are verified. PostgreSQL and Redis cases cover the verified native intake, confirmed-requirement mapping, approval, and provider-assigned PJM child IDs through loopback HTTP. | The default-off handoff cases use a deterministic OpenProject provider fixture. Dev/QA delivery and production provider acceptance remain open. Live provider/platform pilots, physical retention of the four native receipt ledgers, and R0 deployment acceptance remain open. Separate Control Plane audit/knowledge retention is covered below. The native receiver's [engineering receipt](../evidence/native-executor-engineering-2026-10-01.md) and [runbook](../runbooks/native-executor.md) document its boundary. |
 | M3 — governed evolution | Fixed-case evaluation and signed release commands support approval-gated shadow/canary/promotion/rollback. One isolated PostgreSQL acceptance loop exercises 50 fixed paired synthetic cases and a guarded L1 proposal/release/regression rollback. | No model/provider call or live quality measurement is included. Live model/provider evolution and rollback under target runtime conditions remain open. |
 | M4 — company reuse | Secret-scrubbed company template export/import and artifact-backed knowledge provenance, role ACL, versioning, expiry and deletion are implemented. One isolated PostgreSQL synthetic acceptance covers redacted round-trip, paused imported permissions and knowledge lifecycle. | Broader organization/product reuse acceptance and target-environment retention operations remain open. |
 | Frontend architecture | Operator surfaces use Feature-Sliced Design. One real-browser test now drives the isolated synthetic backend through the operator proxy and verifies linked persisted evidence. | The browser case does not cover QA-agent acceptance, external integrations, retries, restart, or a business pilot. |
@@ -90,7 +90,7 @@ Additional PostgreSQL acceptance sources are [company reuse](../../tests/integra
 (1 loop with 50 fixed paired cases), [recurring work](../../tests/integration/test_recurring_work_acceptance.py)
 (2 cases), [physical retention](../../tests/integration/test_physical_retention.py)
 (7 cases), and [Requirement Manager delivery handoff](../../tests/integration/test_requirement_delivery_handoff.py)
-(1 case). The [real-browser operator case](../../frontend/e2e/control-plane-real-api.spec.ts)
+(3 cases, with Redis and loopback HTTP in the two native cases). The [real-browser operator case](../../frontend/e2e/control-plane-real-api.spec.ts)
 adds one synthetic full-stack create-to-close flow.
 
 ## Delivery Order
@@ -143,6 +143,14 @@ company operations as well as software delivery.
   goal, work-item, run, artifact, cost and acceptance-audit records back
   through the operator proxy. The company and local-process output are
   synthetic; this is not the Requirement Manager → PJM → Dev → QA flow.
+- A Chromium operator session submitted native requirement text, received a
+  rejection for a different goal, confirmed the reviewed snapshot, and queued
+  one handoff through Traefik, Next.js and a PostgreSQL-backed Requirement
+  Manager and Control Plane. The extractor used deterministic input and output.
+  The broker test follows that handoff through a separate human WBS approval
+  and checks the exact child IDs returned by a synthetic OpenProject server.
+  See the [browser fixture](../../frontend/README.md#native-intake-browser-fixture)
+  and the [handoff tests](../../tests/integration/test_requirement_delivery_handoff.py).
 - The Dev and QA broker test uses Redis Streams, PostgreSQL 18, and synthetic
   GitLab source. It verifies restart, same-head recovery, verified receipts, and
   replay. Requirement Manager → PJM → Dev → QA delivery via the operator workbench
@@ -202,14 +210,13 @@ engineering receipt](../evidence/native-executor-engineering-2026-10-01.md)
 and [native executor runbook](../runbooks/native-executor.md). A `recorded`
 receipt is not accepted delivery. No new bus events were introduced.
 
-The Requirement Manager now has a default-off handoff from a confirmed
-requirement to selected existing OpenProject project/work-package IDs and
-verified Control Plane company/goal/work links. It verifies Control Plane
-context through read-only HTTP requests and atomically persists its mapping,
-receipt and pending outbox entry. One isolated PostgreSQL case covers
-concurrent replay, mismatch/denial paths and persisted outbox state; it does
-not write to OpenProject or establish PJM decomposition, Dev execution, QA
-acceptance or a live platform pilot. See
+The default-off Requirement Manager handoff binds a confirmed native
+requirement to the selected Control Plane run and to existing OpenProject
+project and work package IDs. The Requirement Manager compares its own
+executor receipt to the persisted work-item run and atomically stages one
+handoff. After human approval, PJM releases development children only after
+the provider returns every child ID. Isolated PostgreSQL, Redis and loopback
+HTTP tests exercise complete and partial writes. See
 [handoff acceptance](../../tests/integration/test_requirement_delivery_handoff.py).
 
 Physical retention now has a default-off, company-scoped path with a minimum

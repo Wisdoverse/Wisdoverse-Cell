@@ -198,7 +198,11 @@ export function runControlPlaneWorkItem(
   workItemId: string,
   payload: ControlPlaneWorkItemRunRequest,
 ): Promise<ControlPlaneWorkItemRunResult> {
-  return apiClient.post(`/control-plane/work-items/${workItemId}/run`, payload);
+  const path = `/control-plane/work-items/${workItemId}/run`;
+  if (payload.agent_id === "requirement-manager" && payload.input?.action === "ingest") {
+    return apiClient.post(path, payload, 120_000);
+  }
+  return apiClient.post(path, payload);
 }
 
 export function retryControlPlaneWorkItem(

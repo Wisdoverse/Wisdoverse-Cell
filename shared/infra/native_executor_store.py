@@ -141,4 +141,4 @@ class SqlAlchemyNativeExecutorLedger:
             if row["response"] is not None
             else None
         )
-        return ExecutorClaim(False, row["state"], response)
+        return ExecutorClaim(False, row["state"], response, row["request_hash"])

@@ -30,6 +30,8 @@ from shared.control_plane.domain.lifecycle.agent_run_lifecycle import (
 from shared.control_plane.execution_ports import ExecutionGovernanceStore, ExecutionTicket
 from shared.control_plane.operator_auth import current_operator
 from shared.core.ids import IDPrefix, generate_id
+from shared.core.native_executor import request_digest
+from shared.protocols.executor import ExecutorRequest
 from shared.utils.logger import get_logger
 
 logger = get_logger("control_plane.agent_runner")
@@ -105,6 +107,12 @@ class ControlPlaneAgentRunner:
             raise AgentWakeupError("agent_not_runnable", status_code=409)
 
         run_id = generate_id(IDPrefix.AGENT_RUN)
+        if (
+            trace_id is None and trigger == "work_item_run"
+            and agent.agent_id == "requirement-manager"
+            and (input_payload or {}).get("action") == "ingest"
+        ):
+            trace_id = run_id
         ticket: ExecutionTicket | None = None
         if self._governance is not None:
             try:
@@ -319,7 +327,19 @@ class ControlPlaneAgentRunner:
                 error_category="adapter_not_allowlisted",
             )
         path = adapter_config.string_value("path") or "/agent/request"
-        url = base_url.rstrip("/") + (path if path.startswith("/") else f"/{path}")
+        endpoint = path if path.startswith("/") else f"/{path}"
+        url = base_url.rstrip("/") + endpoint
+        native_intake = (
+            settings.delivery_handoff_enabled
+            and base_url.rstrip("/") == settings.delivery_native_rm_base_url.rstrip("/")
+            and endpoint == "/api/v1/executor/requests"
+            and adapter_config.config.get("contract_version") == "1.0"
+            and request["agent_id"] == "requirement-manager"
+            and request["input"].get("action") == "ingest"
+        )
+        native_request_hash = (
+            request_digest(ExecutorRequest.model_validate(request)) if native_intake else None
+        )
         timeout = adapter_config.http_timeout_seconds()
         headers = {}
         headers["Idempotency-Key"] = str(request["run_id"])
@@ -327,6 +347,8 @@ class ControlPlaneAgentRunner:
             headers["X-Executor-Contract"] = "1.0"
         if settings.internal_service_key:
             headers["X-Internal-Key"] = settings.internal_service_key
+        if native_intake and settings.pm_api_key:
+            headers["X-API-Key"] = settings.pm_api_key
         if request.get("trace_id"):
             headers["X-Trace-ID"] = str(request["trace_id"])
         try:
@@ -373,6 +395,18 @@ class ControlPlaneAgentRunner:
                 ) from exc
             if result.status == "failed":
                 raise AgentWakeupError("http_executor_failed", status_code=502)
+            if native_request_hash is not None:
+                receipt = result.output.get("executor_receipt")
+                if (
+                    result.status != "recorded"
+                    or not isinstance(receipt, dict)
+                    or receipt.get("request_hash") != native_request_hash
+                ):
+                    raise AgentWakeupError(
+                        "native_intake_receipt_mismatch",
+                        status_code=409,
+                        error_category="uncertain_effects",
+                    )
             return {
                 "status": "ok" if result.status == "succeeded" else "recorded",
                 "adapter": "http",
@@ -381,6 +415,7 @@ class ControlPlaneAgentRunner:
                 "summary": result.summary,
                 "response": result.output,
                 "artifact_references": result.artifact_references,
+                **({"native_request_hash": native_request_hash} if native_request_hash else {}),
             }
         return {
             "status": "recorded",

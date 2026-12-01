@@ -7,6 +7,8 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field
 
+from shared.schemas.event_payloads import NativeIntakeProvenance
+
 
 class WBSTask(BaseModel):
     subject: str
@@ -53,6 +55,7 @@ class DecomposePayload(BaseModel):
     company_id: str | None = None
     requirement_id: str | None = None
     requirement_hash: str | None = None
+    native_intake: NativeIntakeProvenance | None = None
     goal_id: str | None = None
     work_item_id: str | None = None
     wp_id: int

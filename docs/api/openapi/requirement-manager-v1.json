@@ -388,6 +388,44 @@
         "title": "DeleteRequirementResponse",
         "type": "object"
       },
+      "DeliveryConfirmCommand": {
+        "additionalProperties": false,
+        "properties": {
+          "company_id": {
+            "maxLength": 48,
+            "minLength": 1,
+            "title": "Company Id",
+            "type": "string"
+          },
+          "goal_id": {
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$",
+            "title": "Goal Id",
+            "type": "string"
+          },
+          "native_intake": {
+            "$ref": "#/components/schemas/NativeIntakeProvenance"
+          },
+          "requirement_hash": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Requirement Hash",
+            "type": "string"
+          },
+          "work_item_id": {
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$",
+            "title": "Work Item Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "company_id",
+          "goal_id",
+          "work_item_id",
+          "requirement_hash",
+          "native_intake"
+        ],
+        "title": "DeliveryConfirmCommand",
+        "type": "object"
+      },
       "DeliveryHandoffCommand": {
         "additionalProperties": false,
         "properties": {
@@ -402,6 +440,16 @@
             "minLength": 1,
             "title": "Goal Id",
             "type": "string"
+          },
+          "native_intake": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NativeIntakeProvenance"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "project_id": {
             "exclusiveMinimum": 0.0,
@@ -473,6 +521,16 @@
           "goal_id": {
             "title": "Goal Id",
             "type": "string"
+          },
+          "native_intake": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NativeIntakeProvenance"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "project_id": {
             "title": "Project Id",
@@ -552,6 +610,16 @@
           "description": {
             "title": "Description",
             "type": "string"
+          },
+          "native_intake": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NativeIntakeProvenance"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "requirement_hash": {
             "title": "Requirement Hash",
@@ -1134,6 +1202,28 @@
           "created_at"
         ],
         "title": "MeetingOut",
+        "type": "object"
+      },
+      "NativeIntakeProvenance": {
+        "additionalProperties": false,
+        "description": "Verified native intake binding carried by the delivery handoff.",
+        "properties": {
+          "control_plane_run_id": {
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$",
+            "title": "Control Plane Run Id",
+            "type": "string"
+          },
+          "native_request_hash": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Native Request Hash",
+            "type": "string"
+          }
+        },
+        "required": [
+          "control_plane_run_id",
+          "native_request_hash"
+        ],
+        "title": "NativeIntakeProvenance",
         "type": "object"
       },
       "OpenQuestionOut": {
@@ -4370,6 +4460,60 @@
         ]
       }
     },
+    "/api/v1/requirements/{requirement_id}/delivery-confirm": {
+      "put": {
+        "operationId": "confirm_delivery_requirement_api_v1_requirements__requirement_id__delivery_confirm_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "requirement_id",
+            "required": true,
+            "schema": {
+              "maxLength": 32,
+              "minLength": 1,
+              "title": "Requirement Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeliveryConfirmCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryReviewSnapshot"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Confirm Delivery Requirement",
+        "tags": [
+          "delivery-handoff"
+        ]
+      }
+    },
     "/api/v1/requirements/{requirement_id}/delivery-handoff": {
       "post": {
         "operationId": "queue_delivery_handoff_api_v1_requirements__requirement_id__delivery_handoff_post",
@@ -4465,6 +4609,57 @@
               "minLength": 1,
               "title": "Requirement Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "control_plane_run_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Control Plane Run Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "goal_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Goal Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "work_item_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Work Item Id"
             }
           }
         ],

@@ -652,6 +652,25 @@
     "approved": "Approved successfully",
     "rejected": "Rejected successfully"
   },
+  "nativeRequirementIntake": {
+    "title": "Requirement intake",
+    "sourceText": "Requirement source text",
+    "runIntake": "Run requirement intake",
+    "recordingIntake": "Recording intake…",
+    "intakeFailed": "Requirement intake could not run. Check the execution status.",
+    "unverifiedOutput": "This run returned no verified requirement records.",
+    "requirement": "Extracted requirement",
+    "loadReview": "Load delivery review",
+    "reviewFailed": "Delivery review is unavailable for this requirement and run.",
+    "confirmationRequired": "Confirm this requirement before queuing a handoff.",
+    "confirmationFailed": "Confirmation could not be verified. Reload the delivery review.",
+    "projectId": "OpenProject project ID",
+    "workPackageId": "OpenProject work package ID",
+    "reviewReason": "Delivery review reason",
+    "queueHandoff": "Queue handoff",
+    "handoffFailed": "The handoff could not be verified. Reload the delivery review.",
+    "queued": "Handoff queued for decomposition."
+  },
   "controlPlane": {
     "title": "Workflow Desk",
     "operatorDescription": "Plan goals, assign work, review approvals, and check evidence from one operator-facing desk.",

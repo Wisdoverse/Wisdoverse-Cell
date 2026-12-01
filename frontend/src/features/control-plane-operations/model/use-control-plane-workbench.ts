@@ -340,12 +340,13 @@ export function useControlPlaneWorkbench() {
     [refreshAll],
   );
 
-  const withWorkItemAction = useCallback(async (id: string, action: () => Promise<unknown>) => {
+  const withWorkItemAction = useCallback(async <T,>(id: string, action: () => Promise<T>) => {
     setWorkItemAction(id);
     setWorkItemError(undefined);
     try {
-      await action();
+      const result = await action();
       await refreshAll();
+      return result;
     } catch (error) {
       setWorkItemError(error instanceof Error ? error.message : String(error));
       throw error;

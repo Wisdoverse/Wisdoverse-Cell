@@ -7,6 +7,25 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from shared.schemas.event_payloads import NativeIntakeProvenance
+
+
+class DeliveryIntakeScope(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    company_id: str = Field(min_length=1, max_length=48)
+    goal_id: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$")
+    work_item_id: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$")
+    control_plane_run_id: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$")
+
+
+class DeliveryConfirmCommand(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    company_id: str = Field(min_length=1, max_length=48)
+    goal_id: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$")
+    work_item_id: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$")
+    requirement_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    native_intake: NativeIntakeProvenance
+
 
 class DeliveryHandoffCommand(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -19,6 +38,9 @@ class DeliveryHandoffCommand(BaseModel):
     requirement_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
     reason: str = Field(min_length=1, max_length=2000)
     project_name: str = Field(default="", max_length=256)
+    native_intake: NativeIntakeProvenance | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 @dataclass(frozen=True)
@@ -28,6 +50,8 @@ class ConfirmedRequirementSnapshot:
     description: str
     status: str
     confirmed_by: str | None
+    native_meeting_id: str | None = None
+    native_run_id: str | None = None
 
     @property
     def content_hash(self) -> str:
@@ -67,6 +91,9 @@ class DeliveryHandoffReceipt(BaseModel):
     work_item_id: str
     reviewed_by: str
     review_reason: str
+    native_intake: NativeIntakeProvenance | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     status: Literal["queued_for_decomposition"] = "queued_for_decomposition"
 
 
@@ -79,3 +106,6 @@ class DeliveryReviewSnapshot(BaseModel):
     status: str
     confirmed_by: str | None
     requirement_hash: str
+    native_intake: NativeIntakeProvenance | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
