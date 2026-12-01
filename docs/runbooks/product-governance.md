@@ -121,6 +121,13 @@ uses command ID/payload compare-and-swap and refreshes the approval check for
 non-shadow actions. Keep unresolved releases pending until a definitive
 receipt or authorized recovery is possible.
 
+If the receiver committed a canary command but its acknowledgement was lost,
+reconcile from a fresh Control Plane request using the original proposal and
+company. Verify that the command ID and approved versions are unchanged and
+that both owners report the same canary experiment before promotion or
+rollback. The synthetic 50-pair PostgreSQL acceptance test exercises this
+handoff and restores the frozen baseline after a simulated regression.
+
 Recovery lookup includes the frozen skill and both versions. The receiver waits
 on the same ordered version locks as application before reporting a missing
 receipt, and application rechecks expiry after obtaining those locks. This
