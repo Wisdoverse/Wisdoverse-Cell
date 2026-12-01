@@ -99,7 +99,7 @@ Wisdoverse Cell should make this flow visible in the product surface. The user s
 | Surface | Current State | Primary Docs |
 |---------|---------------|--------------|
 | Company context | `/api/v1/control-plane/companies` exposes durable company name, mission, metadata, and audit evidence | [API Reference](../guides/api-reference.md#control-plane-api) |
-| Operator home | The command center highlights task focus, approvals, fleet state, and recent activity | [Home widget](../../frontend/src/widgets/home/ui/home-page-widget.tsx) |
+| Operator home | The command center highlights task focus, approvals, fleet state, and recent activity. Within the loaded runs, any pending or running run marks its agent as running even when a newer run has completed. | [Home widget](../../frontend/src/widgets/home/ui/home-page-widget.tsx) |
 | Workbench | `/[locale]/workflows` uses Feature-Sliced Design slices for goals, agents, approvals, budgets, runs, and timeline evidence | [API Reference](../guides/api-reference.md#control-plane-api), [Operations](../guides/operations.md#10-control-plane-operations) |
 | Agent creation | Operators can create `AgentRole` records with kind, interaction mode, context sources, reporting line, adapter type/config, capabilities, responsibilities, subscribed/published events, permissions, and status | [API Reference](../guides/api-reference.md#control-plane-api) |
 | Work item operations | `/api/v1/control-plane/work-items/{work_item_id}/activity`, `/run`, `/retry`, `/reassign`, `/block`, and `/close` make the work item the default operator command center | [API Reference](../guides/api-reference.md#control-plane-api), [Operations](../guides/operations.md#10-control-plane-operations) |

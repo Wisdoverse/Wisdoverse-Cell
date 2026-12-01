@@ -87,11 +87,11 @@ function latestTimestamp(
 
 /**
  * Resolves the runtime status of an agent from runtime evidence first,
- * falling back to the catalog lifecycle flag only when no evidence exists.
+ * falling back to the catalog lifecycle when no run or work-item state takes precedence.
  *
  * Precedence:
- *   1. An in-flight run (`pending`/`running`) → `running`.
- *   2. A failed run or failed work item        → `error`.
+ *   1. Any in-flight run (`pending`/`running`) → `running`.
+ *   2. A failed latest run or failed work item → `error`.
  *   3. Catalog lifecycle (`active` → `idle`, `paused`, `stopped`, ...).
  *
  * This split prevents catalog-enabled (`active`) agents from being shown
@@ -100,9 +100,10 @@ function latestTimestamp(
 function runtimeStatus(
   agent: ControlPlaneAgentDefinition,
   latest: ControlPlaneAgentRun | undefined,
+  hasInFlightRun: boolean,
   failedWorkItemCount: number,
 ): AgentStatus {
-  if (latest && RUNNING_RUN_STATUSES.has(latest.status)) return "running";
+  if (hasInFlightRun) return "running";
   if ((latest && FAILED_RUN_STATUSES.has(latest.status)) || failedWorkItemCount > 0) {
     return "error";
   }
@@ -126,7 +127,8 @@ export function controlPlaneRuntimeForAgent(
   const pendingWorkCount = workItems.filter((workItem) =>
     OPEN_WORK_STATUSES.has(workItem.status),
   ).length;
-  const status = runtimeStatus(agent, latest, failedWorkItems.length);
+  const hasInFlightRun = runs.some((run) => RUNNING_RUN_STATUSES.has(run.status));
+  const status = runtimeStatus(agent, latest, hasInFlightRun, failedWorkItems.length);
 
   return {
     agent_id: agent.agent_id,
