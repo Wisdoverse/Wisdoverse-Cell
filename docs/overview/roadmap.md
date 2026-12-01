@@ -32,6 +32,8 @@ design inputs, not independently benchmarked results.
 
 ## Verified Baseline and Open Acceptance
 
+See the [2026-12-01 engineering measurement baseline](../evidence/roadmap-engineering-baseline-2026-12-01.md) for source-size, invariant, history, and performance measures.
+
 Reviewed main: `c387877` (2026-10-01). [PR #393](https://github.com/Wisdoverse/Wisdoverse-Cell/pull/393)
 merged a tree identical to tested head `0be83da`: all six
 [CI jobs](https://github.com/Wisdoverse/Wisdoverse-Cell/actions/runs/36824604748)

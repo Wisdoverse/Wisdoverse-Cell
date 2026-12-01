@@ -1,0 +1,119 @@
+# Roadmap Engineering Measurement Baseline
+
+As of 2026-12-01, this inventory uses public `main` at `a6a653e22c3bbf0838b86b54784c2fc23cee693b` (#478). It records source size, existing regression coverage, and the measurements required for the performance target.
+
+## Source size
+
+The tree contains 2,219 tracked paths. The count method below finds 2,214 text files and five non-text or symlink paths. It counts physical lines with Python `splitlines()`, including comments and blank lines. The extension list approximates implementation size. The deployment can include other file types.
+
+| Disjoint text bucket | Files | Lines | Rule |
+|---|---:|---:|---|
+| Implementation-source candidate | 1,307 | 148,662 | Listed source extensions, outside test, documentation, and recognized generated paths |
+| Tests and test fixtures | 694 | 118,596 | A `tests`, `test`, `e2e`, or `__tests__` directory, or a filename matching a test pattern below |
+| Generated code recognized by path/name | 3 | 337 | Source extension under `generated`/`gen`, or protobuf generated filename |
+| Documentation text | 101 | 35,202 | Any `docs/` path or Markdown/reStructuredText file |
+| Lock files | 3 | 19,145 | `package-lock.json`, `Cargo.lock`, `requirements-lock.txt` |
+| Other text | 106 | 14,859 | Remaining text, including manifests and configuration |
+| **Tracked text total** | **2,214** | **336,801** | Binary files and symlinks have no line count |
+
+Python accounts for 117,491 implementation lines, followed by TSX (15,677), Rust (7,708), TypeScript (4,949), HTML (1,138), and shell (816). SQL contributes 247 lines, Protobuf 228, JavaScript modules 214, and CSS 194. No `.js`, `.jsx`, or `.cjs` production lines occur under these filters. Test classification includes frontend e2e files, so they do not inflate the implementation-source denominator. The generated bucket contains two Requirement Manager protobuf modules and `shared/grpc/generated/__init__.py`. Other generation conventions can be missed.
+
+Run this count from the repository root with Python 3 and Git.
+
+```python
+import collections, subprocess, tarfile
+
+rev = "a6a653e22c3bbf0838b86b54784c2fc23cee693b"
+source = set(".py .rs .ts .tsx .js .jsx .mjs .cjs .css .html .sql .proto .sh".split())
+locks = {"package-lock.json", "Cargo.lock", "requirements-lock.txt"}
+totals = collections.defaultdict(lambda: [0, 0])
+source_lines = collections.Counter()
+proc = subprocess.Popen(
+    ["git", "archive", "--format=tar", rev],
+    stdout=subprocess.PIPE,
+)
+paths = nontext = 0
+with tarfile.open(fileobj=proc.stdout, mode="r|") as archive:
+    for item in archive:
+        if item.isdir():
+            continue
+        paths += 1
+        if not item.isfile():
+            nontext += 1
+            continue
+        data = archive.extractfile(item).read()
+        if b"\0" in data:
+            nontext += 1
+            continue
+        path, name = item.name, item.name.rsplit("/", 1)[-1]
+        parts = path.lower().split("/")
+        ext = "." + name.rsplit(".", 1)[-1].lower() if "." in name else ""
+        test = bool({"tests", "test", "e2e", "__tests__"}.intersection(parts))
+        test = test or name.startswith("test_") or ".test." in name or ".spec." in name
+        generated = ext in source and bool({"generated", "gen"}.intersection(parts))
+        generated = generated or name.endswith(("_pb2.py", "_pb2_grpc.py", ".pb.go", ".pb.rs"))
+        docs = "docs" in parts or ext in {".md", ".mdx", ".rst"}
+        lines = len(data.decode("utf-8", "surrogateescape").splitlines())
+        if generated:
+            bucket = "generated"
+        elif test:
+            bucket = "tests"
+        elif docs:
+            bucket = "docs"
+        elif name in locks:
+            bucket = "locks"
+        elif ext in source:
+            bucket = "source"
+            source_lines[ext] += lines
+        else:
+            bucket = "other"
+        totals[bucket][0] += 1
+        totals[bucket][1] += lines
+        if bucket == "tests" and ext in source:
+            totals["test_code"][0] += 1
+            totals["test_code"][1] += lines
+if proc.wait():
+    raise SystemExit("git archive failed")
+print("tracked paths", paths, "non-text paths", nontext)
+totals["tracked_text"] = [
+    sum(v[0] for k, v in totals.items() if k != "test_code"),
+    sum(v[1] for k, v in totals.items() if k != "test_code"),
+]
+for bucket, count in sorted(totals.items()):
+    print(bucket, "files", count[0], "lines", count[1])
+print("source lines by extension", dict(sorted(source_lines.items())))
+```
+
+A 50% reduction in the implementation source would leave **74,331 lines or fewer** under the same rules. Publish the test, documentation, lock file, and other text totals alongside each new source count.
+
+## Invariant seed and current evidence
+
+The table identifies five invariants with existing regression cases. Each row describes the inputs those cases cover.
+
+| Product invariant | Existing evidence at this revision | Coverage class and gap |
+|---|---|---|
+| A QA acceptance run starts only from `requested`, completes only from `running`, and emits one completion event. | `agents/qa_agent/core/domain/acceptance_run.py:157-180`; `agents/qa_agent/tests/unit/test_acceptance_run_aggregate.py:51-163` | Finite transition and invalid-transition cases; no generated state-sequence property. |
+| An approval cannot move from `approved` back to `rejected`, or from `rejected` to `approved`. | `shared/control_plane/tests/test_approval_request_aggregate.py:39-71,104-119` | Finite enum and counterexample cases; the test does not enumerate every status-pair transition. |
+| A native executor replays an identical durable request once; changed or uncertain work cannot dispatch again automatically. | `tests/integration/test_native_executor_postgres.py:78-145` | PostgreSQL integration examples across four named owners, with a synthetic handler; runs skip without `TEST_DATABASE_URL`. This is not arbitrary-payload property coverage. |
+| A delivery handoff rejects an unconfirmed or changed requirement and a foreign, mismatched, or completed work context before queueing. | `tests/unit/test_delivery_handoff.py:98-159,228-256` | Finite in-memory and mocked-HTTP counterexamples; no live Control Plane acceptance is shown here. |
+| Chat history trimming removes orphaned tool results and respects configured message or serialized-size limits. | `agents/chat_agent/tests/test_conversation_aggregate.py:24-118` | Finite examples, including an oversized single message; no arbitrary transcript generator. |
+
+No Hypothesis, Proptest, or QuickCheck import, macro, or `@given` decorator was found. Reproduce the scan with `git grep -n -I -E '(^|[[:space:]])(from hypothesis|import hypothesis|proptest!|use proptest|quickcheck!)|@given' a6a653e`. The repository strategy targets transition and contract coverage, not line coverage (`docs/architecture/testing-strategy.md:165-202`). The migration plan reports 22/22 DDD remediation rows closed at code-architecture level (`docs/architecture/migration-plan.md:56`). That count does not establish property-based coverage for every invariant.
+
+## Historical change evidence
+
+`git log --no-merges --format=%s a6a653e | rg -i '\b(fix(es|ed)?|bug|regression|hotfix)\b' | wc -l` returns 23 of 355 non-merge commit subjects. This is only a title-keyword count. It includes test/tooling and dependency changes, misses behavior changes with other titles, and is not an exhaustive bug ledger.
+
+- `0477f53` (`fix(delivery)`) rejects completed delivery context. Its unit counterexamples check `done`, `completed`, and `cancelled` statuses at `tests/unit/test_delivery_handoff.py:228-256`.
+- `07c9ece` (`feat(executor)`, without “fix” in the title) closes duplicate-effect gaps with durable replay and uncertainty handling. The PostgreSQL cases at `tests/integration/test_native_executor_postgres.py:78-145` cover this behavior for four named owners.
+- `02c8726` (`fix(ci)`) pins the Rust toolchain after a compiler compatibility failure. This is a tooling fix, not a product-domain invariant; the repository title alone cannot classify bug value.
+
+## Performance target
+
+The repository has pytest-benchmark cases and k6 profiles, but the benchmark module can skip when `pytest-benchmark` is absent (`agents/requirement_manager/tests/benchmarks/test_benchmarks.py:26-34`). Its `PERFORMANCE_THRESHOLDS` table at lines 307-318 has no other reference. The k6 profiles are declared in `Makefile:307-318`; load tests are outside the default regression gate (`docs/architecture/testing-strategy.md:196-203`). No production p50/p95 baseline is recorded.
+
+Use the real operator workflow in `frontend/e2e/control-plane-real-api.spec.ts` as the harness anchor. Use a fixed mix of success, timeout and replay, approval denial, budget denial, and unauthorized or cross-company requests. Record each case, its expected outcome, and the sample count. Keep inputs, case mix, failure injection, fixture reset, host limits, concurrency, and database version identical. Keep the provider or deterministic response setup identical. Report live-provider latency separately when the comparison uses deterministic responses.
+
+Measure workflow-to-accepted-artifact latency from operator action through durable acceptance. Measure HTTP response latency separately. The accepted result must include its artifact, run, cost, audit record, and required approval evidence. Successful cases require acceptance. Denials must produce zero business effects. Timeout and replay cases must produce at most one effect. Report sample count and uncertainty with p50 and p95 latency, accepted outcomes per hour, cost per accepted outcome, and token use. The user-requested 100x target means workflow p50 and p95 reach 1% of baseline or lower. Keep outcomes and approval correctness unchanged. Do not increase cost per accepted outcome.
+
+This target has no measured baseline yet. The existing synthetic receipt reports setup at 0.212213 seconds and execution-to-output at 0.29428 seconds. It excludes infrastructure and uses an existing company (`docs/evidence/product-roadmap-engineering-2026-10-01.md:43-48`). It cannot support a 100x or production claim.
