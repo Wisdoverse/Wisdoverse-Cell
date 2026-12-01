@@ -774,10 +774,42 @@ EventBus failure visibility:
 The scheduler worker is an HTTP client of
 `POST /api/v1/control-plane/scheduler/heartbeats/run-once`; it owns no database
 connection or tables. It runs only when the `control-plane-worker` Compose
-profile is explicitly enabled. Its internal key and server-issued operator
-token are separate credentials. Configure worker interval and timeout within
-their supported bounds and monitor its health file/healthcheck. Worker polling
-retries do not replay uncertain HTTP adapter executions.
+profile is explicitly enabled. Start the bundled topology first, then start the
+worker as a standalone overlay on the existing backend network:
+
+```bash
+docker compose --project-name wisdoverse-cell \
+  -f docker/compose/docker-compose.control-plane-worker.yml \
+  --profile control-plane-worker up -d
+```
+
+Do not pass this overlay together with `docker-compose.yml`: the main file
+creates the backend network while the standalone worker file declares that
+same network external. The overlay's project name must match the running
+topology's network name. For a split-agent topology, set
+`CONTROL_PLANE_BASE_URL=http://ai-core:8000`; the default
+`http://cell:8000` targets the bundled service.
+
+The worker needs two credentials. Set `CONTROL_PLANE_WORKER_INTERNAL_KEY` to
+the server's `INTERNAL_SERVICE_KEY` (or leave it empty to use that variable as
+the worker's Compose fallback). Generate a separate worker token and configure
+it as `CONTROL_PLANE_WORKER_OPERATOR_TOKEN`. On the Control Plane server, add
+only its SHA-256 hash to `CONTROL_PLANE_OPERATORS_JSON`, with the worker's
+company and the `work:execute` scope. Do not put the raw token in the grant
+JSON. The bundled `cell` service already receives both `INTERNAL_SERVICE_KEY`
+and `CONTROL_PLANE_OPERATORS_JSON`; split `ai-core` receives the same settings.
+
+Worker interval and timeout must be within their supported bounds. Monitor the
+worker healthcheck with:
+
+```bash
+docker compose --project-name wisdoverse-cell \
+  -f docker/compose/docker-compose.control-plane-worker.yml ps
+```
+
+To run two polling workers, add `--scale control-plane-worker=2` to the `up`
+command; both attach to the same database-backed scheduler claims. Worker
+polling retries do not replay uncertain HTTP adapter executions.
 
 ### 10.2 Operating Metrics and Alerts
 

@@ -202,12 +202,46 @@ def test_example_leaves_operator_settings_empty() -> None:
     env_example = Path(".env.example").read_text(encoding="utf-8").splitlines()
     for name in (
         "CONTROL_PLANE_API_BASE_URL",
+        "CONTROL_PLANE_BASE_URL",
         "CONTROL_PLANE_OPERATOR_TOKEN",
         "CONTROL_PLANE_INTERNAL_KEY",
         "CONTROL_PLANE_OPERATORS_JSON",
         "NEXTAUTH_URL",
     ):
         assert f"{name}=" in env_example
+
+
+def test_control_plane_worker_overlay_matches_bundled_and_split_topologies() -> None:
+    worker = Path("docker/compose/docker-compose.control-plane-worker.yml").read_text(
+        encoding="utf-8"
+    )
+    service = _compose_service_block(worker, "control-plane-worker")
+    assert 'profiles: ["control-plane-worker"]' in service
+    assert "container_name:" not in service
+    assert (
+        "CONTROL_PLANE_BASE_URL: "
+        "${CONTROL_PLANE_BASE_URL:-http://cell:8000}"
+    ) in service
+    assert (
+        "CONTROL_PLANE_WORKER_INTERNAL_KEY: ${CONTROL_PLANE_WORKER_INTERNAL_KEY:-"
+        "${INTERNAL_SERVICE_KEY:-}}"
+    ) in service
+    assert (
+        "CONTROL_PLANE_WORKER_OPERATOR_TOKEN: "
+        "${CONTROL_PLANE_WORKER_OPERATOR_TOKEN:-}"
+    ) in service
+    assert 'external: true' in worker
+    assert "name: ${COMPOSE_PROJECT_NAME:-wisdoverse-cell}_backend" in worker
+
+    compose = Path("docker-compose.yml").read_text(encoding="utf-8")
+    app_security = compose.split("x-app-security-env: &app-security-env", 1)[1].split(
+        "x-healthcheck-defaults:", 1
+    )[0]
+    assert "INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:-}" in app_security
+    for service_name in ("cell", "ai-core"):
+        block = _compose_service_block(compose, service_name)
+        assert "[*llm-env, *app-security-env]" in block
+        assert "CONTROL_PLANE_OPERATORS_JSON: ${CONTROL_PLANE_OPERATORS_JSON:-}" in block
 
 
 def test_bundled_operator_grant_only_reaches_ai_core(monkeypatch: pytest.MonkeyPatch) -> None:
