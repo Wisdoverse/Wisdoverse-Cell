@@ -336,6 +336,56 @@ async def test_review_history_is_invariant_under_adjacent_retries(db_session, ve
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status", [WorkItemStatus.COMPLETED, WorkItemStatus.FAILED, WorkItemStatus.CANCELLED]
+)
+@pytest.mark.parametrize(
+    "actor_id, reason", product(("reviewer", "other"), ("Closed.", "Retried."))
+)
+async def test_close_replay_preserves_timestamp_and_audit(
+    db_session: AsyncSession, status: WorkItemStatus, actor_id: str, reason: str
+) -> None:
+    work, _, artifact = await _seed_reviewable(db_session, output={"report": "reviewable"})
+    scope = {"company_id": work.company_id, "work_item_id": work.work_item_id}
+    stores = ControlPlaneStores(db_session)
+    if status == WorkItemStatus.COMPLETED:
+        await stores.outcomes.review(
+            **scope,
+            artifact_id=artifact.artifact_id,
+            actor_id="reviewer",
+            verdict="accepted",
+            reason="Reviewed the report.",
+        )
+
+    closed = await close_work_item(
+        stores.work_items, **scope, status=status, actor_id="reviewer", reason="Closed."
+    )
+    await db_session.commit()
+    db_session.expire_all()
+    initial = await stores.work_items.get_work_item(work.work_item_id)
+    assert initial is not None
+
+    replayed = await close_work_item(
+        stores.work_items, **scope, status=status, actor_id=actor_id, reason=reason
+    )
+    await db_session.commit()
+    db_session.expire_all()
+    persisted = await stores.work_items.get_work_item(work.work_item_id)
+    assert persisted is not None
+    assert closed.status == initial.status == replayed.status == persisted.status == status
+    assert initial.updated_at == replayed.updated_at == persisted.updated_at
+    audits = (
+        await db_session.scalars(
+            select(AuditEventTable).where(AuditEventTable.work_item_id == work.work_item_id)
+        )
+    ).all()
+    close_audits = [audit for audit in audits if audit.detail.get("command") == "close"]
+    assert [(audit.actor_id, audit.detail["reason"]) for audit in close_audits] == [
+        ("reviewer", "Closed.")
+    ]
+
+
+@pytest.mark.asyncio
 async def test_postgres_concurrent_review_and_close_have_one_effect():
     async with _postgres_schema_factory("review_replay") as factory:
         async with factory.begin() as session:

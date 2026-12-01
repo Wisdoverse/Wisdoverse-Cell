@@ -99,6 +99,13 @@ isolation. Give the fixture role `CONNECT` and `CREATE` on the test database.
 The migration job runs these fixtures before checking the migrated QA server
 defaults in `public`.
 
+The [close replay test](../../tests/control_plane/test_outcome_acceptance.py)
+checks 12 sequential retries across completed, failed, and cancelled work
+items. Each retry independently keeps or changes the original actor and
+reason. The test checks the committed status, timestamp, and original audit
+entry through the SQLAlchemy store on SQLite. The PostgreSQL test in the
+same file covers concurrent review and close.
+
 ### 2.4 API Contract Tests
 
 - Location: `tests/contract/http/<runtime>/`.
