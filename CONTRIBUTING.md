@@ -72,7 +72,7 @@ make test-unit
 make test-unit-full      # broader unit debt sweep, excludes known DB integration tests
 make test-integration   # requires local infra from make up-infra or equivalent
 make test-e2e           # requires full app stack
-make test-python-full   # maintenance target; currently includes legacy cleanup debt
+make test-python-full   # all Python suites in the configured pytest discovery roots
 
 # Rust gateway tests
 make rust-gateway-test
@@ -85,6 +85,11 @@ make rust-gateway-test
 get a deterministic no-infrastructure signal first. Integration and E2E tests
 must not be added to the public gate unless they provision their own services
 or skip cleanly when required dependencies are unavailable.
+
+Full discovery uses `testpaths` in `pyproject.toml` and includes agents,
+services, shared libraries, and repository tests. Some suites require disposable
+services. To collect tests without running their fixtures, use
+`make test-python-full PYTEST='python -m pytest --collect-only'`.
 
 The frontend CI audit checks production dependencies. Run `npm audit --include=dev` in `frontend/` to check build and test dependencies too.
 For Rust updates, run `cargo tree --locked --manifest-path rust/Cargo.toml -i PACKAGE` to see which gateway dependencies select the changed crate.

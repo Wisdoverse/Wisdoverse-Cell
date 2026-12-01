@@ -5,8 +5,8 @@ Measures and tracks performance of critical operations.
 Uses pytest-benchmark for statistical analysis.
 
 Run with:
-    pytest tests/benchmarks -v --benchmark-autosave
-    pytest tests/benchmarks -v --benchmark-compare
+    pytest agents/requirement_manager/tests/benchmarks -v --benchmark-autosave
+    pytest agents/requirement_manager/tests/benchmarks -v --benchmark-compare
 
 Performance targets:
     - Health check: < 10ms
@@ -33,8 +33,16 @@ pytestmark = [
     pytest.mark.asyncio,
 ]
 
-# Re-use E2E fixtures
-pytest_plugins = ["agents.requirement_manager.tests.e2e.conftest"]
+# Expose the client, its isolation fixtures, and benchmark inputs in this module.
+from agents.requirement_manager.tests.e2e import conftest as http_fixtures
+
+client = http_fixtures.client
+test_db = http_fixtures.test_db
+test_event_bus = http_fixtures.test_event_bus
+mock_llm = http_fixtures.mock_llm
+sample_meeting_content = http_fixtures.sample_meeting_content
+_isolate_module_pools = http_fixtures._isolate_module_pools
+_reset_rate_limit_state = http_fixtures._reset_rate_limit_state
 
 
 def run_async(coro):

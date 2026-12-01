@@ -108,6 +108,24 @@ No Hypothesis, Proptest, or QuickCheck import, macro, or `@given` decorator was 
 - `07c9ece` (`feat(executor)`, without “fix” in the title) closes duplicate-effect gaps with durable replay and uncertainty handling. The PostgreSQL cases at `tests/integration/test_native_executor_postgres.py:78-145` cover this behavior for four named owners.
 - `02c8726` (`fix(ci)`) pins the Rust toolchain after a compiler compatibility failure. This is a tooling fix, not a product-domain invariant; the repository title alone cannot classify bug value.
 
+### Selected regression coverage on 2026-12-01
+
+This follow-up uses public `main` at `dce4ebe`. It maps selected historical
+changes to current evidence and identifies open properties.
+
+| Historical changes | Current evidence and scope |
+|---|---|
+| Requirement and meeting lifecycle, Dev unit of work, QA notifier (`5d7d386`, `68e851a`, `81b9566`) | [Requirement mutation](../../agents/requirement_manager/tests/unit/test_requirement_mutation_workflow.py), [meeting ingest](../../agents/requirement_manager/tests/unit/test_meeting_ingest_workflow.py), [Dev unit of work](../../agents/dev_agent/tests/unit/test_unit_of_work.py), and [QA notifier](../../agents/qa_agent/tests/unit/test_notifier.py) sample individual paths. Commit failure and replay order remain open properties across those flows. |
+| Delivery context (`0477f53`) | [Handoff tests](../../tests/unit/test_delivery_handoff.py) sample ownership, goal, and terminal-status rejection. Combinations of these inputs remain open. |
+| Native executor receipts (`07c9ece`) | [PostgreSQL replay and ownership tests](../../tests/integration/test_native_executor_postgres.py) exercise four runtime owners. Payload identity and retry ordering are covered by examples. |
+| AgentRun consolidation (`fe938b7`) and ApprovalRequest | [AgentRun](../../shared/control_plane/tests/test_agent_run_aggregate.py) and [ApprovalRequest](../../shared/control_plane/tests/test_approval_request_aggregate.py) cover 36 and 25 single-transition enum pairs, respectively. They check records and events. Longer state sequences and persistence remain open. |
+| Role lifecycle, runtime display, and role selection (`a57dfbf`, `1e4fb7f`, `9180152`; test-only `36d6bd9`) | [Home runtime status](../../frontend/e2e/home-runtime-status.spec.ts), [live home](../../frontend/e2e/live-cell-home.spec.ts), and [role editor](../../frontend/src/features/agent-edit/ui/agent-edit-dialog.test.tsx) sample the UI. Role state and runtime status combinations remain open. |
+| API redirects (`5bd32de`) | [Requirement route tests](../../agents/requirement_manager/tests/test_routes.py) sample legacy path redirects. Other path and query combinations remain open. |
+| Observability privacy (`ec45a91`, `c6c58da`) | [Privacy tests](../../shared/observability/tests/test_privacy.py) cover redaction in representative inputs. Nested value shapes remain an open property. |
+| Frontend mobile, table, and import boundaries (`57899c7`, `3686ea5`, `527154c`) | [Mobile hook](../../frontend/src/shared/ui/use-mobile.test.ts), [table tests](../../frontend/src/shared/ui/data-table.test.tsx), and the [FSD lint gate](../../frontend/scripts/check-fsd-boundaries.mjs) cover selected behavior and enforce import rules. |
+| CI, schema, Compose, lockfiles, and runtime nonces (`02c8726`, `c387877`, `141c721`, `96091c6`, `feeb5ae`, `b186caf`, `4ddfb59`, `7a6022e`, `21c77da`) | [CI](../../.github/workflows/ci.yml), [Compose contracts](../../tests/unit/test_docker_contracts.py), and [QA schema integration tests](../../tests/integration/test_qa_acceptance_runs_defaults.py) check current build, dependency, and configuration contracts. |
+| LiteLLM pins (`7344ed4`) | The [Compose contracts](../../tests/unit/test_docker_contracts.py) check one LiteLLM version across the bundled runtime inputs. Provider compatibility needs runtime evidence. |
+
 ## Performance target
 
 The repository has pytest-benchmark cases and k6 profiles, but the benchmark module can skip when `pytest-benchmark` is absent (`agents/requirement_manager/tests/benchmarks/test_benchmarks.py:26-34`). Its `PERFORMANCE_THRESHOLDS` table at lines 307-318 has no other reference. The k6 profiles are declared in `Makefile:307-318`; load tests are outside the default regression gate (`docs/architecture/testing-strategy.md:196-203`). No production p50/p95 baseline is recorded.
