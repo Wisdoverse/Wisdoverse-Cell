@@ -11,14 +11,16 @@ from contextvars import ContextVar
 from decimal import Decimal
 from functools import partial
 from time import perf_counter
+from unittest.mock import patch
 from uuid import uuid4
 
 import httpx
 import uvicorn
-from sqlalchemy import event
+from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 API = "/api/v1/control-plane"
+FIXTURE_COST_USD = Decimal("0.02")
 AUTH = {
     "X-API-Key": "synthetic-browser-api-key",
     "X-Internal-Key": "synthetic-browser-internal",
@@ -32,6 +34,7 @@ async def main(args):
     from scripts import roadmap_acceptance_server as fixture
     from shared.control_plane import work_item_execution_use_cases
     from shared.control_plane.run_evidence import hash_evidence
+    from shared.control_plane.tables import AgentRunTable, BudgetUsageTable
 
     await fixture.engine.dispose()
     fixture.engine = create_async_engine(
@@ -45,6 +48,18 @@ async def main(args):
     current = ContextVar("current_operation", default=None)
     operations = {}
     pool_peak = 0
+
+    create_subprocess = asyncio.create_subprocess_exec
+
+    async def observe_subprocess(*command, **kwargs):
+        scope = current.get()
+        tracked = scope is not None and "fixture_launch_calls" in scope
+        if tracked:
+            scope["fixture_launch_calls"] += 1
+        process = await create_subprocess(*command, **kwargs)
+        if tracked:
+            scope["fixture_processes_started"] += 1
+        return process
 
     @event.listens_for(fixture.engine.sync_engine, "checkout")
     def checkout(connection, record, proxy):
@@ -115,6 +130,8 @@ async def main(args):
                 "begin": 0, "commit": 0, "rollback": 0,
                 "aligned": index >= 0 and name == "run",
             }
+            if name == "run":
+                metrics.update(fixture_launch_calls=0, fixture_processes_started=0)
             operations[key] = row["operations"][name] = metrics
             started = perf_counter()
             try:
@@ -178,13 +195,14 @@ async def main(args):
         assert closed["company_id"] == fixture.COMPANY_ID
         assert closed["metadata"]["accepted_artifact_id"] == artifact_id
         assert len(runs) == 1 and runs[0]["run_id"] == run_id and runs[0]["status"] == "succeeded"
-        assert runs[0]["cost_usd"] == Decimal("0.02")
+        assert runs[0]["cost_usd"] == FIXTURE_COST_USD
         assert len(artifacts) == 1 and artifacts[0]["artifact_id"] == artifact_id
         assert artifact["run_id"] == run_id and artifact["work_item_id"] == work_id
         assert artifact["artifact_type"] == "run_walkthrough"
         assert artifact["content_hash"] == artifacts[0]["content_hash"] == acceptance["artifact_hash"]
         assert artifact["content_hash"] == hash_evidence(artifact["metadata"]["evidence"])
-        assert len(charges) == 1 and charges[0]["cost_usd"] == Decimal("0.02")
+        assert len(charges) == 1 and charges[0]["cost_usd"] == FIXTURE_COST_USD
+        assert row["operations"]["run"]["fixture_processes_started"] == 1
         assert any(
             entry["type"] == "audit_event" and entry["data"]["action"] == "outcome.accepted"
             and entry["data"]["run_id"] == run_id
@@ -193,7 +211,50 @@ async def main(args):
             for entry in history["activity"]
         )
 
-    with socket.socket() as listener:
+    async def measure_cost(attempts, prior_usage_ids):
+        async with fixture.sessions() as session:
+            rows = await session.execute(
+                select(BudgetUsageTable, AgentRunTable.work_item_id)
+                .outerjoin(AgentRunTable, AgentRunTable.run_id == BudgetUsageTable.run_id)
+                .where(BudgetUsageTable.company_id == fixture.COMPANY_ID)
+            )
+            usage = [(charge, work_id) for charge, work_id in rows if charge.usage_id not in prior_usage_ids]
+
+        verified = [row for row in attempts if "failure" not in row]
+        verified_items = {row["work_item_id"] for row in verified}
+        measured_items = {row["work_item_id"] for row in attempts if "work_item_id" in row}
+        assert all(work_id in measured_items for _, work_id in usage)
+        failed_usage = [charge for charge, work_id in usage if work_id not in verified_items]
+
+        def money(charges):
+            return sum((Decimal(str(charge.cost_usd)) for charge in charges), Decimal(0))
+
+        def processes(rows, metric):
+            return sum(row["operations"].get("run", {}).get(metric, 0) for row in rows)
+
+        launches = processes(attempts, "fixture_processes_started")
+        failed_launches = launches - processes(verified, "fixture_processes_started")
+        nominal = FIXTURE_COST_USD * launches
+        recorded = money(charge for charge, _ in usage)
+        return {
+            "verified_outcomes": len(verified),
+            "budget_charge_rows": len(usage),
+            "failed_attempt_budget_charge_rows": len(failed_usage),
+            "recorded_budget_usd": str(recorded),
+            "failed_attempt_budget_usd": str(money(failed_usage)),
+            "recorded_budget_usd_per_verified_outcome": f"{recorded / len(verified):.4f}" if verified else None,
+            "fixture_launch_calls": processes(attempts, "fixture_launch_calls"),
+            "fixture_processes_started": launches,
+            "failed_attempt_processes_started": failed_launches,
+            "fixture_processes_per_verified_outcome": round(launches / len(verified), 4) if verified else None,
+            "fixture_nominal_usd": str(nominal),
+            "failed_attempt_fixture_nominal_usd": str(FIXTURE_COST_USD * failed_launches),
+            "fixture_nominal_usd_per_verified_outcome": f"{nominal / len(verified):.4f}" if verified else None,
+            "recorded_input_tokens": sum(charge.input_tokens for charge, _ in usage),
+            "recorded_output_tokens": sum(charge.output_tokens for charge, _ in usage),
+        }
+
+    with patch.object(asyncio, "create_subprocess_exec", observe_subprocess), socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         server = uvicorn.Server(uvicorn.Config(app, access_log=False, log_level="error"))
         task = asyncio.create_task(server.serve(sockets=[listener]))
@@ -218,6 +279,8 @@ async def main(args):
                             warmup["failure"] = f"verify: {type(exc).__name__}: {exc}"
                     if "failure" in warmup:
                         warmup_failures.append(warmup["failure"])
+                async with fixture.sessions() as session:
+                    prior_usage_ids = set(await session.scalars(select(BudgetUsageTable.usage_id)))
                 async with asyncio.timeout(10):
                     while fixture.engine.pool.checkedout():
                         await asyncio.sleep(0.01)
@@ -248,6 +311,7 @@ async def main(args):
                 for key in ("run_id", "artifact_id"):
                     values = [row[key] for row, _ in attempts if key in row]
                     assert len(values) == len(set(values)), key
+                result["cost"] = await measure_cost(result["attempts"], prior_usage_ids)
         finally:
             server.should_exit = True
             await task

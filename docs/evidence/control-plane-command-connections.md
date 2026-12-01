@@ -37,6 +37,8 @@ Each workflow creates and reassigns work, runs it with a unique idempotency key,
 
 SQLAlchemy cursor events count the six timed requests' statements and exclude evidence readbacks. Separate connection events count transaction begins, commits, and rollbacks. Pool peak counts simultaneous checked-out connections. The report lists each attempt, including the stage and elapsed time of a failure.
 
+The report's `cost` section reads all new budget charges before the fixture drops its schema. It excludes charges that already exist after warmup. A test observer counts launch calls and confirmed starts of the existing local subprocess. Each confirmed start represents $0.02 of nominal fixture work. Totals include failed attempts. Per-outcome amounts use workflows with verified acceptance, close, and linked evidence.
+
 ## Session and lock changes
 
 Two independent batches per revision ran in baseline, candidate, candidate, baseline order. Each batch used a fresh schema and two untimed warmups. All warmups completed. The shared host's CPU load varied.
@@ -89,6 +91,21 @@ The C4 follow-up reused the original workload and pool. Each revision ran two fr
 | Candidate with stdin fix | 16 / 16 | 4 | 1.69 | 1.69 | 1,861 / 2,433 | 2,153 / 2,650 |
 
 All 12 follow-up baseline failures were PostgreSQL deadlocks. The C1 observations above apply to the session and lock changes.
+
+## Cost over all attempts
+
+For this comparison, use four workers, an eight-connection pool, and eight measured attempts per batch. Run the baseline, candidate, candidate, and baseline. Each batch uses a fresh schema and two untimed warmups. The candidate's measured application revision is `2933aee`.
+
+| Arm | Verified outcomes | Durable budget total (failed) | Confirmed starts total (failed) | Nominal fixture total (failed) | Durable budget / outcome | Nominal fixture / outcome |
+|---|---:|---:|---:|---:|---:|---:|
+| Baseline | 2 / 16 | $0.24 ($0.20) | 16 (14) | $0.32 ($0.28) | $0.12 | $0.16 |
+| Candidate | 16 / 16 | $0.32 ($0.00) | 16 (0) | $0.32 ($0.00) | $0.02 | $0.02 |
+
+Batch outcomes in execution order were 2, 8, 8, and 0 out of 8. The baseline had twelve PostgreSQL deadlocks and two HTTP 502 errors during Run. One excluded baseline warmup also returned HTTP 502.
+
+All 32 measured attempts launched the fixture subprocess. The baseline used eight starts per verified outcome and the candidate used one. Two failed-attempt charges persisted on the baseline. The process count includes work from attempts whose settlement rolled back.
+
+Each arm recorded zero input and output tokens. The local fixture did not call a model provider. Provider invoices and actual CPU cost are outside this measurement. The sample ran under heavy shared-host contention. The results describe synthetic cost per verified outcome for this sample.
 
 ## Continuous integration
 
