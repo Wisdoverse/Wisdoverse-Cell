@@ -143,12 +143,25 @@ class DevWorkflowLogRecord(Protocol):
 
     workflow_json: dict | None
 
+    @property
+    def trace_id(self) -> str | None: ...
+
+
+class AmbiguousWorkflowLogError(RuntimeError):
+    """Conflicting records prevent a trustworthy workflow history read."""
+
 
 @dataclass(frozen=True, slots=True)
 class DevWorkflowLogSnapshot:
     """Immutable workflow-log record returned through the Dev workflow-log port."""
 
     workflow_json: dict | None
+
+    @property
+    def trace_id(self) -> str | None:
+        metadata = self.workflow_json.get("metadata") if isinstance(self.workflow_json, dict) else None
+        trace_id = metadata.get("trace_id") if isinstance(metadata, dict) else None
+        return trace_id if isinstance(trace_id, str) and trace_id else None
 
     @classmethod
     def from_record(cls, record: Any) -> "DevWorkflowLogSnapshot":
@@ -166,5 +179,11 @@ class DevWorkflowLogRepositoryPort(Protocol):
     ) -> DevWorkflowLogRecord:
         """Persist a workflow log entry."""
 
-    async def get_by_task_id(self, task_id: DevTaskId) -> DevWorkflowLogRecord | None:
-        """Return the latest workflow log for a task."""
+    async def get_original_intake(self, task_id: DevTaskId) -> DevWorkflowLogRecord | None:
+        """Return the original stored intake for this task."""
+
+    async def get_latest_plan(self, task_id: DevTaskId) -> DevWorkflowLogRecord | None:
+        """Return the latest stored workflow plan for this task."""
+
+    async def get_trace_id(self, task_id: DevTaskId) -> str | None:
+        """Return the intake trace, or an available legacy trace without intake."""

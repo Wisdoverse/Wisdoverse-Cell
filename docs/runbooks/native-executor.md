@@ -70,7 +70,8 @@ The current action allowlists are deliberately narrow:
 
 Use each runtime's established native input fields for the selected action.
 For example, Requirement Manager `ingest` takes `content` and optional
-`source`, `title`, `meeting_date`, `participants`, `context`, and `source_id`;
+`title`, `meeting_date`, `participants`, and `context`; its native receiver
+sets the meeting source and source ID from the executor envelope.
 QA `run` takes `agent_name`, optional `level`, `commit_sha`,
 `mr_iid`, `gitlab_project_id`, and `requested_by`. See the owning
 runtime request use cases for the complete action contract.
@@ -105,16 +106,65 @@ returns that ceiling as `cost_usd` with `cost_is_estimate: true`; this ledger
 does not meter actual runtime cost. Treat it as a conservative reservation,
 not observed spend.
 
-## Delivery boundary and current gap
+## Review a native Requirement Manager intake
 
-The existing native flow can receive independently owned HTTP requests and
-the runtime events already in the event catalog. There is still no validated
-mapping from a confirmed Requirement to an OpenProject work package and PJM
-decomposition request. Requirement confirmation alone does not provide the
-OpenProject project/work-package identity and delivery context PJM needs.
-Keep that mapping as explicit integration work; do not treat a `recorded`
-receipt, this runbook, or an enabled endpoint as evidence of a completed
-Requirement-to-delivery flow or a live platform pilot.
+Deploy the updated PJM consumer before turning on native handoffs. Older PJM
+consumers interpret the shared decomposition event as legacy work. Enable
+`NATIVE_EXECUTOR_ENABLED` and `DELIVERY_HANDOFF_ENABLED` on the migrated
+runtime. Set `DELIVERY_CONTEXT_BASE_URL` to the private Control Plane
+origin and `DELIVERY_NATIVE_RM_BASE_URL` to the private Requirement Manager
+origin. The bundled Compose topology can use `http://127.0.0.1:8000` for both.
+Include the Requirement Manager origin in
+`CONTROL_PLANE_HTTP_ADAPTER_ALLOWLIST`. Configure the persisted
+`requirement-manager` role to use that HTTP origin, path
+`/api/v1/executor/requests`, executor contract version `1.0`, and the usual
+execution permissions and budget. The Control Plane forwards its configured
+`PM_API_KEY` only to that native intake endpoint. The Requirement Manager also
+requires the internal key on the review and handoff requests.
+
+1. Run the existing goal-linked work item with
+   `POST /api/v1/control-plane/work-items/{work_item_id}/run`. Choose
+   `requirement-manager` and set `input.action` to `ingest`. Retain the
+   returned run ID and choose one of the returned native requirement IDs.
+2. Read `GET /api/v1/requirements/{requirement_id}/delivery-review` with
+   `control_plane_run_id`, `goal_id`, and `work_item_id` query parameters.
+   A scoped operator token needs `control-plane:read` and `work:execute`.
+   To confirm a pending or changed requirement explicitly, send
+   `PUT /api/v1/requirements/{requirement_id}/delivery-confirm` with the
+   company, goal and work IDs, the reviewed requirement hash, and the
+   `native_intake` returned by review. The Requirement Manager checks the
+   scope and hash against the locked row and records the authenticated
+   operator through its existing confirmation lifecycle. Re-read the review
+   after changes.
+3. Post the reviewed `requirement_hash`, `native_intake` (the
+   `control_plane_run_id` and `native_request_hash` returned by review),
+   company, goal and work IDs, existing OpenProject project and parent work
+   package IDs, and a reason to
+   `POST /api/v1/requirements/{requirement_id}/delivery-handoff`. Use
+   `Idempotency-Key: requirement-delivery:{requirement_id}`. Choose a parent
+   with no existing PJM decomposition. A native test project can stay outside
+   the automatic Sync decomposition list (`DECOMPOSE_PROJECT_IDS`). The
+   Requirement Manager compares its owner receipt and meeting to the persisted Control
+   Plane work-item run before recording the mapping and outbox event. Exact
+   handoff replay returns the same receipt and event ID.
+4. Review the PJM WBS and resolve its linked Control Plane approval as a
+   human operator with `approval:resolve`. Then use the existing PJM
+   decomposition approve action to perform the OpenProject write. Native
+   child dispatch requires a complete set of distinct OpenProject IDs.
+
+If an approved write fails or returns an uncertain result, read
+`GET /api/v1/pm/decompose/{wp_id}` and inspect
+`decompose_result.native_write`. It shows known story and task IDs and
+whether reconciliation is required. A record still in `writing` after
+failure also requires reconciliation. Inspect the provider's parent and
+children before any manual repair. The normal PJM retry action and inbound
+handoff replay preserve the native WBS and issue no further creates.
+
+The [PostgreSQL and Redis integration cases](../../tests/integration/test_requirement_delivery_handoff.py)
+exercise the native intake through PJM with a deterministic OpenProject HTTP
+fixture. The stage ends at the child dispatch event. A complete delivery still
+requires linked Dev execution, verified QA evidence, and human acceptance of
+every child and the parent outcome.
 
 ## Migration and rollback
 

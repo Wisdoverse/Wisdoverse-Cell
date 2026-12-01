@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Protocol
 
-from shared.control_plane import ApprovalCategory, ApprovalGateService
+from shared.control_plane import ApprovalCategory, ApprovalGateService, ApprovalRequiredError
 from shared.core import FeishuMessengerPort, request_error
 from shared.core.identifiers import OpenProjectProjectId, WorkPackageId
 from shared.observability.privacy import hash_identifier
@@ -88,6 +88,20 @@ class DecompositionRequestWorkflow:
         payload = DecomposePayload.model_validate(event.payload)
         if payload.company_id is not None and payload.company_id != self._config.company_id:
             raise ValueError("delivery_handoff_company_mismatch")
+        if payload.native_intake is not None and (
+            event.source_agent != "requirement-manager"
+            or payload.wp_type != "Feature"
+            or not all(
+                (
+                    payload.company_id,
+                    payload.requirement_id,
+                    payload.requirement_hash,
+                    payload.goal_id,
+                    payload.work_item_id,
+                )
+            )
+        ):
+            raise ValueError("native_intake_handoff_context_invalid")
         wp_id = WorkPackageId(payload.wp_id)
         project_id = OpenProjectProjectId(payload.project_id)
         subject = payload.subject
@@ -111,7 +125,10 @@ class DecompositionRequestWorkflow:
             intake_decision = self._workflow_policy.intake_decision(
                 existing.status if existing else None
             )
-            if intake_decision.should_skip:
+            existing_context = (getattr(existing, "decompose_result", None) or {}).get(
+                "delivery_context", {}
+            )
+            if existing_context.get("native_intake") or intake_decision.should_skip:
                 logger.info(
                     "decompose_skip_duplicate",
                     wp_id=wp_id,
@@ -134,6 +151,20 @@ class DecompositionRequestWorkflow:
                 trace_id=trace_id,
             )
 
+        delivery_context = {}
+        if payload.requirement_id is not None:
+            delivery_context = {
+                "company_id": payload.company_id,
+                "requirement_id": payload.requirement_id,
+                "requirement_hash": payload.requirement_hash,
+                "goal_id": payload.goal_id,
+                "work_item_id": payload.work_item_id,
+                "trace_id": trace_id,
+                "handoff_event_id": event.event_id,
+            }
+        if payload.native_intake is not None:
+            delivery_context["native_intake"] = payload.native_intake.model_dump()
+
         try:
             result = await self._decompose.decompose(
                 wp_id=wp_id,
@@ -151,16 +182,12 @@ class DecompositionRequestWorkflow:
                 assignee_id=assignee_id,
                 trace_id=trace_id,
                 error=exc,
+                delivery_context=delivery_context if payload.native_intake else None,
             )
 
         result_dict = result.model_dump()
-        if payload.requirement_id is not None:
-            result_dict["delivery_context"] = {
-                "company_id": payload.company_id, "requirement_id": payload.requirement_id,
-                "requirement_hash": payload.requirement_hash, "goal_id": payload.goal_id,
-                "work_item_id": payload.work_item_id, "trace_id": trace_id,
-                "handoff_event_id": event.event_id,
-            }
+        if delivery_context:
+            result_dict["delivery_context"] = delivery_context
         approval_id = await self.request_decomposition_approval(
             wp_id=wp_id,
             project_id=project_id,
@@ -168,6 +195,8 @@ class DecompositionRequestWorkflow:
             result_dict=result_dict,
             trace_id=trace_id,
         )
+        if payload.native_intake is not None and not approval_id:
+            raise ApprovalRequiredError("native_intake_requires_control_plane_approval")
         if approval_id:
             result_dict["control_plane_approval_id"] = approval_id
         try:
@@ -237,6 +266,7 @@ class DecompositionRequestWorkflow:
                     f"openproject:wp:{wp_id}",
                 ],
                 trace_id=trace_id,
+                **self._native_approval_scope(result_dict),
             )
         except Exception as exc:
             logger.error(
@@ -253,6 +283,19 @@ class DecompositionRequestWorkflow:
             return None
         result_dict["approval_requested_at"] = approval.created_at.isoformat()
         return approval.approval_id
+
+    @staticmethod
+    def _native_approval_scope(result_dict: dict) -> dict:
+        context = result_dict.get("delivery_context", {})
+        intake = context.get("native_intake")
+        if not intake:
+            return {}
+        return {
+            "company_id": context["company_id"],
+            "goal_id": context["goal_id"],
+            "work_item_id": context["work_item_id"],
+            "run_id": intake["control_plane_run_id"],
+        }
 
     async def _handle_task_check(
         self,
@@ -382,17 +425,18 @@ class DecompositionRequestWorkflow:
         assignee_id: int | None,
         trace_id: str | None,
         error: DecomposeError,
+        delivery_context: dict | None = None,
     ) -> list[Event]:
         logger.error("decompose_failed", wp_id=wp_id, error=str(error), trace_id=trace_id)
+        result = request_error(str(error), "pm.decomposition_failed")
+        if delivery_context is not None:
+            result["delivery_context"] = delivery_context
         try:
             async with self._decomposition_store.transaction() as decomposition:
                 await decomposition.create(
                     wp_id=wp_id,
                     project_id=project_id,
-                    decompose_result=request_error(
-                        str(error),
-                        "pm.decomposition_failed",
-                    ),
+                    decompose_result=result,
                     assignee_id=assignee_id,
                 )
                 await decomposition.update_status(wp_id, FAILED)

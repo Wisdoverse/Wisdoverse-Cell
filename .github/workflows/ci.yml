@@ -210,7 +210,7 @@ jobs:
           import xml.etree.ElementTree as ET
 
           cases = ET.parse('/tmp/roadmap-acceptance.xml').findall('.//testcase')
-          if len(cases) != 31 or any(case.find('skipped') is not None for case in cases):
+          if len(cases) != 35 or any(case.find('skipped') is not None for case in cases):
               sys.exit('Roadmap PostgreSQL acceptance was skipped or not collected')
           if any(case.find('failure') is not None or case.find('error') is not None for case in cases):
               sys.exit('Roadmap PostgreSQL acceptance failed')
@@ -318,6 +318,15 @@ jobs:
     name: Frontend lint, tests, audit
     runs-on: ubuntu-latest
     services:
+      redis:
+        image: redis:8-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
       postgres:
         image: postgres:18
         env:
@@ -355,67 +364,65 @@ jobs:
           pip install -r ../requirements.txt
           npx playwright install --with-deps chromium
       - name: Mocked workflow browser contracts
-        run: npm run test:e2e -- e2e/control-plane-workflow.spec.ts --reporter=line
+        run: npm run test:e2e -- e2e/control-plane-workflow.spec.ts e2e/native-requirement-intake.spec.ts --reporter=line
       - name: Real PostgreSQL operator browser acceptance
         env:
           TEST_DATABASE_URL: postgresql+asyncpg://browser_acceptance:synthetic_browser_acceptance@127.0.0.1:5434/browser_acceptance
-          CONTROL_PLANE_API_BASE_URL: http://127.0.0.1:8101/api/v1
-          CONTROL_PLANE_OPERATOR_TOKEN: synthetic-browser-operator
-          CONTROL_PLANE_INTERNAL_KEY: synthetic-browser-internal
-          PM_API_KEY: synthetic-browser-api-key
+          TEST_REDIS_URL: redis://127.0.0.1:6379/0
           AUTH_SECRET: synthetic-browser-auth-secret
           NEXTAUTH_URL: http://localhost:3200
-          REAL_CONTROL_PLANE_E2E: "1"
           PLAYWRIGHT_BASE_URL: http://localhost:3200
           PLAYWRIGHT_SKIP_WEB_SERVER: "1"
-          PLAYWRIGHT_JUNIT_OUTPUT_FILE: /tmp/roadmap-browser.xml
         run: |
-          PYTHONPATH=.. python ../scripts/roadmap_acceptance_server.py > /tmp/roadmap-browser-api.log 2>&1 &
-          api_pid=$!
-          npm run dev -- --hostname localhost --port 3200 > /tmp/roadmap-browser-next.log 2>&1 &
-          next_pid=$!
-          trap 'kill -INT "$api_pid"; kill "$next_pid"; wait "$api_pid" || true; wait "$next_pid" || true' EXIT
-          python - <<'PYTEST_READY'
-          import json
+          cp -a .next/static .next/standalone/.next/
+          cp -a public .next/standalone/
+          run_browser_case() (
+            spec="$1"
+            api_port="$2"
+            fixture_object="$3"
+            shift 3
+            export CONTROL_PLANE_API_BASE_URL="http://127.0.0.1:$api_port/api/v1"
+            export PLAYWRIGHT_JUNIT_OUTPUT_FILE="$RUNNER_TEMP/$spec.xml"
+            export WEBUI_ADMIN_STORE_PATH="$RUNNER_TEMP/$spec-admin.json"
+            PYTHONPATH=.. "$@" > "$RUNNER_TEMP/$spec-api.log" 2>&1 &
+            api_pid=$!
+            HOSTNAME=127.0.0.1 PORT=3200 node .next/standalone/server.js > "$RUNNER_TEMP/$spec-next.log" 2>&1 &
+            next_pid=$!
+            trap 'kill -TERM "$api_pid" "$next_pid" 2>/dev/null || true; wait "$api_pid" || true; wait "$next_pid" || true' EXIT
+            wait_for_http() {
+              local deadline=$((SECONDS + 120))
+              until curl --fail --silent --max-time 3 "$@" > /dev/null; do
+                if (( SECONDS >= deadline )) || ! kill -0 "$api_pid" || ! kill -0 "$next_pid"; then
+                  echo "Browser fixture did not become ready for $spec"
+                  return 1
+                fi
+                sleep 1
+              done
+            }
+            wait_for_http "$PLAYWRIGHT_BASE_URL/api/auth/bootstrap-admin"
+            wait_for_http -H "X-Internal-Key: $CONTROL_PLANE_INTERNAL_KEY" \
+              -H "X-Control-Plane-Operator-Token: $CONTROL_PLANE_OPERATOR_TOKEN" -H "X-API-Key: $PM_API_KEY" \
+              "$CONTROL_PLANE_API_BASE_URL/control-plane/$fixture_object"
+            response="$RUNNER_TEMP/$spec-unauthorized.json"
+            status=$(curl --silent --show-error --output "$response" --write-out '%{http_code}' \
+              -H "X-Internal-Key: $CONTROL_PLANE_INTERNAL_KEY" \
+              -H "X-Control-Plane-Operator-Token: $CONTROL_PLANE_OPERATOR_TOKEN" \
+              "$CONTROL_PLANE_API_BASE_URL/control-plane/goals")
+            test "$status" = 401
+            jq -e '.code == "api_key.auth.invalid_or_missing"' "$response" > /dev/null
+            npm run test:e2e -- "e2e/$spec.spec.ts" --reporter=line,junit
+            python - <<'PYTEST_GATE'
           import os
-          import time
-          import urllib.error
-          import urllib.request
-
-          for url in ('http://127.0.0.1:8101/health', 'http://localhost:3200'):
-              for attempt in range(60):
-                  try:
-                      with urllib.request.urlopen(url, timeout=1) as response:
-                          if response.status == 200:
-                              break
-                  except (OSError, TimeoutError):
-                      time.sleep(1)
-              else:
-                  raise SystemExit(f'Browser acceptance fixture unavailable: {url}')
-
-          request = urllib.request.Request(
-              os.environ['CONTROL_PLANE_API_BASE_URL'] + '/control-plane/goals',
-              headers={
-                  'X-Internal-Key': os.environ['CONTROL_PLANE_INTERNAL_KEY'],
-                  'X-Control-Plane-Operator-Token': os.environ['CONTROL_PLANE_OPERATOR_TOKEN'],
-              },
-          )
-          try:
-              urllib.request.urlopen(request, timeout=5).close()
-          except urllib.error.HTTPError as exc:
-              if exc.code != 401 or json.load(exc).get('code') != 'api_key.auth.invalid_or_missing':
-                  raise
-          else:
-              raise SystemExit('Browser acceptance fixture must reject a missing API key')
-          PYTEST_READY
-          npm run test:e2e -- e2e/control-plane-real-api.spec.ts --reporter=line,junit
-          python - <<'PYTEST_GATE'
-          import sys
           import xml.etree.ElementTree as ET
 
-          cases = ET.parse('/tmp/roadmap-browser.xml').findall('.//testcase')
-          if len(cases) != 1 or any(case.find('skipped') is not None for case in cases):
-              sys.exit('Real operator browser acceptance was skipped or not collected')
-          if any(case.find('failure') is not None or case.find('error') is not None for case in cases):
-              sys.exit('Real operator browser acceptance failed')
+          cases = ET.parse(os.environ['PLAYWRIGHT_JUNIT_OUTPUT_FILE']).findall('.//testcase')
+          if len(cases) != 1 or any(cases[0].find(label) is not None for label in ('skipped', 'failure', 'error')):
+              raise SystemExit('Expected one passing real browser scenario')
           PYTEST_GATE
+          )
+          export CONTROL_PLANE_OPERATOR_TOKEN=synthetic-browser-operator CONTROL_PLANE_INTERNAL_KEY=synthetic-browser-internal
+          export PM_API_KEY=synthetic-browser-api-key REAL_CONTROL_PLANE_E2E=1
+          run_browser_case control-plane-real-api 8101 goals/g_browser python ../scripts/roadmap_acceptance_server.py
+          export CONTROL_PLANE_OPERATOR_TOKEN=synthetic-delivery-operator-token CONTROL_PLANE_INTERNAL_KEY=synthetic-internal-key
+          export PM_API_KEY=synthetic-pm-key E2E_NATIVE_INTAKE_REAL=1
+          run_browser_case native-requirement-intake-real-api 8102 work-items/work_native_browser python -m scripts.native_intake_browser_fixture --port 8102

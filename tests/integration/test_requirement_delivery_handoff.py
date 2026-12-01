@@ -6,40 +6,67 @@ import asyncio
 import hashlib
 import json
 import os
+import socket
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
-from fastapi import Depends, FastAPI, Request
+import uvicorn
+from fastapi import Depends, FastAPI, HTTPException, Request
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from agents.pjm_agent.core.config import PJMCoreConfig
+from agents.pjm_agent.core.decomposition_orchestrator import DecompositionOrchestrator
+from agents.pjm_agent.core.op_writer import OPWriterService
+from agents.pjm_agent.db.database import DatabaseManager as PJMDatabase
+from agents.pjm_agent.db.decomposition_store import SqlAlchemyPJMDecompositionStore
+from agents.pjm_agent.db.outbox_store import SqlAlchemyPJMEventOutboxStore
+from agents.pjm_agent.models.base import Base as PJMBase
+from agents.pjm_agent.models.pm import PJMEventOutbox
+from agents.pjm_agent.models.schemas import WBSResult
+from agents.pjm_agent.service.agent import PMAgent
 from agents.requirement_manager.adapters.delivery_context import HttpDeliveryContextVerifier
+from agents.requirement_manager.api import delivery_handoff as handoff_api
+from agents.requirement_manager.api import dependencies as requirement_dependencies
 from agents.requirement_manager.api.delivery_handoff import (
     get_handoff_use_case,
 )
 from agents.requirement_manager.api.delivery_handoff import (
     router as delivery_handoff_router,
 )
+from agents.requirement_manager.api.requirements import router as requirement_router
 from agents.requirement_manager.core.delivery_handoff import DeliveryHandoffUseCase
 from agents.requirement_manager.core.domain.delivery_handoff import (
     ConfirmedRequirementSnapshot,
 )
+from agents.requirement_manager.core.extractor import ExtractedRequirement, ExtractionResult
+from agents.requirement_manager.db.database import DatabaseManager as RequirementDatabase
 from agents.requirement_manager.db.delivery_handoff import (
     RequirementDeliveryHandoffTable,
     SqlAlchemyDeliveryHandoffStore,
 )
+from agents.requirement_manager.db.executor_ledger import executor_table
 from agents.requirement_manager.models import Base as RequirementBase
 from agents.requirement_manager.models import Requirement, RequirementEventOutbox
+from agents.requirement_manager.service.agent import RequirementManagerAgent
+from shared.app import create_agent_app
 from shared.config import settings
 from shared.control_plane.api import create_control_plane_router
-from shared.control_plane.models import CompanyContext, Goal, WorkItem
+from shared.control_plane.approval_gate import ApprovalGateService
+from shared.control_plane.models import AgentRole, CompanyContext, Goal, WorkItem, WorkItemStatus
 from shared.control_plane.store_factory import ControlPlaneStores
 from shared.control_plane.tables import control_plane_metadata
+from shared.infra.event_bus import EventBus
+from shared.infra.native_executor_store import SqlAlchemyNativeExecutorLedger
+from shared.integrations.openproject.client import OpenProjectClient
+from shared.middleware import RateLimitMiddleware
 from shared.middleware.internal_auth import verify_internal_key
 from shared.schemas.event import EventTypes
+from shared.schemas.event_payloads import PMTasksReadyForDevPayload
 
 DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "")
 pytestmark = pytest.mark.asyncio
@@ -63,6 +90,7 @@ async def _database() -> AsyncIterator[tuple[async_sessionmaker[AsyncSession], s
         async with engine.begin() as connection:
             await connection.run_sync(control_plane_metadata.create_all)
             await connection.run_sync(RequirementBase.metadata.create_all)
+            await connection.run_sync(PJMBase.metadata.create_all)
         yield sessions, schema
     finally:
         await engine.dispose()
@@ -493,3 +521,561 @@ def _session_provider(sessions):
             await session.flush()
 
     return provider
+
+
+@asynccontextmanager
+async def _listen(app: FastAPI, *, port: int = 0):
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", port))
+        url = f"http://127.0.0.1:{listener.getsockname()[1]}"
+        server = uvicorn.Server(uvicorn.Config(app, lifespan="off", log_level="error"))
+        task = asyncio.create_task(server.serve(sockets=[listener]))
+        try:
+            async with asyncio.timeout(15):
+                while not server.started:
+                    if task.done():
+                        await task
+                        raise RuntimeError("Loopback server stopped before startup")
+                    await asyncio.sleep(0.01)
+            yield url
+        finally:
+            server.should_exit = True
+            await asyncio.wait_for(task, 15)
+
+
+@asynccontextmanager
+async def _delivery_bus():
+    redis_url = os.environ.get("TEST_REDIS_URL", "")
+    if not redis_url:
+        pytest.skip("TEST_REDIS_URL must provide disposable Redis")
+    bus = EventBus(redis_url=redis_url, queue_prefix=f"native-intake:{uuid4().hex}")
+    await bus.connect()
+    try:
+        assert await bus._redis.ping()
+        yield bus
+    finally:
+        keys = [key async for key in bus._redis.scan_iter(match=f"{bus.queue_prefix}:*")]
+        if keys:
+            await bus._redis.delete(*keys)
+        await bus.disconnect()
+
+
+async def _next_delivery_event(bus, event_type, group):
+    async with aclosing(bus.subscribe([event_type], group=group)) as events:
+        return await asyncio.wait_for(anext(events), 15)
+
+
+async def _native_requirement_app(monkeypatch, sessions, bus, *, company_id):
+    monkeypatch.setattr(settings, "control_plane_company_id", company_id)
+    monkeypatch.setattr(settings, "internal_service_key", "synthetic-internal-key")
+    monkeypatch.setattr(settings, "pm_api_key", "synthetic-pm-key")
+    monkeypatch.setattr(settings, "native_executor_enabled", True)
+    monkeypatch.setattr(settings, "delivery_handoff_enabled", True)
+    monkeypatch.setattr(settings, "control_plane_enabled", True)
+    monkeypatch.setattr(RateLimitMiddleware, "_get_redis", AsyncMock(return_value=None))
+    token = _operator_token(
+        monkeypatch,
+        companies=[company_id],
+        scopes=[
+            "work:execute",
+            "control-plane:read",
+            "approval:resolve",
+        ],
+    )
+    headers = {
+        "X-Internal-Key": settings.internal_service_key,
+        "X-API-Key": settings.pm_api_key,
+        "X-Control-Plane-Operator-Token": token,
+    }
+    requirement_db = RequirementDatabase(DATABASE_URL)
+    monkeypatch.setattr(requirement_db, "async_session", sessions)
+    ledger = SqlAlchemyNativeExecutorLedger(sessions, executor_table)
+    await ledger.initialize()
+    extract = AsyncMock(
+        return_value=ExtractionResult(
+            requirements=[
+                ExtractedRequirement(
+                    title="Add a scoped export", description="Include approved rows."
+                ),
+            ]
+        )
+    )
+    rm = RequirementManagerAgent(
+        db=requirement_db,
+        bus=bus,
+        requirement_extractor=Mock(extract=extract),
+        vectors=Mock(add_requirements_batch=AsyncMock(), update_requirement_status=AsyncMock()),
+    )
+    monkeypatch.setattr(rm._ingest_side_effects, "_notifier", Mock(send=AsyncMock()))
+    monkeypatch.setattr(requirement_dependencies, "get_agent", lambda: rm)
+    monkeypatch.setattr(handoff_api, "get_agent", lambda: rm)
+    monkeypatch.setattr(handoff_api, "db_manager", requirement_db)
+    monkeypatch.setattr(handoff_api, "executor_ledger", ledger)
+    app = create_agent_app(
+        rm,
+        evolution_enabled=False,
+        harden_excluded=True,
+        routers=[
+            (delivery_handoff_router, [Depends(verify_internal_key)]),
+            (requirement_router, [Depends(verify_internal_key)]),
+            (
+                create_control_plane_router(session_provider=_session_provider(sessions)),
+                [Depends(verify_internal_key)],
+            ),
+        ],
+        native_executor_ledger=ledger,
+        native_executor_actions=frozenset({"ingest"}),
+    )
+    return app, rm, extract, headers
+
+
+async def _seed_native_work(
+    sessions, *, cell_url, company_id, goal_id=None, work_item_id=None, work_title="Export",
+):
+    async with sessions() as session:
+        stores = ControlPlaneStores(session)
+        await stores.companies.create_company(
+            CompanyContext(company_id=company_id, name="Synthetic native delivery")
+        )
+        goal = await stores.goals.create_goal(
+            Goal(company_id=company_id, title="Export", **({"goal_id": goal_id} if goal_id else {}))
+        )
+        different_goal = await stores.goals.create_goal(
+            Goal(company_id=company_id, title="Foreign goal")
+        )
+        role = await stores.agent_registry.create_agent_role(
+            AgentRole(
+                company_id=company_id,
+                agent_id="requirement-manager",
+                display_name="Native Requirement Manager",
+                adapter_type="http",
+                permissions=["work.execute", "adapter:http", "tool:wakeup"],
+                adapter_config={
+                    "base_url": cell_url,
+                    "path": "/api/v1/executor/requests",
+                    "contract_version": "1.0",
+                    "max_cost_usd": 0.0,
+                },
+            )
+        )
+        work = await stores.work_items.create_work_item(
+            WorkItem(
+                company_id=company_id,
+                goal_id=goal.goal_id,
+                title=work_title,
+                owner_agent_id=role.agent_id,
+                status=WorkItemStatus.READY,
+                **({"work_item_id": work_item_id} if work_item_id else {}),
+            )
+        )
+        other_work = await stores.work_items.create_work_item(
+            WorkItem(
+                company_id=company_id,
+                goal_id=goal.goal_id,
+                title="Other work",
+                owner_agent_id=role.agent_id,
+                status=WorkItemStatus.READY,
+            )
+        )
+        await session.commit()
+    return role, work, other_work, different_goal
+
+
+@pytest.mark.parametrize("partial", [False, True], ids=["complete", "uncertain-write"])
+async def test_native_requirement_run_reaches_only_approved_provider_children(
+    monkeypatch,
+    partial,
+):
+    async with _database() as (sessions, _), _delivery_bus() as bus:
+        company_id = "cmp_native_delivery"
+        app, rm, extract, headers = await _native_requirement_app(
+            monkeypatch,
+            sessions,
+            bus,
+            company_id=company_id,
+        )
+        calls: list[dict] = []
+        provider = FastAPI()
+
+        def verify_provider_key(request):
+            assert request.headers.get("Authorization") == "Basic YXBpa2V5OnN5bnRoZXRpYy1vcC1rZXk="
+
+        @provider.get("/api/v3/work_packages/902")
+        async def get_parent(request: Request):
+            verify_provider_key(request)
+            return {"id": 902, "_links": {"project": {"href": "/api/v3/projects/71"}}}
+
+        @provider.post("/api/v3/projects/71/work_packages")
+        async def create_child(request: Request):
+            verify_provider_key(request)
+            body = await request.json()
+            calls.append(body)
+            if partial and len(calls) == 3:
+                # The provider received the create but its outcome is uncertain.
+                raise HTTPException(503)
+            return {"id": [7712, 8814, 8832, 8850][len(calls) - 1]}
+
+        async with _listen(app) as cell_url, _listen(provider) as provider_url:
+            monkeypatch.setattr(settings, "delivery_context_base_url", cell_url)
+            monkeypatch.setattr(settings, "delivery_native_rm_base_url", cell_url)
+            monkeypatch.setattr(settings, "control_plane_http_adapter_allowlist", cell_url)
+            role, work, other_work, different_goal = await _seed_native_work(
+                sessions,
+                cell_url=cell_url,
+                company_id=company_id,
+            )
+
+            database = PJMDatabase(DATABASE_URL)
+            monkeypatch.setattr(database, "async_session", sessions)
+            pjm = PMAgent(db=database, bus=bus)
+            decompose = AsyncMock(
+                return_value=WBSResult.model_validate(
+                    {
+                        "summary": "Export",
+                        "subtasks": [
+                            {
+                                "subject": "Export story",
+                                "estimated_days": 1,
+                                "children": [
+                                    {"subject": "Implement export", "estimated_hours": 2},
+                                    {"subject": "Add the schema", "estimated_hours": 1},
+                                    {"subject": "Test export", "estimated_hours": 3},
+                                ],
+                            }
+                        ],
+                    }
+                )
+            )
+            op = OpenProjectClient(base_url=provider_url, api_key="synthetic-op-key")
+            async with AsyncClient(base_url=cell_url, headers=headers, timeout=20) as client:
+                try:
+                    await _exercise_native_delivery(
+                        client,
+                        sessions,
+                        rm,
+                        pjm,
+                        op,
+                        decompose,
+                        extract,
+                        bus,
+                        role.agent_id,
+                        work,
+                        other_work,
+                        different_goal,
+                        calls,
+                        partial,
+                    )
+                finally:
+                    await op.close()
+
+
+async def _exercise_native_delivery(
+    client,
+    sessions,
+    rm,
+    pjm,
+    op,
+    decompose,
+    extract,
+    bus,
+    agent_id,
+    work,
+    other_work,
+    different_goal,
+    calls,
+    partial,
+):
+    cp = "/api/v1/control-plane"
+    run_url = f"{cp}/work-items/{work.work_item_id}/run"
+    command = {
+        "company_id": work.company_id,
+        "agent_id": agent_id,
+        "input": {"action": "ingest", "content": "Export approved rows."},
+        "idempotency_key": "synthetic-native-delivery",
+    }
+    started = await client.post(run_url, json=command)
+    assert started.status_code == 200, started.text
+    result = started.json()
+    run = result["run"]
+    assert run["status"] == "succeeded"
+    assert result["work_item"]["status"] == "blocked"
+    assert run["trace_id"] == run["run_id"]
+    native = result["output"]["response"]["native_result"]
+    [requirement_id] = native["requirement_ids"]
+    assert result["output"]["adapter"] == "http"
+    assert result["output"]["status"] == "recorded"
+    replay = await client.post(run_url, json=command)
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["run"]["run_id"] == run["run_id"]
+    assert extract.await_count == 1
+    assert (
+        await client.post(
+            "/agent/request",
+            json={
+                "action": "ingest",
+                "content": "Foreign",
+                "_executor_context": {"run_id": run["run_id"]},
+            },
+        )
+    ).status_code == 422
+
+    review_url = f"/api/v1/requirements/{requirement_id}/delivery-review"
+    handoff_url = f"/api/v1/requirements/{requirement_id}/delivery-handoff"
+    scope = {
+        "control_plane_run_id": run["run_id"],
+        "goal_id": work.goal_id,
+        "work_item_id": work.work_item_id,
+    }
+    review = await client.get(review_url, params=scope)
+    assert review.status_code == 200, review.text
+    assert review.json()["status"] == "pending"
+    assert (
+        await client.get(
+            review_url,
+            params=scope,
+            headers={"X-Internal-Key": "wrong-key"},
+        )
+    ).status_code in {401, 403}
+    assert (
+        await client.get(
+            review_url,
+            params={"control_plane_run_id": run["run_id"]},
+        )
+    ).status_code == 422
+    intake = review.json()["native_intake"]
+    assert intake["native_request_hash"] == result["output"]["native_request_hash"]
+    assert intake["control_plane_run_id"] == run["run_id"]
+    for change in (
+        {"work_item_id": other_work.work_item_id},
+        {"goal_id": different_goal.goal_id},
+        {"control_plane_run_id": "run_foreign"},
+        {},
+    ):
+        denied = await client.get(review_url, params={**scope, **change} if change else {})
+        assert denied.status_code == 409, denied.text
+
+    body = _body(
+        company_id=work.company_id,
+        goal_id=work.goal_id,
+        work_item_id=work.work_item_id,
+        requirement_hash=review.json()["requirement_hash"],
+    )
+    request_headers = {
+        "Idempotency-Key": f"requirement-delivery:{requirement_id}",
+        "X-Trace-ID": "handoff-client-trace-must-not-replace-run-trace",
+    }
+    pending = await client.post(
+        handoff_url,
+        json={**body, "native_intake": intake},
+        headers=request_headers,
+    )
+    assert (
+        pending.status_code == 409
+        and pending.json()["detail"] == "requirement_confirmation_required"
+    )
+    confirm_url = f"/api/v1/requirements/{requirement_id}/delivery-confirm"
+    confirmation_command = {
+        "company_id": body["company_id"],
+        "goal_id": body["goal_id"],
+        "work_item_id": body["work_item_id"],
+        "requirement_hash": body["requirement_hash"],
+        "native_intake": intake,
+    }
+    for changes in (
+        {"work_item_id": other_work.work_item_id},
+        {"requirement_hash": "0" * 64},
+        {"native_intake": {**intake, "native_request_hash": "0" * 64}},
+    ):
+        denied = await client.put(confirm_url, json={**confirmation_command, **changes})
+        assert denied.status_code == 409, denied.text
+    spoofed_actor = await client.put(
+        confirm_url,
+        json={**confirmation_command, "confirmed_by": "foreign-actor"},
+    )
+    assert spoofed_actor.status_code == 422, spoofed_actor.text
+    if not partial:
+        edited = await client.put(
+            f"/api/v1/requirements/{requirement_id}",
+            json={"description": "Include approved rows and retain their reviewed metadata."},
+        )
+        assert edited.status_code == 200 and edited.json()["status"] == "changed", edited.text
+        stale = await client.put(confirm_url, json=confirmation_command)
+        assert stale.status_code == 409, stale.text
+        refreshed = await client.get(review_url, params=scope)
+        assert refreshed.status_code == 200 and refreshed.json()["status"] == "changed"
+        refreshed_hash = refreshed.json()["requirement_hash"]
+        assert refreshed_hash != body["requirement_hash"]
+        body["requirement_hash"] = confirmation_command["requirement_hash"] = refreshed_hash
+    confirmation, repeated_confirmation = await asyncio.gather(
+        *(client.put(confirm_url, json=confirmation_command) for _ in range(2))
+    )
+    assert confirmation.status_code == repeated_confirmation.status_code == 200
+    assert confirmation.json() == repeated_confirmation.json()
+    assert confirmation.json()["confirmed_by"] == "synthetic-delivery-reviewer"
+    assert confirmation.json()["status"] == "confirmed"
+
+    for changes in (
+        {},
+        {"native_intake": {**intake, "native_request_hash": "0" * 64}},
+        {"native_intake": intake, "work_item_id": other_work.work_item_id},
+        {"native_intake": intake, "goal_id": different_goal.goal_id},
+        {"native_intake": {**intake, "control_plane_run_id": "run_foreign"}},
+        {"native_intake": intake, "requirement_hash": "f" * 64},
+    ):
+        denied = await client.post(
+            handoff_url,
+            json={**body, **changes},
+            headers=request_headers,
+        )
+        assert denied.status_code == 409, denied.text
+    async with sessions() as session:
+        confirmations = list(
+            (
+                await session.scalars(
+                    select(RequirementEventOutbox).where(
+                        RequirementEventOutbox.event_type == EventTypes.REQUIREMENT_CONFIRMED,
+                    )
+                )
+            ).all()
+        )
+        assert len(confirmations) == 1
+        assert confirmations[0].status == "published"
+        assert await session.get(RequirementDeliveryHandoffTable, requirement_id) is None
+        assert (
+            list(
+                (
+                    await session.scalars(
+                        select(RequirementEventOutbox).where(
+                            RequirementEventOutbox.event_type
+                            == EventTypes.SYNC_TASK_NEEDS_DECOMPOSE,
+                        )
+                    )
+                ).all()
+            )
+            == []
+        )
+    if not partial:
+        wakeup = await client.post(
+            f"{cp}/agents/{agent_id}/wake",
+            json={
+                "company_id": work.company_id,
+                "input": command["input"],
+                "goal_id": other_work.goal_id,
+                "work_item_id": other_work.work_item_id,
+                "trace_id": "synthetic-manual-wakeup",
+            },
+        )
+        assert wakeup.status_code == 200, wakeup.text
+        other_result = wakeup.json()
+        [other_requirement] = other_result["output"]["response"]["native_result"]["requirement_ids"]
+        outside_work_item_run = await client.get(
+            f"/api/v1/requirements/{other_requirement}/delivery-review",
+            params={
+                **scope,
+                "work_item_id": other_work.work_item_id,
+                "control_plane_run_id": other_result["run"]["run_id"],
+            },
+        )
+        assert outside_work_item_run.status_code == 409, outside_work_item_run.text
+        assert outside_work_item_run.json()["detail"] == "delivery_intake_run_mismatch"
+    assert not calls and decompose.await_count == 0
+
+    valid_body = {**body, "native_intake": intake}
+    handoff, replay_handoff = await asyncio.gather(
+        *(client.post(handoff_url, json=valid_body, headers=request_headers) for _ in range(2))
+    )
+    assert handoff.status_code == replay_handoff.status_code == 200
+    assert handoff.json() == replay_handoff.json()
+    assert await rm.publish_pending_requirement_events() == {
+        "published": 1,
+        "failed": 0,
+        "total": 1,
+    }
+
+    def orchestration():
+        return DecompositionOrchestrator(
+            db_manager=pjm._db_manager,
+            op_writer=OPWriterService(op),
+            op_client=op,
+            decompose_service=Mock(decompose=decompose),
+            push_service=Mock(send_decompose_failure=AsyncMock()),
+            create_event_fn=pjm.create_event,
+            event_publisher=bus,
+            decomposition_store=SqlAlchemyPJMDecompositionStore(pjm._db_manager),
+            outbox_store=SqlAlchemyPJMEventOutboxStore(pjm._db_manager),
+            approval_gate=ApprovalGateService(
+                source_agent_id=pjm.agent_id,
+                session_provider=pjm._db_manager.session,
+                enabled=True,
+                enforced=True,
+            ),
+            config=PJMCoreConfig(company_id=work.company_id),
+        )
+
+    orchestrator = orchestration()
+    pjm._decomposition_orchestrator = orchestrator
+    event = await _next_delivery_event(bus, EventTypes.SYNC_TASK_NEEDS_DECOMPOSE, "pjm-agent")
+    assert event.event_id == handoff.json()["event_id"]
+    assert event.payload["native_intake"] == intake
+    await pjm.handle_event(event)
+    assert await pjm.handle_event(event) == []
+    assert decompose.await_count == 1
+    assert not calls
+    wp_id = body["wp_id"]
+    pending_wbs = await orchestrator.get_decompose(wp_id)
+    approval_id = pending_wbs["decompose_result"]["control_plane_approval_id"]
+    assert pending_wbs["status"] == "pending"
+    before_approval = await pjm.approve_decomposition(wp_id, "synthetic-delivery-reviewer")
+    assert before_approval["error"]
+    assert not calls
+    approval = await client.post(f"{cp}/approvals/{approval_id}/approve", json={})
+    assert approval.status_code == 200, approval.text
+    outcomes = await asyncio.gather(
+        *(pjm.approve_decomposition(wp_id, "synthetic-delivery-reviewer") for _ in range(2))
+    )
+    [written] = [outcome for outcome in outcomes if outcome is not None]
+    assert len(calls) == (3 if partial else 4)
+    assert calls[0]["_links"]["parent"]["href"] == "/api/v3/work_packages/902"
+    assert all(
+        call["_links"]["parent"]["href"] == "/api/v3/work_packages/7712" for call in calls[1:]
+    )
+    restarted = orchestration()
+    wbs = await restarted.get_decompose(wp_id)
+    assert wbs["status"] == ("write_failed" if partial else "approved")
+    assert wbs["decompose_result"]["native_write"] == written["native_write"]
+    assert written["native_write"] == {
+        "story_ids": [7712],
+        "task_ids": [8814] if partial else [8814, 8832, 8850],
+        "requires_reconciliation": partial,
+    }
+    if partial:
+        denied_retry = await restarted.retry_decompose(wp_id)
+        assert denied_retry["error_code"] == "native_intake_reconciliation_required"
+        assert await restarted.handle_decompose(event) == []
+        assert decompose.await_count == 1 and len(calls) == 3
+    else:
+        ready = await _next_delivery_event(bus, EventTypes.PM_TASKS_READY_FOR_DEV, "dev-agent")
+        ready_payload = PMTasksReadyForDevPayload.model_validate(ready.payload)
+        assert ready.metadata.trace_id == run["trace_id"]
+        assert [task.id for task in ready_payload.tasks] == [8814, 8832, 8850]
+        assert ready_payload.delivery_context == {
+            "company_id": work.company_id,
+            "requirement_id": requirement_id,
+            "requirement_hash": body["requirement_hash"],
+            "goal_id": work.goal_id,
+            "work_item_id": work.work_item_id,
+            "native_intake": intake,
+            "trace_id": run["trace_id"],
+            "handoff_event_id": event.event_id,
+        }
+    async with sessions() as session:
+        released = list(
+            (
+                await session.scalars(
+                    select(PJMEventOutbox).where(
+                        PJMEventOutbox.event_type == EventTypes.PM_TASKS_READY_FOR_DEV,
+                    )
+                )
+            ).all()
+        )
+        assert len(released) == (0 if partial else 1)

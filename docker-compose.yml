@@ -47,6 +47,11 @@ x-app-security-env: &app-security-env
   SECRET_KEY: ${SECRET_KEY:-dev-only-change-in-production}
   PM_API_KEY: ${PM_API_KEY:-}
   INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:-}
+  NATIVE_EXECUTOR_ENABLED: ${NATIVE_EXECUTOR_ENABLED:-false}
+  NATIVE_EXECUTOR_TIMEOUT_SECONDS: ${NATIVE_EXECUTOR_TIMEOUT_SECONDS:-90}
+  DELIVERY_HANDOFF_ENABLED: ${DELIVERY_HANDOFF_ENABLED:-false}
+  DELIVERY_CONTEXT_BASE_URL: ${DELIVERY_CONTEXT_BASE_URL:-}
+  DELIVERY_NATIVE_RM_BASE_URL: ${DELIVERY_NATIVE_RM_BASE_URL:-}
   INTERNAL_TRANSPORT_PROTECTION: ${INTERNAL_TRANSPORT_PROTECTION:-}
   A2A_JWT_SECRET: ${A2A_JWT_SECRET:-dev-only-change-in-production}
   CONTROL_PLANE_ENABLED: ${CONTROL_PLANE_ENABLED:-false}
@@ -54,6 +59,7 @@ x-app-security-env: &app-security-env
   CONTROL_PLANE_APPROVAL_ENFORCED: ${CONTROL_PLANE_APPROVAL_ENFORCED:-false}
   CONTROL_PLANE_LLM_BUDGET_ENFORCED: ${CONTROL_PLANE_LLM_BUDGET_ENFORCED:-false}
   CONTROL_PLANE_TOOL_BUDGET_ENFORCED: ${CONTROL_PLANE_TOOL_BUDGET_ENFORCED:-false}
+  CONTROL_PLANE_HTTP_ADAPTER_ALLOWLIST: ${CONTROL_PLANE_HTTP_ADAPTER_ALLOWLIST:-}
   CONTROL_PLANE_LOCAL_ADAPTER_ENABLED: ${CONTROL_PLANE_LOCAL_ADAPTER_ENABLED:-false}
   CONTROL_PLANE_LOCAL_ADAPTER_ALLOWLIST: ${CONTROL_PLANE_LOCAL_ADAPTER_ALLOWLIST:-}
   CELL_BOOTSTRAP_CONTROL_PLANE: ${CELL_BOOTSTRAP_CONTROL_PLANE:-true}
@@ -575,7 +581,7 @@ services:
     labels:
       - "traefik.enable=true"
       - "traefik.docker.network=${COMPOSE_PROJECT_NAME:-wisdoverse-cell}_frontend"
-      - "traefik.http.routers.web-auth.rule=PathPrefix(`/api/auth`) || Path(`/api/operator/control-plane`) || PathPrefix(`/api/operator/control-plane/`)"
+      - "traefik.http.routers.web-auth.rule=PathPrefix(`/api/auth`) || Path(`/api/operator/control-plane`) || PathPrefix(`/api/operator/control-plane/`) || PathPrefix(`/api/operator/requirements/`)"
       - "traefik.http.routers.web-auth.entrypoints=web"
       - "traefik.http.routers.web-auth.priority=300"
       - "traefik.http.routers.web-auth.service=web"

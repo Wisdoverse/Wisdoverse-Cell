@@ -9,10 +9,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 
-from agents.dev_agent.db.repository import (
-    DevTaskRepository,
-    DevWorkflowLogRepository,
-)
+from agents.dev_agent.core.repositories import DevWorkflowLogRepositoryPort
+from agents.dev_agent.db.repository import DevTaskRepository
 from agents.dev_agent.service.agent import DevAgent
 from shared.api import ApiErrorCode
 
@@ -103,7 +101,7 @@ class TestRuntimeWiring:
     async def test_handle_request_unknown_action_uses_error_code(self):
         agent, _ = _make_agent_with_db()
         mock_repo = AsyncMock(spec=DevTaskRepository)
-        mock_log_repo = AsyncMock(spec=DevWorkflowLogRepository)
+        mock_log_repo = AsyncMock(spec=DevWorkflowLogRepositoryPort)
 
         agent.set_repository(mock_repo)
         agent.set_log_repository(mock_log_repo)
@@ -233,7 +231,7 @@ class TestPendingTaskProcessing:
         mock_repo.list_planning_tasks = AsyncMock(return_value=[])
         mock_repo.count_active_workflows = AsyncMock(return_value=0)
         mock_repo.update_status = AsyncMock(return_value=True)
-        mock_log_repo = AsyncMock(spec=DevWorkflowLogRepository)
+        mock_log_repo = AsyncMock(spec=DevWorkflowLogRepositoryPort)
 
         lock_mock = MagicMock()
         lock_mock.scalar.return_value = True
@@ -295,7 +293,7 @@ class TestRetryReentry:
         mock_repo.list_pending_tasks = AsyncMock(return_value=[])
         mock_repo.list_planning_tasks = AsyncMock(return_value=[retry_task])
         mock_repo.count_active_workflows = AsyncMock(return_value=0)
-        mock_log_repo = AsyncMock(spec=DevWorkflowLogRepository)
+        mock_log_repo = AsyncMock(spec=DevWorkflowLogRepositoryPort)
 
         lock_mock = MagicMock()
         lock_mock.scalar.return_value = True
@@ -405,8 +403,8 @@ class TestApprovalContinuation:
         mock_repo.get_by_id = AsyncMock(return_value=task)
         mock_repo.update_status = AsyncMock(return_value=True)
 
-        mock_log_repo = AsyncMock(spec=DevWorkflowLogRepository)
-        mock_log_repo.get_by_task_id = AsyncMock(return_value=wf_log)
+        mock_log_repo = AsyncMock(spec=DevWorkflowLogRepositoryPort)
+        mock_log_repo.get_latest_plan = AsyncMock(return_value=wf_log)
 
         mock_forge = AsyncMock()
         mock_forge.create_workflow = AsyncMock(return_value="wf-approved")
@@ -447,8 +445,8 @@ class TestApprovalContinuation:
         mock_repo.get_by_id = AsyncMock(return_value=task)
         mock_repo.update_status = AsyncMock(return_value=True)
 
-        mock_log_repo = AsyncMock(spec=DevWorkflowLogRepository)
-        mock_log_repo.get_by_task_id = AsyncMock(return_value=wf_log)
+        mock_log_repo = AsyncMock(spec=DevWorkflowLogRepositoryPort)
+        mock_log_repo.get_latest_plan = AsyncMock(return_value=wf_log)
 
         agent._approval_gate = MagicMock()
         agent._approval_gate.approve_for_sensitive_action = AsyncMock()
@@ -491,8 +489,8 @@ class TestApprovalContinuation:
         mock_repo.get_by_id = AsyncMock(return_value=task)
         mock_repo.update_status = AsyncMock(return_value=True)
 
-        mock_log_repo = AsyncMock(spec=DevWorkflowLogRepository)
-        mock_log_repo.get_by_task_id = AsyncMock(return_value=wf_log)
+        mock_log_repo = AsyncMock(spec=DevWorkflowLogRepositoryPort)
+        mock_log_repo.get_latest_plan = AsyncMock(return_value=wf_log)
 
         mock_forge = AsyncMock()
         mock_forge.create_workflow = AsyncMock(return_value="wf-approved")
@@ -610,7 +608,7 @@ class TestAPIParameterConsistency:
         agent, _ = _make_agent_with_db()
         mock_repo = AsyncMock(spec=DevTaskRepository)
         mock_repo.update_status = AsyncMock(return_value=True)
-        mock_log_repo = AsyncMock(spec=DevWorkflowLogRepository)
+        mock_log_repo = AsyncMock(spec=DevWorkflowLogRepositoryPort)
 
         agent.set_repository(mock_repo)
         agent.set_log_repository(mock_log_repo)
@@ -626,7 +624,7 @@ class TestAPIParameterConsistency:
         agent, _ = _make_agent_with_db()
         mock_repo = AsyncMock(spec=DevTaskRepository)
         mock_repo.list_failed_tasks = AsyncMock(return_value=[])
-        mock_log_repo = AsyncMock(spec=DevWorkflowLogRepository)
+        mock_log_repo = AsyncMock(spec=DevWorkflowLogRepositoryPort)
 
         agent.set_repository(mock_repo)
         agent.set_log_repository(mock_log_repo)

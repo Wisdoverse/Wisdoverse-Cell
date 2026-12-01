@@ -652,6 +652,25 @@
     "approved": "审批通过",
     "rejected": "已拒绝"
   },
+  "nativeRequirementIntake": {
+    "title": "需求录入",
+    "sourceText": "需求原文",
+    "runIntake": "运行需求录入",
+    "recordingIntake": "正在记录需求…",
+    "intakeFailed": "无法运行需求录入。请查看执行状态。",
+    "unverifiedOutput": "此次运行没有返回经过验证的需求记录。",
+    "requirement": "提取的需求",
+    "loadReview": "加载交付审核",
+    "reviewFailed": "无法加载此需求及运行的交付审核。",
+    "confirmationRequired": "请先确认此需求，再将交接加入队列。",
+    "confirmationFailed": "无法验证确认结果，请重新加载交付审核。",
+    "projectId": "OpenProject 项目 ID",
+    "workPackageId": "OpenProject 工作包 ID",
+    "reviewReason": "交付审核理由",
+    "queueHandoff": "将交接加入队列",
+    "handoffFailed": "无法验证交接。请重新加载交付审核。",
+    "queued": "交接已加入任务分解队列。"
+  },
   "controlPlane": {
     "title": "工作流工作台",
     "operatorDescription": "在一个运营视角的工作台里规划目标、分配工作、处理审批并核对执行证据。",

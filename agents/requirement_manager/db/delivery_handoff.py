@@ -13,9 +13,12 @@ from sqlalchemy.orm import Mapped, mapped_column
 from shared.schemas.event import Event
 
 from ..core.domain.delivery_handoff import ConfirmedRequirementSnapshot, DeliveryHandoffReceipt
+from ..core.domain.meeting_source import NATIVE_EXECUTOR_SOURCE
 from ..models.base import Base
+from ..models.meeting import Meeting
 from ..models.requirement import Requirement
 from .repository import RequirementEventOutboxRepository
+from .unit_of_work import SqlAlchemyRequirementUnitOfWork
 
 
 class RequirementDeliveryHandoffTable(Base):
@@ -38,6 +41,7 @@ class RequirementDeliveryHandoffTable(Base):
 class SqlAlchemyDeliveryHandoffTransaction:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
+        self.requirement_uow = SqlAlchemyRequirementUnitOfWork(session)
 
     async def get_requirement(self, requirement_id: str) -> ConfirmedRequirementSnapshot | None:
         row = await self._session.scalar(
@@ -45,8 +49,26 @@ class SqlAlchemyDeliveryHandoffTransaction:
         )
         if row is None:
             return None
+        native_meetings = []
+        if row.source_meeting_ids:
+            native_meetings = list(
+                await self._session.scalars(
+                    select(Meeting)
+                    .where(
+                        Meeting.id.in_(row.source_meeting_ids),
+                        Meeting.source == NATIVE_EXECUTOR_SOURCE,
+                    )
+                    .limit(2)
+                )
+            )
         return ConfirmedRequirementSnapshot(
-            row.id, row.title, row.description, row.status, row.confirmed_by
+            row.id,
+            row.title,
+            row.description,
+            row.status,
+            row.confirmed_by,
+            native_meetings[0].id if native_meetings else None,
+            native_meetings[0].source_id if len(native_meetings) == 1 else None,
         )
 
     async def get_receipt(self, requirement_id: str) -> DeliveryHandoffReceipt | None:

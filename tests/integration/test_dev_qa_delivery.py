@@ -4,9 +4,12 @@ import asyncio
 import json
 import os
 from contextlib import AsyncExitStack, asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 import pytest
@@ -22,6 +25,7 @@ from agents.dev_agent.core.domain.qa_handoff import DevQAHandoff
 from agents.dev_agent.core.notifier import DevNotifier
 from agents.dev_agent.db.database import DatabaseManager
 from agents.dev_agent.models.dev import DevAgentEventOutbox, DevAgentTask, DevAgentWorkflowLog
+from agents.dev_agent.models.schemas import WorkflowPlan
 from agents.dev_agent.service.agent import DevAgent
 from agents.qa_agent.core.delivery_evidence import read_delivery_evidence
 from agents.qa_agent.db.database import DatabaseManager as QADatabaseManager
@@ -423,14 +427,21 @@ def gitlab_mr_http():
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             requests.append((self.path, self.headers["PRIVATE-TOKEN"]))
-            if self.path != "/api/v4/projects/42/merge_requests/7":
+            path = urlsplit(self.path)
+            if path.path == "/api/v4/projects/42/merge_requests" and parse_qs(path.query) == {
+                "source_branch": ["dev/wp-42"], "target_branch": ["main"], "state": ["opened"],
+            }:
+                payload = [{"iid": data["iid"], "web_url": "https://gitlab.example.test/merge_requests/7"}]
+            elif self.path == "/api/v4/projects/42/merge_requests/7":
+                payload = data
+            else:
                 self.send_error(404)
                 return
             status = data.get("_http_status", 200)
             if status != 200:
                 self.send_error(status)
                 return
-            raw = json.dumps(data).encode()
+            raw = json.dumps(payload).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(raw)))
@@ -448,6 +459,156 @@ def gitlab_mr_http():
         finally:
             server.shutdown()
             thread.join(timeout=2)
+
+
+async def test_postgres_normal_dev_intake_recovers_original_input_and_trace_after_qa_retry(
+    dev_database, gitlab_mr_http, monkeypatch,
+):
+    from agents.dev_agent.app import main as dev_app
+
+    database, _ = dev_database
+    base_url, mr, _ = gitlab_mr_http
+    mr["sha"] = _HEAD
+    gitlab = GitLabClient(base_url, "synthetic-private-token", _PROJECT)
+    notifier = AsyncMock(spec=DevNotifier)
+    publisher = AsyncMock()
+    publisher.publish.return_value = True
+    forge = AsyncMock()
+    forge.create_workflow.side_effect = ["workflow-1", "workflow-2"]
+    forge.get_status.return_value = {"status": "completed"}
+    plan = {
+        "name": "Dev delivery fixture",
+        "nodes": [{"name": "verify", "config": {"tags": ["review", "acceptance"],
+                                                "prompt": "Verify output and git push to dev/wp-42."}}],
+    }
+    planner = AsyncMock(side_effect=[
+        WorkflowPlan.model_validate({**plan, "name": "Original plan"}),
+        WorkflowPlan.model_validate({**plan, "name": "Rework plan"}),
+    ])
+
+    def agent():
+        dev = _agent(database, notifier, publisher=publisher, gitlab=gitlab)
+        dev._forge = forge
+        dev._planner.plan = planner
+        dev._scanner = AsyncMock()
+        dev._scanner.scan.return_value = SimpleNamespace(passed=True, issues=[])
+        return dev
+
+    monkeypatch.setattr(dev_app, "db_manager", database)
+    monkeypatch.setattr(dev_app, "_forge_client", forge)
+    monkeypatch.setattr(dev_app, "_gitlab_client", gitlab)
+    monkeypatch.setattr(settings, "dev_max_concurrent_workflows", 2)
+    trace_id = "trace-normal-pjm-intake"
+    intake = Event.create(
+        event_type=EventTypes.PM_TASKS_READY_FOR_DEV, source_agent="pjm-agent", trace_id=trace_id,
+        payload={"wp_id": 42, "tasks": [{
+            "id": 42, "title": "Preserve the report link", "description": "Use the existing report reference.",
+            "estimated_hours": 3.25, "parent_story": "Reporting", "related_files": ["agents/dev_agent/service/agent.py"],
+        }]},
+    )
+    status_request = {"action": "get_task_status", "wp_id": 42}
+
+    async def allow_poll(task_id):
+        async with database.session() as session:
+            task = await session.get(DevAgentTask, task_id)
+            task.workflow_started_at = datetime.now(UTC) - timedelta(minutes=1)
+            task.last_polled_at = None
+
+    try:
+        first = agent()
+        [created] = await first.handle_event(intake)
+        assert created.event_type == EventTypes.DEV_WORKFLOW_CREATED
+        assert await first.publish_event_via_outbox(created)
+        original = await first.handle_request(status_request)
+        assert original["status"] == "executing" and original["workflow_id"] == "workflow-1"
+        task_id = original["task_id"]
+        async with database.session() as session:
+            logs = list(await session.scalars(select(DevAgentWorkflowLog)))
+            assert len(logs) == 2
+            assert {row.workflow_json["metadata"]["trace_id"] for row in logs} == {trace_id}
+
+        restarted = agent()
+        monkeypatch.setattr(dev_app, "_get_agent", lambda: restarted)
+        await allow_poll(task_id)
+        await dev_app._reconcile()
+        reviewing = await restarted.handle_request(status_request)
+        assert reviewing["status"] == "reviewing"
+        old_trigger = reviewing["qa_handoff"]["qa_trigger_event_id"]
+        assert await restarted.handle_event(_qa_result("FAIL", trigger_id=old_trigger)) == []
+        assert (await restarted.handle_request(status_request))["status"] == "planning"
+
+        recovered = agent()
+        monkeypatch.setattr(dev_app, "_get_agent", lambda: recovered)
+        await dev_app._reconcile()
+        replanned = await recovered.handle_request(status_request)
+        assert replanned["status"] == "executing" and replanned["workflow_id"] == "workflow-2"
+        [original_input, rework_input] = [call.args[0].model_dump() for call in planner.await_args_list]
+        assert rework_input == original_input
+        assert original_input["description"] == "Use the existing report reference."
+        assert original_input["estimated_hours"] == 3.25
+        assert original_input["parent_story"] == "Reporting"
+        assert original_input["related_files"] == ["agents/dev_agent/service/agent.py"]
+
+        await allow_poll(task_id)
+        mr["sha"] = _NEW_HEAD
+        await dev_app._reconcile()
+        review = await recovered.handle_request(status_request)
+        new_trigger = review["qa_handoff"]["qa_trigger_event_id"]
+        assert new_trigger != old_trigger
+        assert await recovered.handle_event(_qa_result("PASS", trigger_id=old_trigger)) == []
+        assert (await recovered.handle_request(status_request))["status"] == "reviewing"
+        accepted = _qa_result("PASS", head=_NEW_HEAD, trigger_id=new_trigger)
+        assert await recovered.handle_event(accepted) == []
+        assert await recovered.handle_event(accepted) == []
+        final = await recovered.handle_request(status_request)
+        assert final["status"] == "completed" and final["retry_count"] == 1
+        assert final["qa_handoff"]["accepted_result"]["run_id"] == accepted.payload["run_id"]
+
+        async with database.session() as session:
+            logs = list(await session.scalars(select(DevAgentWorkflowLog)))
+            outbox = list(await session.scalars(select(DevAgentEventOutbox)))
+            assert len(logs) == 3
+            assert {row.workflow_json["metadata"]["trace_id"] for row in logs} == {trace_id}
+            assert {row.trace_id for row in outbox} == {trace_id}
+            assert [row.event_type for row in outbox].count(EventTypes.DEV_TASK_COMPLETED) == 1
+            assert {row.event_id for row in outbox if row.event_type == EventTypes.QA_RUN_REQUESTED} == {
+                old_trigger, new_trigger,
+            }
+        assert forge.run_workflow.await_count == 2
+        notifier.notify_task_completed.assert_awaited_once()
+    finally:
+        await gitlab.close()
+
+
+async def test_postgres_workflow_log_reads_use_timestamps_and_reject_ambiguous_history(dev_database):
+    from agents.dev_agent.core.repositories import AmbiguousWorkflowLogError
+    from agents.dev_agent.db.workflow_log_store import SqlAlchemyDevWorkflowLogStore
+
+    database, _ = dev_database
+    await _seed_reviewing_task(database)
+    task_id = "qa-delivery-task"
+    first_date = datetime.now(UTC) - timedelta(minutes=2)
+    last_date = first_date + timedelta(minutes=1)
+    intake = {"task_input": {"title": "original"}, "metadata": {"trace_id": "original-trace"}}
+    plan = {"name": "current", "nodes": [{"name": "review"}], "metadata": {"trace_id": "plan-trace"}}
+
+    async with database.session() as session:
+        store = SqlAlchemyDevWorkflowLogStore(session)
+        for data, timestamp in (
+            (intake, first_date), (intake, first_date), ({"task_input": {"title": "later"}}, last_date),
+            ({"name": "old", "nodes": []}, first_date), (plan, last_date), (plan, last_date),
+        ):
+            await store.create_log(task_id, workflow_json=data, created_at=timestamp)
+        assert (await store.get_original_intake(task_id)).workflow_json == intake
+        assert (await store.get_latest_plan(task_id)).workflow_json == plan
+        assert await store.get_trace_id(task_id) == "original-trace"
+
+        await store.create_log(task_id, workflow_json={**plan, "name": "other"}, created_at=last_date)
+        with pytest.raises(AmbiguousWorkflowLogError):
+            await store.get_latest_plan(task_id)
+        await store.create_log(task_id, workflow_json={**intake, "task_input": None}, created_at=first_date)
+        with pytest.raises(AmbiguousWorkflowLogError):
+            await store.get_original_intake(task_id)
 
 
 async def test_postgres_live_gitlab_head_and_scoped_callback_correlation(

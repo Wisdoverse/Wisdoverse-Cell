@@ -182,7 +182,7 @@ async def test_approve_workflow_requires_human_resolver_for_control_plane_id() -
     repo = AsyncMock()
     repo.get_by_id = AsyncMock(return_value=_task(status="awaiting_approval"))
     log_repo = AsyncMock()
-    log_repo.get_by_task_id = AsyncMock(
+    log_repo.get_latest_plan = AsyncMock(
         return_value=SimpleNamespace(
             workflow_json={
                 **_workflow_json(),
@@ -213,7 +213,7 @@ async def test_approve_workflow_resolves_approval_and_executes_plan() -> None:
     repo = AsyncMock()
     repo.get_by_id = AsyncMock(return_value=_task(status="awaiting_approval"))
     log_repo = AsyncMock()
-    log_repo.get_by_task_id = AsyncMock(
+    log_repo.get_latest_plan = AsyncMock(
         return_value=SimpleNamespace(
             workflow_json={
                 **_workflow_json(),
@@ -259,7 +259,7 @@ async def test_approve_workflow_handles_control_plane_approval_required() -> Non
     repo = AsyncMock()
     repo.get_by_id = AsyncMock(return_value=_task(status="awaiting_approval"))
     log_repo = AsyncMock()
-    log_repo.get_by_task_id = AsyncMock(
+    log_repo.get_latest_plan = AsyncMock(
         return_value=SimpleNamespace(workflow_json=_workflow_json())
     )
     approval_gate = AsyncMock()

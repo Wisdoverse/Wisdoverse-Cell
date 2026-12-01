@@ -2,8 +2,10 @@ import asyncio
 from unittest.mock import AsyncMock, call
 
 import pytest
-from structlog.testing import capture_logs
+from structlog import wrap_logger
+from structlog.testing import LogCapture
 
+from shared.app import runtime as runtime_module
 from shared.app.runtime import AgentRuntime
 from shared.schemas.agent import BaseAgent, RetryableEventError
 from shared.schemas.event import Event
@@ -102,7 +104,7 @@ async def test_runtime_retries_only_the_failed_result(event, use_outbox):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("error_type", [RetryableEventError, RuntimeError])
-async def test_runtime_reserves_redelivery_for_explicit_handler_errors(event, error_type):
+async def test_runtime_reserves_redelivery_for_explicit_handler_errors(event, error_type, monkeypatch):
     acknowledged = asyncio.Event()
 
     class Bus:
@@ -117,18 +119,23 @@ async def test_runtime_reserves_redelivery_for_explicit_handler_errors(event, er
     agent.handle_event = AsyncMock(side_effect=[error_type("synthetic details"), []])
     agent._event_bus = Bus()
     runtime = AgentRuntime(agent)
-    with capture_logs() as logs:
-        runtime.start_event_loop()
-        try:
-            await asyncio.wait_for(acknowledged.wait(), timeout=3)
-        finally:
-            await runtime.shutdown()
+    capture = LogCapture()
+    monkeypatch.setattr(runtime_module, "logger", wrap_logger(None, processors=[capture]))
+    runtime.start_event_loop()
+    try:
+        await asyncio.wait_for(acknowledged.wait(), timeout=3)
+    finally:
+        await runtime.shutdown()
 
     if error_type is RetryableEventError:
         assert agent.handle_event.await_args_list == [call(event), call(event)]
         agent._event_bus.publish_dlq.assert_not_awaited()
-        errors = [log["error"] for log in logs if "error" in log]
-        assert errors == ["RetryableEventError", "RetryableEventError"]
+        errors = [(log["event"], log["error"]) for log in capture.entries if log["log_level"] == "error"]
+        assert errors == [
+            ("event_handler_failed", "RetryableEventError"),
+            ("event_loop_crashed", "RetryableEventError"),
+        ]
+        assert "synthetic details" not in repr(capture.entries)
     else:
         agent.handle_event.assert_awaited_once_with(event)
         agent._event_bus.publish_dlq.assert_awaited_once_with(
