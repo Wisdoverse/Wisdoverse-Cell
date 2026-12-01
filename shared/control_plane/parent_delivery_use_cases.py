@@ -449,7 +449,6 @@ class ParentDelivery:
             await self.store.record_roster(
                 scope.claim, hash_evidence(request.model_dump(mode="json"))
             )
-            await self.uow.commit()
         return self._view(
             scope,
             status=roster.status,
@@ -536,5 +535,4 @@ class ParentDelivery:
         result = await self._settled(current)
         if result is None:
             raise ExecutionDenied("delivery_evidence_integrity_failed")
-        await self.uow.commit()
         return result

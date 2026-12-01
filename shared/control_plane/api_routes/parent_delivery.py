@@ -44,12 +44,14 @@ def create_parent_delivery_router(
         principal: OperatorPrincipal = Depends(require_operator),
     ):
         try:
-            return await ParentDelivery(uow, ParentDeliveryGateway()).start(
+            result = await ParentDelivery(uow, ParentDeliveryGateway()).start(
                 resolve_company(body.company_id),
                 work_item_id,
                 body,
                 principal.actor_id,
             )
+            await uow.commit()
+            return result
         except ExecutionDenied as exc:
             raise_control_plane_api_error(status_code=exc.status_code, detail=exc.reason)
 
@@ -61,12 +63,14 @@ def create_parent_delivery_router(
         principal: OperatorPrincipal = Depends(require_operator),
     ):
         try:
-            return await ParentDelivery(uow, ParentDeliveryGateway()).complete(
+            result = await ParentDelivery(uow, ParentDeliveryGateway()).complete(
                 resolve_company(body.company_id),
                 work_item_id,
                 body,
                 principal.actor_id,
             )
+            await uow.commit()
+            return result
         except ExecutionDenied as exc:
             raise_control_plane_api_error(status_code=exc.status_code, detail=exc.reason)
 
