@@ -13,7 +13,7 @@ import pytest
     ("pool", "concurrency", "extra_args"),
     [(1, 1, ()), (4, 4, ("--align-run-finalization",))],
 )
-def test_control_plane_commands_finish_with_one_connection_per_request(
+def test_postgres_control_plane_commands_finish_with_one_connection_per_request(
     pool, concurrency, extra_args,
 ):
     if not os.environ.get("TEST_DATABASE_URL", "").startswith("postgresql+asyncpg://"):

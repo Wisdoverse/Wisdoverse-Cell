@@ -18,17 +18,17 @@ import uvicorn
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-os.environ.setdefault("PM_API_KEY", "synthetic-browser-api-key")
-
 API = "/api/v1/control-plane"
 AUTH = {
-    "X-API-Key": os.environ["PM_API_KEY"],
+    "X-API-Key": "synthetic-browser-api-key",
     "X-Internal-Key": "synthetic-browser-internal",
     "X-Control-Plane-Operator-Token": "synthetic-browser-operator",
 }
 
 
 async def main(args):
+    os.environ["PM_API_KEY"] = AUTH["X-API-Key"]
+
     from scripts import roadmap_acceptance_server as fixture
     from shared.control_plane import work_item_execution_use_cases
     from shared.control_plane.run_evidence import hash_evidence

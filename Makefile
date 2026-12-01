@@ -27,6 +27,7 @@ PYTEST_PUBLIC_PATHS = \
 	tests/control_plane/test_goal_store.py \
 	tests/control_plane/test_work_item_store.py \
 	tests/control_plane/test_agent_run_store.py \
+	tests/control_plane/test_agent_runner_process.py \
 	tests/control_plane/test_decision_store.py \
 	tests/control_plane/test_artifact_store.py \
 	tests/control_plane/test_approval_store.py \

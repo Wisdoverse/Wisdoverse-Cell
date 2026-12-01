@@ -136,13 +136,17 @@ jobs:
         env:
           TEST_DATABASE_URL: postgresql+asyncpg://wisdoverse_cell:wisdoverse_cell@127.0.0.1:5433/wisdoverse_cell_migration_test
         run: |
-          python -m pytest -q tests/control_plane/test_execution_governance.py shared/evolution/tests/test_skill_release_postgres.py -k postgres --junitxml=/tmp/execution-concurrency.xml
+          python -m pytest -q \
+            tests/control_plane/test_execution_governance.py \
+            shared/evolution/tests/test_skill_release_postgres.py \
+            tests/integration/test_control_plane_command_connections.py \
+            -k postgres --junitxml=/tmp/execution-concurrency.xml
           python - <<'PY'
           import sys
           import xml.etree.ElementTree as ET
 
           cases = ET.parse('/tmp/execution-concurrency.xml').findall('.//testcase')
-          if len(cases) != 7 or any(case.find('skipped') is not None for case in cases):
+          if len(cases) != 9 or any(case.find('skipped') is not None for case in cases):
               sys.exit('PostgreSQL execution concurrency test was skipped or not collected')
           if any(case.find('failure') is not None or case.find('error') is not None for case in cases):
               sys.exit('PostgreSQL execution concurrency test failed')

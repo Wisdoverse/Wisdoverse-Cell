@@ -89,3 +89,7 @@ The C4 follow-up reused the original workload and pool. Each revision ran two fr
 | Candidate with stdin fix | 16 / 16 | 4 | 1.69 | 1.69 | 1,861 / 2,433 | 2,153 / 2,650 |
 
 All 12 follow-up baseline failures were PostgreSQL deadlocks. The C1 observations above apply to the session and lock changes.
+
+## Continuous integration
+
+The public Python suite includes the three real-child process cases. The PostgreSQL execution-concurrency gate includes both pool and lock cases. Its JUnit check requires all nine selected cases to pass.
