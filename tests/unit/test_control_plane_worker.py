@@ -33,7 +33,8 @@ def worker_config(health_file: Path, **updates) -> WorkerConfig:
 
 
 @pytest.mark.public
-def test_run_once_posts_scheduler_contract_with_both_auth_headers(tmp_path):
+@pytest.mark.parametrize("api_key", ["", "fixture-api-key"])
+def test_run_once_posts_scheduler_contract_with_configured_auth_headers(tmp_path, api_key):
     seen = {}
 
     def handler(request):
@@ -42,7 +43,7 @@ def test_run_once_posts_scheduler_contract_with_both_auth_headers(tmp_path):
 
     async def scenario():
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            worker = HeartbeatWorker(worker_config(tmp_path / "health"), client)
+            worker = HeartbeatWorker(worker_config(tmp_path / "health", api_key=api_key), client)
             assert await worker.run_once() == 0
 
     asyncio.run(scenario())
@@ -52,6 +53,7 @@ def test_run_once_posts_scheduler_contract_with_both_auth_headers(tmp_path):
     assert request.read() == b'{"company_id":"cmp_test","limit":500}'
     assert request.headers["X-Internal-Key"] == "internal-test-secret"
     assert request.headers["X-Control-Plane-Operator-Token"] == "operator-test-secret"
+    assert request.headers.get("X-API-Key") == (api_key or None)
     health_file = tmp_path / "health"
     assert health_file.exists()
     assert stat.S_IMODE(health_file.stat().st_mode) == 0o600
@@ -112,6 +114,20 @@ def test_healthcheck_requires_recent_private_timestamp(tmp_path):
     assert not health_is_fresh(path, max_age_seconds=10, now=path.stat().st_mtime + 11)
     os.chmod(path, 0o644)
     assert not health_is_fresh(path, max_age_seconds=10)
+
+
+@pytest.mark.public
+@pytest.mark.parametrize("configured", [None, "", "http://ai-core:8000/"])
+def test_worker_targets_configured_topology(monkeypatch, configured):
+    monkeypatch.setenv("CONTROL_PLANE_COMPANY_ID", "cmp_test")
+    monkeypatch.setenv("CONTROL_PLANE_WORKER_INTERNAL_KEY", "fixture-internal")
+    monkeypatch.setenv("CONTROL_PLANE_WORKER_OPERATOR_TOKEN", "fixture-operator")
+    if configured is None:
+        monkeypatch.delenv("CONTROL_PLANE_BASE_URL", raising=False)
+    else:
+        monkeypatch.setenv("CONTROL_PLANE_BASE_URL", configured)
+    expected = "http://ai-core:8000" if configured else "http://cell:8000"
+    assert WorkerConfig.from_env().base_url == expected
 
 
 @pytest.mark.public

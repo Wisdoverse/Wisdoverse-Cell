@@ -19,6 +19,7 @@ services:
       CONTROL_PLANE_WORKER_HEALTH_FILE: /tmp/control-plane-worker.health
       CONTROL_PLANE_WORKER_INTERNAL_KEY: ${CONTROL_PLANE_WORKER_INTERNAL_KEY:-${INTERNAL_SERVICE_KEY:-}}
       CONTROL_PLANE_WORKER_OPERATOR_TOKEN: ${CONTROL_PLANE_WORKER_OPERATOR_TOKEN:-}
+      PM_API_KEY: ${PM_API_KEY:-}
     networks:
       - backend
     healthcheck:
