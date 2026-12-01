@@ -150,15 +150,18 @@ class DevTaskRepository:
         await self.session.flush()
         return True
 
-    async def mark_polled(self, task_id: DevTaskId, *, polled_at: datetime) -> bool:
-        task = await self.get_by_id(task_id)
-        if not task:
+    async def mark_polled(
+        self, task_id: DevTaskId, *, polled_at: datetime, expected_status: TaskStatus | None = None,
+    ) -> bool:
+        query = update(DevAgentTask).where(DevAgentTask.id == str(task_id))
+        if expected_status is not None:
+            query = query.where(DevAgentTask.status == expected_status)
+        updated = await self.session.scalar(
+            query.values(last_polled_at=polled_at, updated_at=polled_at).returning(DevAgentTask.id)
+        )
+        if updated is None and expected_status is None:
             logger.error("mark_polled_task_not_found", task_id=task_id)
-            return False
-        task.last_polled_at = polled_at
-        task.updated_at = polled_at
-        await self.session.flush()
-        return True
+        return updated is not None
 
     async def list_active_tasks(self) -> list[DevAgentTask]:
         result = await self.session.execute(

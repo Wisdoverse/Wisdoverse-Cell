@@ -1325,11 +1325,13 @@ async def test_native_dev_broker_restart_and_forge_checkpoint(
     async def start_agent():
         runtime = AgentRuntime(new_agent())
         await runtime.startup()
-        monkeypatch.setattr(dev_app.app.state, "runtime", runtime, raising=False)
-        runtime.start_event_loop()
+        previous_runtime = dev_app.app.state.runtime
+        dev_app.app.state.runtime = runtime
         try:
+            runtime.start_event_loop()
             yield runtime.agent
         finally:
+            dev_app.app.state.runtime = previous_runtime
             await runtime.shutdown()
 
     async def inspect(client, body=query):
@@ -1389,6 +1391,16 @@ async def test_native_dev_broker_restart_and_forge_checkpoint(
                 started = await restarted.handle_request(status_request)
                 assert started["status"] == "executing" and started["task_id"] == initial["task_id"]
                 assert requests.count(("POST", "/api/v1/workflows/forge-fixture-1/run")) == 1
+
+                from agents.dev_agent.core.domain.lifecycle.task_lifecycle import PLANNING
+                from agents.dev_agent.db.task_store import SqlAlchemyDevTaskStore
+
+                async with database.session() as session:
+                    store = SqlAlchemyDevTaskStore(session)
+                    assert not await store.mark_polled(
+                        started["task_id"], polled_at=datetime.now(UTC), expected_status=PLANNING,
+                    )
+                    assert (await store.get_by_id(started["task_id"])).last_polled_at is None
 
                 async def complete(workflow_id):
                     workflows[workflow_id]["status"] = "completed"

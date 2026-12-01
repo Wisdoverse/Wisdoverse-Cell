@@ -133,7 +133,9 @@ class DevTaskRepositoryPort(Protocol):
     ) -> bool:
         """Persist a task lifecycle transition."""
 
-    async def mark_polled(self, task_id: DevTaskId, *, polled_at: datetime) -> bool:
+    async def mark_polled(
+        self, task_id: DevTaskId, *, polled_at: datetime, expected_status: TaskStatus | None = None,
+    ) -> bool:
         """Persist that an external workflow status poll was attempted."""
 
     async def list_active_tasks(self) -> list[DevTaskRecord]:

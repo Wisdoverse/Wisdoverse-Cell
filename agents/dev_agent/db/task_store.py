@@ -71,10 +71,10 @@ class SqlAlchemyDevTaskStore(DevTaskRepositoryPort):
             **kwargs,
         )
 
-    async def mark_polled(self, task_id: DevTaskId, *, polled_at) -> bool:
+    async def mark_polled(self, task_id: DevTaskId, *, polled_at, expected_status: TaskStatus | None = None) -> bool:
         return await self._tasks.mark_polled(
             DevTaskId(str(task_id)),
-            polled_at=polled_at,
+            polled_at=polled_at, expected_status=expected_status,
         )
 
     async def list_active_tasks(self):

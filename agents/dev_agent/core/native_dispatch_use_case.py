@@ -77,7 +77,10 @@ class NativeDispatchUseCase:
         for task in candidates:
             try:
                 async with self._uow_factory() as uow:
-                    await uow.tasks.mark_polled(task.id, polled_at=datetime.now(UTC))
+                    if not await uow.tasks.mark_polled(
+                        task.id, polled_at=datetime.now(UTC), expected_status=task.status,
+                    ):
+                        continue
                     await uow.commit()
                 await self.advance(task.id)
             except Exception as exc:
