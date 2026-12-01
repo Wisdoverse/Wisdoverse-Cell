@@ -153,6 +153,36 @@ describe("CommandCenter", () => {
     vi.mocked(listControlPlaneWorkItems).mockReset();
   });
 
+  it("does not count a catalog-active agent with only a completed run as running", async () => {
+    vi.mocked(listControlPlaneAgents).mockResolvedValue({
+      agents: [makeAgent()],
+      total: 1,
+    });
+    vi.mocked(listControlPlaneRuns).mockResolvedValue({
+      runs: [makeRun("succeeded")],
+    });
+    vi.mocked(listControlPlaneWorkItems).mockResolvedValue({
+      work_items: [],
+      total: 0,
+    });
+    vi.mocked(listControlPlaneApprovals).mockResolvedValue({
+      approvals: [],
+    });
+
+    render(
+      <SWRConfig value={{ provider: () => new Map() }}>
+        <CommandCenter />
+      </SWRConfig>,
+    );
+
+    await waitFor(() => {
+      expect(readMetric("stats.running")).toBe("0");
+    });
+    expect(readMetric("stats.attention")).toBe("0");
+    expect(readMetric("stats.errors")).toBe("0");
+    expect(readMetric("stats.pendingApprovals")).toBe("0");
+  });
+
   it("renders the operator command center with live queue and approval signals", async () => {
     vi.mocked(listControlPlaneAgents).mockResolvedValue({
       agents: [makeAgent()],

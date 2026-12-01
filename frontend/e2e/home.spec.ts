@@ -18,8 +18,10 @@ test.describe("Home page", () => {
     }
   });
 
-  test("displays greeting banner", async ({ page }) => {
-    await expect(page.locator("h1")).toBeVisible();
+  test("displays the command center greeting", async ({ page }) => {
+    await expect(
+      page.getByRole("heading", { level: 1, name: /^Good (morning|afternoon|evening)$/ }),
+    ).toBeVisible();
   });
 
   test("displays agent fleet grid", async ({ page }) => {

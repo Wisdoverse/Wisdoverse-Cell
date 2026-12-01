@@ -154,10 +154,6 @@ export function workItemsForAgent(
   return workItems.filter((workItem) => workItem.owner_agent_id === agentId);
 }
 
-export function countOpenWorkItems(workItems: ControlPlaneWorkItem[]): number {
-  return workItems.filter((workItem) => OPEN_WORK_STATUSES.has(workItem.status)).length;
-}
-
 export function selectPriorityWorkItem(
   workItems: ControlPlaneWorkItem[],
 ): ControlPlaneWorkItem | undefined {
@@ -232,6 +228,9 @@ export function summarizeHomeCommandCenter(input: {
     ),
   );
   const pendingApprovals = input.approvals.filter((approval) => approval.status === "pending");
+  const openWorkCount = input.workItems.filter((workItem) =>
+    OPEN_WORK_STATUSES.has(workItem.status),
+  ).length;
   const blockedWorkCount = input.workItems.filter((workItem) =>
     ATTENTION_WORK_STATUSES.has(workItem.status),
   ).length;
@@ -239,14 +238,14 @@ export function summarizeHomeCommandCenter(input: {
 
   return {
     runningCount: runtimes.filter((runtime) => runtime.status === "running").length,
-    attentionCount: countOpenWorkItems(input.workItems) + pendingApprovals.length,
+    attentionCount: openWorkCount + pendingApprovals.length,
     errorCount:
       runtimes.reduce((total, runtime) => total + runtime.error_count, 0) +
       input.workItems.filter((workItem) => workItem.status === "failed" && !workItem.owner_agent_id)
         .length,
     pendingApprovalCount: pendingApprovals.length,
     agentCount: input.agents.length,
-    openWorkCount: countOpenWorkItems(input.workItems),
+    openWorkCount,
     blockedWorkCount,
     approvalWorkCount: input.workItems.filter((workItem) => workItem.status === "awaiting_approval")
       .length,
