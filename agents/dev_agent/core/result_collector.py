@@ -31,7 +31,7 @@ from .domain.lifecycle.task_lifecycle import (
 from .domain.qa_handoff import (
     RETRYABLE_QA_RECOVERY,
     DevQAHandoff,
-    QADeliveryResult,
+    QAHandoffSupersession,
     QARecoveryReason,
     read_mr_head,
 )
@@ -168,10 +168,12 @@ class ResultCollector:
         return events
 
     async def prepare_qa_handoff(
-        self, task: DevTaskRecord, *, allow_retry: bool = False
+        self, task: DevTaskRecord, *, allow_retry: bool = False, supersede_reason: str | None = None
     ) -> Event | None:
         """Stage QA for a verified new head or an explicitly retried handoff."""
         if task.status not in (MR_CREATED, REVIEWING) or not task.workflow_id:
+            return None
+        if supersede_reason is not None and (task.status != REVIEWING or not task.qa_handoff):
             return None
         project_id, mr_iid = task.gitlab_project_id, task.mr_iid
         if not project_id or not mr_iid or project_id != self._config.gitlab_project_id:
@@ -179,6 +181,12 @@ class ResultCollector:
         head_sha, _ = await self._current_mr_head(task, project_id, mr_iid)
         if head_sha is None:
             return None
+        agent_name = self._infer_agent_name(task)
+        runtime = get_runtime_module(agent_name)
+        if runtime is None or not runtime.implemented:
+            return None
+        runtime_target = runtime.package_path.replace(".", "/")
+        supersession = None
         if task.qa_handoff:
             try:
                 previous = DevQAHandoff.model_validate(task.qa_handoff)
@@ -187,20 +195,23 @@ class ResultCollector:
             same_head = (previous.gitlab_project_id, previous.mr_iid, previous.head_sha) == (
                 project_id, mr_iid, head_sha
             )
-            retrying = (
-                allow_retry
-                and previous.workflow_id == task.workflow_id
-                and previous.wp_id == task.wp_id
-                and previous.accepted_result is None
-                and previous.recovery_reason in RETRYABLE_QA_RECOVERY
-            )
-            if same_head and not retrying:
+            waiting = previous.binds_task(
+                workflow_id=task.workflow_id, wp_id=task.wp_id, gitlab_project_id=project_id, mr_iid=mr_iid,
+            ) and previous.accepted_result is None
+            if supersede_reason is not None:
+                if (
+                    not same_head or not waiting or previous.recovery_reason is not None
+                    or (previous.agent_name, previous.runtime_target) != (agent_name, runtime_target)
+                ):
+                    return None
+                supersession = QAHandoffSupersession(
+                    superseded_qa_trigger_event_id=previous.qa_trigger_event_id, reason=supersede_reason,
+                )
+            elif same_head and not (
+                allow_retry and waiting and previous.recovery_reason in RETRYABLE_QA_RECOVERY
+            ):
                 return None
 
-        agent_name = self._infer_agent_name(task)
-        runtime = get_runtime_module(agent_name)
-        if runtime is None or not runtime.implemented:
-            return None
         event = Event.create(
             event_type=EventTypes.QA_RUN_REQUESTED,
             source_agent="dev-agent",
@@ -212,6 +223,7 @@ class ResultCollector:
                 "mr_iid": mr_iid,
                 "gitlab_project_id": project_id,
                 "requested_by": "dev-agent",
+                **(supersession.model_dump() if supersession is not None else {}),
             },
         )
         handoff = DevQAHandoff(
@@ -222,7 +234,8 @@ class ResultCollector:
             head_sha=head_sha,
             qa_trigger_event_id=event.event_id,
             agent_name=agent_name,
-            runtime_target=runtime.package_path.replace(".", "/"),
+            runtime_target=runtime_target,
+            supersession=supersession,
         )
         await self._repo.save_qa_handoff(task.id, handoff.model_dump(exclude_none=True))
         if task.status == MR_CREATED:
@@ -231,22 +244,10 @@ class ResultCollector:
         return event
 
     async def verify_qa_result(
-        self, task: DevTaskRecord, result: QADeliveryResult
+        self, task: DevTaskRecord, handoff: DevQAHandoff
     ) -> DevQAHandoff | None:
-        """Match the QA result and record any obstacle to live head verification."""
-        try:
-            handoff = DevQAHandoff.model_validate(task.qa_handoff)
-        except ValidationError:
-            return None
-        if (
-            handoff.accepted_result is not None
-            or handoff.workflow_id != task.workflow_id
-            or handoff.wp_id != task.wp_id
-            or handoff.gitlab_project_id != task.gitlab_project_id
-            or handoff.gitlab_project_id != self._config.gitlab_project_id
-            or handoff.mr_iid != task.mr_iid
-            or not result.matches(handoff)
-        ):
+        """Check the live MR for a result that locally matches the task."""
+        if handoff.gitlab_project_id != self._config.gitlab_project_id:
             return None
         current_head, reason = await self._current_mr_head(
             task, handoff.gitlab_project_id, handoff.mr_iid

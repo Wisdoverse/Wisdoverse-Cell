@@ -872,6 +872,7 @@ class QARunRequestedPayload(BaseModel):
     gitlab_project_id: int | None = Field(default=None, ge=1)
     requested_by: str = Field(default="system")
     reason: str | None = None
+    superseded_qa_trigger_event_id: str | None = Field(default=None, min_length=1, max_length=64)
 
 
 class QASourceEvidencePayload(BaseModel):

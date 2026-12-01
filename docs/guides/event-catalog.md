@@ -697,6 +697,11 @@ its rework budget. An operator can refresh against the current trigger to
 request QA again after Dev verifies the live head. The refresh stages a new
 trigger ID.
 
+When a matching completion arrives without a configured GitLab verifier, Dev records
+`gitlab_mr_unavailable` for the current attempt. The lookup and matching checks run first.
+An operator can supersede a waiting legacy attempt on the same verified head.
+The replacement `qa.run-requested` records `superseded_qa_trigger_event_id` and `reason`.
+
 Dev records the accepted result and stages any resulting terminal event in
 `dev_agent_event_outbox` in the same transaction as the task transition.
 A replay against a terminal task stages no additional event.

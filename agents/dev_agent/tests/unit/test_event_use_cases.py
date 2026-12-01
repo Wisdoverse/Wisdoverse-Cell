@@ -218,17 +218,7 @@ async def test_tasks_ready_processes_sanitized_tasks_and_commits() -> None:
 
 @pytest.mark.asyncio
 async def test_qa_result_stages_before_commit_and_eagerly_publishes_after_commit() -> None:
-    task = SimpleNamespace(id="dev-1", status="reviewing", mr_iid=7)
-    repo = AsyncMock()
-    repo.lock_by_mr_iid = AsyncMock(return_value=task)
-    result_event = Event.create(
-        event_type=EventTypes.DEV_TASK_COMPLETED,
-        source_agent="dev-agent",
-        payload={"task_id": "dev-1"},
-    )
-    collector = AsyncMock()
-    collector.handle_qa_result = AsyncMock(return_value=[result_event])
-    collector.verify_qa_result.return_value = DevQAHandoff(
+    handoff = DevQAHandoff(
         workflow_id="wf-dev-1",
         wp_id=1,
         gitlab_project_id=42,
@@ -238,6 +228,20 @@ async def test_qa_result_stages_before_commit_and_eagerly_publishes_after_commit
         agent_name="dev-agent",
         runtime_target="agents/dev_agent",
     )
+    task = SimpleNamespace(
+        id="dev-1", status="reviewing", mr_iid=7, workflow_id="wf-dev-1", wp_id=1,
+        gitlab_project_id=42, qa_handoff=handoff.model_dump(),
+    )
+    repo = AsyncMock()
+    repo.lock_by_mr_iid = AsyncMock(return_value=task)
+    result_event = Event.create(
+        event_type=EventTypes.DEV_TASK_COMPLETED,
+        source_agent="dev-agent",
+        payload={"task_id": "dev-1"},
+    )
+    collector = AsyncMock()
+    collector.handle_qa_result = AsyncMock(return_value=[result_event])
+    collector.verify_qa_result.return_value = handoff
     use_case, context = _use_case(repo=repo, collector=collector)
 
     async def add_before_commit(event):
@@ -263,6 +267,7 @@ async def test_qa_result_stages_before_commit_and_eagerly_publishes_after_commit
 
     assert result == []
     repo.lock_by_mr_iid.assert_awaited_once_with(42, 7)
+    collector.verify_qa_result.assert_awaited_once_with(task, handoff)
     accepted = repo.save_qa_handoff.await_args.args[1]["accepted_result"]
     assert accepted["run_id"] == _CALLBACK["run_id"]
     context.uow.outbox.add.assert_awaited_once_with(result_event)

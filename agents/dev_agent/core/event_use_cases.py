@@ -55,14 +55,14 @@ class DevResultCollectorPort(Protocol):
         """Handle one QA result payload."""
 
     async def prepare_qa_handoff(
-        self, task: DevTaskRecord, *, allow_retry: bool = False
+        self, task: DevTaskRecord, *, allow_retry: bool = False, supersede_reason: str | None = None
     ) -> Event | None:
         """Prepare the current MR head for QA."""
 
     async def verify_qa_result(
-        self, task: DevTaskRecord, result: QADeliveryResult
+        self, task: DevTaskRecord, handoff: DevQAHandoff
     ) -> DevQAHandoff | None:
-        """Verify a callback against the owner task and live MR."""
+        """Verify a locally matched callback against the live MR."""
 
     async def notify_qa_result(self, task: DevTaskRecord, events: list[Event]) -> None:
         """Notify observers about a committed QA result."""
@@ -273,18 +273,22 @@ class DevEventUseCase:
                 )
                 return []
 
-            log_repo = uow.workflow_logs
-            collector = self._result_collector_factory(repo, log_repo)
-            if not collector:
-                logger.warning(
-                    "result_collector_not_available",
-                    msg="Cannot process QA result - GitLab client not configured",
-                )
+            handoff = _waiting_qa_handoff(task)
+            if handoff is None or not completed.matches(handoff):
+                logger.info("qa_result_stale_or_unverified", event_id=event.event_id)
                 return []
 
-            handoff = await collector.verify_qa_result(task, completed)
+            collector = self._result_collector_factory(repo, uow.workflow_logs)
+            if collector is None:
+                logger.warning("result_collector_not_available", task_id=task.id)
+                if handoff.recovery_reason in (None, "qa_source_unavailable"):
+                    unavailable = handoff.model_copy(update={"recovery_reason": "gitlab_mr_unavailable"})
+                    await repo.save_qa_handoff(task.id, unavailable.model_dump(exclude_none=True))
+                    await uow.commit()
+                return []
+
+            handoff = await collector.verify_qa_result(task, handoff)
             if handoff is None:
-                logger.info("qa_result_stale_or_unverified", event_id=event.event_id)
                 return []
             if handoff.recovery_reason is not None:
                 await repo.save_qa_handoff(task.id, handoff.model_dump(exclude_none=True))
@@ -322,17 +326,10 @@ class DevEventUseCase:
             task = await repo.lock_by_qa_trigger(completion.qa_trigger_event_id)
             if task is None or task.status != REVIEWING:
                 return
-            try:
-                handoff = DevQAHandoff.model_validate(task.qa_handoff)
-            except ValidationError:
-                return
+            handoff = _waiting_qa_handoff(task)
             if (
-                handoff.workflow_id != task.workflow_id
-                or handoff.wp_id != task.wp_id
-                or handoff.gitlab_project_id != task.gitlab_project_id
-                or handoff.mr_iid != task.mr_iid
+                handoff is None
                 or handoff.agent_name != completion.agent_name
-                or handoff.accepted_result is not None
                 or handoff.recovery_reason is not None
             ):
                 return
@@ -344,6 +341,14 @@ class DevEventUseCase:
         task_id = request.get("task_id")
         if not isinstance(task_id, str) or not task_id.strip() or len(task_id) > 256:
             return request_error("task_id required", "task_id_required")
+        supersede_reason = request.get("supersede_reason")
+        if "supersede_reason" in request:
+            if (
+                not isinstance(supersede_reason, str) or not 1 <= len(supersede_reason.strip()) <= 240
+                or not supersede_reason.strip().isprintable()
+            ):
+                return request_error("Invalid QA supersession reason", "qa_handoff_invalid_supersede_reason")
+            supersede_reason = supersede_reason.strip()
         async with self._uow_factory() as uow:
             task = await uow.tasks.lock_by_id(DevTaskId(task_id))
             if task is None or task.status not in (MR_CREATED, REVIEWING):
@@ -359,7 +364,9 @@ class DevEventUseCase:
             collector = self._result_collector_factory(uow.tasks, uow.workflow_logs)
             if collector is None:
                 return request_error("GitLab is not configured", "dev_gitlab_not_configured")
-            staged = await collector.prepare_qa_handoff(task, allow_retry=True)
+            staged = await collector.prepare_qa_handoff(
+                task, allow_retry=True, supersede_reason=supersede_reason,
+            )
             if staged is None:
                 return {"status": "not_staged", "task_id": task_id}
             await uow.outbox.add(staged)
@@ -367,6 +374,19 @@ class DevEventUseCase:
 
         await self._publish_staged_events([staged])
         return {"status": "qa_requested", "task_id": task_id, "qa_trigger_event_id": staged.event_id}
+
+
+def _waiting_qa_handoff(task: DevTaskRecord) -> DevQAHandoff | None:
+    try:
+        handoff = DevQAHandoff.model_validate(task.qa_handoff)
+    except ValidationError:
+        return None
+    if handoff.accepted_result is not None or not handoff.binds_task(
+        workflow_id=task.workflow_id, wp_id=task.wp_id,
+        gitlab_project_id=task.gitlab_project_id, mr_iid=task.mr_iid,
+    ):
+        return None
+    return handoff
 
 
 def _trace_id(event: Event) -> str | None:

@@ -206,7 +206,7 @@ jobs:
           import xml.etree.ElementTree as ET
 
           cases = ET.parse('/tmp/roadmap-acceptance.xml').findall('.//testcase')
-          if len(cases) != 29 or any(case.find('skipped') is not None for case in cases):
+          if len(cases) != 31 or any(case.find('skipped') is not None for case in cases):
               sys.exit('Roadmap PostgreSQL acceptance was skipped or not collected')
           if any(case.find('failure') is not None or case.find('error') is not None for case in cases):
               sys.exit('Roadmap PostgreSQL acceptance failed')
@@ -230,7 +230,18 @@ jobs:
         env:
           TEST_DATABASE_URL: postgresql+asyncpg://wisdoverse_cell:wisdoverse_cell@127.0.0.1:5433/wisdoverse_cell_migration_test
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
-        run: python -m pytest -q tests/unit/test_dev_migration_rehearsal.py tests/integration/test_dev_migration_rehearsal.py
+        run: |
+          python -m pytest -q tests/unit/test_dev_migration_rehearsal.py tests/integration/test_dev_migration_rehearsal.py --junitxml=/tmp/dev-migration-contracts.xml
+          python - <<'PYTEST_GATE'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          cases = ET.parse('/tmp/dev-migration-contracts.xml').findall('.//testcase')
+          if len(cases) != 30 or any(case.find('skipped') is not None for case in cases):
+              sys.exit('Dev migration contracts were skipped or not collected')
+          if any(case.find('failure') is not None or case.find('error') is not None for case in cases):
+              sys.exit('Dev migration contracts failed')
+          PYTEST_GATE
       - name: Upload sanitized migration evidence
         if: always()
         uses: actions/upload-artifact@v7

@@ -22,6 +22,14 @@ def upgrade():
 
 
 def downgrade():
+    connection = op.get_bind()
+    if connection.dialect.name == "postgresql":
+        connection.execute(sa.text("LOCK TABLE dev_agent_tasks IN ACCESS EXCLUSIVE MODE"))
+    if connection.scalar(sa.text(
+        "SELECT 1 FROM dev_agent_tasks WHERE gitlab_project_id IS NOT NULL "
+        "OR (qa_handoff IS NOT NULL AND CAST(qa_handoff AS TEXT) <> 'null') LIMIT 1"
+    )):
+        raise RuntimeError("Dev QA handoff downgrade requires empty durable project and handoff fields")
     op.drop_index("uq_dev_tasks_gitlab_mr", table_name="dev_agent_tasks")
     op.drop_column("dev_agent_tasks", "qa_handoff")
     op.drop_column("dev_agent_tasks", "gitlab_project_id")

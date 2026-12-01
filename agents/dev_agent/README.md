@@ -89,6 +89,12 @@ MR and preserves the Forge workflow and rework budget. A `qa_requested`
 response includes the new trigger ID. A `not_staged` response means Dev found
 no eligible head. Read the task again if Dev returns `qa_handoff_trigger_conflict`.
 
+If legacy QA consumed the current trigger without a verified receipt, include
+`supersede_reason` with the exact current trigger. Use a short reason that identifies the operator decision.
+Dev verifies the same workflow, project, branch, runtime, and head. It stages a
+new attempt only while the current handoff awaits a verdict and has no recovery reason.
+The task and request event retain the prior trigger and reason.
+
 Apply the shared Alembic migration before deploying this path to an existing
 database. The `get_task_status` action returns stored QA evidence after restart.
 Dev records the GitLab head that QA inspects and marks Forge provenance unverified.

@@ -75,6 +75,13 @@ class RetryableQASourceResult(BaseModel):
     commit_sha: None = None
 
 
+class QAHandoffSupersession(BaseModel):
+    model_config = ConfigDict(strict=True, frozen=True)
+
+    superseded_qa_trigger_event_id: TriggerId
+    reason: str = Field(min_length=1, max_length=240)
+
+
 class DevQAHandoff(BaseModel):
     model_config = ConfigDict(strict=True, frozen=True)
 
@@ -89,6 +96,15 @@ class DevQAHandoff(BaseModel):
     forge_source_provenance: Literal["unverified"] = "unverified"
     accepted_result: AcceptedQAResult | None = None
     recovery_reason: QARecoveryReason | None = None
+    supersession: QAHandoffSupersession | None = None
+
+    def binds_task(
+        self, *, workflow_id: str | None, wp_id: int,
+        gitlab_project_id: int | None, mr_iid: int | None,
+    ) -> bool:
+        return (self.workflow_id, self.wp_id, self.gitlab_project_id, self.mr_iid) == (
+            workflow_id, wp_id, gitlab_project_id, mr_iid,
+        )
 
 
 def read_mr_head(

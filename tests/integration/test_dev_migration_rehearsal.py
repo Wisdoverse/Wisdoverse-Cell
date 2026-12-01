@@ -10,9 +10,14 @@ from uuid import uuid4
 
 import pytest
 from alembic import command
+from alembic.config import Config
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+from alembic.script import ScriptDirectory
 from sqlalchemy import inspect, text
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from agents.dev_agent.core.domain.qa_handoff import DevQAHandoff
 from scripts import dev_migration_rehearsal as rehearsal_module
 from scripts.dev_migration_rehearsal import (
     SCHEMA_PREFIX,
@@ -25,6 +30,7 @@ from scripts.dev_migration_rehearsal import (
     run_rehearsal,
     set_scope,
 )
+from shared.core.ids import generate_id, generate_ulid
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_infra]
 DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
@@ -88,6 +94,62 @@ async def test_complete_postgresql_rehearsal_restores_after_loss_and_leaves_publ
     assert await rehearsal_schemas(engine) == before
     await assert_public_sentinel(engine, sentinel)
     assert DATABASE_URL not in json.dumps(result)
+
+
+async def test_global_qa_handoff_downgrade_preserves_durable_project_and_receipt(database):
+    engine, sentinel = database
+    schema = SCHEMA_PREFIX + uuid4().hex
+    config = Config()
+    config.set_main_option("script_location", str(rehearsal_module.ROOT / "migrations"))
+    script = ScriptDirectory.from_config(config)
+    head = "20261001_dev_qa_handoff"
+    previous = "20261001_delivery_retention"
+
+    def downgrade(connection):
+        context = MigrationContext.configure(connection, opts={
+            "fn": lambda revisions, _: script._downgrade_revs(previous, revisions),
+        })
+        with Operations.context(context):
+            context.run_migrations()
+
+    binding = {"gitlab_project_id": 42, "mr_iid": 7, "head_sha": "a" * 40,
+               "qa_trigger_event_id": generate_id("evt"), "runtime_target": "agents/dev_agent"}
+    accepted = DevQAHandoff(
+        workflow_id="rehearsal_fixture", wp_id=1, agent_name="dev-agent", **binding,
+        accepted_result={
+            "run_id": generate_ulid(), "gitlab_project_id": 42, "mr_iid": 7,
+            "agent_name": "dev-agent", "commit_sha": binding["head_sha"], "verdict": "PASS",
+            "source_evidence": {**binding, "scope": "runtime-python-l0", "files_checked": 1,
+                                "report_sha256": "b" * 64, "manifest_sha256": "c" * 64},
+        },
+    )
+    async with engine.begin() as connection:
+        await connection.execute(text(f'CREATE SCHEMA "{schema}"'))
+        await set_scope(connection, schema)
+        await connection.run_sync(inherited_fixture)
+        await connection.execute(text("UPDATE alembic_version SET version_num = :head"), {"head": head})
+        await connection.execute(text("UPDATE dev_agent_tasks SET status = 'completed' WHERE id = 'task_probe'"))
+        update_probe = text(
+            "UPDATE dev_agent_tasks SET gitlab_project_id = :project, "
+            "qa_handoff = CAST(:handoff AS JSONB) WHERE id = 'task_probe'"
+        )
+        select_probe = text("SELECT gitlab_project_id, qa_handoff FROM dev_agent_tasks WHERE id = 'task_probe'")
+        index_exists = text("SELECT to_regclass('uq_dev_tasks_gitlab_mr') IS NOT NULL")
+        for project, handoff in ((42, accepted.model_dump()), (42, None), (None, accepted.model_dump())):
+            await connection.execute(update_probe, {"project": project, "handoff": json.dumps(handoff)})
+            with pytest.raises(RuntimeError, match="requires empty durable project and handoff fields"):
+                await connection.run_sync(downgrade)
+            assert (await connection.execute(select_probe)).one() == (project, handoff)
+            assert await connection.scalar(index_exists)
+            assert await connection.scalar(text("SELECT version_num FROM alembic_version")) == head
+
+        await connection.execute(update_probe, {"project": None, "handoff": "null"})
+        await connection.run_sync(downgrade)
+        assert not await connection.scalar(index_exists)
+        assert await connection.scalar(text("SELECT version_num FROM alembic_version")) == previous
+        assert await connection.scalar(text("SELECT COUNT(*) FROM dev_agent_tasks")) == 2
+        await connection.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+    await assert_public_sentinel(engine, sentinel)
 
 
 @pytest.mark.parametrize(

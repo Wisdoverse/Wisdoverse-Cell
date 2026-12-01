@@ -897,3 +897,126 @@ async def test_postgres_retryable_qa_recovers_once_per_current_trigger(
         notifier.notify_task_failed.assert_not_awaited()
     finally:
         await gitlab.close()
+
+
+async def test_postgres_operator_supersedes_one_waiting_legacy_trigger(dev_database, gitlab_mr_http):
+    database, _ = dev_database
+    base_url, mr, requests = gitlab_mr_http
+    gitlab = GitLabClient(base_url, "synthetic-private-token", _PROJECT)
+    mr["sha"] = _HEAD
+    await _seed_reviewing_task(database, ready=False)
+    notifier = AsyncMock(spec=DevNotifier)
+    publisher = AsyncMock()
+    publisher.publish.return_value = True
+
+    def agent():
+        return _agent(database, notifier, publisher=publisher, gitlab=gitlab)
+
+    refresh = {"action": "refresh_qa_handoff", "task_id": "qa-delivery-task"}
+    status_request = {"action": "get_task_status", "wp_id": 42}
+    reason = "Legacy QA consumed the request before verified-source rollout."
+    try:
+        first = await agent().handle_request(refresh)
+        current_trigger = first["qa_trigger_event_id"]
+        refresh["expected_qa_trigger_event_id"] = current_trigger
+        assert await agent().handle_event(_qa_result(evidence=False)) == []
+        assert (await agent().handle_request(refresh))["status"] == "not_staged"
+        assert await agent().handle_request({**refresh, "supersede_reason": " "}) == {
+            "error": "Invalid QA supersession reason", "error_code": "qa_handoff_invalid_supersede_reason",
+        }
+        supersede = {**refresh, "supersede_reason": reason}
+        for field, invalid in (("source_branch", "dev/wp-99"), ("sha", _NEW_HEAD)):
+            mr[field] = invalid
+            assert (await agent().handle_request(supersede))["status"] == "not_staged"
+            mr[field] = _MR[field]
+
+        responses = await asyncio.gather(agent().handle_request(supersede), agent().handle_request(supersede))
+        [staged] = [result for result in responses if result.get("status") == "qa_requested"]
+        assert sum(result.get("error_code") == "qa_handoff_trigger_conflict" for result in responses) == 1
+        new_trigger = staged["qa_trigger_event_id"]
+        assert new_trigger != current_trigger
+        event_ids_before_replay = len(requests)
+        assert await agent().handle_event(_qa_result("FAIL", trigger_id=current_trigger)) == []
+        assert len(requests) == event_ids_before_replay
+
+        recovered = _qa_result(trigger_id=new_trigger)
+        assert await agent().handle_event(recovered) == []
+        assert await agent().handle_event(recovered) == []
+        state = await agent().handle_request(status_request)
+        assert state["status"] == "completed" and state["retry_count"] == 0
+        assert state["workflow_id"] == "qa-delivery-workflow"
+        assert state["qa_handoff"]["head_sha"] == _HEAD
+        assert state["qa_handoff"]["supersession"] == {
+            "superseded_qa_trigger_event_id": current_trigger, "reason": reason,
+        }
+        assert state["qa_handoff"]["accepted_result"]["run_id"] == recovered.payload["run_id"]
+        _, outbox = await _read_state(database)
+        assert len(outbox) == 3
+        [renewed] = [row for row in outbox if row.event_id == new_trigger]
+        assert renewed.event_type == EventTypes.QA_RUN_REQUESTED
+        assert renewed.payload["superseded_qa_trigger_event_id"] == current_trigger
+        assert renewed.payload["reason"] == reason
+        assert renewed.payload["commit_sha"] == _HEAD
+        assert [row.event_type for row in outbox].count(EventTypes.DEV_TASK_COMPLETED) == 1
+        notifier.notify_task_completed.assert_awaited_once()
+        notifier.notify_task_failed.assert_not_awaited()
+    finally:
+        await gitlab.close()
+
+
+async def test_postgres_missing_gitlab_records_recovery_for_only_current_callback(dev_database, gitlab_mr_http):
+    database, _ = dev_database
+    base_url, mr, requests = gitlab_mr_http
+    gitlab = GitLabClient(base_url, "synthetic-private-token", _PROJECT)
+    mr["sha"] = _HEAD
+    await _seed_reviewing_task(database, ready=False)
+    notifier = AsyncMock(spec=DevNotifier)
+    initial = _agent(database, notifier, gitlab=gitlab)
+    without_verifier = _agent(database, notifier)
+    without_verifier._gitlab_client = None
+    refresh = {"action": "refresh_qa_handoff", "task_id": "qa-delivery-task"}
+    status_request = {"action": "get_task_status", "wp_id": 42}
+    try:
+        first = await initial.handle_request(refresh)
+        first_trigger = first["qa_trigger_event_id"]
+        refresh["expected_qa_trigger_event_id"] = first_trigger
+        current = _qa_result(trigger_id=first_trigger)
+        wrong_agent = Event.create(
+            event_type=current.event_type, source_agent=current.source_agent,
+            payload={**current.payload, "agent_name": "qa-agent"},
+        )
+        for invalid in (
+            _qa_result(), wrong_agent, _qa_result(trigger_id=first_trigger, runtime_target="agents/qa_agent"),
+            _qa_result(trigger_id=first_trigger, head=_NEW_HEAD),
+            _qa_result(trigger_id=first_trigger, project_id=81),
+            _qa_result(trigger_id=first_trigger, mr_iid=8),
+        ):
+            assert await without_verifier.handle_event(invalid) == []
+        assert "recovery_reason" not in (await without_verifier.handle_request(status_request))["qa_handoff"]
+        assert await without_verifier.handle_event(current) == []
+        assert await without_verifier.handle_event(current) == []
+        held = await _agent(database, notifier).handle_request(status_request)
+        assert held["status"] == "reviewing" and held["retry_count"] == 0
+        assert held["qa_handoff"]["recovery_reason"] == "gitlab_mr_unavailable"
+        assert "accepted_result" not in held["qa_handoff"]
+        assert len(requests) == 1
+        assert len((await _read_state(database))[1]) == 1
+
+        restored = _agent(database, notifier, gitlab=gitlab)
+        second = await restored.handle_request(refresh)
+        new_trigger = second["qa_trigger_event_id"]
+        assert new_trigger != first_trigger
+        assert await restored.handle_event(current) == []
+        recovered = _qa_result(trigger_id=new_trigger)
+        assert await restored.handle_event(recovered) == []
+        assert await restored.handle_event(recovered) == []
+        accepted = await restored.handle_request(status_request)
+        assert accepted["status"] == "completed" and accepted["retry_count"] == 0
+        assert accepted["workflow_id"] == held["workflow_id"]
+        assert accepted["qa_handoff"]["accepted_result"]["run_id"] == recovered.payload["run_id"]
+        assert len(requests) == 3
+        assert len((await _read_state(database))[1]) == 3
+        notifier.notify_task_completed.assert_awaited_once()
+        notifier.notify_task_failed.assert_not_awaited()
+    finally:
+        await gitlab.close()

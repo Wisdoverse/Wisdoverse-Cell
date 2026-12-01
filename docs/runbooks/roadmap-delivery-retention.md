@@ -39,12 +39,14 @@ runtime logs/readiness and tracing. Logs omit tokens and reviewed content.
 
 ## Dev QA correlation rollout
 
-Pause new Dev intake during the rollout. Pause any legacy Dev callback consumer
-that accepts verdicts by IID. Record affected work packages with their Dev task,
-Forge workflow, GitLab MR, and latest QA run. Confirm each Forge workflow and MR
-state at the provider before deciding how to resume work.
+Pause new Dev intake during the rollout. Stop all legacy QA consumers of
+`qa.run-requested` before starting receipt-aware Dev. Stop their outbox dispatchers.
+Dev reconciliation can stage QA requests for existing work while intake is paused.
+Stop any legacy Dev callback consumer that accepts verdicts by IID. Record the
+Dev task, Forge workflow, GitLab MR, and latest QA run for each affected work package.
+Confirm each Forge workflow and MR state at the provider before resuming work.
 
-1. Apply the shared Alembic migration `20261001_dev_qa_handoff`.
+1. Confirm that the legacy QA consumers have stopped. Apply the shared Alembic migration `20261001_dev_qa_handoff`.
 2. Deploy the receipt-aware Dev consumer from the combined Dev and QA release.
    Confirm that legacy callbacks leave the task awaiting QA.
 3. Deploy the verified-source QA producer from the same release. Confirm the
@@ -63,6 +65,8 @@ Live provider delivery and M1 acceptance also remain open.
 A Dev consumer that runs before its database initializes leaves valid QA callbacks
 pending for redelivery. A database-free process can inspect QA reports through the QA API.
 Run the Dev delivery consumer only with its task database configured.
+When Dev has storage and its GitLab verifier is unavailable, a locally matched callback
+records `gitlab_mr_unavailable`. Restore the verifier before refreshing that handoff.
 
 After the migration, use the Dev owner's read-only database access to inventory old tasks.
 Use the Dev API to change individual tasks.
@@ -85,6 +89,13 @@ MR. It verifies source branch `dev/wp-{wp_id}`, target branch `main`, and the he
 After `qa_requested`, record the new trigger ID. Use `get_task_status` to verify the
 accepted run. For `not_staged`, inspect the MR and Dev status before another request.
 
+Legacy QA can consume a request before cutover and leave a task still waiting on its current head.
+Confirm in QA history and broker state that legacy QA consumed the current trigger without a verified receipt.
+Confirm that the verified-source QA producer runs. Read the current trigger with `get_task_status`.
+Call `refresh_qa_handoff` with that trigger and a `supersede_reason` that identifies the operator decision.
+Dev verifies the unchanged MR and head. It records the reason and prior trigger in the handoff and outbox.
+Supersession requires an undecided handoff. A changed head or stored recovery reason requires the regular refresh procedure.
+
 For a task with a null project, Dev lacks the identity required to refresh.
 Review the work package, Forge workflow, and GitLab history with the delivery owner.
 Resolve in-flight external work through its provider before changing the Dev task.
@@ -105,6 +116,7 @@ If rollout verification fails, pause intake and the verified QA producer.
 Use the approved fail-closed compatibility consumer, if available.
 Otherwise keep the Dev callback consumer stopped. Retain the additive schema and
 outbox records. Reconcile pending requests by their stored triggers before resuming.
+The global migration refuses downgrade while any Dev project or QA handoff field holds durable data.
 
 ## Physical audit and knowledge retention
 
