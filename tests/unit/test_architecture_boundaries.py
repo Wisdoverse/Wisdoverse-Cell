@@ -6827,8 +6827,8 @@ def test_frontend_page_local_components_live_in_widgets() -> None:
         "home": {
             "target": "home",
             "files": (
+                "command-center",
                 "fleet-grid",
-                "greeting-banner",
                 "pending-approvals",
                 "recent-activity",
             ),
