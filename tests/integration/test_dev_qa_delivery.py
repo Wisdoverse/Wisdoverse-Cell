@@ -15,7 +15,7 @@ from uuid import uuid4
 import pytest
 import pytest_asyncio
 from pydantic import SecretStr
-from sqlalchemy import select, text
+from sqlalchemy import event, insert, null, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.schema import CreateSchema, DropSchema
 
@@ -609,6 +609,92 @@ async def test_postgres_workflow_log_reads_use_timestamps_and_reject_ambiguous_h
         await store.create_log(task_id, workflow_json={**intake, "task_input": None}, created_at=first_date)
         with pytest.raises(AmbiguousWorkflowLogError):
             await store.get_original_intake(task_id)
+
+
+@pytest.mark.parametrize(
+    ("reader", "latest", "candidate", "equal", "conflict", "nonmatch", "expected"),
+    [
+        (
+            "get_original_intake", False, {"task_input": {"x": 1}},
+            {"task_input": {"x": True}}, {"task_input": {"x": 2}}, {"nodes": []},
+            {"task_input": {"x": 1}},
+        ),
+        (
+            "get_latest_plan", True, {"nodes": [1]}, {"nodes": [True]}, {"nodes": [2]},
+            {"task_input": {}}, {"nodes": [1]},
+        ),
+        (
+            "get_legacy_trace_id", True, {"metadata": {"trace_id": "selected"}},
+            {"metadata": {"trace_id": "selected"}, "nodes": []},
+            {"metadata": {"trace_id": "different"}}, {"metadata": {"trace_id": 123}},
+            "selected",
+        ),
+    ],
+)
+async def test_postgres_workflow_history_transfers_only_candidates(
+    dev_database, reader, latest, candidate, equal, conflict, nonmatch, expected,
+):
+    from agents.dev_agent.core.repositories import AmbiguousWorkflowLogError
+    from agents.dev_agent.db.repository import DevWorkflowLogRepository
+
+    database, _ = dev_database
+    task_id = "history-task"
+    first_at = datetime(2026, 1, 1, tzinfo=UTC)
+    step = timedelta(seconds=-1 if latest else 1)
+
+    async with database.session() as session:
+        session.add_all([
+            DevAgentTask(id=task_id, wp_id=42),
+            DevAgentTask(id="other-task", wp_id=43),
+        ])
+        await session.flush()
+        repository = DevWorkflowLogRepository(session)
+        read = getattr(repository, reader)
+        row_counts = []
+
+        def record_row_count(conn, cursor, statement, parameters, context, executemany):
+            row_counts.append(cursor.rowcount)
+
+        connection = await session.connection()
+        event.listen(connection.sync_connection, "after_cursor_execute", record_row_count)
+        try:
+            assert await read(task_id) is None
+            assert row_counts == [0]
+
+            await repository.create_log(task_id, workflow_json=candidate, created_at=null())
+            await repository.create_log(task_id, workflow_json=equal, created_at=null())
+            row_counts.clear()
+            assert await read(task_id) == expected
+            assert row_counts == [2]
+
+            staged = [
+                (task_id, candidate, first_at),
+                (task_id, equal, first_at),
+                (task_id, nonmatch, first_at - step),
+                ("other-task", conflict, first_at - step),
+                *[
+                    (task_id, {**conflict, "padding": "x" * 8192}, first_at + i * step)
+                    for i in range(1, 33)
+                ],
+            ]
+            await session.execute(insert(DevAgentWorkflowLog), [
+                {
+                    "id": f"staged-{index}", "task_id": owner,
+                    "workflow_json": data, "created_at": timestamp,
+                }
+                for index, (owner, data, timestamp) in enumerate(staged)
+            ])
+            row_counts.clear()
+            assert await read(task_id) == expected
+            assert row_counts == [4]
+
+            await repository.create_log(task_id, workflow_json=conflict, created_at=null())
+            row_counts.clear()
+            with pytest.raises(AmbiguousWorkflowLogError):
+                await read(task_id)
+            assert row_counts == [5]
+        finally:
+            event.remove(connection.sync_connection, "after_cursor_execute", record_row_count)
 
 
 async def test_postgres_live_gitlab_head_and_scoped_callback_correlation(

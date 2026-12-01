@@ -394,3 +394,33 @@ The established source filter counts 154,572 implementation lines in 1,340
 files, up 778 lines from the preceding phase. The original size target is
 74,331 lines. The historical defect inventory and proofs outside the
 documented invariants remain open.
+
+## Dev workflow history reads
+
+The Dev runtime recovers the first qualifying intake, the last qualifying plan
+and the last qualifying trace for a task. On public trunk `d9cd12628` the
+repository transferred every matching payload. PostgreSQL now computes the
+minimum or maximum timestamp over the same task and predicate in one statement.
+Only rows at that timestamp and rows with unknown timestamps reach Python.
+For an all-undated history every matching row remains a candidate. The same
+Python equality check rejects conflicting candidates. Neither query defines
+an ordering between ties. The [PostgreSQL regression](../../tests/integration/test_dev_qa_delivery.py)
+checks the three readers, ambiguity and the number of rows actually returned.
+
+Paired loopback measurements used PostgreSQL 18.7 and the same session and
+seeded rows for both readers. Each task had distinct timestamps one second
+apart. Each plan held a revision number and one pseudorandom hex string
+(`random.Random(1903)`). The old and new readers alternated order on each of
+10 warmup pairs and 40 measured pairs. Each read returned the latest revision.
+
+| Matching plans | Latest payload | Base median | Updated median | Faster pairs |
+|---:|---:|---:|---:|---:|
+| 4 | 2,078 bytes | 34.58 ms | 46.50 ms | 14/40 |
+| 32 | 8,223 bytes | 91.17 ms | 67.99 ms | 24/40 |
+| 256 | 16,416 bytes | 266.03 ms | 27.08 ms | 39/40 |
+
+At 256 plans the median paired latency difference was −244.21 ms. Both
+measurement runs favored the old reader on the four-plan fixture, and the
+32-plan result changed direction between runs. The shared host had variable
+load. The deterministic gain is reduced transfer at depth. Production history
+depths and workflow-to-accepted-artifact p50 and p95 remain separate measurements.
