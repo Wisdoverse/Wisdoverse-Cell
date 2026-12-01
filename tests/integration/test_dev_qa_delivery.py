@@ -1232,6 +1232,34 @@ def forge_workflow_http():
             thread.join(timeout=2)
 
 
+async def test_maximum_native_roster_uses_one_task_query_and_preserves_order(dev_database):
+    from sqlalchemy import event as sql_event
+
+    from agents.dev_agent.core.native_projection_use_case import NativeProjectionUseCase
+    from agents.dev_agent.db.unit_of_work import SqlAlchemyDevUnitOfWorkFactory
+    from shared.schemas.native_delivery import NativeChildProjectionRequest
+
+    database, _ = dev_database
+    factory = SqlAlchemyDevUnitOfWorkFactory(database)
+    _, body = _native_intake()
+    ids = list(range(200, 100, -1))
+    selects = []
+
+    def observe(_connection, _cursor, statement, _params, _context, _many):
+        if statement.lstrip().upper().startswith("SELECT"):
+            selects.append(statement)
+
+    sql_event.listen(database.engine.sync_engine, "before_cursor_execute", observe)
+    try:
+        use_case = NativeProjectionUseCase(uow_factory=factory, result_collector_factory=lambda *_: None)
+        result = await use_case.read(NativeChildProjectionRequest(**{**body, "child_wp_ids": ids}))
+    finally:
+        sql_event.remove(database.engine.sync_engine, "before_cursor_execute", observe)
+    assert len(selects) == 1
+    assert [row.child_wp_id for row in result.children] == ids
+    assert all(row.status == "pending" and row.qa_receipt is None for row in result.children)
+
+
 def _native_intake(*, title="Preserve the report link"):
     context = {
         "company_id": "cmp_fixture", "requirement_id": "req_fixture", "requirement_hash": "a" * 64,

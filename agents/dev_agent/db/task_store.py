@@ -35,6 +35,9 @@ class SqlAlchemyDevTaskStore(DevTaskRepositoryPort):
     async def get_by_wp_id(self, wp_id: WorkPackageId):
         return _task_snapshot(await self._tasks.get_by_wp_id(WorkPackageId(int(wp_id))))
 
+    async def get_by_wp_ids(self, wp_ids: list[int]) -> list[DevTaskSnapshot]:
+        return _task_snapshots(await self._tasks.get_by_wp_ids(wp_ids))
+
     async def get_by_id(self, task_id: DevTaskId):
         return _task_snapshot(await self._tasks.get_by_id(DevTaskId(str(task_id))))
 

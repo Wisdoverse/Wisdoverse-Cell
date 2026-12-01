@@ -101,6 +101,9 @@ class DevTaskRepositoryPort(Protocol):
     async def get_by_wp_id(self, wp_id: WorkPackageId) -> DevTaskRecord | None:
         """Return one task by OpenProject work-package id."""
 
+    async def get_by_wp_ids(self, wp_ids: list[int]) -> list[DevTaskSnapshot]:
+        """Read a released roster from one database snapshot."""
+
     async def get_by_id(self, task_id: DevTaskId) -> DevTaskRecord | None:
         """Return one task by internal task id."""
 

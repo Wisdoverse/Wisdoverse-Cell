@@ -61,6 +61,9 @@ class DevTaskRepository:
         )
         return result.scalar_one_or_none()
 
+    async def get_by_wp_ids(self, wp_ids: list[int]) -> list[DevAgentTask]:
+        return list(await self.session.scalars(select(DevAgentTask).where(DevAgentTask.wp_id.in_(wp_ids))))
+
     async def get_by_id(self, task_id: DevTaskId) -> DevAgentTask | None:
         result = await self.session.execute(
             select(DevAgentTask).where(DevAgentTask.id == str(task_id))
