@@ -96,7 +96,7 @@ The table identifies five invariants with existing regression cases. Each row de
 | An approval cannot move from `approved` back to `rejected`, or from `rejected` to `approved`. | `shared/control_plane/tests/test_approval_request_aggregate.py:39-71,104-119` | Finite enum and counterexample cases; the test does not enumerate every status-pair transition. |
 | A native executor replays an identical durable request once; changed or uncertain work cannot dispatch again automatically. | `tests/integration/test_native_executor_postgres.py:78-145` | PostgreSQL integration examples across four named owners, with a synthetic handler; runs skip without `TEST_DATABASE_URL`. This is not arbitrary-payload property coverage. |
 | A delivery handoff rejects an unconfirmed or changed requirement and a foreign, mismatched, or completed work context before queueing. | `tests/unit/test_delivery_handoff.py:98-159,228-256` | Finite in-memory and mocked-HTTP counterexamples; no live Control Plane acceptance is shown here. |
-| Chat history trimming applies size limits before removing leading assistant and tool-result records. | `agents/chat_agent/tests/test_conversation_aggregate.py:122-186` | An independent suffix oracle covers 341 histories and UTF-8 size boundaries. Separate cases check invalid input, including a value the size trim would otherwise discard. |
+| Chat history trimming removes orphaned tool results and respects configured message or serialized-size limits. | `agents/chat_agent/tests/test_conversation_aggregate.py:24-118` | Finite examples, including an oversized single message; no arbitrary transcript generator. |
 
 No Hypothesis, Proptest, or QuickCheck import, macro, or `@given` decorator was found. Reproduce the scan with `git grep -n -I -E '(^|[[:space:]])(from hypothesis|import hypothesis|proptest!|use proptest|quickcheck!)|@given' a6a653e`. The repository strategy targets transition and contract coverage, not line coverage (`docs/architecture/testing-strategy.md:165-202`). The migration plan reports 22/22 DDD remediation rows closed at code-architecture level (`docs/architecture/migration-plan.md:56`). That count does not establish property-based coverage for every invariant.
 
@@ -436,7 +436,7 @@ Each trim removes its prefix in one list operation. The chronological
 suffix, retained oversized singleton, and size and orphan-trim event order
 follow the previous behavior.
 
-The bounded oracle serializes every complete suffix independently and
+The [bounded oracle](../../agents/chat_agent/tests/test_conversation_aggregate.py) serializes every complete suffix independently and
 checks the retained list and both events. It enumerates 341 histories with
 up to four messages and tests each suffix byte count and the adjacent
 limits. Fixtures include multi-byte text, JSON escapes and nested objects.
