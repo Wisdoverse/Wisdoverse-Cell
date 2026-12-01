@@ -146,6 +146,9 @@ The updated cases assert the current domain and runtime contracts.
   scores leave promotion pending. The judgment neither concludes the live
   canary nor activates the skill. [Canary judgment cases](../../tests/unit/test_canary_judgment.py)
 
+`make test-public` runs the requirement, conversation, and canary properties.
+The migration job requires all six PostgreSQL PJM cases before the round trip.
+
 ## Performance target
 
 The repository has pytest-benchmark cases and k6 profiles, but the benchmark module can skip when `pytest-benchmark` is absent (`agents/requirement_manager/tests/benchmarks/test_benchmarks.py:26-34`). Its `PERFORMANCE_THRESHOLDS` table at lines 307-318 has no other reference. The k6 profiles are declared in `Makefile:307-318`; load tests are outside the default regression gate (`docs/architecture/testing-strategy.md:196-203`). No production p50/p95 baseline is recorded.

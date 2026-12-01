@@ -10,6 +10,7 @@ RUST_GATEWAY_PROD_EVIDENCE_REPORT ?= .artifacts/rust-gateway-prod-shadow-check.j
 PYTEST_PUBLIC_PATHS = \
 	tests/unit/test_dev_migration_rehearsal.py \
 	tests/unit/test_agents_catalog.py \
+	tests/unit/test_canary_judgment.py::test_comparable_candidate_scores_wait_for_promotion_approval \
 	tests/unit/test_config_secrets.py \
 	tests/unit/test_docker_contracts.py \
 	tests/unit/test_middleware.py \
@@ -38,9 +39,11 @@ PYTEST_PUBLIC_PATHS = \
 	agents/qa_agent/tests/unit/test_acceptance_runner.py \
 	agents/qa_agent/tests/unit/test_acceptance_execution_use_cases.py \
 	agents/dev_agent/tests/unit/test_result_collector.py \
+	agents/requirement_manager/tests/contracts/test_events.py::TestAgentEventContracts::test_update_publishes_valid_event \
 	agents/requirement_manager/tests/integrations/feishu \
 	shared/integrations/feishu/tests \
 	shared/integrations/wecom/tests \
+	shared/tests/integration/test_conversation_engine_integration.py::TestFullConversationLifecycle::test_microcompact_then_tool_calls \
 	shared/tests/test_event_payloads.py \
 	agents/requirement_manager/tests/test_grpc_servicer.py
 
