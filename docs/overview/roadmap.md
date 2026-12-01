@@ -156,10 +156,10 @@ company operations as well as software delivery.
   [worker cases](../../tests/integration/test_dev_qa_delivery.py) exercise
   current-source checks, safe retry and unknown provider responses.
   The selected providers are deterministic loopback fixtures.
-- Complete create → assign → real run → required review/approval → inspect
-  artifact → close through the operator surface on the target business path.
-  Persist goal, work-item, role, run, artifact, review and cost links across
-  restart; obtain QA-agent evidence and verify the required approval states.
+- Repeat the synthetic operating path in the target environment with an
+  authorized business owner and providers. Record the source, QA result,
+  actual provider charges, operator decision and persisted outcome after
+  restart.
 - Keep execution in a reviewed HTTP runtime or restricted test workspace.
   Verify applicable auth, approval, budget and local-adapter gates on the
   selected path. A denied action must not launch work; richer permission

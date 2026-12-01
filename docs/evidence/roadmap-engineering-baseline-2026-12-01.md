@@ -239,10 +239,8 @@ A browser confirmed a native requirement through Traefik, Next.js and the two
 FastAPI services. A broker test traced the handoff through human approval and
 checked every PJM child ID against a deterministic OpenProject server. A
 separate Dev/QA test recovered verified source receipts after restart and
-rework. M0 still needs durable child-to-parent correlation and a parent artifact
-accepted once through the operator workbench. Live providers, staging and
-human business acceptance remain open. [M0 evidence and exit criteria](../overview/roadmap.md#m0--first-repeatable-business-outcome)
-
+rework. At that checkpoint, parent correlation and operator acceptance were
+still open. The next phase joined those paths, as recorded below.
 
 ## Governed parent delivery
 
@@ -275,3 +273,10 @@ The timed scope covers database access and snapshot mapping. The [roster
 regression](../../tests/integration/test_dev_qa_delivery.py) pins one SELECT
 and the caller's requested ordering. Current GitLab head verification is
 bounded to eight concurrent requests and runs after the DB session is released.
+
+The established source filter counts 153,786 implementation lines across
+1,338 files in this phase, compared with 150,872 at the start of the
+December parent-delivery work. The original 148,662-line baseline and its
+74,331-line target continue to use the same filter. The recorded properties
+cover specific histories and state transitions; a full historical defect
+inventory and proofs for every implicit invariant remain open.
