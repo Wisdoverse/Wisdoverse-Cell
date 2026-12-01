@@ -21,7 +21,7 @@ class NativeDeliveryContext(BaseModel):
     requirement_hash: Digest
     goal_id: BoundedId
     work_item_id: BoundedId
-    handoff_event_id: EventId
+    handoff_event_id: str = Field(pattern=r"^evt_(?:[0-7][0-9a-hjkmnp-tv-z]{25}|[0-9a-f]{26})$")
     native_intake: NativeIntakeProvenance
     project_id: WorkPackageNumber
     wbs_approval_id: BoundedId

@@ -1236,7 +1236,7 @@ def _native_intake(*, title="Preserve the report link"):
     context = {
         "company_id": "cmp_fixture", "requirement_id": "req_fixture", "requirement_hash": "a" * 64,
         "goal_id": "goal_fixture", "work_item_id": "work_fixture", "delivery_run_id": "run_delivery_fixture",
-        "trace_id": "tr_native_fixture", "handoff_event_id": generate_id("evt"), "project_id": 9,
+        "trace_id": "tr_native_fixture", "handoff_event_id": "evt_" + "f" * 26, "project_id": 9,
         "wbs_approval_id": "apr_wbs_fixture",
         "native_intake": {"control_plane_run_id": "run_intake_fixture", "native_request_hash": "b" * 64},
     }

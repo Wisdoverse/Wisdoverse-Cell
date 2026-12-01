@@ -391,7 +391,7 @@
             "type": "string"
           },
           "handoff_event_id": {
-            "pattern": "^evt_[0-7][0-9a-hjkmnp-tv-z]{25}$",
+            "pattern": "^evt_(?:[0-7][0-9a-hjkmnp-tv-z]{25}|[0-9a-f]{26})$",
             "title": "Handoff Event Id",
             "type": "string"
           },
