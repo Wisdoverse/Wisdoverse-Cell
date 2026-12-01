@@ -165,6 +165,13 @@ handoff. [Handoff test](../../tests/unit/test_delivery_handoff.py)
   on teardown.
 - No production data in fixtures. No real secrets, tokens, or PII.
 
+
+### 2.11 Test Isolation
+
+- Scope optional SDK stubs to fixture imports. Restore the original module entries when the import completes.
+- Give each HTTP test its own rate-limit identity and connection. Let Redis expire the test's keys.
+- Use a test-local logger for event assertions. Restore the original logger during teardown.
+
 ---
 
 ## 3. Architecture-Boundary Tests

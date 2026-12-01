@@ -42,7 +42,6 @@ test_event_bus = http_fixtures.test_event_bus
 mock_llm = http_fixtures.mock_llm
 sample_meeting_content = http_fixtures.sample_meeting_content
 _isolate_module_pools = http_fixtures._isolate_module_pools
-_reset_rate_limit_state = http_fixtures._reset_rate_limit_state
 
 
 def run_async(coro):
