@@ -22,8 +22,9 @@ Neither spec creates work or validates the full operator lifecycle.
 acceptance case. It makes no `page.route` mocks: its browser requests pass
 through the authenticated Next.js operator proxy to a separately prepared,
 isolated Control Plane and PostgreSQL fixture. Start that backend and the Next
-server with `CONTROL_PLANE_API_BASE_URL`, `CONTROL_PLANE_OPERATOR_TOKEN`, and
-`CONTROL_PLANE_INTERNAL_KEY` configured for the test fixture, then run:
+server with `CONTROL_PLANE_API_BASE_URL`, `CONTROL_PLANE_OPERATOR_TOKEN`,
+`CONTROL_PLANE_INTERNAL_KEY`, and `PM_API_KEY` configured for the test fixture.
+Run the browser test:
 
 ```bash
 REAL_CONTROL_PLANE_E2E=1 \
@@ -32,14 +33,19 @@ PLAYWRIGHT_SKIP_WEB_SERVER=1 \
 npm run test:e2e -- e2e/control-plane-real-api.spec.ts
 ```
 
-From the repository root, `TEST_DATABASE_URL=<disposable-postgres-url>
-PYTHONPATH=. python scripts/roadmap_acceptance_server.py` starts the isolated
-loopback API fixture on port 8101 and drops its own fresh schema on graceful
-shutdown. It enforces the synthetic internal key `synthetic-browser-internal`
-and operator token `synthetic-browser-operator`. Configure the Next proxy with
-those values and `CONTROL_PLANE_API_BASE_URL=http://127.0.0.1:8101/api/v1`,
-`AUTH_SECRET=<synthetic-local-secret>`, and `NEXTAUTH_URL=http://localhost:3200`;
-start Next with `npm run dev -- --hostname localhost --port 3200`.
+Start the isolated API fixture on port 8101 from the repository root.
+
+```bash
+TEST_DATABASE_URL=<disposable-postgres-url> PM_API_KEY=synthetic-browser-api-key \
+  PYTHONPATH=. python scripts/roadmap_acceptance_server.py
+```
+
+The API drops its fresh schema on graceful shutdown. It enforces the test API
+key, internal key `synthetic-browser-internal`, and operator token
+`synthetic-browser-operator`. Configure the Next proxy with those values.
+Set `CONTROL_PLANE_API_BASE_URL=http://127.0.0.1:8101/api/v1`,
+`AUTH_SECRET=<synthetic-local-secret>`, and `NEXTAUTH_URL=http://localhost:3200`.
+Start Next with `npm run dev -- --hostname localhost --port 3200`.
 The CI frontend job provisions PostgreSQL and runs both the seven mocked cases
 and this one real case; its JUnit gate rejects skips or missing collection.
 

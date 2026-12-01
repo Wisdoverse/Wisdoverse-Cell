@@ -16,9 +16,19 @@ async function proxyControlPlane(request: NextRequest, context: RouteContext): P
   if (session.user.role !== "admin") {
     return NextResponse.json({ detail: "admin_role_required" }, { status: 403 });
   }
-  const origin = request.headers.get("origin");
-  if (request.method !== "GET" && origin !== request.nextUrl.origin) {
-    return NextResponse.json({ detail: "cross_origin_request_denied" }, { status: 403 });
+  if (request.method !== "GET") {
+    // Next.js can use its internal listener address when it runs behind a proxy.
+    const publicUrl = process.env.AUTH_URL ?? process.env.NEXTAUTH_URL;
+    const expectedUrl = publicUrl ? URL.parse(publicUrl) : request.nextUrl;
+    if (
+      !expectedUrl ||
+      !["http:", "https:"].includes(expectedUrl.protocol) ||
+      expectedUrl.username ||
+      expectedUrl.password ||
+      request.headers.get("origin") !== expectedUrl.origin
+    ) {
+      return NextResponse.json({ detail: "cross_origin_request_denied" }, { status: 403 });
+    }
   }
 
   const operatorToken = process.env.CONTROL_PLANE_OPERATOR_TOKEN?.trim();
@@ -40,6 +50,8 @@ async function proxyControlPlane(request: NextRequest, context: RouteContext): P
   headers.set("accept", request.headers.get("accept") ?? "application/json");
   headers.set("X-Control-Plane-Operator-Token", operatorToken);
   headers.set("X-Internal-Key", internalKey);
+  const apiKey = process.env.PM_API_KEY?.trim();
+  if (apiKey) headers.set("X-API-Key", apiKey);
   const contentType = request.headers.get("content-type");
   if (contentType) headers.set("content-type", contentType);
 

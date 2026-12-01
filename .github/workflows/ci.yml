@@ -297,6 +297,7 @@ jobs:
           CONTROL_PLANE_API_BASE_URL: http://127.0.0.1:8101/api/v1
           CONTROL_PLANE_OPERATOR_TOKEN: synthetic-browser-operator
           CONTROL_PLANE_INTERNAL_KEY: synthetic-browser-internal
+          PM_API_KEY: synthetic-browser-api-key
           AUTH_SECRET: synthetic-browser-auth-secret
           NEXTAUTH_URL: http://localhost:3200
           REAL_CONTROL_PLANE_E2E: "1"
@@ -310,7 +311,10 @@ jobs:
           next_pid=$!
           trap 'kill -INT "$api_pid"; kill "$next_pid"; wait "$api_pid" || true; wait "$next_pid" || true' EXIT
           python - <<'PYTEST_READY'
+          import json
+          import os
           import time
+          import urllib.error
           import urllib.request
 
           for url in ('http://127.0.0.1:8101/health', 'http://localhost:3200'):
@@ -323,6 +327,21 @@ jobs:
                       time.sleep(1)
               else:
                   raise SystemExit(f'Browser acceptance fixture unavailable: {url}')
+
+          request = urllib.request.Request(
+              os.environ['CONTROL_PLANE_API_BASE_URL'] + '/control-plane/goals',
+              headers={
+                  'X-Internal-Key': os.environ['CONTROL_PLANE_INTERNAL_KEY'],
+                  'X-Control-Plane-Operator-Token': os.environ['CONTROL_PLANE_OPERATOR_TOKEN'],
+              },
+          )
+          try:
+              urllib.request.urlopen(request, timeout=5).close()
+          except urllib.error.HTTPError as exc:
+              if exc.code != 401 or json.load(exc).get('code') != 'api_key.auth.invalid_or_missing':
+                  raise
+          else:
+              raise SystemExit('Browser acceptance fixture must reject a missing API key')
           PYTEST_READY
           npm run test:e2e -- e2e/control-plane-real-api.spec.ts --reporter=line,junit
           python - <<'PYTEST_GATE'

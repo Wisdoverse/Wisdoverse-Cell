@@ -309,6 +309,7 @@ services:
       EVOLUTION_ENABLED: ${EVOLUTION_ENABLED:-true}
       EVOLUTION_COLLABORATION_ENABLED: ${EVOLUTION_COLLABORATION_ENABLED:-false}
       <<: [*llm-env, *app-security-env]
+      CONTROL_PLANE_OPERATORS_JSON: ${CONTROL_PLANE_OPERATORS_JSON:-}
       APP_ENV: ${APP_ENV:-development}
       DEBUG: ${DEBUG:-false}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
@@ -401,6 +402,7 @@ services:
       API_PORT: "8000"
       # LLM
       <<: [*llm-env, *app-security-env]
+      CONTROL_PLANE_OPERATORS_JSON: ${CONTROL_PLANE_OPERATORS_JSON:-}
       # Application
       APP_ENV: ${APP_ENV:-development}
       DEBUG: ${DEBUG:-false}
@@ -531,8 +533,12 @@ services:
     environment:
       NODE_ENV: ${NODE_ENV:-production}
       NEXT_PUBLIC_API_BASE_URL: /api/v1
+      CONTROL_PLANE_API_BASE_URL: ${CONTROL_PLANE_API_BASE_URL:-http://cell:8000/api/v1}
+      CONTROL_PLANE_OPERATOR_TOKEN: ${CONTROL_PLANE_OPERATOR_TOKEN:-}
+      CONTROL_PLANE_INTERNAL_KEY: ${CONTROL_PLANE_INTERNAL_KEY:-${INTERNAL_SERVICE_KEY:-}}
+      PM_API_KEY: ${PM_API_KEY:-}
       AUTH_SECRET: ${AUTH_SECRET:?AUTH_SECRET is required}
-      NEXTAUTH_URL: ${NEXTAUTH_URL:-http://localhost:3000}
+      NEXTAUTH_URL: ${NEXTAUTH_URL:-http://localhost:${HTTP_PORT:-80}}
       WEBUI_ADMIN_STORE_PATH: ${WEBUI_ADMIN_STORE_PATH:-/app/data/webui-admin.json}
       WEBUI_BOOTSTRAP_ADMIN_ENABLED: ${WEBUI_BOOTSTRAP_ADMIN_ENABLED:-false}
       WEBUI_BOOTSTRAP_ADMIN_USERNAME: ${WEBUI_BOOTSTRAP_ADMIN_USERNAME:-}
@@ -569,7 +575,7 @@ services:
     labels:
       - "traefik.enable=true"
       - "traefik.docker.network=${COMPOSE_PROJECT_NAME:-wisdoverse-cell}_frontend"
-      - "traefik.http.routers.web-auth.rule=PathPrefix(`/api/auth`)"
+      - "traefik.http.routers.web-auth.rule=PathPrefix(`/api/auth`) || Path(`/api/operator/control-plane`) || PathPrefix(`/api/operator/control-plane/`)"
       - "traefik.http.routers.web-auth.entrypoints=web"
       - "traefik.http.routers.web-auth.priority=300"
       - "traefik.http.routers.web-auth.service=web"

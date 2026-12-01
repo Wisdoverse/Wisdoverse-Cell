@@ -832,6 +832,33 @@ that the receiver did not apply it. Recovery checks immutable command ID and
 payload hash ownership and requires a fresh valid snapshot-bound approval for
 non-shadow transitions before issuing a replacement.
 
+### 10.4 Operator Workbench Ingress
+
+Set `NEXTAUTH_URL` to the public workbench origin. Leave it empty to use
+`http://localhost` with `HTTP_PORT` in local Compose.
+Terminate TLS at the reverse proxy in front of the workbench's `web` entry point.
+The split deployment's `GATEWAY_HOST` is the Rust gateway origin.
+
+Set `CONTROL_PLANE_OPERATOR_TOKEN` for the web server. Put its SHA-256 hash
+and required company and action scopes in `CONTROL_PLANE_OPERATORS_JSON` on
+the Control Plane API. Set `INTERNAL_SERVICE_KEY` on the API. The web server's
+`CONTROL_PLANE_INTERNAL_KEY` defaults to that key. Leave
+`CONTROL_PLANE_API_BASE_URL` empty to use `http://cell:8000/api/v1` in bundled
+Compose or `http://ai-core:8000/api/v1` in split Compose.
+
+Set the same private `PM_API_KEY` for the API and the web server in production.
+Compose passes it to both services. The operator proxy forwards it to the
+configured API. Development without an API key keeps the existing behavior.
+
+Before signing in, confirm that `/api/auth/session` returns 200 and
+`/api/operator/control-plane/work-items` returns 401 on the workbench origin.
+Sign in as an administrator and open `/en/workflows`. Check the work-item
+list for the configured company.
+
+To disable the proxy, clear `CONTROL_PLANE_OPERATOR_TOKEN` and recreate the web
+service. Authenticated proxy calls then return 503. To roll back the route,
+restore the previous Compose files and recreate the web service and API owner.
+
 ## 11. Local E2E Verification
 
 Use real browser E2E after Docker, routing, authentication, or frontend route
