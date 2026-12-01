@@ -672,6 +672,7 @@ trigger ID.
 Dev records the accepted result and stages any resulting terminal event in
 `dev_agent_event_outbox` in the same transaction as the task transition.
 A replay against a terminal task stages no additional event.
+A temporary Dev database failure leaves the QA input pending for redelivery.
 
 After commit, Dev attempts to publish the staged event and sends a best-effort
 Feishu notification. A failed publish leaves the event pending for the

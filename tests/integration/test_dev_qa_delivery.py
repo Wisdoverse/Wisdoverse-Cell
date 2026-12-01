@@ -21,6 +21,7 @@ from agents.dev_agent.db.database import DatabaseManager
 from agents.dev_agent.models.dev import DevAgentEventOutbox, DevAgentTask, DevAgentWorkflowLog
 from agents.dev_agent.service.agent import DevAgent
 from shared.core.ids import generate_id, generate_ulid
+from shared.schemas.agent import RetryableEventError
 from shared.schemas.event import Event, EventTypes
 
 DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "")
@@ -356,6 +357,49 @@ async def test_postgres_late_outbox_failure_cannot_reset_a_published_qa_event(de
     assert await fresh_agent.publish_pending_dev_events() == {
         "total": 0, "published": 0, "failed": 0,
     }
+
+
+async def test_postgres_transient_qa_write_failure_rolls_back_and_replays(dev_database):
+    database, schema = dev_database
+    await _seed_reviewing_task(database)
+    event = _qa_result()
+    notifier = AsyncMock(spec=DevNotifier)
+    publisher = AsyncMock()
+    publisher.publish.return_value = True
+
+    async with database.engine.begin() as connection:
+        await connection.execute(text(f'''
+            CREATE FUNCTION "{schema}".fail_qa_write() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                RAISE EXCEPTION 'test serialization failure' USING ERRCODE = '40001';
+            END;
+            $$
+        '''))
+        await connection.execute(text(f'''
+            CREATE TRIGGER fail_qa_write BEFORE INSERT ON "{schema}".dev_agent_event_outbox
+            FOR EACH ROW EXECUTE FUNCTION "{schema}".fail_qa_write()
+        '''))
+
+    with pytest.raises(RetryableEventError, match="Dev could not persist the QA result"):
+        await _agent(database, notifier, publisher=publisher).handle_event(event)
+    assert await _read_state(database) == ("reviewing", [])
+    publisher.publish.assert_not_awaited()
+    notifier.notify_task_completed.assert_not_awaited()
+
+    async with database.engine.begin() as connection:
+        await connection.execute(text(
+            f'DROP TRIGGER fail_qa_write ON "{schema}".dev_agent_event_outbox'
+        ))
+
+    agent = _agent(database, notifier, publisher=publisher)
+    assert await agent.handle_event(event) == []
+    assert await agent.handle_event(event) == []
+    status, (outbox_row,) = await _read_state(database)
+    assert status == "completed"
+    assert outbox_row.event_type == EventTypes.DEV_TASK_COMPLETED
+    assert outbox_row.status == "published"
+    publisher.publish.assert_awaited_once()
+    notifier.notify_task_completed.assert_awaited_once()
 
 
 @pytest.fixture

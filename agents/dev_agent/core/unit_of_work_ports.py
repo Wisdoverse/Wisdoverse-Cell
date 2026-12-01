@@ -7,6 +7,10 @@ from .outbox_ports import DevEventOutboxStore
 from .repositories import DevTaskRepositoryPort, DevWorkflowLogRepositoryPort
 
 
+class DevStorageUnavailable(RuntimeError):
+    """A temporary storage failure prevented a Dev transaction from completing."""
+
+
 class DevReconcileLockPort(Protocol):
     """Lock used by scheduled reconciliation to keep one active runner."""
 

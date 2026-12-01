@@ -9,6 +9,7 @@ from pydantic import ValidationError
 from shared.core import is_qa_acceptance_failed, is_qa_acceptance_passed, request_error
 from shared.core.identifiers import DevTaskId
 from shared.core.qa_acceptance import QA_GATE_ERROR
+from shared.schemas.agent import RetryableEventError
 from shared.schemas.event import Event, EventTypes
 from shared.utils.logger import get_logger
 
@@ -24,7 +25,7 @@ from .domain.qa_handoff import (
 from .domain.task_values import RiskLevel
 from .input_sanitizer import InputRejectedError
 from .repositories import DevTaskRecord, DevTaskRepositoryPort, DevWorkflowLogRepositoryPort
-from .unit_of_work_ports import DevUnitOfWorkFactory
+from .unit_of_work_ports import DevStorageUnavailable, DevUnitOfWorkFactory
 
 logger = get_logger("dev_agent.events")
 
@@ -120,7 +121,10 @@ class DevEventUseCase:
         if event.event_type == EventTypes.PM_TASKS_READY_FOR_DEV:
             return await self._handle_tasks_ready(event)
         if event.event_type == EventTypes.QA_ACCEPTANCE_COMPLETED:
-            return await self._handle_qa_result(event)
+            try:
+                return await self._handle_qa_result(event)
+            except DevStorageUnavailable as exc:
+                raise RetryableEventError("Dev could not persist the QA result") from exc
         return []
 
     async def _handle_tasks_ready(self, event: Event) -> list[Event]:
