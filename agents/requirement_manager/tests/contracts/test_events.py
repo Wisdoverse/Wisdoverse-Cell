@@ -288,35 +288,38 @@ class TestAgentEventContracts:
         assert payload.reason == "不符合产品方向"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("initial_status", ["pending", "confirmed", "changed"])
     async def test_update_publishes_valid_event(
         self,
         test_agent,
-        mock_dependencies,
-        captured_events
+        captured_events,
+        initial_status,
     ):
-        """Updating a requirement publishes a contract-compliant event."""
+        """Every editable lifecycle state persists the edit and publishes its contract."""
         from agents.requirement_manager.db.repository import RequirementRepository
         from agents.requirement_manager.models import Requirement
 
-        original_requirement = MagicMock(spec=Requirement)
-        original_requirement.id = "req_234"
-        original_requirement.title = "旧需求"
-        original_requirement.description = "旧描述"
-        original_requirement.priority = "MEDIUM"
-        original_requirement.category = "功能"
+        requirement = Requirement(
+            id="req_234",
+            title="旧需求",
+            description="旧描述",
+            priority="MEDIUM",
+            category="功能",
+            status=initial_status,
+            history=[],
+        )
 
-        updated_requirement = MagicMock(spec=Requirement)
-        updated_requirement.id = "req_234"
-        updated_requirement.title = "新需求"
-        updated_requirement.description = "旧描述"
-        updated_requirement.priority = "HIGH"
-        updated_requirement.category = "功能"
+        async def persist_update(requirement_id, **changes):
+            assert requirement_id == requirement.id
+            for field, value in changes.items():
+                setattr(requirement, field, value)
+            return requirement
 
         mock_session = MagicMock()
         mock_session.commit = AsyncMock()
         mock_repo = MagicMock(spec=RequirementRepository)
-        mock_repo.get_by_id = AsyncMock(return_value=original_requirement)
-        mock_repo.update = AsyncMock(return_value=updated_requirement)
+        mock_repo.get_by_id = AsyncMock(return_value=requirement)
+        mock_repo.update = AsyncMock(side_effect=persist_update)
         mock_feedback = MagicMock()
         mock_feedback.record_correction = AsyncMock()
 
@@ -328,20 +331,26 @@ class TestAgentEventContracts:
             "agents.requirement_manager.core.requirement_mutation_workflow.FeedbackLearningService",
             return_value=mock_feedback,
         ):
-            await test_agent.update_requirement(
+            updated = await test_agent.update_requirement(
                 requirement_id="req_234",
                 changes={"title": "新需求", "priority": "HIGH", "comment": "产品经理"},
                 session=mock_session,
             )
 
+        assert updated.status == "changed"
+        assert len(requirement.history) == 1
+        assert requirement.history[0]["action"] == "updated"
+        assert requirement.history[0]["by"] == "产品经理"
         mock_session.commit.assert_awaited_once()
-        original_requirement.add_history.assert_called_once()
         mock_feedback.record_correction.assert_awaited_once()
 
         assert len(captured_events) == 1
         event = captured_events[0]
-
         assert event.event_type == EventTypes.REQUIREMENT_CHANGED
+        mock_session.add.assert_called_once()
+        outbox_row = mock_session.add.call_args.args[0]
+        assert outbox_row.event_id == event.event_id
+        assert outbox_row.payload == event.payload
 
         payload = RequirementChangedPayload.model_validate(event.payload)
         assert payload.requirement_id == "req_234"

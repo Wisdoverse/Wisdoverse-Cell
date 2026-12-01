@@ -9,6 +9,7 @@ Proves the three P0 subsystems work together:
 Uses real ContextCompressor (not mocked) to validate end-to-end compression flow.
 LLM is mocked (no real API calls).
 """
+from copy import deepcopy
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -74,14 +75,15 @@ class TestFullConversationLifecycle:
     """Engine + real compressor with a long conversation."""
 
     @pytest.mark.asyncio
-    async def test_microcompact_then_tool_calls(self):
+    @pytest.mark.parametrize("history_rounds", [4, 5, 12])
+    async def test_microcompact_then_tool_calls(self, history_rounds):
         """Long history → MicroCompact clears stale results → tool call → text response."""
-        # Build history with 12 tool rounds (big results)
+        old_results = {
+            f"tu_{i}": f"big_result_{i}_{'x' * 500}" for i in range(history_rounds)
+        }
         history = [{"role": "user", "content": "initial question"}]
-        for i in range(12):
-            history.extend(
-                _make_tool_round_messages(f"tu_{i}", "search", f"big_result_{'x' * 500}")
-            )
+        for tool_id, result in old_results.items():
+            history.extend(_make_tool_round_messages(tool_id, "search", result))
         history.append({"role": "assistant", "content": "previous answer"})
 
         mock_llm = AsyncMock()
@@ -91,7 +93,14 @@ class TestFullConversationLifecycle:
             tool_use_blocks=[{"id": "tu_new", "name": "read_file"}],
         )
         final_resp = _mock_response("Here is the answer based on the file")
-        mock_llm.create_messages = AsyncMock(side_effect=[tool_resp, final_resp])
+        responses = iter([tool_resp, final_resp])
+        provider_messages = []
+
+        async def create_messages(*, messages, **_):
+            provider_messages.append(deepcopy(messages))
+            return next(responses)
+
+        mock_llm.create_messages = AsyncMock(side_effect=create_messages)
 
         config = ConversationConfig(
             model="claude-sonnet-4-20250514",
@@ -99,15 +108,17 @@ class TestFullConversationLifecycle:
             tools=[{"name": "read_file", "description": "Read a file", "input_schema": {"type": "object"}}],
             agent_id="test-integration",
         )
+        keep_recent = 5
         compressor_config = ContextCompressorConfig(
             l1_threshold_tokens=999_999,  # High enough that L1 doesn't trigger
             l2_threshold_tokens=999_999,
-            micro_compact_keep_recent=5,
+            micro_compact_keep_recent=keep_recent,
             agent_id="test-integration",
         )
         compressor = ContextCompressor(compressor_config, llm=mock_llm)
 
-        executor = AsyncMock(return_value="file contents here")
+        latest_result = "file contents here"
+        executor = AsyncMock(return_value=latest_result)
         engine = ConversationEngine(
             config,
             llm_gateway=mock_llm,
@@ -118,21 +129,38 @@ class TestFullConversationLifecycle:
 
         events = await _collect_events(engine, "Read the config file")
 
-        # Verify event sequence
-        event_types = [e.event_type for e in events]
-        assert "tool_execution" in event_types
-        assert "turn_complete" in event_types
+        executor.assert_awaited_once_with("read_file", {}, {})
+        assert events[-1].reason == StopReason.END_TURN
+        assert [event.tool_use_id for event in events if event.event_type == "tool_execution"] == [
+            "tu_new"
+        ]
 
-        # Verify MicroCompact reduced stale tool results
-        # Check that some old tool_results got the placeholder
-        placeholder_count = 0
-        for msg in engine.messages:
-            content = msg.get("content")
-            if isinstance(content, list):
-                for block in content:
-                    if isinstance(block, dict) and block.get("content") == "[旧工具结果已清理]":
-                        placeholder_count += 1
-        assert placeholder_count > 0, "MicroCompact should have cleared some old tool results"
+        compression_events = [event for event in events if event.event_type == "compression"]
+        assert len(compression_events) == sum(
+            rounds > keep_recent for rounds in (history_rounds, history_rounds + 1)
+        )
+        for event in compression_events:
+            assert event.layer == "micro"
+            assert event.tokens_after < event.tokens_before
+
+        expected_results = (old_results, {**old_results, "tu_new": latest_result})
+        for messages, expected in zip(provider_messages, expected_results, strict=True):
+            blocks = [
+                block
+                for message in messages
+                if isinstance(message["content"], list)
+                for block in message["content"]
+            ]
+            assert [block["id"] for block in blocks if block["type"] == "tool_use"] == list(expected)
+            results = [block for block in blocks if block["type"] == "tool_result"]
+            assert [block["tool_use_id"] for block in results] == list(expected)
+            keep_from = max(0, len(results) - keep_recent)
+            for index, (block, original) in enumerate(zip(results, expected.values(), strict=True)):
+                if index < keep_from:
+                    assert 0 < len(block["content"]) < len(original)
+                    assert "big_result_" not in block["content"]
+                else:
+                    assert block["content"] == original
 
     @pytest.mark.asyncio
     async def test_l1_compression_fires_on_threshold(self):

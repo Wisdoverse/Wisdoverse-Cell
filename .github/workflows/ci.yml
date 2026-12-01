@@ -215,6 +215,29 @@ jobs:
           if any(case.find('failure') is not None or case.find('error') is not None for case in cases):
               sys.exit('Roadmap PostgreSQL acceptance failed')
           PYTEST_GATE
+      - name: PostgreSQL PJM lifecycle property must run
+        env:
+          POSTGRES_HOST: 127.0.0.1
+          POSTGRES_PORT: "5433"
+          POSTGRES_USER: wisdoverse_cell
+          POSTGRES_PASSWORD: wisdoverse_cell
+          POSTGRES_DB: wisdoverse_cell_migration_test
+        run: |
+          python -m pytest -q \
+            agents/pjm_agent/tests/integration/test_repository.py::test_decomposition_repository_rejects_unknown_status \
+            --junitxml=/tmp/pjm-lifecycle.xml
+          python - <<'PYTEST_GATE'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          states = ("pending", "writing", "approved", "write_failed", "failed", "rejected")
+          expected = {f"test_decomposition_repository_rejects_unknown_status[{state}]" for state in states}
+          cases = ET.parse('/tmp/pjm-lifecycle.xml').findall('.//testcase')
+          if len(cases) != len(expected) or {case.get('name') for case in cases} != expected:
+              sys.exit('PostgreSQL PJM lifecycle cases were not collected')
+          if any(case.find(tag) is not None for case in cases for tag in ('failure', 'error', 'skipped')):
+              sys.exit('PostgreSQL PJM lifecycle cases did not all pass')
+          PYTEST_GATE
       - name: Migration round-trip
         env:
           TEST_DATABASE_URL: postgresql+asyncpg://wisdoverse_cell:wisdoverse_cell@127.0.0.1:5433/wisdoverse_cell_migration_test

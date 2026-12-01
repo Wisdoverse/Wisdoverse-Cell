@@ -126,6 +126,29 @@ changes to current evidence and identifies open properties.
 | CI, schema, Compose, lockfiles, and runtime nonces (`02c8726`, `c387877`, `141c721`, `96091c6`, `feeb5ae`, `b186caf`, `4ddfb59`, `7a6022e`, `21c77da`) | [CI](../../.github/workflows/ci.yml), [Compose contracts](../../tests/unit/test_docker_contracts.py), and [QA schema integration tests](../../tests/integration/test_qa_acceptance_runs_defaults.py) check current build, dependency, and configuration contracts. |
 | LiteLLM pins (`7344ed4`) | The [Compose contracts](../../tests/unit/test_docker_contracts.py) check one LiteLLM version across the bundled runtime inputs. Provider compatibility needs runtime evidence. |
 
+### Full Python suite follow-up on 2026-12-01
+
+Four tests failed in the full run at `a73d2b7` and reproduced on `7235a97`.
+The updated cases assert the current domain and runtime contracts.
+
+- An unknown PJM status raises a domain transition error from each of the six
+  persisted lifecycle states. The PostgreSQL session can still read the row in
+  the same transaction, with its status, approval metadata, and timestamp
+  intact. [PJM repository cases](../../agents/pjm_agent/tests/integration/test_repository.py)
+- Editing a pending, confirmed, or already changed requirement leaves it
+  changed. The mutation stages and publishes one matching event with the
+  edited fields and actor. [Requirement event contracts](../../agents/requirement_manager/tests/contracts/test_events.py)
+- MicroCompact preserves tool call and result IDs and the latest five raw
+  results. Provider requests with four, five, and twelve existing rounds
+  cover the retention boundary before and after a new tool call, independent
+  of the replacement text. [Conversation engine cases](../../shared/tests/integration/test_conversation_engine_integration.py)
+- Across six ordered pairs from scores 0, 0.5, and 1, equal or higher candidate
+  scores leave promotion pending. The judgment neither concludes the live
+  canary nor activates the skill. [Canary judgment cases](../../tests/unit/test_canary_judgment.py)
+
+`make test-public` runs the requirement, conversation, and canary properties.
+The migration job requires all six PostgreSQL PJM cases before the round trip.
+
 ## Performance target
 
 The repository has pytest-benchmark cases and k6 profiles, but the benchmark module can skip when `pytest-benchmark` is absent (`agents/requirement_manager/tests/benchmarks/test_benchmarks.py:26-34`). Its `PERFORMANCE_THRESHOLDS` table at lines 307-318 has no other reference. The k6 profiles are declared in `Makefile:307-318`; load tests are outside the default regression gate (`docs/architecture/testing-strategy.md:196-203`). No production p50/p95 baseline is recorded.
