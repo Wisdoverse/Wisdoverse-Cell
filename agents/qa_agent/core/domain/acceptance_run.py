@@ -6,6 +6,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
+from math import isfinite
 from typing import Any
 
 from shared.core.identifiers import AcceptanceRunId
@@ -272,6 +273,8 @@ def _validate_completion(
     )
     if duration_seconds < 0:
         raise InvalidAcceptanceRunError("duration_seconds must be non-negative")
+    if not isfinite(duration_seconds):
+        raise InvalidAcceptanceRunError("duration_seconds must be finite")
     if total_checks < 0:
         raise InvalidAcceptanceRunError("total_checks must be non-negative")
     if l0_failure_count < 0:

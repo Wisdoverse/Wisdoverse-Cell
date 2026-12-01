@@ -6,6 +6,8 @@ import re
 from collections.abc import Callable
 from typing import Any, Protocol
 
+from pydantic import ValidationError
+
 from shared.control_plane.agent_catalog import get_runtime_module
 from shared.core.identifiers import AcceptanceRunId
 from shared.core.ids import generate_ulid
@@ -148,7 +150,12 @@ class QAAcceptanceExecutionUseCase:
             return result_from_run(existing_run, request, trigger_event_id)
 
         report, request = await self._run_checks(request, trigger_event_id=trigger_event_id)
-        result = _result_from_report(report)
+        try:
+            result = _result_from_report(report)
+        except ValidationError as exc:
+            if all(error["loc"] == ("duration_seconds",) for error in exc.errors(include_input=False)):
+                raise RetryableEventError("QA runner returned an invalid duration.") from None
+            raise
         summary_data = report.get("summary", {})
         findings_data = report.get("results", [])
         report_md = result.report_markdown

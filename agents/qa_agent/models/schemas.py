@@ -44,7 +44,7 @@ class AcceptanceExecutionResult(BaseModel):
     raw_report: dict[str, Any] = Field(default_factory=dict)
     stdout: str | None = None
     stderr: str | None = None
-    duration_seconds: float = Field(default=0, ge=0)
+    duration_seconds: float = Field(default=0, ge=0, allow_inf_nan=False)
     report_markdown: str | None = None
     run_id: str = ""
     notification_summary: dict[str, Any] = Field(default_factory=dict)

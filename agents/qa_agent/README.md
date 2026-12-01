@@ -146,6 +146,12 @@ A failed transaction leaves the request pending for broker redelivery.
 Source reads can repeat before a commit. A replay after commit uses the stored
 receipt and skips the source reads and notifications.
 A checker failure records an L0 `ERROR` diagnostic.
+Runner durations must be finite and non-negative. A verified delivery report
+that cannot be sealed as strict JSON follows the existing unverified
+`ERROR` path. Once the runner recovers, request a fresh QA handoff for that
+delivery. If result validation rejects the duration, QA saves no receipt
+or completion event. Recovery then depends on broker redelivery and a valid
+runner report, or a new direct API run.
 A replay of a historical delivery verdict without a checked binding returns `ERROR`.
 The historical row remains available for audit.
 After GitLab recovers, use Dev's `refresh_qa_handoff` command to request QA on the same head.
