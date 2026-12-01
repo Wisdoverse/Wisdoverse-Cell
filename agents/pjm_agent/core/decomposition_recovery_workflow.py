@@ -105,7 +105,8 @@ class DecompositionRecoveryWorkflow:
             },
         )
         async with self._require_decomposition_store().transaction() as decomposition:
-            record = await decomposition.get_by_wp_id(wp_id)
+            # Serialize the second decision, delete, and requeue for the same row.
+            record = await decomposition.get_by_wp_id(wp_id, for_update=True)
             retry_decision = self._retry_decision(record)
             if not retry_decision.allowed:
                 return self._retry_blocked_result(retry_decision)

@@ -9,6 +9,7 @@ RUST_GATEWAY_PROD_EVIDENCE_REPORT ?= .artifacts/rust-gateway-prod-shadow-check.j
 
 PYTEST_PUBLIC_PATHS = \
 	tests/unit/test_dev_migration_rehearsal.py \
+	tests/unit/test_architecture_boundaries.py::test_pjm_decomposition_workflows_use_domain_policy_service \
 	tests/unit/test_agents_catalog.py \
 	tests/unit/test_canary_judgment.py::test_comparable_candidate_scores_wait_for_promotion_approval \
 	tests/unit/test_config_secrets.py \
@@ -38,6 +39,9 @@ PYTEST_PUBLIC_PATHS = \
 	tests/integration/test_runtime_error_contract.py \
 	agents/qa_agent/tests/unit/test_acceptance_runner.py \
 	agents/qa_agent/tests/unit/test_acceptance_execution_use_cases.py \
+	agents/pjm_agent/tests/test_decomposition_approval.py::test_handle_decompose_preserves_records_that_block_replay \
+	agents/pjm_agent/tests/test_decomposition_approval.py::test_retry_decompose_requeues_legacy_recoverable_records \
+	agents/pjm_agent/tests/test_decomposition_approval.py::test_retry_decompose_checks_status_and_lineage_twice \
 	agents/dev_agent/tests/unit/test_result_collector.py \
 	agents/requirement_manager/tests/contracts/test_events.py::TestAgentEventContracts::test_update_publishes_valid_event \
 	agents/requirement_manager/tests/integrations/feishu \
