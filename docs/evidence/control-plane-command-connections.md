@@ -12,16 +12,21 @@ Use a disposable PostgreSQL database and set `TEST_DATABASE_URL`. Install the pr
 candidate="$PWD"
 baseline="$(dirname "$PWD")/cell-command-baseline"
 driver="$candidate/scripts/measure_control_plane_commands.py"
+reports="$(mktemp -d)"
 git worktree add --detach "$baseline" 430bdf8673f5630d43203ca64942362a25304784
 
-# Alternate baseline/candidate, then candidate/baseline for each concurrency.
-# Set samples=28 for concurrency=1, or samples=16 for concurrency=4.
-# Set revision to the appropriate worktree path for each batch.
-(
-  cd "$revision"
-  PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}" python "$driver" \
-    --pool 8 --concurrency "$concurrency" --samples "$samples" --warmups 2
-) > "$report"
+for concurrency in 1 4; do
+  if test "$concurrency" = 1; then samples=28; else samples=16; fi
+  batch=0
+  for revision in "$baseline" "$candidate" "$candidate" "$baseline"; do
+    batch=$((batch + 1))
+    (
+      cd "$revision"
+      PYTHONPATH="$PWD:$PYTHONPATH" python "$driver" \
+        --pool 8 --concurrency "$concurrency" --samples "$samples" --warmups 2
+    ) > "$reports/c${concurrency}-${batch}.json"
+  done
+done
 ~~~
 
 Repeat with `--pool 1 --pool-timeout 1 --concurrency 1 --samples 1 --warmups 0` for the connection boundary. Repeat with `--pool 8 --concurrency 4 --samples 4 --warmups 0 --align-run-finalization` for deterministic lock competition. Aligned runs wait after settlement writes and before the existing status update.
@@ -32,7 +37,7 @@ Each workflow creates and reassigns work, runs it with a unique idempotency key,
 
 SQLAlchemy cursor events count the six timed requests' statements and exclude evidence readbacks. Separate connection events count transaction begins, commits, and rollbacks. Pool peak counts simultaneous checked-out connections. The report lists each attempt, including the stage and elapsed time of a failure.
 
-## Measured results
+## Session and lock changes
 
 Two independent batches per revision ran in baseline, candidate, candidate, baseline order. Each batch used a fresh schema and two untimed warmups. All warmups completed. The shared host's CPU load varied.
 
@@ -71,3 +76,16 @@ Per-stage medians include every attempt that reached the stage. Values are basel
 | **Successful workflow** | **84** | **11 → 7** | | |
 
 Run uses a second transaction after the execution checkpoint. On C4, artifact through close had nine baseline observations and 27 candidate observations. The repeated latest-run read occurs during close, after the acceptance timing window.
+
+## Early stdin close
+
+The local process adapter now tolerates the expected stdin pipe closure when a child exits before reading input. It still checks the exit code and validates bounded output. The real-child regression covers valid output, a nonzero exit, and invalid output.
+
+The C4 follow-up reused the original workload and pool. Each revision ran two fresh eight-attempt batches in baseline, candidate, candidate, baseline order. All warmups completed.
+
+| Revision | Verified / attempted | Pool peak | Attempts/s | Verified/s | Acceptance p50 / p95 (ms) | Close p50 / p95 (ms) |
+|---|---:|---:|---:|---:|---:|---:|
+| Baseline | 4 / 16 | 8 | 1.04 | 0.26 | 3,696 / 4,047 | 3,870 / 4,219 |
+| Candidate with stdin fix | 16 / 16 | 4 | 1.69 | 1.69 | 1,861 / 2,433 | 2,153 / 2,650 |
+
+All 12 follow-up baseline failures were PostgreSQL deadlocks. The C1 observations above apply to the session and lock changes.
