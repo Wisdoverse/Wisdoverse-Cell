@@ -17,8 +17,16 @@ class SqlAlchemyDevWorkflowLogStore(DevWorkflowLogRepositoryPort):
             await self._repo.create_log(DevTaskId(str(task_id)), **kwargs)
         )
 
-    async def get_by_task_id(self, task_id: DevTaskId):
-        row = await self._repo.get_by_task_id(DevTaskId(str(task_id)))
-        if row is None:
-            return None
-        return DevWorkflowLogSnapshot.from_record(row)
+    async def get_original_intake(self, task_id: DevTaskId) -> DevWorkflowLogSnapshot | None:
+        data = await self._repo.get_original_intake(task_id)
+        return DevWorkflowLogSnapshot(data) if data is not None else None
+
+    async def get_latest_plan(self, task_id: DevTaskId) -> DevWorkflowLogSnapshot | None:
+        data = await self._repo.get_latest_plan(task_id)
+        return DevWorkflowLogSnapshot(data) if data is not None else None
+
+    async def get_trace_id(self, task_id: DevTaskId) -> str | None:
+        intake = await self.get_original_intake(task_id)
+        if intake is not None:
+            return intake.trace_id
+        return await self._repo.get_legacy_trace_id(task_id)

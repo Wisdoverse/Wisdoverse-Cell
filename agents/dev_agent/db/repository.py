@@ -22,6 +22,7 @@ from ..core.domain.lifecycle.task_lifecycle import (
 )
 from ..core.domain.task import InvalidTaskTransitionError, Task
 from ..core.domain.task_values import RiskLevel, risk_level_value
+from ..core.repositories import AmbiguousWorkflowLogError
 from ..models.dev import DevAgentEventOutbox, DevAgentTask, DevAgentWorkflowLog
 
 logger = get_logger("dev_agent.repository")
@@ -218,13 +219,36 @@ class DevWorkflowLogRepository:
         await self.session.flush()
         return log
 
-    async def get_by_task_id(self, task_id: DevTaskId) -> DevAgentWorkflowLog | None:
-        result = await self.session.execute(
-            select(DevAgentWorkflowLog)
-            .where(DevAgentWorkflowLog.task_id == str(task_id))
-            .order_by(DevAgentWorkflowLog.created_at.desc())
+    async def get_original_intake(self, task_id: DevTaskId) -> dict | None:
+        value = DevAgentWorkflowLog.workflow_json
+        return await self._read_history(task_id, value, value.has_key("task_input"), latest=False)
+
+    async def get_latest_plan(self, task_id: DevTaskId) -> dict | None:
+        value = DevAgentWorkflowLog.workflow_json
+        return await self._read_history(task_id, value, value.has_key("nodes"), latest=True)
+
+    async def get_legacy_trace_id(self, task_id: DevTaskId) -> str | None:
+        trace = DevAgentWorkflowLog.workflow_json["metadata"]["trace_id"]
+        return await self._read_history(
+            task_id, trace.astext, (func.jsonb_typeof(trace) == "string") & (trace.astext != ""),
+            latest=True,
         )
-        return result.scalar_one_or_none()
+
+    async def _read_history(self, task_id: DevTaskId, value, predicate, *, latest: bool):
+        rows = (await self.session.execute(
+            select(value, DevAgentWorkflowLog.created_at)
+            .where(DevAgentWorkflowLog.task_id == str(task_id), predicate)
+        )).all()
+        if not rows:
+            return None
+        ordered_at = (max if latest else min)(
+            (created_at for _, created_at in rows if created_at is not None), default=None,
+        )
+        # A tied or undated record cannot prove which payload came first or last.
+        candidates = [data for data, created_at in rows if created_at in (None, ordered_at)]
+        if any(data != candidates[0] for data in candidates[1:]):
+            raise AmbiguousWorkflowLogError("Conflicting Dev workflow logs")
+        return candidates[0]
 
 
 class DevEventOutboxRepository:

@@ -15,7 +15,11 @@ from shared.utils.logger import get_logger
 from ..models.schemas import WorkflowPlan
 from .domain.lifecycle.task_lifecycle import AWAITING_APPROVAL, FAILED, PLANNING
 from .domain.qa_handoff import DevQAHandoff
-from .repositories import DevTaskRepositoryPort, DevWorkflowLogRepositoryPort
+from .repositories import (
+    AmbiguousWorkflowLogError,
+    DevTaskRepositoryPort,
+    DevWorkflowLogRepositoryPort,
+)
 from .unit_of_work_ports import DevUnitOfWorkFactory
 
 logger = get_logger("dev_agent.request_use_cases")
@@ -200,7 +204,10 @@ class DevRequestUseCase:
                 task_id=task_id,
             )
 
-        workflow_log = await self._log_repo.get_by_task_id(dev_task_id)
+        try:
+            workflow_log = await self._log_repo.get_latest_plan(dev_task_id)
+        except AmbiguousWorkflowLogError:
+            return request_error("Workflow plan history is ambiguous", "workflow_plan_ambiguous", task_id=task_id)
         if not workflow_log or not workflow_log.workflow_json:
             logger.error(
                 "approve_missing_workflow_plan",
@@ -212,6 +219,10 @@ class DevRequestUseCase:
                 "workflow_plan_not_found",
                 task_id=task_id,
             )
+        try:
+            plan = WorkflowPlan.model_validate(workflow_log.workflow_json)
+        except ValidationError:
+            return request_error("Stored workflow plan is invalid", "workflow_plan_invalid", task_id=task_id)
 
         approval_id = request.get("approval_id") or workflow_log.workflow_json.get(
             "control_plane_approval_id"
@@ -243,7 +254,6 @@ class DevRequestUseCase:
                 task_id=task_id,
             )
 
-        plan = WorkflowPlan.model_validate(workflow_log.workflow_json)
         exec_events = await self._workflow_executor.execute_workflow(plan, task, self._repo)
         resolved_approval_id = (
             approval_decision.approval_id if approval_decision else approval_id
