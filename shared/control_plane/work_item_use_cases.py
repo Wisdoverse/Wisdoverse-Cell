@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from shared.schemas.event import EventTypes
 
-from .domain.work_item import WorkItem as WorkItemAggregate
 from .domain_event_audit import (
     DomainEventAuditContext,
     append_control_plane_domain_event_audits,
@@ -115,7 +114,7 @@ async def update_work_item_status_with_audit(
     *,
     company_id: str,
     work_item_id: str,
-    status: WorkItemStatus | str,
+    status: WorkItemStatus | str | None,
     owner_agent_id: str | None,
     owner_user_id: str | None,
     actor_id: str,
@@ -123,22 +122,16 @@ async def update_work_item_status_with_audit(
     reason: str | None = None,
 ) -> WorkItem:
     """Update a work-item status and record its audit event."""
-    existing = await store.get_work_item_for_update(company_id, work_item_id)
-    if existing is None:
-        raise WorkItemNotFoundError(work_item_id)
-
-    aggregate = WorkItemAggregate.from_record(existing)
-    aggregate.transition_to(status)
-    domain_events = aggregate.pull_events()
-    status_value = aggregate.status.value
-    updated = await store.update_work_item_status(
+    result = await store.change_work_item_status(
+        company_id,
         work_item_id,
-        status=status_value,
+        status=status,
         owner_agent_id=owner_agent_id,
         owner_user_id=owner_user_id,
     )
-    if updated is None:
+    if result is None:
         raise WorkItemNotFoundError(work_item_id)
+    updated, domain_events = result
 
     if command == "close" and not domain_events:
         return updated

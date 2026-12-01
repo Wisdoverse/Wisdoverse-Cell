@@ -3647,8 +3647,9 @@ def test_control_plane_work_item_api_delegates_to_use_cases() -> None:
     assert "VALID_TRANSITIONS" in domain_source
     assert "def is_work_item_close_status(" in domain_source
     assert "def work_item_status_from_agent_run_status(" in domain_source
-    assert "WorkItemAggregate.from_record(existing)" in use_case_source
-    assert "aggregate.transition_to(status)" in use_case_source
+    assert "store.change_work_item_status(" in use_case_source
+    assert "WorkItemAggregate.from_record(work_item_record(row))" in adapter_source
+    assert "aggregate.transition_to(status)" in adapter_source
     assert "run_work_item_with_agent" in execution_use_case_source
     assert "ControlPlaneAgentOperationStore" in execution_use_case_source
     assert "wake_agent_definition" in execution_use_case_source

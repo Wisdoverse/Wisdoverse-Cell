@@ -27,14 +27,16 @@ async def reassign_work_item(
     reason: str | None = None,
 ) -> WorkItem:
     """Change work-item ownership without changing its lifecycle status."""
-    existing = await _get_company_work_item(store, company_id, work_item_id)
     if not owner_agent_id and not owner_user_id:
+        existing = await store.get_work_item(work_item_id)
+        if existing is None or existing.company_id != company_id:
+            raise WorkItemNotFoundError(work_item_id)
         raise WorkItemAssigneeRequiredError(work_item_id)
     return await update_work_item_status_with_audit(
         store,
         company_id=company_id,
         work_item_id=work_item_id,
-        status=existing.status,
+        status=None,
         owner_agent_id=owner_agent_id,
         owner_user_id=owner_user_id,
         actor_id=actor_id,
@@ -52,14 +54,13 @@ async def block_work_item(
     reason: str,
 ) -> WorkItem:
     """Mark a work item blocked and record the blocking reason."""
-    existing = await _get_company_work_item(store, company_id, work_item_id)
     return await update_work_item_status_with_audit(
         store,
         company_id=company_id,
         work_item_id=work_item_id,
         status=WorkItemStatus.BLOCKED,
-        owner_agent_id=existing.owner_agent_id,
-        owner_user_id=existing.owner_user_id,
+        owner_agent_id=None,
+        owner_user_id=None,
         actor_id=actor_id,
         command="block",
         reason=reason,
@@ -89,17 +90,6 @@ async def close_work_item(
         command="close",
         reason=reason,
     )
-
-
-async def _get_company_work_item(
-    store: ControlPlaneWorkItemStore,
-    company_id: str,
-    work_item_id: str,
-) -> WorkItem:
-    work_item = await store.get_work_item(work_item_id)
-    if work_item is None or work_item.company_id != company_id:
-        raise WorkItemNotFoundError(work_item_id)
-    return work_item
 
 
 __all__ = [
