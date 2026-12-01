@@ -39,6 +39,7 @@ class ControlPlaneBudgetStore(Protocol):
         *,
         company_id: CompanyId,
         scope: BudgetScope | str | None = None,
+        exclude_scope: BudgetScope | None = None,
         scope_id: str | None = None,
         period: BudgetPeriod | str | None = None,
         status: str | None = None,

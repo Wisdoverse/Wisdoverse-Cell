@@ -20,9 +20,11 @@ class ControlPlaneCompanyTemplateStore(Protocol):
 
     async def list_agent_roles(self, *, company_id: CompanyId, limit: int) -> list[AgentRole]: ...
 
-    async def list_budget_policies(
+    async def list_portable_budget_policies(
         self, *, company_id: CompanyId, limit: int
-    ) -> list[BudgetPolicy]: ...
+    ) -> list[BudgetPolicy]:
+        """Return company budget policies, excluding work-item scopes before limiting."""
+        ...
 
     async def create_company(self, company: CompanyContext) -> CompanyContext: ...
 

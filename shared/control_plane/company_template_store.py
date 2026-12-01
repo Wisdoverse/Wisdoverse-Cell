@@ -9,7 +9,7 @@ from .budget_ports import ControlPlaneBudgetStore
 from .company_ports import ControlPlaneCompanyStore
 from .company_template_ports import ControlPlaneCompanyTemplateStore
 from .goal_ports import ControlPlaneGoalStore
-from .models import AgentRole, BudgetPolicy, CompanyContext, Goal
+from .models import AgentRole, BudgetPolicy, BudgetScope, CompanyContext, Goal
 
 
 class ExistingStoresCompanyTemplateAdapter(ControlPlaneCompanyTemplateStore):
@@ -39,12 +39,14 @@ class ExistingStoresCompanyTemplateAdapter(ControlPlaneCompanyTemplateStore):
     async def list_agent_roles(self, *, company_id: CompanyId, limit: int) -> list[AgentRole]:
         return await self._roles.list_agent_roles(company_id=company_id, limit=limit)
 
-    async def list_budget_policies(
+    async def list_portable_budget_policies(
         self, *, company_id: CompanyId, limit: int
     ) -> list[BudgetPolicy]:
         if self._budgets is None:
             return []
-        return await self._budgets.list_budget_policies(company_id=company_id, limit=limit)
+        return await self._budgets.list_budget_policies(
+            company_id=company_id, exclude_scope=BudgetScope.WORK_ITEM, limit=limit
+        )
 
     async def create_company(self, company: CompanyContext) -> CompanyContext:
         return await self._companies.create_company(company)

@@ -257,6 +257,11 @@ Mounted at `/api/v1/control-plane` when `CONTROL_PLANE_ENABLED=true`.
 | `GET` | `/operating-metrics?company_id=...` | Read company-scoped operating metrics with `control-plane:read` |
 | `GET` | `/operating-metrics/prometheus?company_id=...` | Render company-scoped Prometheus text exposition; omit high-cardinality identifiers as labels |
 
+Template v1 exports contain up to 500 goals, 200 roles, and 500 portable budget
+policies. Work-item-scoped budget policies are excluded before applying the
+budget limit. If a company exceeds a limit, the export returns HTTP 422 with
+`company_template_export_limit_exceeded` and omits the template payload.
+
 Creation endpoints validate that referenced company, goal, work item, and run
 IDs belong to the same company context.
 

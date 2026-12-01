@@ -390,7 +390,7 @@ async def test_export_preserves_persisted_role_keys_and_playbook_semantics() -> 
             # Deliberately reverse creation order too.
             return list(reversed(self.roles))
 
-        async def list_budget_policies(self, **_kwargs):
+        async def list_portable_budget_policies(self, **_kwargs):
             return list(self.budgets)
 
         async def create_budget_policy(self, budget):
