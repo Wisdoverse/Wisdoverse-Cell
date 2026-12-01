@@ -35,8 +35,8 @@ class SqlAlchemyDevTaskStore(DevTaskRepositoryPort):
     async def get_by_id(self, task_id: DevTaskId):
         return _task_snapshot(await self._tasks.get_by_id(DevTaskId(str(task_id))))
 
-    async def get_by_mr_iid(self, mr_iid: int):
-        return _task_snapshot(await self._tasks.get_by_mr_iid(mr_iid))
+    async def lock_by_mr_iid(self, mr_iid: int) -> DevTaskSnapshot | None:
+        return _task_snapshot(await self._tasks.lock_by_mr_iid(mr_iid))
 
     async def update_status(
         self,

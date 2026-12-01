@@ -170,15 +170,11 @@ class ResultCollector:
 
         if passed:
             await self._repo.update_status(task_id, COMPLETED)
-            TASKS_COMPLETED.inc()
-            # Record task duration metric
             duration_s = 0
             if task.created_at:
                 from datetime import UTC, datetime
 
                 duration_s = (datetime.now(UTC) - task.created_at).total_seconds()
-                TASK_DURATION.observe(duration_s)
-            await self._notifier.notify_task_completed(task.wp_id, task.mr_url or "")
             events.append(
                 Event.create(
                     event_type=EventTypes.DEV_TASK_COMPLETED,
@@ -222,10 +218,6 @@ class ResultCollector:
                 error_message="QA failed after retry",
                 failed_step="qa",
             )
-            TASKS_FAILED.labels(reason="qa_failed").inc()
-            await self._notifier.notify_task_failed(
-                task.wp_id, "QA acceptance failed after retry"
-            )
             events.append(
                 Event.create(
                     event_type=EventTypes.DEV_TASK_FAILED,
@@ -241,6 +233,20 @@ class ResultCollector:
             )
 
         return events
+
+    async def notify_qa_result(self, task: DevTaskRecord, events: list[Event]) -> None:
+        """Notify about a terminal QA result after its transaction commits."""
+        for event in events:
+            if event.event_type == EventTypes.DEV_TASK_COMPLETED:
+                TASKS_COMPLETED.inc()
+                if task.created_at:
+                    TASK_DURATION.observe(event.payload["duration_s"])
+                await self._notifier.notify_task_completed(task.wp_id, task.mr_url or "")
+            elif event.event_type == EventTypes.DEV_TASK_FAILED:
+                TASKS_FAILED.labels(reason="qa_failed").inc()
+                await self._notifier.notify_task_failed(
+                    task.wp_id, "QA acceptance failed after retry"
+                )
 
     async def _workflow_trace_id(self, task_id: DevTaskId) -> str | None:
         """Recover the inbound trace from the durable workflow log after restart."""

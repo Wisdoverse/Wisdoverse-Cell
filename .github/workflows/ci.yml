@@ -166,13 +166,20 @@ jobs:
         env:
           TEST_DATABASE_URL: postgresql+asyncpg://wisdoverse_cell:wisdoverse_cell@127.0.0.1:5433/wisdoverse_cell_migration_test
         run: |
-          python -m pytest -q tests/integration/test_company_reuse_acceptance.py tests/integration/test_evolution_loop_acceptance.py tests/integration/test_recurring_work_acceptance.py tests/integration/test_physical_retention.py tests/integration/test_requirement_delivery_handoff.py --junitxml=/tmp/roadmap-acceptance.xml
+          python -m pytest -q \
+            tests/integration/test_company_reuse_acceptance.py \
+            tests/integration/test_evolution_loop_acceptance.py \
+            tests/integration/test_recurring_work_acceptance.py \
+            tests/integration/test_physical_retention.py \
+            tests/integration/test_requirement_delivery_handoff.py \
+            tests/integration/test_dev_qa_delivery.py \
+            --junitxml=/tmp/roadmap-acceptance.xml
           python - <<'PYTEST_GATE'
           import sys
           import xml.etree.ElementTree as ET
 
           cases = ET.parse('/tmp/roadmap-acceptance.xml').findall('.//testcase')
-          if len(cases) != 12 or any(case.find('skipped') is not None for case in cases):
+          if len(cases) != 21 or any(case.find('skipped') is not None for case in cases):
               sys.exit('Roadmap PostgreSQL acceptance was skipped or not collected')
           if any(case.find('failure') is not None or case.find('error') is not None for case in cases):
               sys.exit('Roadmap PostgreSQL acceptance failed')
