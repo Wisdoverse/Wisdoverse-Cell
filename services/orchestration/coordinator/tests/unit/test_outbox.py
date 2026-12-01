@@ -83,12 +83,13 @@ async def test_coordinator_outbox_repository_add_preserves_event_contract():
 
 
 @pytest.mark.asyncio
-async def test_publish_event_via_outbox_stages_before_publish():
+@pytest.mark.parametrize("broker_accepts", [False, True])
+async def test_publish_event_via_outbox_stages_before_publish(broker_accepts):
     bus = MagicMock()
     bus.connect = AsyncMock()
     bus.publish = AsyncMock(return_value=True)
     publisher = MagicMock()
-    publisher.publish = AsyncMock(return_value=True)
+    publisher.publish = AsyncMock(return_value=broker_accepts)
     outbox_store = FakeCoordinatorEventOutboxStore()
     agent = CoordinatorAgent(
         bus=bus,
@@ -107,8 +108,12 @@ async def test_publish_event_via_outbox_stages_before_publish():
     assert outbox_store.added == [event]
     publisher.publish.assert_awaited_once_with(event)
     bus.publish.assert_not_awaited()
-    assert outbox_store.published == [event.event_id]
-    assert outbox_store.failed == []
+    if broker_accepts:
+        assert outbox_store.published == [event.event_id]
+        assert outbox_store.failed == []
+    else:
+        assert outbox_store.published == []
+        assert outbox_store.failed == [(event.event_id, "event_bus_publish_returned_false")]
 
 
 @pytest.mark.asyncio

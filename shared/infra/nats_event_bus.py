@@ -201,57 +201,64 @@ class NATSEventBus:
             config=config,
         )
 
-        while True:
+        try:
+            while True:
+                try:
+                    # The serial listener can close after any delivery.
+                    msgs = await sub.fetch(batch=1, timeout=5)
+                    for msg in msgs:
+                        # Parse separately from yield+ack so handler errors
+                        # don't get confused with deserialization errors.
+                        try:
+                            event = Event.model_validate_json(msg.data)
+                        except Exception as e:
+                            logger.error(
+                                "nats_event_parse_error",
+                                error=str(e),
+                                subject=msg.subject,
+                                payload_bytes=len(msg.data) if msg.data else 0,
+                                payload_sha256=(
+                                    hashlib.sha256(msg.data).hexdigest() if msg.data else None
+                                ),
+                            )
+                            await msg.nak()
+                            continue
+
+                        if event.event_id in self._processed_event_ids:
+                            logger.info(
+                                "nats_event_duplicate_skipped",
+                                event_id=event.event_id,
+                                event_type=event.event_type,
+                                subject=msg.subject,
+                            )
+                            await msg.ack()
+                            continue
+
+                        yield event
+
+                        self._remember_processed_event(event.event_id)
+                        try:
+                            await msg.ack()
+                        except Exception as e:
+                            logger.error(
+                                "nats_event_ack_failed",
+                                event_id=event.event_id,
+                                subject=msg.subject,
+                                error=str(e),
+                            )
+                except asyncio.CancelledError:
+                    raise
+                except nats.errors.TimeoutError:
+                    # No messages available — keep polling
+                    continue
+                except Exception as e:
+                    logger.error("nats_subscribe_error", error=str(e))
+                    await asyncio.sleep(1)
+        finally:
             try:
-                msgs = await sub.fetch(batch=10, timeout=5)
-                for msg in msgs:
-                    # Parse separately from yield+ack so handler errors
-                    # don't get confused with deserialization errors.
-                    try:
-                        event = Event.model_validate_json(msg.data)
-                    except Exception as e:
-                        logger.error(
-                            "nats_event_parse_error",
-                            error=str(e),
-                            subject=msg.subject,
-                            payload_bytes=len(msg.data) if msg.data else 0,
-                            payload_sha256=(
-                                hashlib.sha256(msg.data).hexdigest() if msg.data else None
-                            ),
-                        )
-                        await msg.nak()
-                        continue
-
-                    if event.event_id in self._processed_event_ids:
-                        logger.info(
-                            "nats_event_duplicate_skipped",
-                            event_id=event.event_id,
-                            event_type=event.event_type,
-                            subject=msg.subject,
-                        )
-                        await msg.ack()
-                        continue
-
-                    yield event
-
-                    self._remember_processed_event(event.event_id)
-                    try:
-                        await msg.ack()
-                    except Exception as e:
-                        logger.error(
-                            "nats_event_ack_failed",
-                            event_id=event.event_id,
-                            subject=msg.subject,
-                            error=str(e),
-                        )
-            except asyncio.CancelledError:
-                raise
-            except nats.errors.TimeoutError:
-                # No messages available — keep polling
-                continue
-            except Exception as e:
-                logger.error("nats_subscribe_error", error=str(e))
-                await asyncio.sleep(1)
+                await sub.unsubscribe()
+            except Exception as exc:
+                logger.warning("nats_pull_unsubscribe_failed", error=str(exc))
 
     async def get_queue_length(self, event_type: str) -> int:
         """Return pending message count for the consumer. Returns -1 on error."""

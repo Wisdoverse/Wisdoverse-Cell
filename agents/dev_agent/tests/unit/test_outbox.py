@@ -75,6 +75,28 @@ async def test_dev_outbox_repository_add_preserves_event_contract():
 
 
 @pytest.mark.asyncio
+async def test_runtime_result_is_accepted_after_staging_when_broker_is_down():
+    bus = MagicMock()
+    bus.connect = AsyncMock()
+    publisher = MagicMock()
+    publisher.publish = AsyncMock(return_value=False)
+    outbox_store = FakeDevEventOutboxStore()
+    agent = DevAgent(bus=bus, event_publisher=publisher, outbox_store=outbox_store)
+    event = Event.create(
+        event_type=EventTypes.DEV_TASK_FAILED,
+        source_agent="dev-agent",
+        payload={"task_id": "dev_001"},
+    )
+
+    assert await agent.publish_event_via_outbox(event) is True
+
+    assert outbox_store.added == [event]
+    assert outbox_store.published == []
+    assert outbox_store.failed == [(event.event_id, "event_bus_publish_returned_false")]
+    publisher.publish.assert_awaited_once_with(event)
+
+
+@pytest.mark.asyncio
 async def test_publish_pending_dev_events_marks_success():
     bus = MagicMock()
     bus.connect = AsyncMock()

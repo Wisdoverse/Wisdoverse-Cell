@@ -38,6 +38,16 @@ jobs:
   python:
     name: Python lint and tests
     runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:8-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -60,6 +70,40 @@ jobs:
         run: make test-public
       - name: Roadmap runtime and evidence tests
         run: make test-roadmap
+      - name: EventBus delivery unit tests
+        run: python -m pytest -q tests/unit/test_event_bus.py tests/unit/test_runtime_timeout.py shared/infra/tests/test_nats_event_bus.py
+      - name: Redis event recovery must run
+        env:
+          TEST_REDIS_URL: redis://127.0.0.1:6379/0
+        run: |
+          python -m pytest -q tests/integration/test_redis_event_recovery.py --junitxml=/tmp/redis-event-recovery.xml
+          python - <<'PYTEST_GATE'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          cases = ET.parse('/tmp/redis-event-recovery.xml').findall('.//testcase')
+          if len(cases) != 8 or any(case.find('skipped') is not None for case in cases):
+              sys.exit('Redis event recovery tests were skipped or not collected')
+          if any(case.find('failure') is not None or case.find('error') is not None for case in cases):
+              sys.exit('Redis event recovery tests failed')
+          PYTEST_GATE
+      - name: JetStream event recovery must run
+        env:
+          TEST_NATS_URL: nats://127.0.0.1:4222
+        run: |
+          docker run --detach --rm --name cell-ci-jetstream --publish 127.0.0.1:4222:4222 nats:2.10-alpine -js
+          trap 'docker rm --force cell-ci-jetstream >/dev/null' EXIT
+          python -m pytest -q tests/integration/test_nats_event_recovery.py --junitxml=/tmp/nats-event-recovery.xml
+          python - <<'PYTEST_GATE'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          cases = ET.parse('/tmp/nats-event-recovery.xml').findall('.//testcase')
+          if len(cases) != 2 or any(case.find('skipped') is not None for case in cases):
+              sys.exit('JetStream event recovery tests were skipped or not collected')
+          if any(case.find('failure') is not None or case.find('error') is not None for case in cases):
+              sys.exit('JetStream event recovery tests failed')
+          PYTEST_GATE
 
   migrations:
     name: Migration round-trip
@@ -253,6 +297,7 @@ jobs:
           CONTROL_PLANE_API_BASE_URL: http://127.0.0.1:8101/api/v1
           CONTROL_PLANE_OPERATOR_TOKEN: synthetic-browser-operator
           CONTROL_PLANE_INTERNAL_KEY: synthetic-browser-internal
+          PM_API_KEY: synthetic-browser-api-key
           AUTH_SECRET: synthetic-browser-auth-secret
           NEXTAUTH_URL: http://localhost:3200
           REAL_CONTROL_PLANE_E2E: "1"
@@ -266,7 +311,10 @@ jobs:
           next_pid=$!
           trap 'kill -INT "$api_pid"; kill "$next_pid"; wait "$api_pid" || true; wait "$next_pid" || true' EXIT
           python - <<'PYTEST_READY'
+          import json
+          import os
           import time
+          import urllib.error
           import urllib.request
 
           for url in ('http://127.0.0.1:8101/health', 'http://localhost:3200'):
@@ -279,6 +327,21 @@ jobs:
                       time.sleep(1)
               else:
                   raise SystemExit(f'Browser acceptance fixture unavailable: {url}')
+
+          request = urllib.request.Request(
+              os.environ['CONTROL_PLANE_API_BASE_URL'] + '/control-plane/goals',
+              headers={
+                  'X-Internal-Key': os.environ['CONTROL_PLANE_INTERNAL_KEY'],
+                  'X-Control-Plane-Operator-Token': os.environ['CONTROL_PLANE_OPERATOR_TOKEN'],
+              },
+          )
+          try:
+              urllib.request.urlopen(request, timeout=5).close()
+          except urllib.error.HTTPError as exc:
+              if exc.code != 401 or json.load(exc).get('code') != 'api_key.auth.invalid_or_missing':
+                  raise
+          else:
+              raise SystemExit('Browser acceptance fixture must reject a missing API key')
           PYTEST_READY
           npm run test:e2e -- e2e/control-plane-real-api.spec.ts --reporter=line,junit
           python - <<'PYTEST_GATE'

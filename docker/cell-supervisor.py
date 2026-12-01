@@ -209,6 +209,8 @@ async def _bootstrap_control_plane_tables() -> None:
 
 def service_env(service: dict[str, str]) -> dict[str, str]:
     env = os.environ.copy()
+    if service["name"] != "ai-core":
+        env.pop("CONTROL_PLANE_OPERATORS_JSON", None)
     env.update(SERVICE_DISCOVERY_ENV)
     env["WISDOVERSE_BIND_PORT"] = service["port"]
     env["WISDOVERSE_APP_PATH"] = service["app"]

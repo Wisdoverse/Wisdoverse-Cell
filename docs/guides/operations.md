@@ -380,11 +380,21 @@ Traefik with `RUST_GATEWAY_SHADOW_HOST`.
 
 ### 5.1 EventBus Pending Replay
 
-Redis EventBus consumers use Redis Streams consumer groups. A service normally
-reads new messages with `XREADGROUP` and acknowledges them with `XACK` after the
-handler returns. If a consumer exits before acknowledging a message, the next
-consumer pass reclaims idle pending messages with `XAUTOCLAIM` before reading
-new messages.
+Redis EventBus consumers use `XREADGROUP` to receive new messages. Each
+blocking read lasts at most one second so the consumer can reclaim idle
+pending messages with `XAUTOCLAIM`, even with no new traffic. Each stream's
+scan resumes from its last cursor and gives new deliveries a turn between
+pending batches.
+
+For a successful handler, the runtime waits until each returned event has
+been committed to its owner's outbox or accepted by the broker before
+allowing `XACK`. A committed outbox row delegates broker retries to the
+owner's dispatcher. When result publication fails before acceptance, the
+runtime retries that result once with the same `event_id`. A second failure
+leaves the input pending. Handler failures, timeouts, and malformed inputs
+are acknowledged after Redis accepts their `dlq.failed` record. A failed
+DLQ write leaves the input pending for reclaim. Cancellation closes the
+subscription without acknowledging unfinished work.
 
 Relevant settings:
 
@@ -395,26 +405,47 @@ Relevant settings:
 | `EVENT_BUS_PROCESSED_EVENT_TTL_SECONDS` | `604800` | How long a consumer group remembers successfully processed event IDs |
 | `EVENT_BUS_PROCESSING_LOCK_TTL_SECONDS` | `360` | In-flight lock TTL used to avoid concurrent duplicate handling of the same `event_id` |
 
-Pending replay preserves at-least-once delivery. Event handlers must still be
-idempotent by `event_id` or a domain-level idempotency key before creating
-irreversible side effects.
+Pending replay provides at-least-once delivery while entries remain in the
+stream. Recovery after interruption can run the handler again, including
+after some results were accepted. Event handlers must use `event_id` or a
+domain-level idempotency key before creating irreversible side effects.
 
 The effective reclaim idle time is never lower than
 `EVENT_HANDLER_TIMEOUT_SECONDS + 1s`. This prevents a second consumer from
 claiming a message while the first consumer may still be inside its allowed
 handler window.
 
-After a handler completes successfully, the Redis backend stores
-`group + event_id` for the configured idempotency window before acknowledging
-the stream entry. If the same event is replayed after an ACK failure or
-duplicate publication, the consumer acknowledges and skips it. If another
-consumer is already processing the same `event_id`, the duplicate remains
-unacknowledged and can be reclaimed later.
+After a valid event reaches a successful result or DLQ write, Redis checks
+the processing lease token, stores the processed marker, and acknowledges
+the stream entry in one operation. An expired owner cannot record completion
+or acknowledge the entry. Loss of the lease is logged as
+`event_processing_lock_lost`. Side effects performed before the lease
+expired are subject to the handler's idempotency contract.
+
+The processed marker is scoped to `group + event_id` for the configured
+idempotency window. A duplicate is acknowledged without refreshing that
+window. If another consumer is processing the same `event_id`, the duplicate
+remains pending and can be reclaimed later.
+
+The Python CI job runs the Redis acceptance tests against a Redis service.
+For local verification against a disposable server, set `TEST_REDIS_URL`.
+Run `python -m pytest -q tests/integration/test_redis_event_recovery.py`.
 
 NATS JetStream deployments publish events with `Nats-Msg-Id = event_id` so
 producer retries can use JetStream duplicate detection. NATS consumers still
 receive at-least-once delivery and must keep handler side effects idempotent by
-`event_id` or a domain-level idempotency key.
+`event_id` or a domain-level idempotency key. Closing a pull subscription
+releases its local inbox. The durable consumer retains unacknowledged messages
+for redelivery within the consumer's delivery limit. Cell pulls one message
+per serial handler to avoid spending other messages' delivery attempts when
+that handler fails. Deploy this pull change against the existing durable to
+preserve its delivery history.
+
+JetStream uses the durable's `AckWait` and `MaxDeliver` settings. Cell creates
+new durables with a 30-second acknowledgment wait and three delivery attempts.
+Inspect maximum-delivery advisories for entries that exhaust their attempts.
+Use the [JetStream recovery tests](../../tests/integration/test_nats_event_recovery.py)
+to verify that healthy messages still reach the listener after such a failure.
 
 `NATS_STREAM_REPLICAS` controls the JetStream stream replica count. Use `1` for
 single-node local NATS and `3` for the bundled three-node Compose cluster.
@@ -800,6 +831,33 @@ must leave the command pending for later reconciliation; it is not evidence
 that the receiver did not apply it. Recovery checks immutable command ID and
 payload hash ownership and requires a fresh valid snapshot-bound approval for
 non-shadow transitions before issuing a replacement.
+
+### 10.4 Operator Workbench Ingress
+
+Set `NEXTAUTH_URL` to the public workbench origin. Leave it empty to use
+`http://localhost` with `HTTP_PORT` in local Compose.
+Terminate TLS at the reverse proxy in front of the workbench's `web` entry point.
+The split deployment's `GATEWAY_HOST` is the Rust gateway origin.
+
+Set `CONTROL_PLANE_OPERATOR_TOKEN` for the web server. Put its SHA-256 hash
+and required company and action scopes in `CONTROL_PLANE_OPERATORS_JSON` on
+the Control Plane API. Set `INTERNAL_SERVICE_KEY` on the API. The web server's
+`CONTROL_PLANE_INTERNAL_KEY` defaults to that key. Leave
+`CONTROL_PLANE_API_BASE_URL` empty to use `http://cell:8000/api/v1` in bundled
+Compose or `http://ai-core:8000/api/v1` in split Compose.
+
+Set the same private `PM_API_KEY` for the API and the web server in production.
+Compose passes it to both services. The operator proxy forwards it to the
+configured API. Development without an API key keeps the existing behavior.
+
+Before signing in, confirm that `/api/auth/session` returns 200 and
+`/api/operator/control-plane/work-items` returns 401 on the workbench origin.
+Sign in as an administrator and open `/en/workflows`. Check the work-item
+list for the configured company.
+
+To disable the proxy, clear `CONTROL_PLANE_OPERATOR_TOKEN` and recreate the web
+service. Authenticated proxy calls then return 503. To roll back the route,
+restore the previous Compose files and recreate the web service and API owner.
 
 ## 11. Local E2E Verification
 
