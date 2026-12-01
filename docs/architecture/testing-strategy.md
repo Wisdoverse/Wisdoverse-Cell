@@ -55,6 +55,23 @@ contract + selected integration tests. Full e2e runs on release branches.
   3. Cover every state-machine transition (allowed + illegal).
   4. One test file per aggregate.
 
+AgentRun coverage enumerates all 36 status pairs. A pending run may start,
+fail before execution, or be cancelled. A running run may succeed, fail, time
+out, or be cancelled. Finished runs reject later transitions. An AgentRun
+rejects a transition to its current status. The tests retain the pre-start
+failure edge. [AgentRun test](../../shared/control_plane/tests/test_agent_run_aggregate.py)
+[fe938b7](https://github.com/Wisdoverse/Wisdoverse-Cell/commit/fe938b74ea16b96167005cd92ef33873ccd0364d)
+
+ApprovalRequest coverage enumerates all 25 status pairs. Only a pending
+request can become approved, rejected, expired, or cancelled. Repeating the
+current status is a no-op. Both tests check event payloads and verify that
+rejected transitions leave the record unchanged and emit no event.
+[ApprovalRequest test](../../shared/control_plane/tests/test_approval_request_aggregate.py)
+
+The existing handoff regression verifies that a completed work item blocks
+handoff. [Handoff test](../../tests/unit/test_delivery_handoff.py)
+[0477f53](https://github.com/Wisdoverse/Wisdoverse-Cell/commit/0477f535f4867337f0059383d21e020f9621efaf)
+
 ### 2.2 Use-Case Tests
 
 - Location: `agents/<a>/tests/unit/use_cases/`.

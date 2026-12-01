@@ -149,7 +149,7 @@ test-e2e:
 	$(PYTEST) -q $(PYTEST_E2E_PATHS)
 
 test-python-full:
-	$(PYTEST) -q agents shared tests skills
+	$(PYTEST) -q
 
 # === Gateway ===
 

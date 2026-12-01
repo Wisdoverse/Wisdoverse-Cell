@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import FrozenInstanceError
+from itertools import product
 
 import pytest
 
 from shared.control_plane.domain.approval_request import (
-    TERMINAL_STATUSES,
-    VALID_TRANSITIONS,
     ApprovalRequest,
     ApprovalStatusChanged,
     InvalidApprovalTransitionError,
@@ -18,10 +17,15 @@ from shared.control_plane.domain.approval_request import (
 from shared.control_plane.models import ApprovalCategory, ApprovalStatus
 from shared.control_plane.models import ApprovalRequest as ApprovalRequestRecord
 
+_RESOLVED = {
+    ApprovalStatus.APPROVED,
+    ApprovalStatus.REJECTED,
+    ApprovalStatus.EXPIRED,
+    ApprovalStatus.CANCELLED,
+}
 
-def _make_record(
-    status: ApprovalStatus = ApprovalStatus.PENDING,
-) -> ApprovalRequestRecord:
+
+def _make_record(status: ApprovalStatus) -> ApprovalRequestRecord:
     return ApprovalRequestRecord(
         company_id="cmp_test",
         category=ApprovalCategory.TECHNICAL,
@@ -36,57 +40,40 @@ def _make_record(
     )
 
 
-def test_pending_approval_can_be_approved() -> None:
-    aggregate = ApprovalRequest.from_record(_make_record())
-    aggregate.transition_to(ApprovalStatus.APPROVED)
-    assert aggregate.status == ApprovalStatus.APPROVED
-    assert aggregate.is_approved
+@pytest.mark.parametrize(("source", "target"), product(ApprovalStatus, repeat=2))
+def test_approval_request_transition_contract(source: ApprovalStatus, target: ApprovalStatus) -> None:
+    assert set(ApprovalStatus) == _RESOLVED | {ApprovalStatus.PENDING}
 
+    record = _make_record(source)
+    original = record.model_copy(deep=True)
+    aggregate = ApprovalRequest.from_record(record)
+    assert aggregate.is_terminal == (source in _RESOLVED)
+    if source == ApprovalStatus.PENDING and target in _RESOLVED:
+        aggregate.transition_to(target)
+        assert aggregate.record == original.model_copy(update={"status": target})
+        assert aggregate.pull_events() == [
+            ApprovalStatusChanged(
+                approval_id=original.approval_id,
+                company_id=original.company_id,
+                from_status=source,
+                to_status=target,
+            )
+        ]
+        expected_status = target
+    elif source == target:
+        aggregate.transition_to(target)
+        assert aggregate.record is record
+        expected_status = source
+    else:
+        with pytest.raises(InvalidApprovalTransitionError):
+            aggregate.transition_to(target)
+        assert aggregate.record is record
+        expected_status = source
 
-def test_pending_approval_can_be_rejected() -> None:
-    aggregate = ApprovalRequest.from_record(_make_record())
-    aggregate.transition_to(ApprovalStatus.REJECTED)
-    assert aggregate.status == ApprovalStatus.REJECTED
-    assert not aggregate.is_approved
-
-
-def test_approved_approval_cannot_be_rejected() -> None:
-    aggregate = ApprovalRequest.from_record(_make_record(ApprovalStatus.APPROVED))
-    with pytest.raises(InvalidApprovalTransitionError):
-        aggregate.transition_to(ApprovalStatus.REJECTED)
-    assert aggregate.status == ApprovalStatus.APPROVED
-
-
-def test_rejected_approval_cannot_be_approved() -> None:
-    aggregate = ApprovalRequest.from_record(_make_record(ApprovalStatus.REJECTED))
-    with pytest.raises(InvalidApprovalTransitionError):
-        aggregate.transition_to(ApprovalStatus.APPROVED)
-    assert aggregate.status == ApprovalStatus.REJECTED
-
-
-def test_same_status_transition_is_noop() -> None:
-    aggregate = ApprovalRequest.from_record(_make_record(ApprovalStatus.APPROVED))
-    aggregate.transition_to(ApprovalStatus.APPROVED)
-    assert aggregate.status == ApprovalStatus.APPROVED
-    assert aggregate.pull_events() == []
-
-
-def test_transition_raises_typed_domain_event() -> None:
-    aggregate = ApprovalRequest.from_record(_make_record())
-    aggregate.transition_to(ApprovalStatus.APPROVED)
-    events = aggregate.pull_events()
-
-    assert len(events) == 1
-    event = events[0]
-    assert isinstance(event, ApprovalStatusChanged)
-    assert event.from_status == ApprovalStatus.PENDING
-    assert event.to_status == ApprovalStatus.APPROVED
-
-
-def test_pull_events_clears_buffer() -> None:
-    aggregate = ApprovalRequest.from_record(_make_record())
-    aggregate.transition_to(ApprovalStatus.APPROVED)
-    aggregate.pull_events()
+    assert record == original
+    assert aggregate.status == expected_status
+    assert aggregate.is_terminal == (expected_status in _RESOLVED)
+    assert aggregate.is_approved == (expected_status == ApprovalStatus.APPROVED)
     assert aggregate.pull_events() == []
 
 
@@ -99,24 +86,6 @@ def test_status_changed_event_is_frozen_value_object() -> None:
     )
     with pytest.raises(FrozenInstanceError):
         event.to_status = ApprovalStatus.REJECTED  # type: ignore[misc]
-
-
-def test_valid_transitions_table_covers_every_status() -> None:
-    for status in ApprovalStatus:
-        assert status in VALID_TRANSITIONS, f"missing FSM row for {status}"
-
-
-def test_resolved_statuses_are_terminal() -> None:
-    assert TERMINAL_STATUSES == frozenset(
-        {
-            ApprovalStatus.APPROVED,
-            ApprovalStatus.REJECTED,
-            ApprovalStatus.EXPIRED,
-            ApprovalStatus.CANCELLED,
-        }
-    )
-    assert ApprovalRequest.from_record(_make_record(ApprovalStatus.APPROVED)).is_terminal
-    assert not ApprovalRequest.from_record(_make_record()).is_terminal
 
 
 def test_approval_status_policy_accepts_strings_and_enums() -> None:

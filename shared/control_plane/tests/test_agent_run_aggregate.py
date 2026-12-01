@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import FrozenInstanceError
+from itertools import product
 
 import pytest
 
 from shared.control_plane.domain.agent_run import (
-    TERMINAL_STATUSES,
-    VALID_TRANSITIONS,
     AgentRun,
     AgentRunStatusChanged,
     InvalidAgentRunTransitionError,
@@ -16,8 +15,15 @@ from shared.control_plane.domain.agent_run import (
 from shared.control_plane.models import AgentRun as AgentRunRecord
 from shared.control_plane.models import AgentRunStatus
 
+_FINISHED = {
+    AgentRunStatus.SUCCEEDED,
+    AgentRunStatus.FAILED,
+    AgentRunStatus.CANCELLED,
+    AgentRunStatus.TIMED_OUT,
+}
 
-def _make_record(status: AgentRunStatus = AgentRunStatus.PENDING) -> AgentRunRecord:
+
+def _make_record(status: AgentRunStatus) -> AgentRunRecord:
     return AgentRunRecord(
         company_id="cmp_test",
         agent_id="dev-agent",
@@ -25,95 +31,42 @@ def _make_record(status: AgentRunStatus = AgentRunStatus.PENDING) -> AgentRunRec
     )
 
 
-def test_pending_can_transition_to_running() -> None:
-    aggregate = AgentRun.from_record(_make_record())
-    aggregate.transition_to(AgentRunStatus.RUNNING)
-    assert aggregate.status == AgentRunStatus.RUNNING
+@pytest.mark.parametrize(("source", "target"), product(AgentRunStatus, repeat=2))
+def test_agent_run_transition_contract(source: AgentRunStatus, target: AgentRunStatus) -> None:
+    assert set(AgentRunStatus) == _FINISHED | {AgentRunStatus.PENDING, AgentRunStatus.RUNNING}
 
-
-def test_pending_cannot_transition_to_succeeded_directly() -> None:
-    aggregate = AgentRun.from_record(_make_record())
-    with pytest.raises(InvalidAgentRunTransitionError):
-        aggregate.transition_to(AgentRunStatus.SUCCEEDED)
-
-
-def test_running_can_transition_to_succeeded() -> None:
-    aggregate = AgentRun.from_record(_make_record(AgentRunStatus.RUNNING))
-    aggregate.transition_to(AgentRunStatus.SUCCEEDED)
-    assert aggregate.status == AgentRunStatus.SUCCEEDED
-
-
-def test_terminal_states_are_terminal() -> None:
-    for terminal in (
-        AgentRunStatus.SUCCEEDED,
-        AgentRunStatus.FAILED,
-        AgentRunStatus.CANCELLED,
-        AgentRunStatus.TIMED_OUT,
-    ):
-        aggregate = AgentRun.from_record(_make_record(terminal))
-        assert aggregate.is_terminal
-        with pytest.raises(InvalidAgentRunTransitionError):
-            aggregate.transition_to(AgentRunStatus.RUNNING)
-
-
-def test_transition_raises_typed_domain_event() -> None:
-    aggregate = AgentRun.from_record(_make_record())
-    aggregate.transition_to(AgentRunStatus.RUNNING)
-    events = aggregate.pull_events()
-    assert len(events) == 1
-    event = events[0]
-    assert isinstance(event, AgentRunStatusChanged)
-    assert event.from_status == AgentRunStatus.PENDING
-    assert event.to_status == AgentRunStatus.RUNNING
-
-
-def test_pull_events_clears_the_buffer() -> None:
-    aggregate = AgentRun.from_record(_make_record())
-    aggregate.transition_to(AgentRunStatus.RUNNING)
-    aggregate.pull_events()
-    assert aggregate.pull_events() == []
-
-
-def test_valid_transitions_table_covers_every_status() -> None:
-    for status in AgentRunStatus:
-        assert status in VALID_TRANSITIONS, f"missing FSM row for {status}"
-
-
-def test_pending_can_transition_to_cancelled() -> None:
-    aggregate = AgentRun.from_record(_make_record())
-    aggregate.transition_to(AgentRunStatus.CANCELLED)
-    assert aggregate.status == AgentRunStatus.CANCELLED
-
-
-def test_pending_can_transition_to_failed() -> None:
-    aggregate = AgentRun.from_record(_make_record())
-    aggregate.transition_to(AgentRunStatus.FAILED)
-    assert aggregate.status == AgentRunStatus.FAILED
-
-
-def test_running_can_transition_to_failed() -> None:
-    aggregate = AgentRun.from_record(_make_record(AgentRunStatus.RUNNING))
-    aggregate.transition_to(AgentRunStatus.FAILED)
-    assert aggregate.status == AgentRunStatus.FAILED
-
-
-def test_running_can_transition_to_cancelled() -> None:
-    aggregate = AgentRun.from_record(_make_record(AgentRunStatus.RUNNING))
-    aggregate.transition_to(AgentRunStatus.CANCELLED)
-    assert aggregate.status == AgentRunStatus.CANCELLED
-
-
-def test_running_can_transition_to_timed_out() -> None:
-    aggregate = AgentRun.from_record(_make_record(AgentRunStatus.RUNNING))
-    aggregate.transition_to(AgentRunStatus.TIMED_OUT)
-    assert aggregate.status == AgentRunStatus.TIMED_OUT
-
-
-def test_terminal_statuses_set_matches_empty_transition_rows() -> None:
-    derived = {
-        status for status, allowed in VALID_TRANSITIONS.items() if not allowed
+    starts = source == AgentRunStatus.PENDING and target == AgentRunStatus.RUNNING
+    stops_before_start = source == AgentRunStatus.PENDING and target in {
+        AgentRunStatus.FAILED, AgentRunStatus.CANCELLED,
     }
-    assert TERMINAL_STATUSES == derived
+    finishes = source == AgentRunStatus.RUNNING and target in _FINISHED
+
+    record = _make_record(source)
+    original = record.model_copy(deep=True)
+    aggregate = AgentRun.from_record(record)
+    assert aggregate.is_terminal == (source in _FINISHED)
+    if starts or stops_before_start or finishes:
+        aggregate.transition_to(target)
+        assert aggregate.status == target
+        assert aggregate.record == original.model_copy(update={"status": target})
+        assert aggregate.is_terminal == (target in _FINISHED)
+        assert aggregate.pull_events() == [
+            AgentRunStatusChanged(
+                run_id=original.run_id,
+                agent_id=original.agent_id,
+                company_id=original.company_id,
+                from_status=source,
+                to_status=target,
+            )
+        ]
+    else:
+        with pytest.raises(InvalidAgentRunTransitionError):
+            aggregate.transition_to(target)
+        assert aggregate.status == source
+        assert aggregate.record is record
+
+    assert record == original
+    assert aggregate.pull_events() == []
 
 
 def test_status_changed_event_is_frozen_value_object() -> None:
