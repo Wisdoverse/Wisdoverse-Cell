@@ -6,8 +6,9 @@ import json
 import os
 import socket
 import sys
-from contextlib import redirect_stdout
+from contextlib import ExitStack, redirect_stdout
 from contextvars import ContextVar
+from dataclasses import dataclass
 from decimal import Decimal
 from functools import partial
 from time import perf_counter
@@ -28,11 +29,19 @@ AUTH = {
 }
 
 
+@dataclass
+class RunAlignment:
+    first_executor: asyncio.Event
+    executors: asyncio.Barrier
+    finalizers: asyncio.Barrier
+
+
 async def main(args):
     os.environ["PM_API_KEY"] = AUTH["X-API-Key"]
 
     from scripts import roadmap_acceptance_server as fixture
     from shared.control_plane import work_item_execution_use_cases
+    from shared.control_plane.agent_runner import ControlPlaneAgentRunner
     from shared.control_plane.run_evidence import hash_evidence
     from shared.control_plane.tables import AgentRunTable, BudgetUsageTable
 
@@ -46,6 +55,7 @@ async def main(args):
     )
     fixture.sessions = async_sessionmaker(fixture.engine, expire_on_commit=False)
     current = ContextVar("current_operation", default=None)
+    current_alignment = ContextVar("current_run_alignment", default=None)
     operations = {}
     pool_peak = 0
 
@@ -95,27 +105,40 @@ async def main(args):
     async def app(scope, receive, send):
         headers = dict(scope.get("headers", []))
         key = headers.get(b"x-synthetic-operation")
-        token = current.set(operations[key.decode()] if key else None)
+        metrics, alignment = operations[key.decode()] if key else (None, None)
+        token = current.set(metrics)
+        alignment_token = current_alignment.set(alignment)
         try:
             await fixture.app(scope, receive, send)
         finally:
+            current_alignment.reset(alignment_token)
             current.reset(token)
 
-    if args.align_run_finalization:
-        # Hold each measured Run at the same point after writes acquired FK locks.
-        arrivals = asyncio.Barrier(args.concurrency)
-        update_status = work_item_execution_use_cases.update_work_item_status_with_audit
+    execute_adapter = ControlPlaneAgentRunner._execute_adapter
+    update_status = work_item_execution_use_cases.update_work_item_status_with_audit
 
-        async def align_run_finalization(*args, **kwargs):
+    async def align_executor(runner, *args, **kwargs):
+        alignment = current_alignment.get()
+        if alignment is not None:
+            # The runner has committed its claim and released its transaction.
             scope = current.get()
-            if scope is not None and scope["aligned"] and kwargs["status"] == "blocked":
-                async with asyncio.timeout(15):
-                    await arrivals.wait()
-            return await update_status(*args, **kwargs)
+            scope["held_at_executor"] = scope["held"]
+            alignment.first_executor.set()
+            async with asyncio.timeout(15):
+                await alignment.executors.wait()
+        return await execute_adapter(runner, *args, **kwargs)
 
-        work_item_execution_use_cases.update_work_item_status_with_audit = align_run_finalization
+    async def align_run_finalization(*args, **kwargs):
+        alignment = current_alignment.get()
+        if alignment is not None and kwargs["status"] == "blocked":
+            # Settlement and evidence writes already hold company FK locks.
+            scope = current.get()
+            scope["held_at_finalizer"] = scope["held"]
+            async with asyncio.timeout(15):
+                await alignment.finalizers.wait()
+        return await update_status(*args, **kwargs)
 
-    async def execute(client, index):
+    async def execute(client, index, *, alignment=None, wait_for_leader=False):
         start = perf_counter()
         row = {"index": index, "operations": {}}
         stage = "create"
@@ -128,11 +151,12 @@ async def main(args):
             metrics = {
                 "statements": 0, "checkouts": 0, "peak": 0, "held": 0,
                 "begin": 0, "commit": 0, "rollback": 0,
-                "aligned": index >= 0 and name == "run",
+                "aligned": alignment is not None and name == "run",
             }
             if name == "run":
                 metrics.update(fixture_launch_calls=0, fixture_processes_started=0)
-            operations[key] = row["operations"][name] = metrics
+            row["operations"][name] = metrics
+            operations[key] = (metrics, alignment if name == "run" else None)
             started = perf_counter()
             try:
                 response = await client.request(
@@ -145,6 +169,9 @@ async def main(args):
                 metrics["milliseconds"] = (perf_counter() - started) * 1000
 
         try:
+            if alignment is not None and wait_for_leader:
+                async with asyncio.timeout(15):
+                    await alignment.first_executor.wait()
             item = await call(
                 "create", "POST", "/work-items", status=201,
                 json={"title": "Synthetic command measurement", "goal_id": "g_browser", "status": "ready"},
@@ -174,6 +201,9 @@ async def main(args):
             row["failure"] = f"{stage}: {type(exc).__name__}: {exc}"
             row["failure_ms"] = (perf_counter() - start) * 1000
             return row, None
+        finally:
+            if alignment is not None and not wait_for_leader:
+                alignment.first_executor.set()
 
     async def verify_workflow(client, row, evidence):
         async def fetch(path, **params):
@@ -254,7 +284,13 @@ async def main(args):
             "recorded_output_tokens": sum(charge.output_tokens for charge, _ in usage),
         }
 
-    with patch.object(asyncio, "create_subprocess_exec", observe_subprocess), socket.socket() as listener:
+    with ExitStack() as patches, socket.socket() as listener:
+        patches.enter_context(patch.object(asyncio, "create_subprocess_exec", observe_subprocess))
+        if args.align_run_finalization:
+            patches.enter_context(patch.object(ControlPlaneAgentRunner, "_execute_adapter", align_executor))
+            patches.enter_context(patch.object(
+                work_item_execution_use_cases, "update_work_item_status_with_audit", align_run_finalization
+            ))
         listener.bind(("127.0.0.1", 0))
         server = uvicorn.Server(uvicorn.Config(app, access_log=False, log_level="error"))
         task = asyncio.create_task(server.serve(sockets=[listener]))
@@ -288,9 +324,15 @@ async def main(args):
                 attempts = []
                 measurement_started = perf_counter()
                 for start in range(0, args.samples, args.concurrency):
+                    batch = range(start, min(start + args.concurrency, args.samples))
+                    alignment = None
+                    if args.align_run_finalization and len(batch) == args.concurrency > 1:
+                        alignment = RunAlignment(
+                            asyncio.Event(), asyncio.Barrier(len(batch)), asyncio.Barrier(len(batch))
+                        )
                     attempts.extend(await asyncio.gather(*(
-                        execute(client, index)
-                        for index in range(start, min(start + args.concurrency, args.samples))
+                        execute(client, index, alignment=alignment, wait_for_leader=index != start)
+                        for index in batch
                     )))
                 result = {
                     "concurrency": args.concurrency,
@@ -329,8 +371,6 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if min(args.pool, args.concurrency, args.samples) < 1 or args.warmups < 0:
         parser.error("Use positive sample, pool, and concurrency counts and nonnegative warmups.")
-    if args.align_run_finalization and args.samples % args.concurrency:
-        parser.error("Aligned runs require a full concurrency group for each sample batch.")
     with redirect_stdout(sys.stderr):
         result = asyncio.run(main(args))
     print(json.dumps(result))

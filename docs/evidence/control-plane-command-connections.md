@@ -29,7 +29,9 @@ for concurrency in 1 4; do
 done
 ~~~
 
-Repeat with `--pool 1 --pool-timeout 1 --concurrency 1 --samples 1 --warmups 0` for the connection boundary. Repeat with `--pool 8 --concurrency 4 --samples 4 --warmups 0 --align-run-finalization` for deterministic lock competition. Aligned runs wait after settlement writes and before the existing status update.
+Repeat with `--pool 1 --pool-timeout 1 --concurrency 1 --samples 1 --warmups 0` for the connection boundary. Repeat with `--pool 8 --concurrency 4 --samples 4 --warmups 0 --align-run-finalization` for the lock diagnostic.
+
+In each full aligned batch, the first workflow reaches the executor after committing its claim. The other workflows then start. All participants reach that checkpoint before the fixture starts their executors. A second barrier holds their settlement transactions after the foreign-key writes and before the existing status update. Warmups and partial batches run without alignment. Use the default mode to measure throughput.
 
 The driver starts the existing acceptance server over loopback HTTP. Each process creates and drops its own UUID-named PostgreSQL schema. The same seeds, scoped operator, local process adapter, and zero-overflow pool apply to both revisions.
 
@@ -107,6 +109,16 @@ All 32 measured attempts launched the fixture subprocess. The baseline used eigh
 
 Each arm recorded zero input and output tokens. The local fixture did not call a model provider. Provider invoices and actual CPU cost are outside this measurement. The sample ran under heavy shared-host contention. The results describe synthetic cost per verified outcome for this sample.
 
+## Barrier verification
+
+GitHub Actions reported a Run timeout on `4d1e9c0`. The previous driver could hold the lead settlement transaction open as another workflow tried to claim work. The initial claim uses a company `FOR UPDATE` lock. The lead settlement already held a key-share lock on that company.
+
+A staggered reproduction released three followers when the lead reached the old settlement barrier. PostgreSQL's `pg_blocking_pids` showed a claim waiting on the lead, which was idle in its transaction. The batch completed 0 of 4 workflows, with one Run HTTP 500 and three Run read timeouts.
+
+With both barriers, the original application revision `430bdf8` still completed only 1 of 4 workflows. PostgreSQL detected three deadlocks after all four attempts reached the settlement barrier. All four fixture processes started, including the three failed attempts.
+
+On application revision `27f8d29`, three fresh four-connection trials each used nine measured attempts and two warmups. All 27 attempts and six warmups completed. Each trial included two staggered full batches and one ordinary tail. The 24 aligned attempts held zero checked-out connections at the executor barrier and one at finalization. Each verified outcome recorded one process start and a $0.02 fixture charge.
+
 ## Continuous integration
 
-The public Python suite includes the three real-child process cases. The PostgreSQL execution-concurrency gate includes both pool and lock cases. Its JUnit check requires all nine selected cases to pass.
+The public Python suite includes the three real-child process cases. The PostgreSQL gate checks a one-connection workflow and a four-connection batch with a warmup and a partial tail. Its JUnit check requires all nine selected cases to pass.
