@@ -555,6 +555,17 @@ documentation lines, 337 generated lines, 19,145 lock-file lines and 15,323
 other text lines. That is 354,991 tracked text lines. Implementation fell
 by 308 lines from `d9cd12628` and remains 79,933 above the original target.
 
+## Structured log property on 2026-12-02
+
+For the masking fixes in `ec45a91` and `c6c58da`, the [structured log
+property](../../shared/observability/tests/test_privacy.py) wraps one synthetic record in every sequence of zero through
+three dictionary, list, or tuple layers. It checks full output equality against
+literal expectations for field masking, text masking, and preserved diagnostics.
+The 40 shapes cover acyclic paths with ordinary keys and fixed sibling values.
+The test fails on the tuple case when an isolated copy skips tuple traversal.
+Deeper nesting, other object types, and logger serialization are outside this
+check.
+
 ## Dev workflow history reads
 
 The Dev runtime recovers the first qualifying intake, the last qualifying plan
