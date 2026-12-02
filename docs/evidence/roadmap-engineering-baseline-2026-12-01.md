@@ -588,3 +588,45 @@ that cap. All inputs use the real 524,288-byte repository limit.
 These measurements cover synthetic transcript trimming. Database
 persistence, LLM processing, and workflow latency were outside the timed
 region.
+
+## Runtime cold imports
+
+The four 60-second failures in the December 2 full run prompted a fresh
+QA import trace. On the prior adapter, importing the QA app took 76.52 s
+with Python import tracing enabled. The root Feishu SDK import accounted
+for 55.41 s. QA reached the generated SDK while loading its notifier.
+Dev and PJM also import the shared integration, and Requirement Manager
+constructs its messenger while wiring the app.
+
+Feishu client configuration and signature checks can now run without the
+generated SDK. On the first SDK operation the adapter loads the package
+in a worker thread and builds its client on demand. A Feishu credential
+health check is one such operation. An offline cold-use probe made two
+concurrent token calls through real SDK request builders and a stubbed
+SDK response. Both used the same client. The first use took 13.14 s
+on this host. A failed import can be retried. [Adapter checks](../../shared/integrations/feishu/tests/test_client.py)
+
+Six fresh QA imports ran on one host with Python 3.12.12, Control Plane
+disabled, and the same installed packages. The three pairs ran in
+base/change, change/base and base/change order. Every child checked the
+four health/status paths and sibling-module isolation. The baseline
+was `62fa28c53`. The table gives medians across the three observations
+for each implementation. A fresh interpreter can reuse the host file cache.
+
+| QA application import | Wall time | Process CPU | Feishu SDK modules in the interpreter |
+|---|---:|---:|---:|
+| Previous adapter | 32.71 s | 6.55 s | 9,128 |
+| Deferred SDK | 8.30 s | 2.25 s | 0 |
+
+All 16 standalone runtime tests passed in the focused check. Four fresh
+interpreters imported QA, PJM, Dev and Requirement Manager within the
+original 60-second limit, with zero sibling runtime modules and zero
+Feishu SDK modules. The public test gate includes that check. These
+observations cover application import. Server lifespan, the business
+workflow, and real provider response time have separate acceptance
+criteria. [Runtime checks](../../tests/unit/test_runtime_standalone_startup.py)
+
+The archive counter reports 154,289 implementation lines after this
+correction, 283 fewer than the 154,572 at the start of this batch.
+The original half-size threshold is 74,331 lines, a remaining gap of
+79,958 lines.

@@ -5,6 +5,7 @@ Covers: verify_signature, get_access_token, send_card, send_message,
 """
 import hashlib
 import json
+from threading import get_ident
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -123,6 +124,43 @@ class TestVerifySignature:
 
 class TestGetAccessToken:
     """get_access_token: SDK auth API call."""
+
+    @pytest.mark.asyncio
+    async def test_sdk_first_use_retries_failed_import_off_event_loop(self, client, monkeypatch):
+        from lark_oapi.api.auth.v3.resource.tenant_access_token import TenantAccessToken
+
+        from shared.integrations.feishu import client as client_module
+
+        loop_thread = get_ident()
+        import_sdk = client_module.import_module
+        import_attempts = []
+        token_response = MagicMock()
+        token_response.success.return_value = True
+        token_response.tenant_access_token = "offline-token"
+
+        async def offline_token_request(self, request):
+            assert request.body.app_id == "cli_test"
+            return token_response
+
+        def load_sdk(name):
+            assert get_ident() != loop_thread
+            import_attempts.append(name)
+            if len(import_attempts) == 1:
+                raise ImportError("test SDK import failure")
+            return import_sdk(name)
+
+        monkeypatch.setattr(TenantAccessToken, "ainternal", offline_token_request)
+        monkeypatch.setattr(client_module, "_sdk_imported", False)
+        monkeypatch.setattr(client_module, "import_module", load_sdk)
+        with pytest.raises(ImportError, match="test SDK import failure"):
+            await client.get_access_token()
+
+        assert "_sdk" not in vars(client)
+        assert await client.get_access_token() == "offline-token"
+        sdk = client._sdk
+        assert await client.get_access_token() == "offline-token"
+        assert client._sdk is sdk
+        assert import_attempts == ["lark_oapi", "lark_oapi"]
 
     @pytest.mark.asyncio
     async def test_get_access_token__success__returns_token(self, client):

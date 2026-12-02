@@ -21,6 +21,7 @@ PYTEST_PUBLIC_PATHS = \
 	tests/unit/test_rust_gateway_prod_shadow_preflight.py \
 	tests/unit/test_rust_gateway_prod_gate.py \
 	tests/unit/test_rust_gateway_contracts.py \
+	tests/unit/test_runtime_standalone_startup.py::test_runtime_app_subprocess_import_is_isolated \
 	shared/control_plane/tests/test_store_factory.py \
 	tests/control_plane/test_audit_event_store.py \
 	tests/control_plane/test_company_store.py \
