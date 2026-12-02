@@ -5,6 +5,7 @@ Covers: verify_signature, get_access_token, send_card, send_message,
 """
 import hashlib
 import json
+from threading import get_ident
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -125,6 +126,43 @@ class TestGetAccessToken:
     """get_access_token: SDK auth API call."""
 
     @pytest.mark.asyncio
+    async def test_sdk_first_use_retries_failed_import_off_event_loop(self, client, monkeypatch):
+        from lark_oapi.api.auth.v3.resource.tenant_access_token import TenantAccessToken
+
+        from shared.integrations.feishu import client as client_module
+
+        loop_thread = get_ident()
+        import_sdk = client_module.import_module
+        import_attempts = []
+        token_response = MagicMock()
+        token_response.success.return_value = True
+        token_response.tenant_access_token = "offline-token"
+
+        async def offline_token_request(self, request):
+            assert request.body.app_id == "cli_test"
+            return token_response
+
+        def load_sdk(name):
+            assert get_ident() != loop_thread
+            import_attempts.append(name)
+            if len(import_attempts) == 1:
+                raise ImportError("test SDK import failure")
+            return import_sdk(name)
+
+        monkeypatch.setattr(TenantAccessToken, "ainternal", offline_token_request)
+        monkeypatch.setattr(client_module, "_sdk_imported", False)
+        monkeypatch.setattr(client_module, "import_module", load_sdk)
+        with pytest.raises(ImportError, match="test SDK import failure"):
+            await client.get_access_token()
+
+        assert "_sdk" not in vars(client)
+        assert await client.get_access_token() == "offline-token"
+        sdk = client._sdk
+        assert await client.get_access_token() == "offline-token"
+        assert client._sdk is sdk
+        assert import_attempts == ["lark_oapi", "lark_oapi"]
+
+    @pytest.mark.asyncio
     async def test_get_access_token__success__returns_token(self, client):
         mock_resp = MagicMock()
         mock_resp.success.return_value = True
@@ -141,10 +179,55 @@ class TestGetAccessToken:
         assert token == "t-abcdef123456"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "body, expected",
+        [
+            pytest.param(
+                b'{"code":0,"msg":"ok","tenant_access_token":"offline-fixture-token"}',
+                "offline-fixture-token",
+                id="valid-token",
+            ),
+            pytest.param(b'{"code":0}', None, id="missing-token"),
+            pytest.param(b'{"code":0,"tenant_access_token":""}', None, id="empty-token"),
+            pytest.param(b'{"code":0,"tenant_access_token":12}', None, id="non-string-token"),
+            pytest.param(
+                b'{"code":0,"tenant_access_token":"fixture token"}', None, id="token-with-spaces"
+            ),
+            pytest.param(b'{"code":0,', None, id="invalid-json"),
+        ],
+    )
+    async def test_get_access_token_from_real_sdk_response(self, client, monkeypatch, body, expected):
+        from lark_oapi.core.http import Transport
+        from lark_oapi.core.model import RawResponse
+
+        async def offline_response(config, request, option):
+            assert request.body.app_id == "cli_test"
+            response = RawResponse()
+            response.status_code = 200
+            response.content = body
+            return response
+
+        monkeypatch.setattr(Transport, "aexecute", offline_response)
+        if expected is None:
+            with pytest.raises(FeishuAPIError, match="get_access_token") as exc_info:
+                await client.get_access_token()
+            assert exc_info.value.details == {}
+            assert exc_info.value.__suppress_context__ or exc_info.value.__context__ is None
+        else:
+            assert await client.get_access_token() == expected
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "code, expected_code",
+        [
+            pytest.param(10003, 10003, id="provider-error"),
+            pytest.param("fixture-credential", 0, id="invalid-provider-code"),
+        ],
+    )
     async def test_get_access_token__api_failure__raises_feishu_api_error(
-        self, client
+        self, client, code, expected_code
     ):
-        mock_resp = _fail_response(code=10003, msg="Invalid app_secret")
+        mock_resp = _fail_response(code=code, msg="Invalid fixture-credential")
 
         with patch.object(
             client._sdk.auth.v3.tenant_access_token,
@@ -155,8 +238,9 @@ class TestGetAccessToken:
             with pytest.raises(FeishuAPIError) as exc_info:
                 await client.get_access_token()
 
-        assert exc_info.value.code == 10003
+        assert exc_info.value.code == expected_code
         assert "get_access_token" in exc_info.value.message
+        assert "fixture-credential" not in str(exc_info.value)
 
 
 # ================================================================

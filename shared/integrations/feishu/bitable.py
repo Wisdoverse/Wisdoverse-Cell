@@ -5,19 +5,10 @@ Provides Bitable CRUD operations through the lark-oapi SDK.
 """
 from typing import Any
 
-from lark_oapi.api.bitable.v1 import (
-    CreateAppTableFieldRequest,
-    CreateAppTableRecordRequest,
-    ListAppTableFieldRequest,
-    ListAppTableRecordRequest,
-    ListAppTableRequest,
-    UpdateAppTableRecordRequest,
-)
-
 from shared.config import settings
 from shared.utils.logger import get_logger
 
-from .client import get_feishu_client
+from .client import _prepare_sdk, get_feishu_client
 
 logger = get_logger("feishu.bitable")
 
@@ -35,6 +26,9 @@ class BitableService:
 
     async def list_tables(self, app_token: str | None = None) -> list[dict]:
         """List all tables in a Bitable app."""
+        await _prepare_sdk()
+        from lark_oapi.api.bitable.v1 import ListAppTableRequest
+
         token = app_token or self.app_token
         req = ListAppTableRequest.builder().app_token(token).build()
         resp = await self._sdk.bitable.v1.app_table.alist(req)
@@ -54,6 +48,9 @@ class BitableService:
         filter_expr: str | None = None,
     ) -> dict[str, Any]:
         """Query Bitable records."""
+        await _prepare_sdk()
+        from lark_oapi.api.bitable.v1 import ListAppTableRecordRequest
+
         token = app_token or self.app_token
         tid = table_id or self.table_id
 
@@ -93,10 +90,11 @@ class BitableService:
         table_id: str | None = None,
     ) -> str:
         """Create a record and return its record_id."""
+        await _prepare_sdk()
+        from lark_oapi.api.bitable.v1 import AppTableRecord, CreateAppTableRecordRequest
+
         token = app_token or self.app_token
         tid = table_id or self.table_id
-
-        from lark_oapi.api.bitable.v1 import AppTableRecord
 
         req = (
             CreateAppTableRecordRequest.builder()
@@ -118,10 +116,11 @@ class BitableService:
         table_id: str | None = None,
     ) -> bool:
         """Update a record."""
+        await _prepare_sdk()
+        from lark_oapi.api.bitable.v1 import AppTableRecord, UpdateAppTableRecordRequest
+
         token = app_token or self.app_token
         tid = table_id or self.table_id
-
-        from lark_oapi.api.bitable.v1 import AppTableRecord
 
         req = (
             UpdateAppTableRecordRequest.builder()
@@ -165,6 +164,9 @@ class BitableService:
         table_id: str | None = None,
     ) -> list[dict]:
         """List all fields for a table."""
+        await _prepare_sdk()
+        from lark_oapi.api.bitable.v1 import ListAppTableFieldRequest
+
         token = app_token or self.app_token
         tid = table_id or self.table_id
         req = (
@@ -189,10 +191,11 @@ class BitableService:
         table_id: str | None = None,
     ) -> dict:
         """Create a field. Types: 1=text, 2=number, 3=single-select, 4=multi-select, 5=date, 7=checkbox, 11=user, 15=url."""
+        await _prepare_sdk()
+        from lark_oapi.api.bitable.v1 import AppTableField, CreateAppTableFieldRequest
+
         token = app_token or self.app_token
         tid = table_id or self.table_id
-
-        from lark_oapi.api.bitable.v1 import AppTableField
 
         req = (
             CreateAppTableFieldRequest.builder()

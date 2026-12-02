@@ -115,7 +115,7 @@ def test_runtime_app_subprocess_import_is_isolated(
     module_path: str, expected_prefix: str
 ) -> None:
     """In a fresh subprocess, importing one runtime must not pull in
-    any sibling runtime's modules.
+    sibling runtime modules or the Feishu SDK.
 
     Subprocess isolation defeats the shared-pytest-process sys.modules
     bleed-over. Skipped in environments where invoking python -c
@@ -135,7 +135,10 @@ def test_runtime_app_subprocess_import_is_isolated(
         "if foreign:\n"
         "    print('FOREIGN:', foreign)\n"
         "    sys.exit(1)\n"
-        "sys.exit(0)\n"
+        "sdk = sorted(m for m in sys.modules if m.partition('.')[0] == 'lark_oapi')\n"
+        "if sdk:\n"
+        "    print('EAGER FEISHU SDK:', len(sdk), 'modules')\n"
+        "    sys.exit(1)\n"
     )
     result = subprocess.run(
         [sys.executable, "-c", script],
@@ -144,6 +147,6 @@ def test_runtime_app_subprocess_import_is_isolated(
         timeout=60,
     )
     assert result.returncode == 0, (
-        f"{module_path} pulled in cross-runtime modules in fresh subprocess. "
+        f"{module_path} failed the fresh subprocess import check. "
         f"stdout: {result.stdout!r}\nstderr: {result.stderr!r}"
     )

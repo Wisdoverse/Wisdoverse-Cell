@@ -10,26 +10,9 @@ import asyncio
 import hashlib
 import hmac
 import json
+from functools import cached_property
+from importlib import import_module
 from typing import Optional
-
-import lark_oapi as lark
-from lark_oapi.api.auth.v3 import (
-    InternalTenantAccessTokenRequest,
-    InternalTenantAccessTokenRequestBody,
-)
-from lark_oapi.api.contact.v3 import (
-    BatchGetIdUserRequest,
-    BatchGetIdUserRequestBody,
-    GetUserRequest,
-)
-from lark_oapi.api.im.v1 import (
-    CreateMessageRequest,
-    CreateMessageRequestBody,
-    PatchMessageRequest,
-    PatchMessageRequestBody,
-    ReplyMessageRequest,
-    ReplyMessageRequestBody,
-)
 
 from shared.config import settings
 from shared.observability.privacy import hash_identifier
@@ -38,6 +21,16 @@ from shared.utils.logger import get_logger
 from .errors import FeishuAPIError, feishu_error_handler
 
 logger = get_logger("feishu.client")
+
+_sdk_imported = False
+
+
+async def _prepare_sdk() -> None:
+    global _sdk_imported
+    if not _sdk_imported:
+        # The SDK imports every generated API. Keep the first import off the event loop.
+        await asyncio.to_thread(import_module, "lark_oapi")
+        _sdk_imported = True
 
 
 class FeishuClient:
@@ -60,10 +53,14 @@ class FeishuClient:
         self.app_secret = app_secret or (_secret.get_secret_value() if _secret else "")
         self.base_url = base_url or settings.feishu_api_base_url
 
+    @cached_property
+    def _sdk(self):
+        import lark_oapi as lark
+
         # Extract the SDK domain from base_url by removing the /open-apis suffix.
         domain = self.base_url.removesuffix("/open-apis")
 
-        self._sdk = (
+        return (
             lark.Client.builder()
             .app_id(self.app_id)
             .app_secret(self.app_secret)
@@ -79,6 +76,12 @@ class FeishuClient:
         The SDK manages token caching and refresh internally. This method calls
         the auth API explicitly to validate credentials.
         """
+        await _prepare_sdk()
+        from lark_oapi.api.auth.v3 import (
+            InternalTenantAccessTokenRequest,
+            InternalTenantAccessTokenRequestBody,
+        )
+
         request = (
             InternalTenantAccessTokenRequest.builder()
             .request_body(
@@ -89,13 +92,27 @@ class FeishuClient:
             )
             .build()
         )
-        response = await self._sdk.auth.v3.tenant_access_token.ainternal(request)
-        if not response.success():
-            raise FeishuAPIError(
-                code=response.code,
-                message=f"get_access_token: {response.msg}",
-            )
-        return response.tenant_access_token
+        try:
+            response = await self._sdk.auth.v3.tenant_access_token.ainternal(request)
+            if not response.success():
+                raise FeishuAPIError(
+                    code=response.code if isinstance(response.code, int) else 0,
+                    message="get_access_token: Feishu rejected the request",
+                )
+            token = getattr(response, "tenant_access_token", None)
+            if token is None:
+                # Some SDK versions leave the token only in the raw JSON response.
+                content = getattr(getattr(response, "raw", None), "content", None)
+                if isinstance(content, (str, bytes)):
+                    body = json.loads(content)
+                    if isinstance(body, dict):
+                        token = body.get("tenant_access_token")
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            raise FeishuAPIError(message="get_access_token: invalid Feishu response") from None
+
+        if not isinstance(token, str) or not token or any(char.isspace() for char in token):
+            raise FeishuAPIError(message="get_access_token: missing or invalid tenant access token")
+        return token
 
     def verify_signature(
         self,
@@ -154,6 +171,9 @@ class FeishuClient:
         Raises:
             FeishuAPIError: Raised when sending fails.
         """
+        await _prepare_sdk()
+        from lark_oapi.api.im.v1 import CreateMessageRequest, CreateMessageRequestBody
+
         request = (
             CreateMessageRequest.builder()
             .receive_id_type(receive_id_type)
@@ -198,6 +218,9 @@ class FeishuClient:
         Raises:
             FeishuAPIError: Raised when sending fails.
         """
+        await _prepare_sdk()
+        from lark_oapi.api.im.v1 import CreateMessageRequest, CreateMessageRequestBody
+
         request = (
             CreateMessageRequest.builder()
             .receive_id_type(receive_id_type)
@@ -235,6 +258,9 @@ class FeishuClient:
         Raises:
             FeishuAPIError: Raised when updating fails.
         """
+        await _prepare_sdk()
+        from lark_oapi.api.im.v1 import PatchMessageRequest, PatchMessageRequestBody
+
         request = (
             PatchMessageRequest.builder()
             .message_id(message_id)
@@ -271,6 +297,9 @@ class FeishuClient:
         Raises:
             FeishuAPIError: Raised when replying fails.
         """
+        await _prepare_sdk()
+        from lark_oapi.api.im.v1 import ReplyMessageRequest, ReplyMessageRequestBody
+
         if msg_type == "text":
             encoded_content = json.dumps({"text": content})
         else:
@@ -302,6 +331,7 @@ class FeishuClient:
         Returns:
             Whether the reaction succeeded.
         """
+        await _prepare_sdk()
         from lark_oapi.api.im.v1 import (
             CreateMessageReactionRequest,
             CreateMessageReactionRequestBody,
@@ -339,6 +369,9 @@ class FeishuClient:
         failure; it returns a default value instead.
         """
         try:
+            await _prepare_sdk()
+            from lark_oapi.api.contact.v3 import GetUserRequest
+
             request = (
                 GetUserRequest.builder()
                 .user_id(open_id)
@@ -370,6 +403,9 @@ class FeishuClient:
         mobiles: list[str] | None = None,
     ) -> list[dict[str, str]]:
         """Resolve emails or mobile numbers into Feishu open IDs."""
+        await _prepare_sdk()
+        from lark_oapi.api.contact.v3 import BatchGetIdUserRequest, BatchGetIdUserRequestBody
+
         request = (
             BatchGetIdUserRequest.builder()
             .user_id_type("open_id")
