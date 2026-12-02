@@ -522,6 +522,39 @@ reviewer and a source of provider charges. The M3 PostgreSQL case uses
 frozen synthetic evaluations. Target staging observations, release SLOs
 and operator sign-off remain open.
 
+### Full-suite verification on 2026-12-02
+
+An unfiltered Python run on the public tree of `c2958ba0d` collected 5,767
+cases. It passed 5,730, failed 10 and skipped 27 in 3 h 27 min 38 s.
+All collected cases have a terminal result. The fixture used Python 3.12.12,
+PostgreSQL 18.7, Redis 8.12, JetStream 2.12.7 and Milvus 2.6.10. Embeddings
+used cached model weights offline with one CPU thread. Benchmark timing was
+disabled. The skips comprised 13 marked resilience cases, eight deployed
+gateway/service checks, five real-LLM opt-ins and one benchmark with no
+fixture requirements. Milvus needed a restart late in the suite after the
+live vector cases passed.
+
+| Failed cases | Observation and follow-up |
+|---:|---|
+| 1 | The store drained work-item events after the locked transition. The architecture requires the application to drain them. Return the updated record and its undrained aggregate to the use case. The global rule remains in place. All 236 architecture cases and all 32 selected work-item and outcome cases passed on the correction. [Command evidence](control-plane-command-connections.md#reassignment-and-blocking-under-concurrent-writes) |
+| 1 | The QA restart fixture cut a real handler off before its injected commit failure. This reproduced on the starting revision. With the runtime budget and an explicitly aged pending Redis entry, both PostgreSQL verified-source cases passed. [Restart fixture](../../agents/qa_agent/tests/integration/test_verified_source_postgres.py) |
+| 1 | The L1 integration test read SQLite before background work finished. The original sometimes passed and sometimes failed on the starting revision. Both cases passed using the agent's shutdown barrier. Suppressing post-execution work failed the rejection case before it could count an absent candidate as a correct rejection. [Evolution integration](../../shared/evolution/tests/test_integration.py) |
+| 1 | The NATS default test observed three replicas. The launcher had no override and the exact source of the value in the full process is unresolved. A legitimate process override reproduced the original assertion. Isolating the default and checking configured values passed all 37 configuration tests with and without that override. [NATS configuration cases](../../tests/unit/test_config_secrets.py) |
+| 2 | The pool-one command child and the broker-backed Dev-to-QA first completion exceeded their 120 s and 30 s harness deadlines. Both exact cases passed on isolated reruns with their original guards. The aligned four-worker case passed in the full run. The two broad-run timeouts remain observations with unresolved causes. [Command test](../../tests/integration/test_control_plane_command_connections.py) · [Delivery test](../../tests/integration/test_dev_qa_delivery.py) |
+| 4 | All four fresh-interpreter agent imports exceeded the 60 s watchdog and again timed out in isolated runs. A separate 600 s diagnostic used the same import and module checks. QA, PJM, Dev and Requirement Manager all exited successfully with zero sibling runtime modules. They took 249.69, 130.99, 72.67 and 43.87 s wall time respectively, with 8.84–12.45 s child CPU per import. [Import check](../../tests/unit/test_runtime_standalone_startup.py) |
+
+The full-run counts above remain attached to their tested revision. Scoped
+reruns distinguish observed failures, repaired regressions and diagnostic
+limits. The repaired runner fixture also passed all 35 acceptance-runner
+cases within the full run. The public selection passed 882/882 in its
+separate integration check.
+
+At the work-item collection correction `670abc3ef`, the archive counter
+reports 154,264 implementation lines, 127,704 test lines, 38,218
+documentation lines, 337 generated lines, 19,145 lock-file lines and 15,323
+other text lines. That is 354,991 tracked text lines. Implementation fell
+by 308 lines from `d9cd12628` and remains 79,933 above the original target.
+
 ## Dev workflow history reads
 
 The Dev runtime recovers the first qualifying intake, the last qualifying plan

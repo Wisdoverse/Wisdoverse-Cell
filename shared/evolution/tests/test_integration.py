@@ -15,7 +15,6 @@ Tests one complete cycle from trace collection to experiment creation:
 10. Verify EvolutionGuard can check the new skill
 """
 
-import asyncio
 from contextlib import asynccontextmanager
 from typing import Any, Optional
 from unittest.mock import AsyncMock, patch
@@ -229,14 +228,13 @@ class TestFullEvolutionCycle:
         )
 
         # ── 5. Process 6 events (> reflect_interval of 5) ─────────────────────
-        # Keep the patch active while sleeping so background tasks run with the
-        # patched settings (auto_optimize=True).  Tasks are fire-and-forget via
-        # asyncio.create_task, so they may execute after handle_event returns.
+        # Keep the patched settings active until the runtime drains post-execution work.
         with patch(
             "shared.evolution.evolved_agent.evolution_settings"
         ) as mock_settings:
             mock_settings.auto_optimize = True
             mock_settings.canary_enabled = False
+            mock_settings.skill_execution_enabled = False
             mock_settings.trace_sampling_rate = 1.0
 
             for i in range(6):
@@ -250,21 +248,16 @@ class TestFullEvolutionCycle:
                 assert len(result) == 1, f"Event {i}: expected 1 result"
 
             # ── 6. Wait for background asyncio tasks to complete (patch still active)
-            await asyncio.sleep(0.5)
+            await evolved.shutdown()
 
         # ── 7. Verify traces persisted in DB ──────────────────────────────────
         async with db_session_factory() as session:
             repo = EvolutionRepository(session)
             traces = await repo.get_recent_traces("test-agent", limit=10)
-            assert len(traces) >= 5, (
-                f"Expected at least 5 traces, got {len(traces)}"
-            )
+            assert len(traces) == 6
 
-        # ── 8. Verify LLM was called (reflection + candidate generation) ──────
-        # At minimum the reflector was called once (after 5th execution)
-        assert mock_llm.complete.call_count >= 1, (
-            "Expected at least one LLM call for self-reflection"
-        )
+        # ── 8. Verify reflection and candidate generation ───────────────────
+        assert mock_llm.complete.await_count == 2
 
         # ── 9. Verify the candidate starts in shadow, with no live traffic ────
         async with db_session_factory() as session:
@@ -289,9 +282,7 @@ class TestFullEvolutionCycle:
                 "Expected candidate skill version 2 in DB"
             )
             assert candidate.status == SkillStatus.CANDIDATE
-            assert "efficient" in candidate.system_prompt.lower() or len(
-                candidate.system_prompt
-            ) > 10, "Candidate prompt should contain the LLM-generated text"
+            assert candidate.system_prompt == candidate_prompt
 
         # ── 11. Verify EvolutionGuard can check the skill (no crash) ──────────
         async with db_session_factory() as guard_session:
@@ -345,12 +336,13 @@ class TestFullEvolutionCycle:
         mock_redis = make_mock_redis()
         db_manager = make_db_manager(db_session_factory)
 
+        scanner = PromptSafetyScanner()
         optimizer = SkillOptimizer(
             db_manager=db_manager,
             repo=SessionScopedRepo(db_session_factory),
             llm_gateway=mock_llm,
             reflector=SelfReflector(mock_llm),
-            scanner=PromptSafetyScanner(),
+            scanner=scanner,
             evaluator=Evaluator(),
             memory=AgentMemory("test-agent", redis=mock_redis),
             reflect_interval=5,
@@ -365,11 +357,13 @@ class TestFullEvolutionCycle:
             skill_optimizer=optimizer,
         )
 
-        with patch(
-            "shared.evolution.evolved_agent.evolution_settings"
-        ) as mock_settings:
+        with (
+            patch("shared.evolution.evolved_agent.evolution_settings") as mock_settings,
+            patch.object(scanner, "scan", wraps=scanner.scan) as scan,
+        ):
             mock_settings.auto_optimize = True
             mock_settings.canary_enabled = False
+            mock_settings.skill_execution_enabled = False
             mock_settings.trace_sampling_rate = 1.0
 
             for i in range(6):
@@ -382,12 +376,13 @@ class TestFullEvolutionCycle:
                 await evolved.handle_event(event)
 
             # Wait for background tasks while patch is still active
-            await asyncio.sleep(0.5)
+            await evolved.shutdown()
 
-        # No experiment should exist because the candidate was rejected
+        assert mock_llm.complete.await_count == 2
+        scan.assert_called_once_with(injection_prompt)
         async with db_session_factory() as session:
             repo = EvolutionRepository(session)
-            experiment = await repo.get_active_experiment("test-agent", skill_id)
-            assert experiment is None, (
-                "Injection candidate should have been rejected — no experiment expected"
-            )
+            assert len(await repo.get_recent_traces("test-agent", limit=10)) == 6
+            assert await repo.get_skill_by_version(skill_id, "2") is None
+            assert await repo.get_experiment_by_id(f"exp-test-agent-{skill_id}-v2") is None
+            assert await repo.get_active_experiment("test-agent", skill_id) is None

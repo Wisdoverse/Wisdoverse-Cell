@@ -6,6 +6,8 @@ str(field) never leaks the actual value, while .get_secret_value()
 still returns the plaintext when needed.
 """
 
+import os
+
 import pytest
 from pydantic import SecretStr, ValidationError
 
@@ -159,18 +161,29 @@ class TestRedisUrl:
 class TestNatsConfig:
     """NATS settings must support both single-node and clustered JetStream."""
 
-    def test_nats_stream_replicas_defaults_to_single_node(self):
+    def test_nats_stream_replicas_defaults_to_single_node(self, monkeypatch):
         from shared.config import Settings
 
+        for key in tuple(os.environ):
+            if key.upper() == "NATS_STREAM_REPLICAS":
+                monkeypatch.delenv(key)
         settings = Settings(_env_file=None)
 
         assert settings.nats_stream_replicas == 1
 
-    def test_nats_stream_replicas_must_be_positive(self):
+    def test_nats_stream_replicas_uses_configured_cluster_size(self, monkeypatch):
+        from shared.config import Settings
+
+        monkeypatch.setenv("NATS_STREAM_REPLICAS", "3")
+
+        assert Settings(_env_file=None).nats_stream_replicas == 3
+
+    @pytest.mark.parametrize("replicas", [0, -1])
+    def test_nats_stream_replicas_must_be_positive(self, replicas):
         from shared.config import Settings
 
         with pytest.raises(ValidationError, match="nats_stream_replicas"):
-            Settings(_env_file=None, nats_stream_replicas=0)
+            Settings(_env_file=None, nats_stream_replicas=replicas)
 
 
 class TestEnvFileContract:
