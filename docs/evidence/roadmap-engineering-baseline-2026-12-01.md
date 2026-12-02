@@ -606,6 +606,10 @@ concurrent token calls through real SDK request builders and a stubbed
 SDK response. Both used the same client. The first use took 13.14 s
 on this host. A failed import can be retried. [Adapter checks](../../shared/integrations/feishu/tests/test_client.py)
 
+The public gate collects coordinator compatibility tests before Feishu tests.
+The former coordinator import hook replaced the real SDK with mocks in this
+order. The coordinator tests now use the installed dependencies.
+
 Six fresh QA imports ran on one host with Python 3.12.12, Control Plane
 disabled, and the same installed packages. The three pairs ran in
 base/change, change/base and base/change order. Every child checked the

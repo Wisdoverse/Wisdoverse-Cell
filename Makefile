@@ -45,6 +45,7 @@ PYTEST_PUBLIC_PATHS = \
 	agents/pjm_agent/tests/test_decomposition_approval.py::test_retry_decompose_checks_status_and_lineage_twice \
 	agents/dev_agent/tests/unit/test_result_collector.py \
 	agents/requirement_manager/tests/contracts/test_events.py::TestAgentEventContracts::test_update_publishes_valid_event \
+	services/orchestration/coordinator/tests/unit/test_agent_compat.py \
 	agents/requirement_manager/tests/integrations/feishu \
 	shared/integrations/feishu/tests \
 	shared/integrations/wecom/tests \

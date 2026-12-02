@@ -1,45 +1,10 @@
 """Tests that existing agents accept Coordinator events."""
-# ---------------------------------------------------------------------------
-# Module stubs — block heavy optional dependencies that are not installed
-# in the unit-test environment (lark_oapi, aiofiles, etc.)
-# ---------------------------------------------------------------------------
-import importlib
-import importlib.abc
-import importlib.machinery
-import sys
+
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from shared.schemas.event import Event, EventTypes
-
-
-class _AutoMockFinder(importlib.abc.MetaPathFinder):
-    """Automatically mock any import whose top-level package is in _BLOCKED_TOPS."""
-
-    _BLOCKED_TOPS = {"lark_oapi", "aiofiles"}
-
-    def find_spec(self, fullname, path, target=None):
-        top = fullname.split(".")[0]
-        if top in self._BLOCKED_TOPS:
-            # Return a ModuleSpec backed by our loader
-            return importlib.machinery.ModuleSpec(fullname, _AutoMockLoader())
-        return None
-
-
-class _AutoMockLoader(importlib.abc.Loader):
-    def create_module(self, spec):
-        return None  # use default machinery
-
-    def exec_module(self, module):
-        # Make every attribute access on the module return a new MagicMock,
-        # so `from lark_oapi.foo import Bar` always succeeds.
-        module.__getattr__ = lambda name: MagicMock()
-
-
-# Install the finder at the front so it fires before the real finders
-sys.meta_path.insert(0, _AutoMockFinder())
-
 
 # ---------------------------------------------------------------------------
 # chat_agent
