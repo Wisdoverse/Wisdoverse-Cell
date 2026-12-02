@@ -165,6 +165,10 @@ Validates all proposed prompt changes before deployment. Rejects prompts that:
 - Exceed maximum length
 - Include unsafe content or attempt to override system boundaries
 
+The SQLite integration tests drain the wrapped agent's post-execution work
+before checking persistence. The rejection case verifies that the generated
+candidate reached the safety scanner and left no skill or shadow experiment.
+
 ### EvolutionGuard (`evolution_guard.py`)
 
 Circuit breaker that prevents runaway optimization:
