@@ -555,6 +555,40 @@ documentation lines, 337 generated lines, 19,145 lock-file lines and 15,323
 other text lines. That is 354,991 tracked text lines. Implementation fell
 by 308 lines from `d9cd12628` and remains 79,933 above the original target.
 
+### Full rerun and final regression selection
+
+The next unfiltered run used Git tree
+`0e6abad3549f811b99518e3f8c1ff94da043a6a7`, which combined the
+work-item correction, fixture repairs and the first deferred SDK change.
+With the same Python, isolated services, offline model and original
+deadlines, pytest passed 5,733 cases, failed ten and skipped 27 in
+1 h 00 min 14 s. All 5,770 collected cases finished.
+
+The work-item architecture check, QA restart, evolution cycle, default NATS
+config, single-connection workflow and broker-backed Dev-to-QA recovery
+passed in the full run. Each of the four fresh runtime processes imported
+only its own agent and left the Feishu SDK unloaded, in 6.88–14.59 s.
+
+Eight Feishu tests failed when an earlier coordinator test installed a
+process-wide import hook that substituted mocks for the SDK. With the hook
+removed, all 223 coordinator and shared Feishu tests passed together with
+network connections blocked. Real SDK response parsing also verified
+the tenant-token repair. The remaining two failures hit outer process
+deadlines for the aligned four-worker workflow (120 s) and the concurrent
+migration rehearsal (40 s). Both tests passed in the preceding broad run.
+[Coordinator compatibility tests](../../services/orchestration/coordinator/tests/unit/test_agent_compat.py) ·
+[Feishu SDK tests](../../shared/integrations/feishu/tests/test_client.py) ·
+[Migration rehearsal](../../tests/integration/test_dev_migration_rehearsal.py)
+
+On the final code and test tree `76ebc7a5d757fa1c72b0853aabc89e55162a2862`,
+a single 22-case selection passed with zero skips in 150.73 s. It ran the
+coordinator compatibility module before all eight Feishu failures, included
+both timed-out integration cases, and exercised six SDK response cases and
+the 40-shape structured log property. The aligned workflow took 39.89 s
+and the concurrent migration check took 20.35 s under their original limits.
+The validation receipt was the only subsequent file change. The latest
+unfiltered run and this final selection have distinct results.
+
 ## Structured log property on 2026-12-02
 
 For the masking fixes in `ec45a91` and `c6c58da`, the [structured log
