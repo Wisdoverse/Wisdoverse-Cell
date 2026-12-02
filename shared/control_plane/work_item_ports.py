@@ -6,7 +6,7 @@ from typing import Protocol
 
 from shared.core.identifiers import CompanyId, WorkItemId
 
-from .domain.work_item import WorkItemStatusChanged
+from .domain.work_item import WorkItem as WorkItemAggregate
 from .models import AuditEvent, CompanyContext, Goal, WorkItem, WorkItemStatus
 
 
@@ -43,8 +43,12 @@ class ControlPlaneWorkItemStore(Protocol):
         status: WorkItemStatus | str | None,
         owner_agent_id: str | None,
         owner_user_id: str | None,
-    ) -> tuple[WorkItem, list[WorkItemStatusChanged]] | None:
-        """Apply a scoped change under lock. A missing status retains the current status."""
+    ) -> tuple[WorkItem, WorkItemAggregate] | None:
+        """Apply a scoped change under lock and return the record and undrained aggregate.
+
+        A missing status retains the current status. The use case drains the aggregate
+        before staging audit and outbox records in the same transaction.
+        """
 
     async def list_work_items(
         self,

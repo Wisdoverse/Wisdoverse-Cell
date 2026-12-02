@@ -131,7 +131,8 @@ async def update_work_item_status_with_audit(
     )
     if result is None:
         raise WorkItemNotFoundError(work_item_id)
-    updated, domain_events = result
+    updated, aggregate = result
+    domain_events = aggregate.pull_events()
 
     if command == "close" and not domain_events:
         return updated

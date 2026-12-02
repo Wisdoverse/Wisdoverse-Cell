@@ -136,9 +136,14 @@ Both commands now derive the change and its audit event from the row they
 locked. Assignment changes only the supplied ownership fields. Blocking
 preserves ownership. The store still takes the company lock before the item
 lock, checks active execution, and verifies acceptance evidence on completion.
+It returns the persisted record with its undrained aggregate. The application
+use case drains the aggregate and stages audit and outbox records within the
+same transaction. A repeated close yields no new lifecycle audit.
 The [loopback test](../../tests/integration/test_control_plane_command_connections.py)
 allows at most six SQL statements for reassign and eleven for close on its
 accepted workflow fixture. The previous revision used ten and fourteen.
+A one-connection loopback run after moving the event drain measured exactly
+six statements for reassign and eleven for close.
 
 The loopback driver ran eight workflows per batch, in base, updated, updated,
 base order, with two warmups per batch, one worker and eight pool slots. Both
