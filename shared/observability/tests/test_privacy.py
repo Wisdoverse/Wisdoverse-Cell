@@ -1,5 +1,7 @@
 """Tests for PII-safe observability helpers."""
 
+from itertools import product
+
 from shared.observability.privacy import (
     hash_identifier,
     redact_for_observability,
@@ -116,6 +118,36 @@ def test_log_redaction_preserves_nested_diagnostic_context() -> None:
             }
         ],
     }
+
+
+def test_redaction_preserves_diagnostics_across_nested_containers() -> None:
+    raw = {
+        "ENCODING-AES-KEY": "fixture key",
+        "service_token": "fixture token",
+        "input_tokens": 12,
+        "message": "WECOM_ENCODING_AES_KEY=fixture-key mode=readonly",
+        "connection": "postgresql://reader:fixture-pass@db/reports",
+    }
+    expected = {
+        "ENCODING-AES-KEY": "[REDACTED_SECRET]",
+        "service_token": "[REDACTED_SECRET]",
+        "input_tokens": 12,
+        "message": "WECOM_ENCODING_AES_KEY=[REDACTED_SECRET] mode=readonly",
+        "connection": "postgresql://reader:[REDACTED_SECRET]@db/reports",
+    }
+    wrappers = {
+        "dict": lambda child: {"detail": child, "status": "ready"},
+        "list": lambda child: [child, 42],
+        "tuple": lambda child: (True, child),
+    }
+
+    for depth in range(4):
+        for shape in product(wrappers, repeat=depth):
+            value, redacted = raw, expected
+            for container in shape:
+                wrap = wrappers[container]
+                value, redacted = wrap(value), wrap(redacted)
+            assert redact_for_observability(value) == redacted, shape
 
 
 def test_configured_logger_redacts_exc_info_traceback(capsys) -> None:
