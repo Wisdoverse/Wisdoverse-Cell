@@ -3650,6 +3650,8 @@ def test_control_plane_work_item_api_delegates_to_use_cases() -> None:
     assert "store.change_work_item_status(" in use_case_source
     assert "WorkItemAggregate.from_record(work_item_record(row))" in adapter_source
     assert "aggregate.transition_to(status)" in adapter_source
+    assert "pull_events()" not in adapter_source
+    assert "aggregate.pull_events()" in use_case_source
     assert "run_work_item_with_agent" in execution_use_case_source
     assert "ControlPlaneAgentOperationStore" in execution_use_case_source
     assert "wake_agent_definition" in execution_use_case_source

@@ -10,7 +10,6 @@ from shared.core.identifiers import CompanyId, WorkItemId
 from .company_store import SqlAlchemyControlPlaneCompanyStore
 from .domain.execution_policy import ExecutionDenied
 from .domain.work_item import WorkItem as WorkItemAggregate
-from .domain.work_item import WorkItemStatusChanged
 from .domain_records import work_item_record
 from .execution_models import ExecutionLeaseTable
 from .goal_store import SqlAlchemyControlPlaneGoalStore
@@ -55,7 +54,7 @@ class SqlAlchemyControlPlaneWorkItemStore(ControlPlaneWorkItemStore):
         status: WorkItemStatus | str | None,
         owner_agent_id: str | None,
         owner_user_id: str | None,
-    ) -> tuple[WorkItem, list[WorkItemStatusChanged]] | None:
+    ) -> tuple[WorkItem, WorkItemAggregate] | None:
         row = await self._lock_work_item(company_id, work_item_id)
         if row is None:
             return None
@@ -66,7 +65,7 @@ class SqlAlchemyControlPlaneWorkItemStore(ControlPlaneWorkItemStore):
         updated = await self._apply_status(
             row, aggregate.status.value, owner_agent_id, owner_user_id
         )
-        return updated, aggregate.pull_events()
+        return updated, aggregate
 
     async def _get_work_item_row(self, work_item_id: WorkItemId) -> WorkItemTable | None:
         result = await self._session.execute(
