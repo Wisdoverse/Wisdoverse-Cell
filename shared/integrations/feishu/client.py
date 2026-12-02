@@ -92,13 +92,27 @@ class FeishuClient:
             )
             .build()
         )
-        response = await self._sdk.auth.v3.tenant_access_token.ainternal(request)
-        if not response.success():
-            raise FeishuAPIError(
-                code=response.code,
-                message=f"get_access_token: {response.msg}",
-            )
-        return response.tenant_access_token
+        try:
+            response = await self._sdk.auth.v3.tenant_access_token.ainternal(request)
+            if not response.success():
+                raise FeishuAPIError(
+                    code=response.code if isinstance(response.code, int) else 0,
+                    message="get_access_token: Feishu rejected the request",
+                )
+            token = getattr(response, "tenant_access_token", None)
+            if token is None:
+                # Some SDK versions leave the token only in the raw JSON response.
+                content = getattr(getattr(response, "raw", None), "content", None)
+                if isinstance(content, (str, bytes)):
+                    body = json.loads(content)
+                    if isinstance(body, dict):
+                        token = body.get("tenant_access_token")
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            raise FeishuAPIError(message="get_access_token: invalid Feishu response") from None
+
+        if not isinstance(token, str) or not token or any(char.isspace() for char in token):
+            raise FeishuAPIError(message="get_access_token: missing or invalid tenant access token")
+        return token
 
     def verify_signature(
         self,

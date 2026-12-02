@@ -609,6 +609,9 @@ on this host. A failed import can be retried. [Adapter checks](../../shared/inte
 The public gate collects coordinator compatibility tests before Feishu tests.
 The former coordinator import hook replaced the real SDK with mocks in this
 order. The coordinator tests now use the installed dependencies.
+The installed Feishu SDK version 1.6.2 keeps the tenant token in the raw
+response. The adapter also accepts a modeled token field when available.
+Offline tests use the real SDK parser and reject missing or malformed tokens.
 
 Six fresh QA imports ran on one host with Python 3.12.12, Control Plane
 disabled, and the same installed packages. The three pairs ran in
@@ -630,7 +633,7 @@ observations cover application import. Server lifespan, the business
 workflow, and real provider response time have separate acceptance
 criteria. [Runtime checks](../../tests/unit/test_runtime_standalone_startup.py)
 
-The archive counter reports 154,289 implementation lines after this
-correction, 283 fewer than the 154,572 at the start of this batch.
+The archive counter reports 154,303 implementation lines after this
+correction, 269 fewer than the 154,572 at the start of this batch.
 The original half-size threshold is 74,331 lines, a remaining gap of
-79,958 lines.
+79,972 lines.
