@@ -16,6 +16,10 @@ An explicit `{"requirements":[]}` remains valid.
 A mixed list keeps usable requirements in order. Titles must contain non-whitespace text and fit 256 characters.
 These checks do not establish the quality of the extracted content.
 
+Null characters in incoming text previously reached the model before a database write could fail.
+The new checks reject them before locking or extraction.
+They also reject unpersistable model text before writing any records.
+
 An independent database reader observed no committed rows during the previous indexing call.
 A second request attempted another index write before its database transaction rolled back.
 The same probe now sees the first committed records and no call for the rolled-back request.
@@ -63,7 +67,7 @@ python -m pytest -q agents/requirement_manager/tests/e2e/test_resilience.py
 python -m pytest -q agents/requirement_manager/tests/benchmarks/test_benchmarks.py --benchmark-only
 ```
 
-The [resilience suite](../../agents/requirement_manager/tests/e2e/test_resilience.py) replaces a blanket skip with 21 routed cases.
+The [resilience suite](../../agents/requirement_manager/tests/e2e/test_resilience.py) replaces a blanket skip with 30 routed cases.
 It checks write rollback, readiness, failed publication, recovery, concurrent retries and ingestion errors.
 The concurrency case observes a blocked PostgreSQL waiter before releasing the first transaction.
 The tests inject provider and search behavior.

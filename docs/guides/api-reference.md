@@ -426,6 +426,7 @@ Primary prefix: `/api/v1`.
 The upload source accepts 32 characters. The Feishu meeting ID accepts 64.
 Both the upload title and the Feishu topic accept 256.
 Longer fields return HTTP 422 before extraction.
+The same check rejects embedded null characters in submitted text, source identifiers and participant names.
 
 An explicit empty requirements list can produce HTTP 200 with zero requirements.
 An unavailable extractor or unusable response returns HTTP 500 with code `internal.error`.

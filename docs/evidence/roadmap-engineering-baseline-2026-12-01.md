@@ -748,8 +748,8 @@ The gap to 74,331 lines is 81,687. The 100× end-to-end target remains open.
 The [intake follow-up](requirement-intake-recovery.md) replaces the 13 disabled resilience scenarios with active checks at their owning boundaries.
 It also restores the skipped benchmark and records the limits of the Feishu replay guarantee.
 The earlier suite counts describe the source tested at the time.
-The archive counter measured 155,912 implementation lines, up 21 from `69e85f4`.
-The gap to 74,331 lines is 81,581.
+The archive counter measured 155,946 implementation lines, up 55 from `69e85f4`.
+The gap to 74,331 lines is 81,615.
 
 ## Outbox publication and replay
 
