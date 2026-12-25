@@ -8,6 +8,20 @@ from .execution_policy import ExecutionDenied
 from .parent_delivery import DELIVERY_AGENT, DELIVERY_TRIGGER
 
 
+def _has_executor_evidence(output: dict[str, Any]) -> bool:
+    summary = output.get("summary")
+    response = output.get("response")
+    references = output.get("artifact_references")
+    return (
+        (isinstance(summary, str) and bool(summary.strip()))
+        or (isinstance(response, dict) and bool(response))
+        or (
+            isinstance(references, list)
+            and any(isinstance(reference, str) and reference.strip() for reference in references)
+        )
+    )
+
+
 def validate_outcome(
     work: Any, run: Any, artifact: Any, *, reason: str, verdict: str, replay: bool = False
 ) -> None:
@@ -25,12 +39,18 @@ def validate_outcome(
         raise ExecutionDenied("acceptance_evidence_link_mismatch", 400)
     if run.status != "succeeded" or not artifact.content_hash:
         raise ExecutionDenied("acceptance_successful_evidence_required", 400)
-    output = (
-        (run.output_events or [])[-1].get("payload", {}).get("output", {})
-        if run.output_events
-        else {}
-    )
-    if output.get("status") == "recorded" or not output:
+    payload = run.output_events[-1].get("payload") if run.output_events else None
+    output = payload.get("output") if isinstance(payload, dict) else None
+    if not isinstance(output, dict) or not output or output.get("status") == "recorded":
+        raise ExecutionDenied("recorded_run_is_not_business_output", 400)
+    # These fields identify the normalized v1 result in stored output.
+    if (
+        verdict == "accepted"
+        and output.get("status") == "ok"
+        and output.get("adapter") in ("http", "process")
+        and ("cost_is_estimate" in output or "artifact_references" in output)
+        and not _has_executor_evidence(output)
+    ):
         raise ExecutionDenied("recorded_run_is_not_business_output", 400)
 
     bound = work.metadata.get("native_delivery_run_id")
