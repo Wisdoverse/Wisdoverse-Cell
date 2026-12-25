@@ -493,6 +493,11 @@ class ControlPlaneAgentRunner:
         except BaseException:
             workspace.cleanup()
             raise
+
+        def signal_process_group(signum: signal.Signals) -> None:
+            with suppress(ProcessLookupError):
+                os.killpg(process.pid, signum)
+
         communication: asyncio.Task[tuple[bytes, bytes]] | None = None
         try:
 
@@ -536,18 +541,19 @@ class ControlPlaneAgentRunner:
                         raise AgentWakeupError(
                             "execution_terminated", status_code=409, error_category="cancelled"
                         )
+                    if communication.done():
+                        break
                     if action == "pause" and not paused:
-                        os.killpg(process.pid, signal.SIGSTOP)
+                        signal_process_group(signal.SIGSTOP)
                         paused = True
                     elif action == "resume" and paused:
-                        os.killpg(process.pid, signal.SIGCONT)
+                        signal_process_group(signal.SIGCONT)
                         paused = False
                 await asyncio.wait({communication}, timeout=0.25)
             stdout, stderr = await communication
         except BaseException as exc:
             # Descendants can hold the output pipes open after the group leader exits.
-            with suppress(ProcessLookupError):
-                os.killpg(process.pid, signal.SIGKILL)
+            signal_process_group(signal.SIGKILL)
             await process.wait()
             if isinstance(exc, asyncio.TimeoutError):
                 raise AgentWakeupError(
