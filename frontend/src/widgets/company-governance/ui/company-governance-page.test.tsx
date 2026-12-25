@@ -60,6 +60,9 @@ describe("CompanyGovernancePage knowledge", () => {
     expect(screen.getByRole("button", { name: "delete" })).toBeEnabled();
 
     fireEvent.change(screen.getByLabelText("sourceArtifact"), { target: { value: recordB.source_artifact_id } });
+    expect(screen.queryByLabelText("record")).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "openSourceArtifact" })).not.toBeInTheDocument();
+    expect(screen.getByLabelText("readerRoles")).toHaveValue("");
     fireEvent.click(screen.getByRole("button", { name: "create" }));
 
     expect(await screen.findByText(recordB.knowledge_id)).toBeInTheDocument();
@@ -140,14 +143,14 @@ describe("CompanyGovernancePage knowledge", () => {
     }
   });
 
-  it("requires a fresh read after a version conflict", async () => {
+  it.each(["delete", "reviseAccess"])("requires a fresh read after a %s version conflict", async (action) => {
     fetchMock.mockResolvedValueOnce(readResponse())
       .mockResolvedValueOnce(Response.json({ detail: "knowledge_version_conflict" }, { status: 409 }))
       .mockResolvedValueOnce(readResponse({ ...recordA, version: 2 }));
     readKnowledge(recordA.knowledge_id);
     await screen.findByText(recordA.knowledge_id);
     fireEvent.click(screen.getByRole("checkbox", { name: "deleteReview" }));
-    fireEvent.click(screen.getByRole("button", { name: "delete" }));
+    fireEvent.click(screen.getByRole("button", { name: action }));
     expect(await screen.findByRole("alert")).toHaveTextContent("knowledge_version_conflict");
     expect(screen.queryByLabelText("record")).not.toBeInTheDocument();
     expect(screen.getByLabelText("knowledgeId")).toHaveValue(recordA.knowledge_id);
