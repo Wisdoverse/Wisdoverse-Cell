@@ -153,6 +153,8 @@ async def complete_agent_wakeup_run(
         status="succeeded",
         output=output,
     )
+    evidence_artifact_id = generate_id(IDPrefix.ARTIFACT)
+    completion_event["metadata"]["evidence_artifact_id"] = evidence_artifact_id
     # Route through the AgentRun aggregate to enforce the FSM before
     # the persistence write (DDD-001 implementation).
     domain_events = await _validate_run_transition_via_aggregate(
@@ -195,6 +197,7 @@ async def complete_agent_wakeup_run(
         )
     artifact = await create_run_evidence_artifact(
         store,
+        artifact_id=evidence_artifact_id,
         company_id=agent.company_id,
         agent_id=agent.agent_id,
         run_id=run_id,

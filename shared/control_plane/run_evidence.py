@@ -13,6 +13,7 @@ from shared.control_plane.domain_event_audit import (
 )
 from shared.control_plane.models import Artifact, ArtifactType
 from shared.control_plane.run_evidence_ports import ControlPlaneRunEvidenceStore
+from shared.core.ids import IDPrefix, generate_id
 
 
 def canonical_evidence_json(value: dict[str, Any]) -> str:
@@ -43,6 +44,7 @@ async def create_run_evidence_artifact(
     error_category: str | None = None,
     error_message: str | None = None,
     generated_by: str = "control_plane",
+    artifact_id: str | None = None,
 ) -> Artifact:
     approvals = await repo.list_approvals(
         company_id=company_id,
@@ -96,6 +98,7 @@ async def create_run_evidence_artifact(
     content_hash = hash_evidence(evidence)
     artifact_aggregate = ArtifactAggregate.for_creation(
         Artifact(
+            artifact_id=artifact_id or generate_id(IDPrefix.ARTIFACT),
             company_id=company_id,
             artifact_type=ArtifactType.RUN_WALKTHROUGH,
             title=f"Run evidence for {agent_id}",

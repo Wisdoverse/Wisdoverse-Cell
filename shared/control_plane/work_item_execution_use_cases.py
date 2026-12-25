@@ -7,15 +7,14 @@ from typing import Any
 
 from .agent_operation_ports import ControlPlaneAgentOperationStore
 from .agent_operation_use_cases import (
-    AgentDefinitionNotFoundError,
     AgentWakeupUseCaseResult,
     wake_agent_definition,
 )
 from .agent_runner import AgentWakeupError
 from .domain.work_item import work_item_status_from_agent_run_status
-from .models import WorkItem, WorkItemStatus
+from .models import AgentRunStatus, WorkItem, WorkItemStatus
 from .work_item_ports import ControlPlaneWorkItemStore
-from .work_item_use_cases import WorkItemNotFoundError, update_work_item_status_with_audit
+from .work_item_use_cases import get_work_item, update_work_item_status_with_audit
 
 
 class WorkItemExecutionAgentRequiredError(Exception):
@@ -43,9 +42,7 @@ async def run_work_item_with_agent(
     idempotency_key: str | None = None,
 ) -> WorkItemExecutionResult:
     """Run a work item through its owner agent or an explicitly supplied agent."""
-    work_item = await work_items.get_work_item(work_item_id)
-    if work_item is None or work_item.company_id != company_id:
-        raise WorkItemNotFoundError(work_item_id)
+    work_item = await get_work_item(work_items, company_id=company_id, work_item_id=work_item_id)
 
     resolved_agent_id = (agent_id or work_item.owner_agent_id or "").strip()
     if not resolved_agent_id:
@@ -64,10 +61,8 @@ async def run_work_item_with_agent(
             idempotency_key=idempotency_key,
             trigger="work_item_run",
         )
-    except AgentDefinitionNotFoundError:
-        raise
     except AgentWakeupError as exc:
-        if exc.error_category in {"execution_denied", "uncertain_effects"}:
+        if exc.replay or exc.error_category in {"execution_denied", "uncertain_effects"}:
             raise
         await update_work_item_status_with_audit(
             work_items,
@@ -79,6 +74,10 @@ async def run_work_item_with_agent(
             actor_id=actor_id,
         )
         raise
+
+    if wakeup.wakeup.replay:
+        current = await get_work_item(work_items, company_id=company_id, work_item_id=work_item_id)
+        return WorkItemExecutionResult(work_item=current, agent_wakeup=wakeup)
 
     final_status = _work_item_status_from_run(wakeup)
     updated = await update_work_item_status_with_audit(
@@ -121,7 +120,7 @@ def _work_item_status_from_run(
 ) -> WorkItemStatus:
     if result.run is None:
         return work_item_status_from_agent_run_status(None)
-    if result.run.status == "succeeded":
+    if result.run.status == AgentRunStatus.SUCCEEDED:
         return WorkItemStatus.BLOCKED  # Output awaits explicit evidence acceptance.
     return work_item_status_from_agent_run_status(result.run.status)
 
