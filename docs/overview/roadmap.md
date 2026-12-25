@@ -477,6 +477,12 @@ Loopback checks exercised 13 authenticated SDK methods on versions 1.5.3
 and 1.6.2. The [operator checks](../runbooks/product-governance.md#verify-feishu-sdk-receipts)
 still require a live tenant and approved test records.
 
+### Gateway smoke and callback checks
+
+The [Compose smoke suite](../architecture/testing-strategy.md#27-critical-flow-e2e-tests) verifies the deployed HTTP and gRPC paths in a local test project.
+All seven checks passed locally. Restoring the obsolete statistics path in a disposable copy produced HTTP 404 and failed the command.
+The two signed callback paths run in Rust with recorded dependencies. Real platform and target deployment acceptance remain open.
+
 ### PJM approval and recovery
 
 The operator reviews a specific plan before PJM can create children.
