@@ -47,7 +47,10 @@ export function CompanyKnowledgePanel({ companyId }: { companyId: string }) {
   async function act(action: () => Promise<void>) {
     setBusy(true); setError("");
     try { await action(); }
-    catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+    catch (cause) {
+      if (cause instanceof ApiClientError && (cause.status === 409 || cause.status === 404)) showRecord();
+      setError(cause instanceof Error ? cause.message : String(cause));
+    }
     finally { setBusy(false); }
   }
 
@@ -80,7 +83,11 @@ export function CompanyKnowledgePanel({ companyId }: { companyId: string }) {
       </div>
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       <div className="grid gap-3 md:grid-cols-2">
-        <Input aria-label={t("sourceArtifact")} value={artifactId} disabled={busy} onChange={(event) => setArtifactId(event.target.value)} placeholder={t("sourceArtifactPlaceholder")} />
+        <Input aria-label={t("sourceArtifact")} value={artifactId} disabled={busy} onChange={(event) => {
+          const value = event.target.value;
+          if (record && value.trim() !== record.source_artifact_id) showRecord();
+          setArtifactId(value);
+        }} placeholder={t("sourceArtifactPlaceholder")} />
         <Input aria-label={t("readerRoles")} value={roleIds} disabled={busy} onChange={(event) => setRoleIds(event.target.value)} placeholder={t("readerRolesPlaceholder")} />
         <div className="space-y-1">
           <label className="text-sm" htmlFor="knowledge-retention">{t("retention")}</label>
@@ -125,12 +132,7 @@ export function CompanyKnowledgePanel({ companyId }: { companyId: string }) {
           })}>{t("reviseAccess")}</Button>
           <label className="flex items-start gap-2 text-xs"><input type="checkbox" checked={deleteReviewed} disabled={busy} onChange={(event) => setDeleteReviewed(event.target.checked)} /><span>{t("deleteReview")}</span></label>
           <Button variant="destructive" disabled={busy || !deleteReviewed} onClick={() => void act(async () => {
-            try {
-              await deleteCompanyKnowledge(record.knowledge_id, companyId, record.version);
-            } catch (cause) {
-              if (cause instanceof ApiClientError && cause.status === 409) showRecord();
-              throw cause;
-            }
+            await deleteCompanyKnowledge(record.knowledge_id, companyId, record.version);
             showRecord();
             setLookupId("");
           })}>{t("delete")}</Button>
