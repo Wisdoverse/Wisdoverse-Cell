@@ -131,9 +131,16 @@ pointer, so preserve the approval history for operator reconciliation.
 
 Local executors use a temporary working directory, a restricted environment, bounded execution time and bounded output.
 The runner starts each process in a dedicated session.
+It reads stdout and stderr while sending the request.
+Each output stream has a separate 1,000,000-byte limit.
+Overflow returns HTTP 502 with `executor_output_limit_exceeded`.
 During communication, a timeout, termination, cancellation or error stops the process group even if its leader already exited.
 If the group disappears during a pause or resume check, the runner preserves the process result.
 Explicit termination still takes precedence.
+
+On interruption, the runner closes the output pipes before waiting for the process to exit.
+This cleanup uses the asyncio subprocess transport because paused pipes can block that wait.
+Run the pipe and process group checks when changing Python or the event loop.
 
 Run only trusted commands. Descendants can leave the group, close inherited pipes or complete external effects before interruption.
 Use operating system isolation for workloads that require stronger containment.

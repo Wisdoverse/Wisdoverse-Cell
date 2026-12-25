@@ -391,6 +391,8 @@ version compatibility through the same work-item/run contracts.
 The [local process checks](../../tests/control_plane/test_process_conformance.py) exercise descendants that keep output pipes open after the leader exits.
 Timeout, termination and cancellation stopped their delayed writes on Linux.
 A separate check covers clean exit during a pause decision.
+The [pipe checks](../../tests/control_plane/test_agent_runner_process.py) send large requests to executors that write both streams before reading input.
+Each stream accepts 1,000,000 bytes. Overflow on either stream fails the run.
 The [operator guide](../runbooks/product-governance.md#execution-decisions-and-recovery) describes the process group boundary.
 
 Choose one new executor from a concrete operator need. Use its actual
