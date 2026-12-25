@@ -27,6 +27,13 @@ def _portable_text(value: str) -> str:
     return text
 
 
+def _required_portable_text(value: str) -> str:
+    text = _portable_text(value)
+    if not text:
+        raise ValueError("portable_field_must_not_be_blank")
+    return text
+
+
 _SECRET_ASSIGNMENT = re.compile(
     r"(?i)\b(api[_ -]?key|access[_ -]?token|refresh[_ -]?token|secret|password|credential)\b\s*[:=]"
     r"|\bBearer\s+[A-Za-z0-9._~+/=-]{8,}"
@@ -58,10 +65,8 @@ class CompanyTemplateCompany(_TemplateModel):
     name: str = Field(min_length=1, max_length=256)
     mission: str = Field(default="", max_length=4000)
 
-    @field_validator("name", "mission")
-    @classmethod
-    def _safe_text(cls, value: str) -> str:
-        return _portable_text(value)
+    _safe_name = field_validator("name")(_required_portable_text)
+    _safe_mission = field_validator("mission")(_portable_text)
 
 
 class CompanyTemplateGoal(_TemplateModel):
@@ -71,7 +76,9 @@ class CompanyTemplateGoal(_TemplateModel):
     parent_key: str | None = Field(default=None, max_length=64)
     owner_role_key: str | None = Field(default=None, max_length=64)
 
-    @field_validator("local_key", "title", "description", "parent_key", "owner_role_key")
+    _safe_required_text = field_validator("local_key", "title")(_required_portable_text)
+
+    @field_validator("description", "parent_key", "owner_role_key")
     @classmethod
     def _safe_text(cls, value: str | None) -> str | None:
         return _portable_text(value) if value is not None else None
@@ -88,7 +95,11 @@ class CompanyTemplateRole(_TemplateModel):
     reports_to_key: str | None = Field(default=None, max_length=64)
     budget_key: str | None = Field(default=None, max_length=64)
 
-    @field_validator("local_key", "display_name", "role", "title", "reports_to_key", "budget_key")
+    _safe_required_text = field_validator("local_key", "display_name", "role")(
+        _required_portable_text
+    )
+
+    @field_validator("title", "reports_to_key", "budget_key")
     @classmethod
     def _safe_text(cls, value: str | None) -> str | None:
         return _portable_text(value) if value is not None else None
@@ -103,10 +114,7 @@ class CompanyTemplatePlaybookStep(_TemplateModel):
     role_key: str = Field(min_length=1, max_length=64)
     action: str = Field(min_length=1, max_length=2000)
 
-    @field_validator("role_key", "action")
-    @classmethod
-    def _safe_text(cls, value: str) -> str:
-        return _portable_text(value)
+    _safe_required_text = field_validator("role_key", "action")(_required_portable_text)
 
 
 class CompanyTemplateBudget(_TemplateModel):
@@ -118,9 +126,11 @@ class CompanyTemplateBudget(_TemplateModel):
     warning_ratio: float = Field(default=0.8, gt=0, le=1)
     model_allowlist: list[str] = Field(default_factory=list, max_length=100)
 
-    @field_validator("local_key", "scope_key")
+    _safe_local_key = field_validator("local_key")(_required_portable_text)
+
+    @field_validator("scope_key")
     @classmethod
-    def _safe_keys(cls, value: str | None) -> str | None:
+    def _safe_scope_key(cls, value: str | None) -> str | None:
         return _portable_text(value) if value is not None else None
 
     @field_validator("ceiling_usd", "warning_ratio")
@@ -141,10 +151,7 @@ class CompanyTemplatePlaybook(_TemplateModel):
     title: str = Field(min_length=1, max_length=256)
     steps: list[CompanyTemplatePlaybookStep] = Field(default_factory=list, max_length=100)
 
-    @field_validator("key", "title")
-    @classmethod
-    def _safe_text(cls, value: str) -> str:
-        return _portable_text(value)
+    _safe_required_text = field_validator("key", "title")(_required_portable_text)
 
 
 MAX_TEMPLATE_GOALS = 500
