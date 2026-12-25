@@ -715,3 +715,12 @@ The archive counter reports 154,303 implementation lines after this
 correction, 269 fewer than the 154,572 at the start of this batch.
 The original half-size threshold is 74,331 lines, a remaining gap of
 79,972 lines.
+
+## OpenProject sync on 2026-12-25
+
+The archive counter measured 154,303 implementation lines at `01657d1` and 154,635 after the [M2 changes](https://github.com/Wisdoverse/Wisdoverse-Cell/pull/534).
+The gap to 74,331 lines is 80,304.
+
+The previous sync projected 100 of 101 visible work packages. It also created two Bitable records after a lost acknowledgement and retry.
+The [operator cases](../../tests/integration/test_requirement_delivery_handoff.py) require complete projection and one accepted create for that work package.
+These cases measure correctness. The 100× accepted-workflow latency target and historical property coverage remain open.

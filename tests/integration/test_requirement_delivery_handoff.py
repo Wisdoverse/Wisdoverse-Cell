@@ -15,10 +15,13 @@ from uuid import uuid4
 
 import pytest
 import uvicorn
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import MetaData, select, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from agents.pjm_agent.api import pm as pjm_api
@@ -62,6 +65,7 @@ from shared.app import create_agent_app
 from shared.capabilities.sync.api import sync as sync_api
 from shared.capabilities.sync.db.database import DatabaseManager as SyncDatabase
 from shared.capabilities.sync.db.database import get_db as get_sync_db
+from shared.capabilities.sync.db.repository import SyncMappingRepository
 from shared.capabilities.sync.models.base import Base as SyncBase
 from shared.capabilities.sync.models.sync import SyncEventOutbox, SyncLog, SyncMapping
 from shared.capabilities.sync.service.agent import SyncModule
@@ -965,6 +969,66 @@ async def test_openproject_operator_sync_recovers_create(monkeypatch, fault):
             assert {item["op_work_package_id"] for item in default["items"]} == {2, 100}
         assert create_attempts == [2]
         assert set(records) == {"rec1"}
+
+
+async def test_postgres_bitable_reservation_ownership_survives_downgrade_refusal():
+    revision = import_module("migrations.versions.20261225_sync_projection_target")
+    contenders = (101, 102) * 3
+    ready = asyncio.Barrier(len(contenders))
+    target = "synthetic-bitable-target"
+
+    async with _database(SyncBase.metadata) as (sessions, _):
+        async def reserve(wp_id: int) -> int | None:
+            async with sessions.begin() as session:
+                await session.connection()
+                await ready.wait()
+                return await SyncMappingRepository(session).reserve_create(wp_id, 71, target)
+
+        async def migrate(operation):
+            def invoke(connection):
+                with Operations.context(MigrationContext.configure(connection)):
+                    operation()
+
+            async with sessions.begin() as session:
+                await (await session.connection()).run_sync(invoke)
+
+        async with asyncio.timeout(10), asyncio.TaskGroup() as races:
+            claims = [races.create_task(reserve(wp_id)) for wp_id in contenders]
+        winners = [
+            (wp_id, claim.result()) for wp_id, claim in zip(contenders, claims, strict=True)
+            if claim.result() is not None
+        ]
+        assert sorted(wp_id for wp_id, _ in winners) == [101, 102]
+        owners = dict(winners)
+        legacy = SyncMapping(op_work_package_id=103)
+        async with sessions.begin() as session:
+            await SyncMappingRepository(session).complete_create(
+                owners[102], "rec102", "Completed projection"
+            )
+            session.add(legacy)
+
+        with pytest.raises(DBAPIError, match="Reconcile pending Bitable creations"):
+            await migrate(revision.downgrade)
+
+        async with sessions.begin() as session:
+            repository = SyncMappingRepository(session)
+            pending = await repository.list_pending_creates()
+            assert {row.op_work_package_id: (row.id, row.bitable_target) for row in pending} == {
+                101: (owners[101], target),
+                103: (legacy.id, None),
+            }
+            await repository.complete_create(owners[101], "rec101", "Completed projection")
+
+        await migrate(revision.downgrade)
+        await migrate(revision.upgrade)
+        async with sessions() as session:
+            rows = await SyncMappingRepository(session).list_all()
+            assert {row.op_work_package_id: (row.id, row.feishu_record_id, row.bitable_target)
+                    for row in rows} == {
+                101: (owners[101], "rec101", None),
+                102: (owners[102], "rec102", None),
+                103: (legacy.id, None, None),
+            }
 
 
 def _pjm_orchestrator(pjm, op, decompose, bus, company_id):

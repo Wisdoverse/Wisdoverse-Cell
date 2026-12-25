@@ -271,6 +271,7 @@ Two recovery cases interrupt a create after the provider writes the record.
 One loses the acknowledgement. The other rolls back the local mapping.
 Each replay links the original Bitable record before requesting approval.
 The Sync runtime uses a one-connection pool in these tests and releases it before provider requests.
+A PostgreSQL case races three sessions per work package and checks that pending reservations block a downgrade.
 
 Assume OpenProject serves the same filtered set in stable order and reports its size accurately.
 Each validated page then adds its declared number of distinct IDs.
