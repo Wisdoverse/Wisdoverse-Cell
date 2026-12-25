@@ -1,14 +1,17 @@
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from agents.dev_agent.core.domain.qa_handoff import DevQAHandoff
 from agents.dev_agent.core.event_use_cases import DevEventUseCase
-from agents.dev_agent.models.schemas import RiskLevel, SanitizedTask
+from agents.dev_agent.core.input_sanitizer import InputSanitizer
+from agents.dev_agent.core.risk_assessor import TaskRiskAssessor
+from agents.dev_agent.models.schemas import RiskLevel
 from shared.core.ids import generate_id, generate_ulid
 from shared.schemas.agent import RetryableEventError
-from shared.schemas.event import Event, EventTypes
+from shared.schemas.event import Event, EventMetadata, EventTypes
+from shared.schemas.native_delivery import native_task_hash
 
 _QA_TRIGGER = generate_id("evt")
 _HEAD = "a" * 40
@@ -32,6 +35,25 @@ _CALLBACK = {
         "scope": "runtime-python-l0",
     },
 }
+
+
+_REQUIREMENT_CONTEXT = {
+    "company_id": "company-test",
+    "requirement_id": "requirement-test",
+    "requirement_hash": "a" * 64,
+    "goal_id": "goal-test",
+    "work_item_id": "work-item-test",
+    "handoff_event_id": generate_id("evt"),
+    "trace_id": "trace-dev",
+}
+_NATIVE_CONTEXT = {
+    **_REQUIREMENT_CONTEXT,
+    "native_intake": {"control_plane_run_id": "run-test", "native_request_hash": "b" * 64},
+    "project_id": 5,
+    "wbs_approval_id": "approval-test",
+    "delivery_run_id": "delivery-test",
+}
+_MAX_CHILD_ID = 2_147_483_647
 
 
 class _SessionContext:
@@ -62,19 +84,6 @@ class _Factory:
         )
 
 
-class _Sanitizer:
-    def sanitize(self, task_input):
-        return SanitizedTask(**task_input.model_dump())
-
-
-class _RiskAssessor:
-    def __init__(self, risk: RiskLevel = RiskLevel.MEDIUM):
-        self._risk = risk
-
-    def assess(self, task: SanitizedTask) -> RiskLevel:
-        return self._risk
-
-
 class _UnitOfWork:
     def __init__(self, repo, log_repo):
         self.tasks = repo
@@ -93,13 +102,13 @@ class _UnitOfWork:
 
 def _use_case(
     *,
-    risk: RiskLevel = RiskLevel.MEDIUM,
     has_db=True,
     session=None,
     repo=None,
     log_repo=None,
     collector=None,
     task_processor=None,
+    native_authority=None,
 ) -> tuple[DevEventUseCase, SimpleNamespace]:
     repo = repo or AsyncMock()
     log_repo = log_repo or AsyncMock()
@@ -108,6 +117,8 @@ def _use_case(
 
     context = SimpleNamespace(
         uow=uow,
+        uow_factory=Mock(return_value=_SessionContext(uow)),
+        native_authority=native_authority,
         repo=repo,
         log_repo=log_repo,
         collector=collector,
@@ -115,14 +126,16 @@ def _use_case(
         publish_staged_events=AsyncMock(),
     )
     use_case = DevEventUseCase(
-        sanitizer=_Sanitizer(),
-        risk_assessor=_RiskAssessor(risk),
+        sanitizer=InputSanitizer(),
+        risk_assessor=TaskRiskAssessor(),
         has_db=lambda: has_db,
-        uow_factory=lambda: _SessionContext(uow),
+        uow_factory=context.uow_factory,
         result_collector_factory=lambda _repo, _log_repo: collector,
         task_processor=task_processor,
         event_factory=_Factory(),
         publish_staged_events=context.publish_staged_events,
+        native_enabled=native_authority is not None,
+        native_authority=native_authority,
     )
     return use_case, context
 
@@ -144,7 +157,7 @@ async def test_unknown_event_returns_no_events() -> None:
 
 @pytest.mark.asyncio
 async def test_tasks_ready_rejects_critical_task_without_database() -> None:
-    use_case, context = _use_case(risk=RiskLevel.CRITICAL, has_db=False)
+    use_case, context = _use_case(has_db=False)
 
     result = await use_case.handle(
         Event.create(
@@ -174,8 +187,9 @@ async def test_tasks_ready_rejects_critical_task_without_database() -> None:
     context.task_processor.assert_not_awaited()
 
 
+@pytest.mark.parametrize("delivery_context", [{}, _REQUIREMENT_CONTEXT], ids=["empty", "requirement"])
 @pytest.mark.asyncio
-async def test_tasks_ready_processes_sanitized_tasks_and_commits() -> None:
+async def test_tasks_ready_processes_sanitized_tasks_and_commits(delivery_context) -> None:
     task_event = Event.create(
         event_type=EventTypes.DEV_WORKFLOW_CREATED,
         source_agent="dev-agent",
@@ -191,6 +205,7 @@ async def test_tasks_ready_processes_sanitized_tasks_and_commits() -> None:
             source_agent="pjm-agent",
             payload={
                 "wp_id": 100,
+                "delivery_context": delivery_context,
                 "tasks": [
                     {
                         "id": 123,
@@ -214,6 +229,158 @@ async def test_tasks_ready_processes_sanitized_tasks_and_commits() -> None:
     assert processor.await_args.args[2] is context.repo
     assert processor.await_args.args[3] is context.log_repo
     assert processor.await_args.kwargs["trace_id"] == "trace-dev"
+
+
+def _task(child_id=11, **fields):
+    return {"id": child_id, "title": "Add report", **fields}
+
+
+def _handoff(payload, *, source="pjm-agent", version="1.0"):
+    return Event(
+        event_type=EventTypes.PM_TASKS_READY_FOR_DEV,
+        source_agent=source,
+        schema_version=version,
+        payload=payload,
+        metadata=EventMetadata(trace_id="trace-dev"),
+    )
+
+
+def _assert_batch_unstarted(context):
+    context.native_authority.assert_not_awaited()
+    context.uow_factory.assert_not_called()
+    context.task_processor.assert_not_awaited()
+
+
+@pytest.mark.parametrize("source, version", [
+    ("coordinator", "1.0"),
+    ("requirement-manager", "1.0"),
+    ("pjm-agent", "2.0"),
+])
+@pytest.mark.asyncio
+async def test_tasks_ready_requires_pjm_schema_v1(source, version) -> None:
+    use_case, context = _use_case(native_authority=AsyncMock(return_value=True))
+    event = _handoff({"wp_id": 100, "tasks": [_task()]}, source=source, version=version)
+
+    assert await use_case.handle(event) == []
+    _assert_batch_unstarted(context)
+
+
+@pytest.mark.parametrize("delivery_context", [
+    pytest.param(None, id="null"),
+    pytest.param([], id="list"),
+    pytest.param("requirement", id="string"),
+    pytest.param({"native_intake": None}, id="partial-intake"),
+    pytest.param({"project_id": 5}, id="partial-project"),
+    pytest.param({"wbs_approval_id": "approval-test"}, id="partial-approval"),
+    pytest.param({"delivery_run_id": "delivery-test"}, id="partial-release"),
+])
+@pytest.mark.asyncio
+async def test_tasks_ready_rejects_bad_delivery_context(delivery_context) -> None:
+    use_case, context = _use_case(native_authority=AsyncMock(return_value=True))
+    event = _handoff({"wp_id": 100, "tasks": [_task()], "delivery_context": delivery_context})
+
+    assert await use_case.handle(event) == []
+    _assert_batch_unstarted(context)
+
+
+@pytest.mark.parametrize("delivery_context", [{}, _NATIVE_CONTEXT], ids=["legacy", "native"])
+@pytest.mark.parametrize("invalid_task", [
+    pytest.param({"title": "Missing ID"}, id="missing-id"),
+    pytest.param(_task(), id="duplicate-id"),
+    pytest.param(_task(100), id="parent-id"),
+    pytest.param(_task(0), id="zero-id"),
+    pytest.param(_task(-1), id="negative-id"),
+    pytest.param(_task(True), id="bool-id"),
+    pytest.param(_task("12"), id="string-id"),
+    pytest.param(_task(_MAX_CHILD_ID + 1), id="overflow-id"),
+    pytest.param({"id": 12}, id="missing-title"),
+    pytest.param(_task(12, title=" \t", description="Add report"), id="blank-title"),
+    pytest.param(_task(12, title="x" * 201), id="long-title"),
+    pytest.param(_task(12, description="x" * 5001), id="long-description"),
+    pytest.param(_task(12, estimated_hours="2"), id="string-hours"),
+    pytest.param(_task(12, related_files=[4]), id="non-string-file"),
+    pytest.param("task", id="non-object-task"),
+])
+@pytest.mark.asyncio
+async def test_tasks_ready_rejects_entire_malformed_batch(delivery_context, invalid_task) -> None:
+    use_case, context = _use_case(native_authority=AsyncMock(return_value=True))
+    event = _handoff({
+        "wp_id": 100,
+        "tasks": [_task(), invalid_task],
+        "delivery_context": delivery_context,
+    })
+
+    assert await use_case.handle(event) == []
+    _assert_batch_unstarted(context)
+
+
+@pytest.mark.parametrize("payload", [
+    pytest.param({"tasks": [_task()]}, id="missing-parent"),
+    pytest.param({"wp_id": True, "tasks": [_task()]}, id="bool-parent"),
+    pytest.param({"wp_id": "100", "tasks": [_task()]}, id="string-parent"),
+    pytest.param({"wp_id": 0, "tasks": [_task()]}, id="zero-parent"),
+    pytest.param({"wp_id": _MAX_CHILD_ID + 1, "tasks": [_task()]}, id="overflow-parent"),
+    pytest.param({"wp_id": 100}, id="missing-roster"),
+    pytest.param({"wp_id": 100, "tasks": []}, id="empty-roster"),
+    pytest.param({"wp_id": 100, "tasks": None}, id="null-roster"),
+    pytest.param({"wp_id": 100, "tasks": _task()}, id="object-roster"),
+    pytest.param({"wp_id": 900, "tasks": [_task(i) for i in range(1, 102)]}, id="large-roster"),
+])
+@pytest.mark.asyncio
+async def test_tasks_ready_requires_bounded_parent_and_roster(payload) -> None:
+    use_case, context = _use_case(native_authority=AsyncMock(return_value=True))
+
+    assert await use_case.handle(_handoff(payload)) == []
+    _assert_batch_unstarted(context)
+
+
+@pytest.mark.asyncio
+async def test_tasks_ready_accepts_inclusive_child_and_batch_limits() -> None:
+    use_case, context = _use_case()
+    ids = [*range(1, 100), _MAX_CHILD_ID]
+    event = _handoff({"wp_id": 100, "tasks": [_task(i) for i in ids]})
+
+    assert await use_case.handle(event) == []
+    assert [call.args[0].wp_id for call in context.task_processor.await_args_list] == ids
+    context.uow.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_tasks_ready_filters_sanitizer_rejections() -> None:
+    use_case, context = _use_case()
+    event = _handoff({"wp_id": 100, "tasks": [_task(11, title="Add report |"), _task(12)]})
+
+    assert await use_case.handle(event) == []
+    context.task_processor.assert_awaited_once()
+    assert context.task_processor.await_args.args[0].wp_id == 12
+    context.uow.commit.assert_awaited_once()
+
+
+@pytest.mark.parametrize("allowed", [True, False], ids=["authorized", "denied"])
+@pytest.mark.asyncio
+async def test_native_tasks_ready_checks_authority_with_exact_task_hash(allowed) -> None:
+    use_case, context = _use_case(native_authority=AsyncMock(return_value=allowed))
+    task = _task()
+    event = _handoff({"wp_id": 100, "tasks": [task], "delivery_context": _NATIVE_CONTEXT})
+    expected_hash = native_task_hash(task)
+
+    assert await use_case.handle(event) == []
+    context.native_authority.assert_awaited_once()
+    assert context.native_authority.await_args.args[0].model_dump() == {
+        "delivery_context": _NATIVE_CONTEXT,
+        "parent_wp_id": 100,
+        "dev_handoff_event_id": event.event_id,
+        "child_wp_id": 11,
+        "task_hash": expected_hash,
+    }
+    if allowed:
+        context.task_processor.assert_awaited_once()
+        assert context.task_processor.await_args.args[0].estimated_hours == 8
+        assert context.task_processor.await_args.kwargs["native_task_hash"] == expected_hash
+        context.uow.commit.assert_awaited_once()
+    else:
+        context.uow_factory.assert_not_called()
+        context.task_processor.assert_not_awaited()
 
 
 @pytest.mark.asyncio

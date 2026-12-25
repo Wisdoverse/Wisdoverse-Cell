@@ -4,10 +4,12 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from shared.core.identifiers import MAX_WORK_PACKAGE_ID
+
 from .event_payloads import NativeIntakeProvenance
 
 BoundedId = Annotated[str, Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$")]
-WorkPackageNumber = Annotated[int, Field(gt=0, le=2_147_483_647)]
+WorkPackageNumber = Annotated[int, Field(gt=0, le=MAX_WORK_PACKAGE_ID)]
 Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 EventId = Annotated[str, Field(pattern=r"^evt_[0-7][0-9a-hjkmnp-tv-z]{25}$")]
 HeadSha = Annotated[str, Field(pattern=r"^[0-9a-f]{40}$")]

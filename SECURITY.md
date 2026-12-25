@@ -81,7 +81,9 @@ maintainer team does not currently operate a paid bug bounty.
   verification is enabled.
 - **Internal**: `X-Internal-Key` header between services (HMAC comparison)
 - **Database**: Per-agent PostgreSQL users with table-level GRANT
-- **Redis**: Password authentication + per-agent db isolation
+- **EventBus** uses Redis database 0 across services. Restrict broker access to trusted publishers.
+  The `source_agent` field alone cannot authenticate a publisher.
+  [Review retained releases](docs/runbooks/product-governance.md#upgrade-the-approval-path) before enabling Dev consumers.
 
 ### Data Protection
 - **PII Handling**: open_id hashed in logs, never in LLM prompts

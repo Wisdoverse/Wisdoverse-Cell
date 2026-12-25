@@ -106,9 +106,15 @@ describe("agent registry architecture boundary", () => {
     expect(AGENT_REGISTRY["chat-agent"].publishedEvents).toEqual(
       expect.arrayContaining(["coordinator.command", "sync.trigger"]),
     );
-    expect(AGENT_REGISTRY.coordinator.publishedEvents).toEqual(
-      expect.arrayContaining(["pm.tasks-ready-for-dev", "qa.run-requested"]),
+    expect(AGENT_REGISTRY.coordinator.publishedEvents).toContain("qa.run-requested");
+    const release = "pm.tasks-ready-for-dev";
+    const publishers = Object.values(AGENT_REGISTRY).filter((agent) =>
+      agent.publishedEvents?.includes(release),
     );
+    expect(publishers.map((agent) => agent.id)).toEqual(["pjm-agent"]);
+    expect(AGENT_REGISTRY["dev-agent"].subscribedEvents).toContain(release);
+    expect(AGENT_REGISTRY.coordinator.downstream).not.toContain("dev-agent");
+    expect(AGENT_REGISTRY["dev-agent"].upstream).not.toContain("coordinator");
     expect(AGENT_REGISTRY["dev-agent"].publishedEvents).toContain("qa.run-requested");
     expect(AGENT_REGISTRY["qa-agent"].subscribedEvents).toContain("qa.run-requested");
   });

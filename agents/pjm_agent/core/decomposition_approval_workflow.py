@@ -12,7 +12,7 @@ from pydantic import ValidationError
 from shared.control_plane import ApprovalGateService
 from shared.control_plane.models import ApprovalCategory, ApprovalRequest, ApprovalStatus
 from shared.core import request_error
-from shared.core.identifiers import OpenProjectProjectId, WorkPackageId
+from shared.core.identifiers import OpenProjectProjectId, WorkPackageId, is_valid_work_package_id
 from shared.schemas.event import Event, EventTypes
 from shared.schemas.event_payloads import PMTasksReadyForDevPayload
 from shared.schemas.native_delivery import (
@@ -132,12 +132,16 @@ class DecompositionApprovalWorkflow:
     async def _native_wbs_approval(self, record: DecompositionSnapshot) -> ApprovalRequest | None:
         result = record.decompose_result or {}
         approval_id = result.get("control_plane_approval_id")
-        if not approval_id:
+        if not approval_id or result.get("type") not in (None, "wbs"):
             return None
         if "native_write_target" in result:
             if result["native_write_target"] != self._write_target:
                 return None
         elif not self._op_writer.uses_default_types:
+            return None
+        try:
+            OpenProjectWritePlan.from_result(result)
+        except ValueError:
             return None
         context = result["delivery_context"]
         approval = await self._approval_gate.get_sensitive_action_approval(approval_id)
@@ -576,7 +580,7 @@ class DecompositionApprovalWorkflow:
                 and story_count == len(story_ids) == planned_stories
                 and not op_result.get("errors")
                 and all(
-                    type(value) is int and value > 0 and value != wp_id
+                    is_valid_work_package_id(value) and value != wp_id
                     for value in provider_ids
                 )
                 and len(set(provider_ids)) == len(provider_ids)

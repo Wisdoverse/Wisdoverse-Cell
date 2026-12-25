@@ -98,12 +98,22 @@ class CoordinatorEventUseCase:
                 for decision in decisions
             ]
 
-        outgoing = [decision_to_event(decision) for decision in decisions]
+        outgoing: list[Event] = []
+        dispatchable_decisions: list[Decision] = []
+        for decision in decisions:
+            outbound_event = decision_to_event(decision)
+            if outbound_event is not None:
+                outgoing.append(outbound_event)
+                dispatchable_decisions.append(decision)
+
+        if decisions and not dispatchable_decisions:
+            return []
+
         scratchpad_plan = self._scratchpad_policy.plan_after_decision_synthesis(
-            decisions
+            dispatchable_decisions
         )
 
-        await self._persist_decisions_in_uow(decisions)
+        await self._persist_decisions_in_uow(dispatchable_decisions)
         projection_updated = False
         if scratchpad_plan.requires_projection_update:
             await self._scratchpad.update(

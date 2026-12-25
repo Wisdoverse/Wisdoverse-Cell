@@ -29,7 +29,7 @@ aggregates land.
 
 from __future__ import annotations
 
-from typing import NewType
+from typing import NewType, TypeGuard
 
 from shared.core.ids import IDPrefix, generate_id
 
@@ -57,11 +57,17 @@ DevTaskId = NewType("DevTaskId", str)
 AcceptanceRunId = NewType("AcceptanceRunId", str)
 WorkPackageId = NewType("WorkPackageId", int)
 OpenProjectProjectId = NewType("OpenProjectProjectId", int)
+MAX_WORK_PACKAGE_ID = 2_147_483_647
 
 # Cross-cutting identifiers.
 EventId = NewType("EventId", str)
 TraceId = NewType("TraceId", str)
 UserId = NewType("UserId", str)
+
+
+def is_valid_work_package_id(value: object) -> TypeGuard[int]:
+    """Check that the work package ID fits the delivery stores."""
+    return type(value) is int and 0 < value <= MAX_WORK_PACKAGE_ID
 
 
 def new_company_id() -> CompanyId:
@@ -161,6 +167,7 @@ __all__ = [
     "EvolutionProposalId",
     "FeedbackRecordId",
     "GoalId",
+    "MAX_WORK_PACKAGE_ID",
     "MeetingId",
     "OpenQuestionId",
     "OpenProjectProjectId",
@@ -169,6 +176,7 @@ __all__ = [
     "UserId",
     "WorkPackageId",
     "WorkItemId",
+    "is_valid_work_package_id",
     "new_agent_run_id",
     "new_approval_id",
     "new_artifact_id",

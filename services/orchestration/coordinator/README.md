@@ -24,7 +24,7 @@ See [`docs/architecture/module-boundaries.md`](../../../docs/architecture/module
 | Term | Meaning |
 |------|---------|
 | **Classified event** | An inbound EventBus event tagged with a `kind` (e.g. `progress`, `chat`, `coordinator-dispatch`) by `classifier.py`. |
-| **Decision** | A typed instruction the coordinator emits for downstream agents (e.g. "Dev should start task X"). Drained from the LLM thinker. |
+| **Decision** | A proposed instruction, such as a QA request. The Coordinator discards Dev targets because PJM owns task release. |
 | **Decision record** | The persisted pending-decision snapshot. `CoordinatorDecisionRecord` owns typed decision, workflow, target-agent, and task identifiers before replay or thinker context consumes it. |
 | **Workflow state** | The aggregate for one orchestration workflow, including status, current phase, involved agents, context, and status-change events. |
 | **Dispatch route** | The target-agent relationship and event contract selected for a decision. Owned by `CoordinatorDispatchPolicy`. |

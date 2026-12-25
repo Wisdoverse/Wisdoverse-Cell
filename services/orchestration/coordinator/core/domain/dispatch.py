@@ -57,7 +57,6 @@ class CoordinatorDispatchRoute:
     def uses_specialized_contract(self) -> bool:
         """Return whether this route maps to a target-specific event contract."""
         return self.target in {
-            CoordinatorDispatchTarget.DEV_AGENT,
             CoordinatorDispatchTarget.QA_AGENT,
             CoordinatorDispatchTarget.CHAT_AGENT,
         }
@@ -93,21 +92,13 @@ class CoordinatorDispatchPolicy:
     def envelope_for(
         self,
         decision: CoordinatorDecisionLike,
-    ) -> CoordinatorDispatchEnvelope:
-        """Create an EventBus envelope without publishing it."""
+    ) -> CoordinatorDispatchEnvelope | None:
+        """Create an EventBus envelope for an allowed dispatch."""
         route = CoordinatorDispatchRoute.from_target_agent(decision.target_agent)
 
         if route.target == CoordinatorDispatchTarget.DEV_AGENT:
-            return CoordinatorDispatchEnvelope(
-                event_type=EventTypes.PM_TASKS_READY_FOR_DEV,
-                payload={
-                    "wp_id": decision.context.get("wp_id"),
-                    "tasks": decision.context.get("tasks", []),
-                    "instruction": decision.instruction,
-                    "workflow_id": decision.workflow_id,
-                },
-                route=route,
-            )
+            # PJM owns Dev releases after approval.
+            return None
 
         if route.target == CoordinatorDispatchTarget.QA_AGENT:
             return CoordinatorDispatchEnvelope(

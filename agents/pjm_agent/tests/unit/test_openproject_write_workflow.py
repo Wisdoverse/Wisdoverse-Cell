@@ -500,6 +500,52 @@ async def test_rejects_invalid_posted_provider_id(bad_id):
     assert store.row.decompose_result["openproject_write"]["confirmed_ids"] == []
 
 
+@pytest.mark.parametrize("child_id", [2_147_483_647, 2_147_483_648])
+async def test_verified_provider_id_must_fit_the_dev_store(child_id):
+    plan = proposal(direct=True)
+    plan["subtasks"].pop()
+    store = Store(plan)
+    provider = OpenProject(store)
+
+    async def assign_id(wp_id):
+        provider.packages[child_id] = {**provider.packages.pop(wp_id), "id": child_id}
+
+    provider.on_create = assign_id
+    provider.create_response = lambda _: {"id": child_id}
+
+    result, events = await run(store, provider)
+
+    if child_id == 2_147_483_647:
+        assert result["status"] == "approved"
+        assert events[-1].payload["tasks"][0]["id"] == child_id
+    else:
+        assert result["status"] == "write_failed"
+        assert [event.event_type for event in events] == [EventTypes.PM_DECOMPOSE_COMPLETED]
+        assert store.row.decompose_result["openproject_write"]["confirmed_ids"] == []
+        assert (await run(store, provider))[0]["status"] == "write_failed"
+    assert len(provider.posts) == 1
+
+
+@pytest.mark.parametrize("status", ["writing", "write_failed", "approved"])
+async def test_historical_oversized_id_never_restarts_a_write(status):
+    plan = proposal(direct=True)
+    plan["subtasks"].pop()
+    plan["openproject_write"].update(
+        confirmed_ids=[2_147_483_648],
+        confirmed_markers=["original-marker"],
+        dev_event_id="original-release" if status == "approved" else None,
+    )
+    store = Store(plan)
+    store.row.status = status
+    before = deepcopy(store.row)
+    provider = OpenProject(store)
+
+    outcome, events = await run(store, provider)
+
+    assert outcome["success"] is (status == "approved")
+    assert (store.row, events, provider.posts) == (before, (), [])
+
+
 @pytest.mark.parametrize("field", ["subject", "marker", "project", "parent", "type"])
 async def test_mismatched_canonical_provider_receipt_preserves_reservation(field):
     store = Store(proposal(direct=True))
@@ -539,8 +585,21 @@ async def test_parent_project_mismatch_blocks_writes():
     assert provider.posts == []
 
 
+async def test_release_preserves_the_longest_dev_title():
+    plan = proposal(direct=True)
+    title = "é" * 200
+    plan["subtasks"] = [task(title)]
+    store = Store(plan)
+
+    outcome, events = await run(store, OpenProject(store))
+
+    assert outcome["success"] is True
+    assert events[-1].payload["tasks"][0]["title"] == title
+
+
 @pytest.mark.parametrize(
-    "invalid", [[], [task()] * 11, [task(" ")], [{"subject": "Task", "estimated_hours": True}]]
+    "invalid",
+    [[], [task()] * 11, [task(" ")], [task("x" * 201)], [{"subject": "Task", "estimated_hours": True}]],
 )
 async def test_invalid_refinement_plan_fails_before_provider_io(invalid):
     result = proposal(direct=True)

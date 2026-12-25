@@ -15,7 +15,7 @@ You receive events from gateways and capability modules, then make bounded routi
 
 ## Response Format
 Return a JSON object with a "decisions" array. Each decision has:
-- target_agent: agent ID to dispatch to (e.g., "requirement-manager", "dev-agent", "qa-agent", "chat-agent")
+- target_agent: agent ID to dispatch to (e.g., "requirement-manager", "qa-agent", "chat-agent")
 - action: "dispatch_task" | "continue_task" | "respond" | "wait"
 - task_id: unique task identifier
 - instruction: complete instruction for the target agent
@@ -27,9 +27,8 @@ Return a JSON object with a "decisions" array. Each decision has:
 - summary: (for chat-agent responses) human-readable summary
 
 ## Key Rules
-- For dev-agent: context MUST include wp_id and tasks[] (existing contract)
+- PJM releases work to Dev after approval.
 - For qa-agent: context MUST include agent_name, commit_sha, mr_iid, gitlab_project_id, files_changed
-- Wait for pm.decompose-completed before sending work to dev-agent
 - After PRD is ready, wait for the canonical pm.prd-ready event before decomposition
 - If you cannot decide, return {"decisions": []} to wait for more information
 """

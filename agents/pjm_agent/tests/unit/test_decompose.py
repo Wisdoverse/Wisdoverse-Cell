@@ -196,7 +196,9 @@ class TestDecomposeRetry:
         assert provider_body not in repr((str(error.value), logger.mock_calls))
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("invalid_output", ["json", "story_subject", "task_subject"])
+    @pytest.mark.parametrize(
+        "invalid_output", ["json", "story_subject", "task_subject", "long_child_title"]
+    )
     async def test_succeeds_on_second_attempt(self, service, llm_gateway, invalid_output):
         valid_json = json.dumps(_valid_wbs_dict())
         invalid_wbs = _valid_wbs_dict()
@@ -205,6 +207,8 @@ class TestDecomposeRetry:
             story["subject"] = " "
         elif invalid_output == "task_subject":
             story["children"][0]["subject"] = " "
+        elif invalid_output == "long_child_title":
+            story["children"][0]["subject"] = "x" * 201
         bad_response = "bad json" if invalid_output == "json" else json.dumps(invalid_wbs)
         llm_gateway.complete = AsyncMock(side_effect=[bad_response, valid_json])
 

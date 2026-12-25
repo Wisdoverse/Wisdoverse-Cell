@@ -7,10 +7,11 @@ from typing import Any, Protocol
 from pydantic import ValidationError
 
 from shared.core import is_qa_acceptance_failed, is_qa_acceptance_passed, request_error
-from shared.core.identifiers import DevTaskId
+from shared.core.identifiers import DevTaskId, is_valid_work_package_id
 from shared.core.qa_acceptance import QA_GATE_ERROR
 from shared.schemas.agent import RetryableEventError
 from shared.schemas.event import Event, EventTypes
+from shared.schemas.event_payloads import PMTasksReadyForDevPayload
 from shared.schemas.native_delivery import NativeQAReceipt, native_task_hash
 from shared.utils.logger import get_logger
 
@@ -145,56 +146,63 @@ class DevEventUseCase:
         return []
 
     async def _handle_tasks_ready(self, event: Event) -> list[Event]:
-        payload = event.payload
-        trace_id = _trace_id(event)
-        context = payload.get("delivery_context")
-        native_handoff = isinstance(context, dict) and any(
-            name in context for name in ("native_intake", "delivery_run_id", "wbs_approval_id")
-        )
-        if payload.get("instruction") and not native_handoff:
-            logger.info(
-                "coordinator_instruction_received",
-                instruction=payload.get("instruction"),
-                workflow_id=payload.get("workflow_id"),
-            )
+        if event.source_agent != "pjm-agent" or event.schema_version != "1.0":
+            return []
 
-        wp_id = payload.get("wp_id")
-        tasks = payload.get("tasks", [])
+        tasks = event.payload.get("tasks")
+        if not isinstance(tasks, list) or not 1 <= len(tasks) <= 100:
+            logger.warning("dev_handoff_invalid", event_id=event.event_id)
+            return []
+        try:
+            payload = PMTasksReadyForDevPayload.model_validate(event.payload)
+            wp_id = payload.wp_id
+            if not is_valid_work_package_id(wp_id):
+                raise ValueError("Invalid parent work package")
+
+            task_inputs: list[TaskInput] = []
+            seen_ids = {wp_id}
+            for task in payload.tasks:
+                if not is_valid_work_package_id(task.id) or task.id in seen_ids:
+                    raise ValueError("Invalid child work package")
+                if not task.title.strip():
+                    raise ValueError("Blank task title")
+                seen_ids.add(task.id)
+                task_inputs.append(TaskInput(wp_id=task.id, **task.model_dump(exclude={"id"})))
+        except ValueError:
+            logger.warning("dev_handoff_invalid", event_id=event.event_id)
+            return []
+
+        trace_id = _trace_id(event)
+        context = payload.delivery_context
+        native_handoff = any(
+            name in context
+            for name in ("native_intake", "project_id", "delivery_run_id", "wbs_approval_id")
+        )
         native_children: dict[int, NativeChild] = {}
         task_hashes: dict[int, str] = {}
         if native_handoff:
-            if not self._native_enabled or event.source_agent != "pjm-agent" or event.schema_version != "1.0":
+            if not self._native_enabled:
                 return []
             try:
-                if not isinstance(tasks, list) or not 1 <= len(tasks) <= 100:
-                    raise ValueError("Missing native child tasks")
-                for task in tasks:
+                for task_input, raw_task in zip(task_inputs, tasks, strict=True):
                     child = NativeChild.model_validate({
                         **context,
                         "parent_wp_id": wp_id,
-                        "child_wp_id": task.get("id") if isinstance(task, dict) else None,
+                        "child_wp_id": task_input.wp_id,
                         "dev_handoff_event_id": event.event_id,
                     })
-                    if child.trace_id != trace_id or child.child_wp_id == wp_id or child.child_wp_id in native_children:
-                        raise ValueError("Duplicate native work package")
+                    if child.trace_id != trace_id:
+                        raise ValueError("Native handoff trace mismatch")
                     native_children[child.child_wp_id] = child
-                    task_hashes[child.child_wp_id] = native_task_hash(task)
+                    task_hashes[child.child_wp_id] = native_task_hash(raw_task)
             except ValueError:
                 logger.warning("native_child_handoff_invalid", event_id=event.event_id)
                 return []
         events: list[Event] = []
         sanitized_tasks: list[tuple[SanitizedTask, RiskLevel]] = []
 
-        for task_data in tasks:
+        for task_input in task_inputs:
             try:
-                task_input = TaskInput(
-                    title=task_data.get("title", ""),
-                    description=task_data.get("description", ""),
-                    estimated_hours=task_data.get("estimated_hours", 8),
-                    wp_id=task_data.get("id", wp_id),
-                    parent_story=task_data.get("parent_story", ""),
-                    related_files=task_data.get("related_files", []),
-                )
                 sanitized = self._sanitizer.sanitize(task_input)
                 risk = RiskLevel(self._risk_assessor.assess(sanitized))
                 sanitized.risk_level = risk
@@ -219,11 +227,11 @@ class DevEventUseCase:
 
                 sanitized_tasks.append((sanitized, risk))
 
-            except InputRejectedError as exc:
+            except InputRejectedError:
                 if native_children:
                     logger.warning("native_child_input_rejected", event_id=event.event_id)
                     return []
-                logger.warning("task_input_rejected", wp_id=wp_id, reasons=exc.reasons)
+                logger.warning("task_input_rejected", wp_id=task_input.wp_id)
             except Exception as exc:
                 if native_children:
                     logger.warning("native_child_input_invalid", event_id=event.event_id)
@@ -231,15 +239,14 @@ class DevEventUseCase:
                 logger.error(
                     "task_processing_error",
                     wp_id=wp_id,
-                    error=str(exc),
-                    exc_info=True,
+                    error_type=type(exc).__name__,
                 )
                 events.append(
                     self._event_factory.create_event(
                         EventTypes.DEV_TASK_FAILED,
                         {
                             "wp_id": wp_id,
-                            "error": str(exc),
+                            "error": "Could not prepare the development task",
                             "failed_node": "",
                             "runbook_url": "",
                         },
@@ -295,8 +302,7 @@ class DevEventUseCase:
                     logger.error(
                         "task_processing_error",
                         wp_id=sanitized.wp_id,
-                        error=str(exc),
-                        exc_info=True,
+                        error_type=type(exc).__name__,
                     )
             await uow.commit()
         return events

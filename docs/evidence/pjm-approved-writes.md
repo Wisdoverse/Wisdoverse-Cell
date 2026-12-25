@@ -16,6 +16,30 @@ The authenticated PJM route used PostgreSQL, Redis and an HTTP provider fixture.
 | The provider committed the task and returned HTTP 503 | The writer submitted the task twice. | Read the matching receipt before continuing. |
 | The database pool allowed one connection | Approval returned HTTP 500 before any create. | Release the PJM connection before approval or provider calls. |
 
+## Dev release boundary
+
+On [e2377f1](https://github.com/Wisdoverse/Wisdoverse-Cell/commit/e2377f16cb050f4438c9055bda6f8974589da657), a Coordinator decision could launch work after a rejected proposal.
+The reproduction used a synthetic decision, PostgreSQL, Redis Streams and a local Forge HTTP fixture.
+Reclaiming the unacknowledged event exercised the same handler after a simulated consumer loss.
+
+| Input | Observed on the starting revision | Required outcome |
+|---|---|---|
+| Coordinator release with a valid child | One workflow started. | No planning, task row or Forge request. |
+| PJM batch with one valid child and one missing ID | Two workflows started, including one for the parent. | Reject the whole batch. |
+| PJM release with one valid child, delivered twice | One workflow started. | Retain one task, one start and the original trace. |
+| A verified provider ID of 2,147,483,648 | PJM reported approval. | Hold the write for reconciliation. Dev stores signed 32-bit IDs. |
+| A task title with 201 characters | PJM accepted a plan that Dev could not store. | Reject the plan before any create request. |
+
+The [replay cases](../../tests/integration/test_dev_qa_delivery.py) check recorded task IDs, planning calls, workflow logs and HTTP requests.
+All three cases passed on Redis Streams. A separate local JetStream run used the same inputs and assertions.
+The JetStream consumer disconnected before acknowledgment. Its replacement received one redelivery per case.
+Only the valid PJM child started a workflow. The other cases made no Forge requests.
+The [writer cases](../../agents/pjm_agent/tests/unit/test_openproject_write_workflow.py) cover the largest valid ID and a 200-character title.
+The [native checks](../../agents/dev_agent/tests/unit/test_event_use_cases.py) preserve the hash of each original task before defaults.
+An active write with an oversized ID stops for reconciliation. A completed release remains readable without another write.
+These checks assume trusted broker publishers. They cannot establish the provenance of a historical PJM event.
+Follow the [upgrade procedure](../runbooks/product-governance.md#upgrade-the-approval-path) before replaying retained work.
+
 ## Authenticated decisions
 
 The router alone accepted the internal key. The full PJM application also required an API key.

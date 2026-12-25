@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -122,6 +123,135 @@ async def test_command_event_builds_context_persists_and_emits_decision_events()
     scratchpad.update.assert_awaited_once()
     persisted = state_store.persist.await_args.args[0]
     assert persisted[0].trace_id == "trace_1"
+
+
+@pytest.fixture
+def dev_decision() -> Decision:
+    return Decision(
+        target_agent="dev-agent",
+        action="dispatch_task",
+        task_id="task_dev",
+        instruction="Update report help",
+        context={
+            "wp_id": 902,
+            "tasks": [{"id": 7712, "title": "Update report help"}],
+        },
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("event_type", "status"),
+    [
+        (EventTypes.PM_DECOMPOSE_COMPLETED, "pending"),
+        (EventTypes.PM_DECOMPOSE_COMPLETED, "approved"),
+        (EventTypes.PM_DECOMPOSE_COMPLETED, "writing"),
+        (EventTypes.PM_DECOMPOSE_COMPLETED, "rejected"),
+        (EventTypes.PM_DECOMPOSE_COMPLETED, "write_failed"),
+        (EventTypes.PM_DECOMPOSE_COMPLETED, "failed"),
+        (EventTypes.PM_DECOMPOSITION_FAILED, "decomposition-failed"),
+        (EventTypes.PM_APPROVAL_TIMEOUT, "approval-timeout"),
+    ],
+)
+async def test_pjm_status_is_observed_without_releasing_dev_work(
+    event_type: str, status: str, dev_decision: Decision
+) -> None:
+    scratchpad = _scratchpad()
+    scratchpad.should_compact.return_value = True
+    state_store = _state_store()
+    thinker = AsyncMock(return_value=[dev_decision])
+    use_case = CoordinatorEventUseCase(
+        scratchpad=scratchpad, state_store=state_store, thinker=thinker
+    )
+    payload = {
+        "wp_id": 902,
+        "status": status,
+        "task_count": 1,
+        "story_count": 1,
+        "success": status == "approved",
+    }
+
+    event = Event.create(
+        event_type=event_type,
+        source_agent="pjm-agent",
+        payload=payload,
+        trace_id="trace_status",
+    )
+    result = await use_case.handle(event)
+    await asyncio.sleep(0)
+
+    thinker.assert_awaited_once()
+    assert thinker.await_args.args[0]["incoming_event"] == {
+        "kind": "event",
+        "data": event.model_dump(),
+    }
+    assert result == []
+    state_store.persist.assert_not_awaited()
+    state_store.update_agent_state.assert_not_awaited()
+    scratchpad.update.assert_not_awaited()
+    scratchpad.compact.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_mixed_batch_dispatches_and_records_only_allowed_decisions(
+    dev_decision: Decision,
+) -> None:
+    scratchpad = _scratchpad()
+    scratchpad.should_compact.return_value = True
+    state_store = _state_store()
+    qa = Decision(
+        target_agent="qa-agent",
+        action="dispatch_task",
+        task_id="task_qa",
+        instruction="Review report help",
+        context={"agent_name": "dev-agent", "commit_sha": "abc123"},
+    )
+    chat = Decision(
+        target_agent="chat-agent",
+        action="respond",
+        task_id="task_chat",
+        instruction="Report status",
+        command_id="cmd_status",
+        trace_id="trace_chat",
+    )
+    custom = Decision(
+        target_agent="custom-agent",
+        action="dispatch_task",
+        task_id="task_custom",
+        instruction="Record report status",
+    )
+    use_case = CoordinatorEventUseCase(
+        scratchpad=scratchpad,
+        state_store=state_store,
+        thinker=AsyncMock(return_value=[qa, dev_decision, chat, custom]),
+    )
+
+    result = await use_case.handle(
+        Event.create(
+            event_type=EventTypes.PM_DECOMPOSE_COMPLETED,
+            source_agent="pjm-agent",
+            payload={"wp_id": 902, "status": "approved", "success": True},
+            trace_id="trace_status",
+        )
+    )
+    await asyncio.sleep(0)
+
+    assert [(event.event_type, event.metadata.trace_id) for event in result] == [
+        (EventTypes.QA_RUN_REQUESTED, "trace_status"),
+        (EventTypes.COORDINATOR_RESPONSE, "trace_chat"),
+        (EventTypes.COORDINATOR_DISPATCH, "trace_status"),
+    ]
+    assert result[0].payload["agent_name"] == "dev-agent"
+    assert result[1].payload["command_id"] == "cmd_status"
+    assert result[2].payload["target_agent"] == "custom-agent"
+    allowed = [
+        qa.model_copy(update={"trace_id": "trace_status"}),
+        chat,
+        custom.model_copy(update={"trace_id": "trace_status"}),
+    ]
+    state_store.persist.assert_awaited_once_with(allowed)
+    scratchpad.update.assert_awaited_once_with(allowed)
+    scratchpad.compact.assert_awaited_once()
 
 
 @pytest.mark.asyncio

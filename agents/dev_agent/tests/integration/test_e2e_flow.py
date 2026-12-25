@@ -13,7 +13,7 @@ async def test_tasks_ready_event_dispatches():
         event_type=EventTypes.PM_TASKS_READY_FOR_DEV,
         source_agent="pjm-agent",
         payload={
-            "wp_id": 100,
+            "wp_id": 101,
             "tasks": [
                 {
                     "id": 100,
@@ -37,7 +37,7 @@ async def test_critical_task_generates_failure_event():
         event_type=EventTypes.PM_TASKS_READY_FOR_DEV,
         source_agent="pjm-agent",
         payload={
-            "wp_id": 200,
+            "wp_id": 201,
             "tasks": [
                 {
                     "id": 200,
@@ -61,7 +61,7 @@ async def test_prompt_injection_silently_handled():
         event_type=EventTypes.PM_TASKS_READY_FOR_DEV,
         source_agent="pjm-agent",
         payload={
-            "wp_id": 300,
+            "wp_id": 301,
             "tasks": [
                 {
                     "id": 300,

@@ -4,7 +4,7 @@ import json
 from hashlib import sha256
 from typing import Protocol
 
-from shared.core.identifiers import OpenProjectProjectId, WorkPackageId
+from shared.core.identifiers import OpenProjectProjectId, WorkPackageId, is_valid_work_package_id
 from shared.core.integration_ports import (
     OpenProjectWorkPackageCollectionPort,
     OpenProjectWorkPackagePort,
@@ -61,6 +61,8 @@ class OPWriterService:
     async def verify_parent(
         self, wp_id: WorkPackageId, project_id: OpenProjectProjectId, *, needs_story: bool = True
     ) -> None:
+        if not is_valid_work_package_id(wp_id):
+            raise ValueError("openproject_work_package_id_invalid")
         parent = await self._op.get_work_package(wp_id)
         if (
             _provider_id(parent) != wp_id
@@ -232,7 +234,7 @@ def _value(package: object, *path: str) -> object:
 
 def _provider_id(package: object) -> WorkPackageId:
     wp_id = _value(package, "id")
-    if type(wp_id) is not int or wp_id <= 0:
+    if not is_valid_work_package_id(wp_id):
         raise ValueError("openproject_work_package_id_invalid")
     return WorkPackageId(wp_id)
 

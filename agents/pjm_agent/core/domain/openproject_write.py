@@ -6,6 +6,7 @@ from shared.core.identifiers import OpenProjectProjectId, WorkPackageId
 
 _MAX_STORIES = 8
 _MAX_TASKS_PER_PARENT = 10
+_MAX_DEV_TASK_TITLE_LENGTH = 200
 
 
 @dataclass(frozen=True)
@@ -113,6 +114,8 @@ class OpenProjectWriteProgress:
 
 def _task_operation(task: dict, parent_position: int | None = None) -> OpenProjectWriteOperation:
     subject, hours = _planned_item(task, "estimated_hours", limit=16)
+    if len(subject) > _MAX_DEV_TASK_TITLE_LENGTH:
+        raise ValueError("openproject_plan_invalid")
     return OpenProjectWriteOperation(
         subject, hours, is_story=False, parent_position=parent_position
     )

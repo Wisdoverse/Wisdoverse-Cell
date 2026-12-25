@@ -9,7 +9,7 @@ from dataclasses import dataclass, replace
 from typing import Protocol
 from uuid import uuid4
 
-from shared.core.identifiers import OpenProjectProjectId, WorkPackageId
+from shared.core.identifiers import OpenProjectProjectId, WorkPackageId, is_valid_work_package_id
 from shared.schemas.event import Event, EventTypes
 from shared.schemas.event_payloads import PMTasksReadyForDevPayload
 from shared.utils.logger import get_logger
@@ -196,8 +196,7 @@ class OpenProjectWriteWorkflow:
                     else await self._op.create_once(target, request.assignee_id)
                 )
                 if (
-                    type(wp_id) is not int
-                    or wp_id <= 0
+                    not is_valid_work_package_id(wp_id)
                     or wp_id in (request.wp_id, *progress.confirmed_ids)
                 ):
                     raise ValueError("openproject_work_package_id_invalid")
@@ -317,6 +316,11 @@ class OpenProjectWriteWorkflow:
         except (ValueError, TypeError):
             return None
         if (row.status == APPROVED) != bool(progress.dev_event_id):
+            return None
+        # Approved journals remain readable, including IDs released before this limit.
+        if row.status != APPROVED and not all(
+            is_valid_work_package_id(wp_id) for wp_id in (request.wp_id, *progress.confirmed_ids)
+        ):
             return None
         return _WriteState(row.status, progress)
 

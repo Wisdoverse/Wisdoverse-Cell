@@ -36,7 +36,7 @@ def test_dispatch_preserves_decision_trace_id():
     assert event.metadata.trace_id == "trace_001"
 
 
-def test_dispatch_to_dev_agent_preserves_contract():
+def test_dispatch_to_dev_agent_emits_no_event():
     from services.orchestration.coordinator.core.dispatcher import decision_to_event
     from services.orchestration.coordinator.core.models import Decision
     decision = Decision(
@@ -47,11 +47,7 @@ def test_dispatch_to_dev_agent_preserves_contract():
         workflow_id="wf_001",
         context={"wp_id": 100, "tasks": [{"id": 1, "title": "Parse mentions"}]},
     )
-    event = decision_to_event(decision)
-    assert event.event_type == EventTypes.PM_TASKS_READY_FOR_DEV
-    assert event.payload["wp_id"] == 100
-    assert event.payload["tasks"][0]["title"] == "Parse mentions"
-    assert event.payload["instruction"] == "Implement @mention parsing"
+    assert decision_to_event(decision) is None
 
 
 def test_dispatch_to_qa_agent_preserves_contract():
