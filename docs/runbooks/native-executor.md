@@ -192,6 +192,12 @@ requires the internal key on the review and handoff requests.
    estimate. Use **Review delivery artifact** to inspect and accept or reject
    that exact artifact with a reason. Close the parent after acceptance.
 
+Native review and closure require the original `run_walkthrough` created by `pjm-agent`.
+A matching content hash alone cannot establish that identity.
+If the delivery read or review reports an integrity error, stop the handoff.
+Compare the stored type, creator and artifact ID with the original delivery run.
+Preserve the review history during investigation. Do not approve a substitute artifact.
+
 Configure an active `pjm-agent` HTTP role with `adapter_config.base_url`
 equal to `PJM_AGENT_URL`, `action=native_delivery_release`, a positive
 `max_cost_usd`, permissions `work.execute`, `adapter:http` and

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..models import ArtifactType
 from .execution_policy import ExecutionDenied
 from .parent_delivery import DELIVERY_AGENT, DELIVERY_TRIGGER
 
@@ -61,6 +62,8 @@ def validate_outcome(
             or run.agent_id != DELIVERY_AGENT
             or run.goal_id != work.goal_id
             or artifact.goal_id != work.goal_id
+            or artifact.artifact_type != ArtifactType.RUN_WALKTHROUGH
+            or artifact.created_by_agent_id != DELIVERY_AGENT
             or run.metadata.get("native_delivery_evidence_artifact_id") != artifact.artifact_id
             or output.get("status") != "delivered"
             or not isinstance(evidence, dict)

@@ -177,6 +177,8 @@ company operations as well as software delivery.
   [worker cases](../../tests/integration/test_dev_qa_delivery.py) exercise
   current-source checks, safe retry and unknown provider responses.
   The selected providers are deterministic loopback fixtures.
+- The [native evidence tests](../../tests/control_plane/test_parent_delivery.py) check all 24 type and creator combinations on SQLite and PostgreSQL.
+  Delivery lookup, review, review replay and closure require the same PJM walkthrough.
 - [Requirement intake recovery](../evidence/requirement-intake-recovery.md)
   distinguishes an empty extraction from a failed attempt.
   Concurrent Feishu deliveries with the same source ID use one committed meeting.
