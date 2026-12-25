@@ -6,6 +6,7 @@ import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -13,7 +14,7 @@ import pytest_asyncio
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import update
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm.attributes import flag_modified
 
 from shared.api import ERROR_CODE_HEADER
@@ -1877,6 +1878,147 @@ async def test_control_plane_api_retries_work_item_execution(
     assert retry.json()["output"]["stdout"].strip() == "second"
     assert runs.status_code == 200
     assert len(runs.json()["runs"]) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["run", "retry"])
+@pytest.mark.parametrize("reviewed", [False, True], ids=["awaiting-review", "accepted"])
+async def test_control_plane_api_terminal_work_item_replay_preserves_current_outcome(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    endpoint: str,
+    reviewed: bool,
+):
+    company = {"company_id": "cmp_work_replay"}
+    agent_id = "replay-runner"
+    effects = tmp_path / "effects.txt"
+    monkeypatch.setattr(settings, "control_plane_local_adapter_enabled", True)
+    monkeypatch.setattr(settings, "control_plane_local_adapter_allowlist", f"process:{agent_id}")
+    session_factory = async_sessionmaker(db_session.bind, expire_on_commit=False)
+    app = FastAPI()
+    app.include_router(create_control_plane_router(session_provider=session_factory))
+
+    transport = ASGITransport(app=app)
+    base_url = "http://test/api/v1/control-plane"
+    async with AsyncClient(transport=transport, base_url=base_url) as client:
+        work = await client.post(
+            "/work-items", json={**company, "title": "Replay work", "owner_agent_id": agent_id}
+        )
+        work.raise_for_status()
+        path = f"/work-items/{work.json()['work_item_id']}"
+        budget = await client.post(
+            "/budgets/policies",
+            json={**company, "scope": "company", "period": "daily", "limit_usd": 1},
+        )
+        budget.raise_for_status()
+        agent = await client.post(
+            "/agents",
+            json={
+                **company,
+                "agent_id": agent_id,
+                "display_name": "Replay Runner",
+                "adapter_type": "process",
+                "permissions": ["work.execute", "adapter:process", "tool:wakeup"],
+                "adapter_config": {
+                    "command": [
+                        sys.executable,
+                        "-c",
+                        "import json, sys\n"
+                        "from pathlib import Path\n"
+                        "attempt = json.load(sys.stdin)['input']['attempt']\n"
+                        "with Path(sys.argv[1]).open('a', encoding='utf-8') as marker:\n"
+                        "    print(attempt, file=marker)\n"
+                        "print(attempt)\n"
+                        "sys.exit(attempt == 'first')",
+                        str(effects),
+                    ],
+                    "timeout_sec": 10,
+                    "max_cost_usd": 0.1,
+                },
+            },
+        )
+        agent.raise_for_status()
+        first_request = {
+            **company,
+            "actor_id": "human:operator",
+            "input": {"attempt": "first"},
+            "idempotency_key": "first-attempt",
+        }
+        retry_request = {
+            **first_request,
+            "input": {"attempt": "second"},
+            "idempotency_key": "second-attempt",
+        }
+        first = await client.post(f"{path}/run", json=first_request)
+        assert first.status_code == 502
+        assert first.json()["detail"] == "local_adapter_failed"
+        retry = await client.post(f"{path}/retry", json=retry_request)
+        retry.raise_for_status()
+        original = retry.json()
+        artifact_id = original["evidence_artifact_id"]
+        assert artifact_id
+        assert original["output"]["stdout"].strip() == "second"
+        assert original["work_item"]["status"] == "blocked"
+
+        if reviewed:
+            review = await client.post(
+                f"{path}/accept",
+                json={
+                    **company,
+                    "artifact_id": artifact_id,
+                    "verdict": "accepted",
+                    "reason": "The retry produced the expected result.",
+                },
+            )
+            review.raise_for_status()
+            review_id = review.json()["acceptance"]["acceptance_id"]
+
+        async def snapshot():
+            activity = await client.get(f"{path}/activity", params=company)
+            activity.raise_for_status()
+            charges = await client.get("/budgets/usage", params=company)
+            charges.raise_for_status()
+            return activity.json(), charges.json()["usage"], effects.read_text(encoding="utf-8")
+
+        before = await snapshot()
+        activity, charges, effect_log = before
+        assert sorted(
+            entry["data"]["status"] for entry in activity["activity"] if entry["type"] == "agent_run"
+        ) == ["failed", "succeeded"]
+        assert [charge["cost_usd"] for charge in charges] == [0.1, 0.1]
+        assert effect_log.splitlines() == ["first", "second"]
+        current = activity["work_item"]
+        if reviewed:
+            assert current["metadata"]["accepted_artifact_id"] == artifact_id
+            assert current["metadata"]["acceptance_id"] == review_id
+
+        request = first_request if endpoint == "run" else retry_request
+        changed = await client.post(
+            f"{path}/{endpoint}", json={**request, "input": {"attempt": "changed"}}
+        )
+        assert (changed.status_code, changed.headers[ERROR_CODE_HEADER]) == (
+            409, "control_plane.idempotency_key_conflict"
+        )
+        replay = await client.post(f"{path}/{endpoint}", json=request)
+        after = await snapshot()
+
+    if reviewed:
+        assert (replay.status_code, replay.headers[ERROR_CODE_HEADER]) == (
+            409, "control_plane.idempotency_key_conflict"
+        )
+    elif endpoint == "run":
+        assert (replay.status_code, replay.headers[ERROR_CODE_HEADER]) == (
+            409, "control_plane.previous_attempt_failed"
+        )
+        assert replay.json()["detail"] == "previous_attempt_failed"
+    else:
+        assert replay.status_code == 200
+        assert replay.json()["run"] == original["run"]
+        assert replay.json()["output"] == original["output"]
+        assert replay.json()["work_item"] == current
+        assert replay.json()["evidence_artifact_id"] == artifact_id
+    assert after == before
 
 
 @pytest.mark.asyncio
