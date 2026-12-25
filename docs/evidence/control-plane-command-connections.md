@@ -251,9 +251,11 @@ Operating metrics count the cost once across those policies.
 | 0.20 | Estimated | 0.20 | Ceiling exceeded |
 
 Both overspend cases block the next dispatch because $0.20 plus $0.10 exceeds $0.25.
-An independent local run repeated all ten cases on PostgreSQL with loopback HTTP and real subprocesses.
-Each HTTP case received one request.
+The initial fix accepted JSON `false` and `true` as measured charges of $0 and $1.
+The v1 response now requires a numeric amount and a boolean estimate flag when present.
+Four additional cases per adapter reject both boolean amounts, a quoted amount and a quoted estimate flag.
+The HTTP cases retained both reservations for reconciliation. The zero-exit process cases charged the estimated ceiling.
 
-This evidence covers successful HTTP transport and zero-exit processes returning a validated failure.
-Nonzero exits, invalid responses and uncertain effects retain their existing handling.
+An independent local run repeated all 18 cases on PostgreSQL with loopback HTTP and real subprocesses.
+Each HTTP case received one request. These checks cover successful transport and zero-exit processes.
 The fixture reports synthetic amounts. Provider invoices and historical corrections require separate owner review.

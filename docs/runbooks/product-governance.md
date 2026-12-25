@@ -37,6 +37,10 @@ Each applicable policy records the same run cost. Count the run once when calcul
 Investigate `executor_cost_ceiling_exceeded` before authorizing a new attempt.
 Reconcile historical estimates with provider records. This change leaves past entries intact.
 
+Check executor response types before rollout. A v1 result requires a numeric cost and a boolean estimate flag when present.
+For `executor_contract_invalid` after an HTTP handoff, reconcile the reserved amount before retrying.
+The effect remains uncertain. A zero-exit process with an invalid result records a terminal failure at the estimated ceiling.
+
 For a heartbeat that requires review, approve the current scheduler request.
 The scheduler keeps that request's original slot and parameters across polls
 and restarts. One approved slot can dispatch once. Missed intervals coalesce
