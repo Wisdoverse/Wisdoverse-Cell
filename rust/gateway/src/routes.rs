@@ -481,9 +481,9 @@ async fn handle_feishu_message_event(
         && payload["sender"]["sender_type"] == "user"
         && payload["message"]["chat_type"] == "p2p"
         && event.message.message_type == "text"
-        && !event.sender.sender_id.open_id.trim().is_empty()
-        && !event.message.chat_id.trim().is_empty()
-        && !event.message.message_id.trim().is_empty()
+        && is_valid_private_chat_id(&event.sender.sender_id.open_id)
+        && is_valid_private_chat_id(&event.message.chat_id)
+        && is_valid_private_chat_id(&event.message.message_id)
     {
         if let (Some(chat_agent), Some(message)) = (
             state.chat_agent.clone(),
@@ -527,6 +527,10 @@ async fn handle_feishu_message_event(
     }
 }
 
+fn is_valid_private_chat_id(id: &str) -> bool {
+    !id.is_empty() && id == id.trim() && !id.eq_ignore_ascii_case("anonymous")
+}
+
 async fn record_feishu_message(
     state: &AppState,
     event_id: &str,
@@ -567,7 +571,7 @@ async fn run_private_chat(
     message: &str,
     context: &RequestContext,
 ) {
-    let message_id = event.message.message_id.trim();
+    let message_id = event.message.message_id.as_str();
     let claim = format!("dedup:feishu:chat:{message_id}");
     match state
         .state_store
@@ -582,8 +586,8 @@ async fn run_private_chat(
         }
     }
 
-    let user_id = event.sender.sender_id.open_id.trim();
-    let chat_id = event.message.chat_id.trim();
+    let user_id = event.sender.sender_id.open_id.as_str();
+    let chat_id = event.message.chat_id.as_str();
     match chat_agent.reply(message, user_id, chat_id, context).await {
         Ok(reply) if !reply.trim().is_empty() => {
             if state
@@ -2029,14 +2033,18 @@ mod tests {
         let chat_id = "/event/message/chat_id";
         let message_id = "/event/message/message_id";
         let invalid = [
+            ("empty_user", open_id, ""),
             ("leading_user_space", open_id, " ou_chat_user"),
             ("trailing_user_space", open_id, "ou_chat_user\t"),
             ("anonymous_user", open_id, "AnOnYmOuS"),
+            ("empty_chat", chat_id, ""),
             ("leading_chat_space", chat_id, "\toc_chat"),
             ("trailing_chat_space", chat_id, "oc_chat "),
             ("anonymous_chat", chat_id, "ANONYMOUS"),
+            ("empty_message", message_id, ""),
             ("leading_message_space", message_id, " msg_leading_space"),
             ("trailing_message_space", message_id, "msg_trailing_space\t"),
+            ("anonymous_message", message_id, "aNoNyMoUs"),
         ];
         let mut forwarded = Vec::new();
         let mut deliveries = Vec::new();
