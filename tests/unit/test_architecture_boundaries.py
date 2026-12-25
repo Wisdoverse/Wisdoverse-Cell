@@ -2670,7 +2670,6 @@ def test_sync_scope_execution_delegates_to_application_use_case() -> None:
     assert "EventTypes.SYNC_COMPLETED" in use_case_source
     assert "EventTypes.SYNC_FAILED" in use_case_source
     assert "await self._event_publisher.publish_sync_event_via_outbox(event)" in (use_case_source)
-    assert "def _sync_errors" in use_case_source
     assert "def _synced_count" in use_case_source
 
     assert "SyncScopeExecutionUseCase" in facade_source

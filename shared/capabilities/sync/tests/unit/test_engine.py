@@ -13,8 +13,10 @@ from shared.capabilities.sync.core import (
     FeishuBitableSyncEngine,
     OpenProjectSyncEngine,
 )
+from shared.capabilities.sync.core.api_use_cases import SyncApiUseCase
 from shared.capabilities.sync.core.engine import SyncEngine
 from shared.capabilities.sync.core.mapper import DataMapper
+from shared.capabilities.sync.service.agent import SyncModule
 from shared.schemas.event import EventTypes
 
 
@@ -619,3 +621,60 @@ async def test_openproject_sync_bounds_malformed_row_errors(
     assert log["status"] == "failed"
     assert log["error"] == result["error"]
     mock_bitable.create_record.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("scope", "fault", "status", "event_type"),
+    [
+        ("feishu_bitable", "read", "failed", EventTypes.SYNC_FAILED),
+        ("full", "read", "partial_failure", EventTypes.SYNC_COMPLETED),
+        ("full", "both_reads", "failed", EventTypes.SYNC_FAILED),
+        ("full", "row", "success", EventTypes.SYNC_COMPLETED),
+    ],
+)
+async def test_reverse_sync_diagnostics_are_safe_in_api_log_and_outbox(
+    engine, mock_bitable, mock_op_client, fake_feishu_bitable_store,
+    scope, fault, status, event_type,
+):
+    sentinel = "synthetic-provider-private-error"
+    if fault in {"read", "both_reads"}:
+        mock_bitable.list_all_records.side_effect = RuntimeError(sentinel)
+        expected = ["feishu_bitable_read_failed"]
+        if fault == "both_reads":
+            mock_op_client.get_all_work_packages.side_effect = RuntimeError(sentinel)
+            expected.insert(0, "openproject_read_failed")
+    else:
+        mock_bitable.list_all_records.return_value = [
+            {"record_id": sentinel, "fields": {DataMapper.FIELD_PARENT_OP_ID: sentinel}},
+            {"record_id": "rec_11", "fields": {DataMapper.FIELD_PARENT_OP_ID: 11}},
+        ]
+        mock_op_client.update_work_package.side_effect = RuntimeError(sentinel)
+        expected = ["feishu_bitable_record_invalid", "feishu_bitable_progress_failed: wp_id=11"]
+
+    outbox = AsyncMock()
+    publisher = AsyncMock()
+    publisher.publish.return_value = True
+    agent = SyncModule(event_publisher=publisher, outbox_store=outbox)
+    agent._sync_engine = engine
+    sync_api = SyncApiUseCase(agent)
+    trigger = (
+        sync_api.trigger_sync if scope == "full" else sync_api.trigger_feishu_bitable_sync
+    )
+    response = await trigger()
+
+    events = [call.args[0] for call in outbox.add.await_args_list]
+    assert [event.event_type for event in events] == [EventTypes.SYNC_STARTED, event_type]
+    assert events[1].payload["scope"] == scope
+    assert response["status"] == status
+    assert response["total_processed"] == 0
+    [log] = fake_feishu_bitable_store.operation.completed
+    if event_type == EventTypes.SYNC_FAILED:
+        assert response["error"] == events[1].payload["error"] == "; ".join(expected)
+        assert response["errors"] == (expected if scope == "full" else [])
+    else:
+        assert response["errors"] == events[1].payload["errors"] == expected
+        assert events[1].payload["synced_count"] == 0
+    assert log["error"] == (None if fault == "row" else "feishu_bitable_read_failed")
+    assert sentinel not in str(response)
+    assert sentinel not in str(events[1].payload)

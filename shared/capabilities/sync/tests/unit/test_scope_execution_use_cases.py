@@ -74,7 +74,7 @@ async def test_run_scope_publishes_start_and_completed_events() -> None:
 
 
 @pytest.mark.asyncio
-async def test_run_scope_combines_split_sync_error_lists() -> None:
+async def test_run_scope_publishes_combined_diagnostics_for_partial_failure() -> None:
     publisher = AsyncMock()
     publisher.publish_sync_event_via_outbox = AsyncMock()
     use_case = _use_case(publisher=publisher)
@@ -89,7 +89,7 @@ async def test_run_scope_combines_split_sync_error_lists() -> None:
                 "total_processed": 5,
                 "op_to_feishu": {"errors": ["op"]},
                 "feishu_to_op": {"errors": ["bitable"]},
-                "errors": ["op"],
+                "errors": ["op", "bitable"],
             }
         ),
     )

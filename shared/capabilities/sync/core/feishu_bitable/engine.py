@@ -58,9 +58,11 @@ class FeishuBitableSyncEngine:
             processed = 0
             errors: list[str] = []
 
+            failure = "feishu_bitable_read_failed"
             try:
                 all_records = await self._bitable.list_all_records()
                 logger.info("sync_feishu_records_found", count=len(all_records))
+                failure = "feishu_bitable_sync_failed"
 
                 subtasks = []
                 for record in all_records:
@@ -69,13 +71,9 @@ class FeishuBitableSyncEngine:
                         subtask = self._projection_policy.subtask_rollup_item(
                             record_data
                         )
-                    except Exception as e:
-                        logger.error(
-                            "sync_subtask_mapping_error",
-                            record_id=record.get("record_id"),
-                            error=str(e),
-                        )
-                        errors.append(str(e))
+                    except Exception as exc:
+                        logger.error("feishu_bitable_record_invalid", error_type=type(exc).__name__)
+                        errors.append("feishu_bitable_record_invalid")
                         continue
                     if subtask is None:
                         continue
@@ -97,13 +95,13 @@ class FeishuBitableSyncEngine:
                         await store.stage_event(progress_event)
                         staged_events.append(progress_event)
                         processed += 1
-                    except Exception as e:
+                    except Exception as exc:
                         logger.error(
-                            "sync_progress_error",
+                            "feishu_bitable_progress_failed",
                             wp_id=rollup.parent_op_id,
-                            error=str(e),
+                            error_type=type(exc).__name__,
                         )
-                        errors.append(str(e))
+                        errors.append(f"feishu_bitable_progress_failed: wp_id={rollup.parent_op_id}")
 
                 await store.complete_log(log.id, processed)
                 op.transition_to(
@@ -111,11 +109,11 @@ class FeishuBitableSyncEngine:
                 )
                 result = {"status": "success", "processed": processed, "errors": errors}
 
-            except Exception as e:
-                logger.error("sync_feishu_to_op_failed", error=str(e))
-                await store.complete_log(log.id, processed, str(e))
+            except Exception as exc:
+                logger.error(failure, error_type=type(exc).__name__)
+                await store.complete_log(log.id, processed, failure)
                 op.transition_to(SyncOperationStatus.FAILED)
-                return {"status": "failed", "processed": processed, "error": str(e)}
+                return {"status": "failed", "processed": processed, "error": failure}
 
         for event in staged_events:
             await self._publish_staged_sync_event(event)

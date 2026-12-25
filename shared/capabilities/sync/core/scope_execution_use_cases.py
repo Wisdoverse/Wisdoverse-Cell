@@ -88,7 +88,7 @@ class SyncScopeExecutionUseCase:
 
         status = result.get("status", "success")
         synced_count = _synced_count(result)
-        errors = _sync_errors(result)
+        errors = result.get("errors", [])
         if status == SyncOperationStatus.FAILED:
             terminal_event = self._event_factory.create_event(
                 EventTypes.SYNC_FAILED,
@@ -141,7 +141,3 @@ class SyncScopeExecutionUseCase:
 
 def _synced_count(result: dict[str, Any]) -> int:
     return result.get("total_processed", result.get("processed", 0))
-
-
-def _sync_errors(result: dict[str, Any]) -> list[Any]:
-    return result.get("errors", []) + result.get("feishu_to_op", {}).get("errors", [])

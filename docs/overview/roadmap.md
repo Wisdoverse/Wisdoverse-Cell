@@ -268,7 +268,8 @@ One task has a child on the second page. Only the unrelated feature requests dec
 Repeating the sync preserves the mapped records and the pending decision.
 The same test injects a second-page failure and a rejected Bitable write.
 
-For a fixed result set, each validated page adds its declared number of distinct IDs.
+Assume OpenProject serves the same filtered set in stable order and reports its size accurately.
+Each validated page then adds its declared number of distinct IDs.
 Sync rejects a duplicate ID or a change in the declared total.
 When the count reaches that total, every visible ID occurs once.
 The [pagination tests](../../tests/unit/test_openproject_collection.py) cover different totals, page sizes, and provider orderings.
@@ -281,6 +282,7 @@ The combined read misses ID 3. OpenProject offset pagination provides no snapsho
 The [operator API reference](../guides/api-reference.md#openproject-sync-results) describes the reported outcomes.
 The legacy PJM path still needs write and recovery qualification after approval.
 The native requirement handoff has separate approved-write coverage above.
+All external writes must retain approval, idempotency, and attribution to the responsible role.
 
 ## M3 — Measured Self-Evolution
 

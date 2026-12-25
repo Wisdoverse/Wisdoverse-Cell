@@ -141,9 +141,13 @@ class SyncEngine:
         ):
             combined = SyncOperationStatus.SKIPPED
 
-        errors = op_result.get("errors", [])
-        if not errors and op_result.get("error"):
-            errors = [op_result["error"]]
+        errors: list[str] = []
+        failures: list[str] = []
+        for side_result in (op_result, feishu_result):
+            error = side_result.get("error")
+            if error:
+                failures.append(error)
+            errors.extend(side_result.get("errors") or ([error] if error else []))
 
         result = {
             "status": _ENUM_TO_STATUS[combined],
@@ -153,5 +157,5 @@ class SyncEngine:
             "feishu_to_op": feishu_result,
         }
         if combined is SyncOperationStatus.FAILED:
-            result["error"] = op_result.get("error") or "sync_scope_failed"
+            result["error"] = "; ".join(failures) or "sync_scope_failed"
         return result
