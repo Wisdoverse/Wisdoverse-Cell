@@ -67,6 +67,22 @@ def test_extraction_requires_an_explicit_requirement_list(response: str) -> None
         LLMExtractionResponse.from_text(response)
 
 
+@pytest.mark.parametrize(
+    ("collection", "field"),
+    [
+        ("requirements", "description"),
+        ("requirements", "source_quote"),
+        ("open_questions", "question"),
+        ("open_questions", "context"),
+    ],
+)
+def test_extracted_text_must_be_storable(collection: str, field: str) -> None:
+    payload = {"requirements": [{"title": "Export"}], "open_questions": [{"question": "When?"}]}
+    payload[collection][0][field] = "bad\x00text"
+    with pytest.raises(ValueError):
+        LLMExtractionResponse.from_text(json.dumps(payload))
+
+
 def test_only_an_explicit_empty_list_can_produce_no_requirements() -> None:
     def titles(rows):
         response = LLMExtractionResponse.from_text(json.dumps({"requirements": rows}))
@@ -83,6 +99,7 @@ def test_only_an_explicit_empty_list_can_produce_no_requirements() -> None:
         {"title": []},
         {"title": " \t"},
         {"title": "a" * 257},
+        {"title": "bad\x00title"},
     ]
     for row in invalid:
         with pytest.raises(ValueError):

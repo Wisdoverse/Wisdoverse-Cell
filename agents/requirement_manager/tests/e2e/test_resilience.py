@@ -247,16 +247,25 @@ async def test_llm_failure_rolls_back_ingest(
 
 
 @pytest.mark.parametrize(
-    ("path", "field", "limit"),
+    ("path", "field", "invalid"),
     [
-        (UPLOAD, "source", 32),
-        (UPLOAD, "title", 256),
-        ("/api/v1/ingest/feishu", "meeting_id", 64),
-        ("/api/v1/ingest/feishu", "topic", 256),
+        pytest.param(UPLOAD, "source", "x" * 33, id="long-source"),
+        pytest.param(UPLOAD, "title", "x" * 257, id="long-title"),
+        pytest.param("/api/v1/ingest/feishu", "meeting_id", "x" * 65, id="long-id"),
+        pytest.param("/api/v1/ingest/feishu", "topic", "x" * 257, id="long-topic"),
+        (UPLOAD, "content", "Review\x00notes"),
+        (UPLOAD, "source", "up\x00load"),
+        (UPLOAD, "title", "Bad\x00title"),
+        (UPLOAD, "context", "Bad\x00context"),
+        (UPLOAD, "participants", ["Team", "Bad\x00entry"]),
+        ("/api/v1/ingest/feishu", "meeting_id", "meeting\x001"),
+        ("/api/v1/ingest/feishu", "summary", "Review\x00notes"),
+        ("/api/v1/ingest/feishu", "topic", "Bad\x00topic"),
+        ("/api/v1/ingest/feishu", "participants", ["Bad\x00entry"]),
     ],
 )
-async def test_rejects_oversized_meeting_metadata_before_provider(
-    error_client, test_db, monkeypatch, path, field, limit
+async def test_rejects_invalid_meeting_text_before_provider(
+    error_client, test_db, monkeypatch, path, field, invalid
 ):
     complete = AsyncMock(return_value='{"requirements":[]}')
     monkeypatch.setattr(llm_gateway, "complete", complete)
@@ -266,22 +275,22 @@ async def test_rejects_oversized_meeting_metadata_before_provider(
         else {"event_type": "meeting.summary", "summary": "Review export notes."}
     )
     before = await _ingest_ids(test_db)
-    response = await error_client.post(path, json={**payload, field: "x" * (limit + 1)})
+    response = await error_client.post(path, json={**payload, field: invalid})
     assert response.status_code == 422
-    attribute = {"topic": "title", "meeting_id": "source_id"}.get(field, field)
+    attribute = {"topic": "title", "meeting_id": "source_id", "summary": "content"}.get(field, field)
     result = await dependencies.get_agent().handle_request(
         {
             "action": "ingest",
             "content": "Review export notes.",
             "source": "feishu",
-            attribute: "x" * (limit + 1),
+            attribute: invalid,
         }
     )
     assert result == {"status": "error", "error": "invalid_meeting_metadata"}
     event = Event.create(
         event_type=EventTypes.MEETING_UPLOADED,
         source_agent="feishu-adapter",
-        payload={"content": "Review", "source": "feishu", attribute: "x" * (limit + 1)},
+        payload={"content": "Review", "source": "feishu", attribute: invalid},
     )
     with pytest.raises(ValueError, match="^invalid_meeting_metadata$"):
         await dependencies.get_agent().handle_event(event)
