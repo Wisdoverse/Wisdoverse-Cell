@@ -103,6 +103,24 @@ async def test_recorded_or_empty_executor_output_cannot_be_accepted(
         )
 
 
+@pytest.mark.parametrize("payload", [None, [], {"output": "ok"}, {"output": [1]}])
+@pytest.mark.asyncio
+async def test_malformed_stored_result_cannot_be_accepted(db_session: AsyncSession, payload) -> None:
+    work, run, artifact = await _seed_reviewable(db_session, output={"report": "ready"})
+    stored = await db_session.get(AgentRunTable, run.run_id)
+    stored.output_events = [{"payload": payload}]
+    await db_session.flush()
+    with pytest.raises(ExecutionDenied, match="recorded_run_is_not_business_output"):
+        await ControlPlaneStores(db_session).outcomes.review(
+            company_id=work.company_id,
+            work_item_id=work.work_item_id,
+            artifact_id=artifact.artifact_id,
+            actor_id="reviewer",
+            verdict="accepted",
+            reason="Check stored evidence.",
+        )
+
+
 def _versioned_output(adapter: str, **fields: object) -> dict:
     return {
         "status": "ok",
@@ -167,6 +185,15 @@ async def test_executor_envelope_without_evidence_cannot_be_accepted_or_closed(
                 stores.work_items, **scope, status=WorkItemStatus.COMPLETED, actor_id="reviewer"
             )
         assert work_row.status == WorkItemStatus.BLOCKED
+        await stores.outcomes.review(
+            **scope,
+            artifact_id=artifact.artifact_id,
+            actor_id="reviewer",
+            verdict="rejected",
+            reason="The claimed result contains no deliverable.",
+        )
+        assert "acceptance_id" not in work_row.metadata_json
+        assert "accepted_artifact_id" not in work_row.metadata_json
     else:
         with pytest.raises(ExecutionDenied, match="recorded_run_is_not_business_output"):
             await stores.outcomes.review(
