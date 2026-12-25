@@ -12,7 +12,7 @@ from pydantic import ValidationError
 from shared.control_plane import ApprovalGateService
 from shared.control_plane.models import ApprovalCategory, ApprovalRequest, ApprovalStatus
 from shared.core import request_error
-from shared.core.identifiers import OpenProjectProjectId, WorkPackageId
+from shared.core.identifiers import OpenProjectProjectId, WorkPackageId, is_valid_work_package_id
 from shared.schemas.event import Event, EventTypes
 from shared.schemas.event_payloads import PMTasksReadyForDevPayload
 from shared.schemas.native_delivery import (
@@ -580,7 +580,7 @@ class DecompositionApprovalWorkflow:
                 and story_count == len(story_ids) == planned_stories
                 and not op_result.get("errors")
                 and all(
-                    type(value) is int and value > 0 and value != wp_id
+                    is_valid_work_package_id(value) and value != wp_id
                     for value in provider_ids
                 )
                 and len(set(provider_ids)) == len(provider_ids)

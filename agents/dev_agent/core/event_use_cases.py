@@ -7,7 +7,7 @@ from typing import Any, Protocol
 from pydantic import ValidationError
 
 from shared.core import is_qa_acceptance_failed, is_qa_acceptance_passed, request_error
-from shared.core.identifiers import DevTaskId
+from shared.core.identifiers import DevTaskId, is_valid_work_package_id
 from shared.core.qa_acceptance import QA_GATE_ERROR
 from shared.schemas.agent import RetryableEventError
 from shared.schemas.event import Event, EventTypes
@@ -156,13 +156,13 @@ class DevEventUseCase:
         try:
             payload = PMTasksReadyForDevPayload.model_validate(event.payload)
             wp_id = payload.wp_id
-            if not 0 < wp_id <= 2_147_483_647:
+            if not is_valid_work_package_id(wp_id):
                 raise ValueError("Invalid parent work package")
 
             task_inputs: list[TaskInput] = []
             seen_ids = {wp_id}
             for task in payload.tasks:
-                if not 0 < task.id <= 2_147_483_647 or task.id in seen_ids:
+                if not is_valid_work_package_id(task.id) or task.id in seen_ids:
                     raise ValueError("Invalid child work package")
                 if not task.title.strip():
                     raise ValueError("Blank task title")
