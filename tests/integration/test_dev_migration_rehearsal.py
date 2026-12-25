@@ -17,6 +17,7 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import inspect, text
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from agents.dev_agent.core.domain.native_delivery import NativeChild, NativeDispatch
 from agents.dev_agent.core.domain.qa_handoff import DevQAHandoff
 from scripts import dev_migration_rehearsal as rehearsal_module
 from scripts.dev_migration_rehearsal import (
@@ -298,3 +299,103 @@ async def test_corrupted_backup_restore_fails_closed_and_cleans_up(database, mon
     assert "invalid-archive" not in json.dumps(failed.value.report)
     assert await rehearsal_schemas(engine) == before
     await assert_public_sentinel(engine, sentinel)
+
+
+async def test_restored_workflow_type_drift_fails_closed_and_cleans_up(database, monkeypatch):
+    engine, sentinel = database
+    before = await rehearsal_schemas(engine)
+    original = rehearsal_module.client_operation
+    schema = None
+    changed = False
+    marker = "synthetic-workflow-content"
+    read_flag = text(
+        "SELECT workflow_json #>> '{nodes,0,config,flag}' "
+        "FROM dev_agent_workflow_logs WHERE id = 'log_probe'"
+    )
+    update_workflow = text(
+        "UPDATE dev_agent_workflow_logs SET workflow_json = CAST(:workflow AS JSONB) "
+        "WHERE id = 'log_probe' RETURNING workflow_json #>> '{nodes,0,config,flag}'"
+    )
+
+    def workflow(flag):
+        return {"workflow": json.dumps({"nodes": [{"config": {"flag": flag, "label": marker}}]})}
+
+    def seed_integer(connection):
+        nonlocal schema
+        inherited_fixture(connection)
+        schema = connection.scalar(text("SELECT current_schema()"))
+        assert connection.scalar(update_workflow, workflow(1)) == "1"
+
+    async def restore_with_boolean(program, url, container, args, data=None):
+        nonlocal changed
+        output = await original(program, url, container, args, data)
+        if program == "pg_restore":
+            async with engine.begin() as connection:
+                await set_scope(connection, schema)
+                assert await connection.scalar(read_flag) == "1"
+                assert await connection.scalar(update_workflow, workflow(True)) == "true"
+            changed = True
+        return output
+
+    monkeypatch.setattr(rehearsal_module, "inherited_fixture", seed_integer)
+    monkeypatch.setattr(rehearsal_module, "client_operation", restore_with_boolean)
+    try:
+        report = await run_rehearsal(DATABASE_URL, container=CONTAINER)
+    except RehearsalFailure as failed:
+        report = failed.report
+    assert changed
+    assert report["checks"]["schema_cleanup"] == "passed"
+    assert await rehearsal_schemas(engine) == before
+    await assert_public_sentinel(engine, sentinel)
+    serialized = json.dumps(report)
+    if DATABASE_URL in serialized:
+        pytest.fail("The rehearsal report contains the database URL")
+    assert marker not in serialized
+    assert report["status"] == "failed"
+    assert report["phase"] == "restore_validation"
+    assert "backup_restore" not in report["checks"]
+
+
+@pytest.mark.parametrize(
+    ("table", "column", "row_id", "original", "changed"),
+    [
+        ("dev_agent_workflow_logs", "workflow_json", "log_probe", '{"flag": 1}', '{"flag": 1.0}'),
+        ("dev_agent_tasks", "native_dispatch", "legacy_task", None, "null"),
+    ],
+    ids=["integer-to-decimal", "sql-null-to-json-null"],
+)
+async def test_snapshot_distinguishes_postgresql_values(database, table, column, row_id, original, changed):
+    engine, _ = database
+    schema = SCHEMA_PREFIX + uuid4().hex
+    update = text(
+        f"UPDATE {table} SET {column} = CAST(:value AS JSONB) "
+        f"WHERE id = :id RETURNING CAST({column} AS TEXT)"
+    )
+    async with engine.connect() as connection:
+        await connection.execute(text(f'CREATE SCHEMA "{schema}"'))
+        await set_scope(connection, schema)
+        await connection.run_sync(lambda conn: rehearsal_module.rehearse(conn, schema))
+        assert await connection.scalar(update, {"value": original, "id": row_id}) == original
+        before = await connection.run_sync(rehearsal_module.snapshot)
+        assert await connection.scalar(update, {"value": changed, "id": row_id}) == changed
+        assert await connection.run_sync(rehearsal_module.snapshot) != before
+
+
+async def test_inherited_fixture_covers_legacy_and_native_tasks(database):
+    engine, _ = database
+    schema = SCHEMA_PREFIX + uuid4().hex
+    async with engine.connect() as connection:
+        await connection.execute(text(f'CREATE SCHEMA "{schema}"'))
+        await set_scope(connection, schema)
+        await connection.run_sync(inherited_fixture)
+        legacy_is_null = text(
+            "SELECT native_child IS NULL AND native_dispatch IS NULL "
+            "FROM dev_agent_tasks WHERE id = 'legacy_task'"
+        )
+        assert await connection.scalar(legacy_is_null)
+        task = await connection.execute(text(
+            "SELECT wp_id, native_child, native_dispatch FROM dev_agent_tasks WHERE id = 'task_probe'"
+        ))
+        wp_id, raw_child, raw_dispatch = task.one()
+        assert NativeChild.model_validate(raw_child).child_wp_id == wp_id
+        NativeDispatch.model_validate(raw_dispatch)
