@@ -739,3 +739,44 @@ Six baseline attempts started a process without recording a charge. The revised 
 The [recovery cases](control-plane-command-connections.md#late-responses-after-recovery) also cover late responses and rollback after a failed settlement.
 The archive counter measured 156,018 implementation lines, up 31 from `e2377f1`.
 The gap to 74,331 lines is 81,687. The 100× end-to-end target remains open.
+
+## Outbox publication and replay
+
+On 2026-12-25, the [confirmation case](../../tests/integration/test_requirement_delivery_handoff.py) returned HTTP 200 on `89d4ad6`.
+A second dispatcher had published the event through Redis. A delayed failure reopened the PostgreSQL row.
+The next scan sent the same event again.
+
+The [owner tests](../../tests/integration/test_outbox_delivery.py) check 12 outbox implementations.
+Ten stores overwrote the first publication on both late-result orders. Dev and Channel preserved it.
+Channel also lost one attempt when a second result waited for a concurrent failure to commit.
+
+### Overlapping writes
+
+A separate local PostgreSQL probe used two sessions and one event per case.
+It held the first update open until `pg_blocking_pids` showed that the second writer was waiting.
+After both transactions finished, a fresh session checked status, attempt count, error and publication time.
+
+| First result | Waiting result | Correct before | Correct after |
+|---|---|---:|---:|
+| Success | Success | 2/12 | 12/12 |
+| Success | Failure | 2/12 | 12/12 |
+| Failure | Success | 11/12 | 12/12 |
+| Failure | Failure | 11/12 | 12/12 |
+
+### Invariant and limits
+
+Consider a retained row with a fixed event ID. The owner stages it as pending with zero attempts.
+The [shared updates](../../shared/infra/outbox.py) match that ID only while pending.
+Each matching update adds one attempt. Failure records the error and keeps the row pending.
+Success clears the error and records the publication time. A rollback leaves no committed transition.
+The [Channel repository](../../services/gateways/channel/db/repository.py) locks and refreshes the row before its lifecycle calculates the same transition.
+
+Under [PostgreSQL Read Committed](https://www.postgresql.org/docs/18/transaction-iso.html#XACT-READ-COMMITTED), a waiting update rechecks its condition against the committed row.
+After the first committed success, no result can match the pending condition.
+Induction over subsequent results preserves every field of that receipt.
+This argument covers these result methods while the row exists. It excludes older writers, manual repairs, deletion and recreation.
+
+The broker operates outside the transaction. Two senders can read the same pending event.
+In a Redis probe, a delayed failure produced two stream entries before the fix and one after it.
+Losing an acknowledgment after a successful send produced three entries before the fix and two after it.
+All copies carried the original event ID. The [operator procedure](../runbooks/product-governance.md#recover-outbox-publication) covers old rows and uncertain effects.

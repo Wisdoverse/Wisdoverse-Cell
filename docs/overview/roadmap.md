@@ -173,6 +173,9 @@ company operations as well as software delivery.
   [worker cases](../../tests/integration/test_dev_qa_delivery.py) exercise
   current-source checks, safe retry and unknown provider responses.
   The selected providers are deterministic loopback fixtures.
+- [Outbox recovery](../evidence/roadmap-engineering-baseline-2026-12-01.md#outbox-publication-and-replay)
+  covers overlapping publishers during requirement confirmation.
+  The first committed publication survives late results. Consumers still need to recognize duplicate event IDs.
 - Repeat the synthetic operating path in the target environment with an
   authorized business owner and providers. Record the source, QA result,
   actual provider charges, operator decision and persisted outcome after

@@ -85,6 +85,21 @@ termination on timeout or cancellation. External HTTP execution has redirect
 handling disabled and bounded request/response behavior. These controls reduce
 exposure but do not establish native executor conformance or certify a runtime.
 
+## Recover outbox publication
+
+The runtime can publish immediately after commit while a dispatcher retries pending events.
+An older replica can reopen a published row after a delayed failure.
+
+1. Pause the affected runtime's publishers before replacing or rolling back its replicas.
+2. Drain outstanding dispatches, including those started by requests.
+3. Check pending records with a publication timestamp against the broker and consumer receipts.
+4. Hold uncertain deliveries for owner review. Preserve the event ID and approval evidence.
+5. Verify consumer deduplication before resuming the affected runtime.
+
+A publication timestamp records a broker acknowledgment. It cannot establish that the consumer completed the business action.
+Two workers can send the same pending event. Never infer the number of external effects from the attempt count.
+The upgrade leaves historical rows unchanged.
+
 ## Recover an OpenProject projection
 
 Sync reserves each new work package in PostgreSQL before it sends a Bitable create request.
