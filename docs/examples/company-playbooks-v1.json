@@ -1,0 +1,112 @@
+{
+  "schema_version": "1.0",
+  "company": {
+    "name": "Example Operations Company",
+    "mission": "Deliver approved software changes and operating reports with evidence for each decision."
+  },
+  "goals": [
+    {
+      "local_key": "software-delivery",
+      "title": "Deliver approved software changes",
+      "owner_role_key": "pjm"
+    },
+    {
+      "local_key": "operating-report",
+      "title": "Deliver a reviewed operating report",
+      "owner_role_key": "reporting"
+    }
+  ],
+  "roles": [
+    {
+      "local_key": "requirement-manager",
+      "display_name": "Requirement Manager",
+      "role": "requirement-agent",
+      "title": "Request intake and confirmation",
+      "responsibilities": ["Record the sponsor's acceptance criteria."],
+      "permissions": [],
+      "reports_to_key": "pjm"
+    },
+    {
+      "local_key": "pjm",
+      "display_name": "Project Manager",
+      "role": "project-management-agent",
+      "title": "Work planning and coordination",
+      "responsibilities": ["Coordinate work within the approved scope and budget."],
+      "permissions": []
+    },
+    {
+      "local_key": "dev",
+      "display_name": "Developer",
+      "role": "development-agent",
+      "title": "Approved software delivery",
+      "responsibilities": ["Prepare changes with source and test evidence."],
+      "permissions": [],
+      "skill_references": ["skill:software-delivery-v1"],
+      "reports_to_key": "pjm",
+      "budget_key": "dev-monthly-example"
+    },
+    {
+      "local_key": "qa",
+      "display_name": "Quality Analyst",
+      "role": "quality-agent",
+      "title": "Independent evidence review",
+      "responsibilities": ["Check submitted evidence independently."],
+      "permissions": [],
+      "reports_to_key": "pjm"
+    },
+    {
+      "local_key": "reporting",
+      "display_name": "Reporting Analyst",
+      "role": "analyst",
+      "title": "Operating report preparation",
+      "responsibilities": ["Prepare operating reports from approved sources."],
+      "permissions": [],
+      "reports_to_key": "pjm"
+    }
+  ],
+  "budgets": [
+    {
+      "local_key": "dev-monthly-example",
+      "scope": "agent",
+      "scope_key": "dev",
+      "period": "monthly",
+      "ceiling_usd": 25.0,
+      "warning_ratio": 0.8,
+      "model_allowlist": []
+    }
+  ],
+  "playbooks": [
+    {
+      "key": "software-delivery-v1",
+      "title": "Approved software delivery",
+      "steps": [
+        {"role_key": "requirement-manager", "action": "Record the request, constraints, source and measurable acceptance criteria."},
+        {"role_key": "requirement-manager", "action": "Obtain human confirmation of the requirement before planning."},
+        {"role_key": "pjm", "action": "Prepare a work breakdown with dependencies, owners and expected outputs."},
+        {"role_key": "pjm", "action": "Obtain human approval for the exact plan, technical actions and budget before creating child work packages."},
+        {"role_key": "pjm", "action": "Verify all child IDs against the approved plan before dispatch."},
+        {"role_key": "dev", "action": "Implement only the approved scope."},
+        {"role_key": "dev", "action": "Attach the source revision, changed files and test results to each delivery."},
+        {"role_key": "qa", "action": "Check each child against the acceptance criteria at the submitted revision."},
+        {"role_key": "qa", "action": "Record a verdict with reproducible evidence for each child."},
+        {"role_key": "pjm", "action": "On failure, reconcile prior effects before authorizing a retry within the remaining budget."},
+        {"role_key": "pjm", "action": "After every child passes QA, submit the parent walkthrough for business-owner review."},
+        {"role_key": "pjm", "action": "Close the parent only after the business owner accepts that walkthrough."}
+      ]
+    },
+    {
+      "key": "operating-report-v1",
+      "title": "Reviewed operating report",
+      "steps": [
+        {"role_key": "requirement-manager", "action": "Record the reporting period, source list, questions and acceptance criteria."},
+        {"role_key": "requirement-manager", "action": "Obtain human approval for the reporting scope and source access."},
+        {"role_key": "reporting", "action": "Prepare a report artifact with source references, calculations, assumptions and limitations."},
+        {"role_key": "qa", "action": "Recalculate the reported totals from the approved sources."},
+        {"role_key": "qa", "action": "Record the results, missing sources and unresolved discrepancies."},
+        {"role_key": "reporting", "action": "On rejection, submit a corrected report for another review."},
+        {"role_key": "reporting", "action": "Request business-owner acceptance of the verified report artifact."},
+        {"role_key": "reporting", "action": "Close the work item only after the business owner accepts the report."}
+      ]
+    }
+  ]
+}
