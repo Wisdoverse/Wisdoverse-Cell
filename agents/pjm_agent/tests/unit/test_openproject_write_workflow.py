@@ -500,6 +500,32 @@ async def test_rejects_invalid_posted_provider_id(bad_id):
     assert store.row.decompose_result["openproject_write"]["confirmed_ids"] == []
 
 
+@pytest.mark.parametrize("child_id", [2_147_483_647, 2_147_483_648])
+async def test_verified_provider_id_must_fit_the_dev_store(child_id):
+    plan = proposal(direct=True)
+    plan["subtasks"].pop()
+    store = Store(plan)
+    provider = OpenProject(store)
+
+    async def assign_id(wp_id):
+        provider.packages[child_id] = {**provider.packages.pop(wp_id), "id": child_id}
+
+    provider.on_create = assign_id
+    provider.create_response = lambda _: {"id": child_id}
+
+    result, events = await run(store, provider)
+
+    if child_id == 2_147_483_647:
+        assert result["status"] == "approved"
+        assert events[-1].payload["tasks"][0]["id"] == child_id
+    else:
+        assert result["status"] == "write_failed"
+        assert [event.event_type for event in events] == [EventTypes.PM_DECOMPOSE_COMPLETED]
+        assert store.row.decompose_result["openproject_write"]["confirmed_ids"] == []
+        assert (await run(store, provider))[0]["status"] == "write_failed"
+    assert len(provider.posts) == 1
+
+
 @pytest.mark.parametrize("field", ["subject", "marker", "project", "parent", "type"])
 async def test_mismatched_canonical_provider_receipt_preserves_reservation(field):
     store = Store(proposal(direct=True))

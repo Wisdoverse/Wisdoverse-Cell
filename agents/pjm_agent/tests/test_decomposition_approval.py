@@ -826,6 +826,7 @@ async def test_approve_decomposition_publishes_only_committed_worker_events(monk
         ("changed_write_target", "reconciliation_required"),
         ("tampered_write_target", "reconciliation_required"),
         ("long_child_title", "reconciliation_required"),
+        ("flat_task_with_children", "reconciliation_required"),
     ],
 )
 async def test_native_release_requires_matching_approval_and_preserves_old_rows(
@@ -853,6 +854,9 @@ async def test_native_release_requires_matching_approval_and_preserves_old_rows(
         result["native_write_target"] = "b" * 64
     if scenario == "long_child_title":
         result["subtasks"][0]["children"][0]["subject"] = "x" * 201
+    if scenario == "flat_task_with_children":
+        result["type"] = "task_refinement"
+        result["subtasks"][0]["estimated_hours"] = 4
     if scenario == "bound_configured_types":
         result["native_write_target"] = WRITE_TARGET
     if scenario == "legacy_released":
