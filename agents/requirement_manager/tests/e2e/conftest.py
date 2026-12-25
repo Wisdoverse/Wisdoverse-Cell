@@ -139,7 +139,9 @@ async def test_db() -> AsyncGenerator[DatabaseManager, None]:
     """Use a private schema through the injected database manager."""
     with patch.object(settings, "db_read_host", None):
         db = DatabaseManager(
-            database_url=f"postgresql+asyncpg://{_POSTGRES_USER}:{_POSTGRES_PASSWORD}@{_POSTGRES_HOST}:{_POSTGRES_PORT}/{_POSTGRES_DB}"
+            database_url=os.environ.get("TEST_DATABASE_URL")
+            or f"postgresql+asyncpg://{_POSTGRES_USER}:{_POSTGRES_PASSWORD}"
+            f"@{_POSTGRES_HOST}:{_POSTGRES_PORT}/{_POSTGRES_DB}"
         )
     async with isolated_postgres_schema(db.engine):
         await db.create_tables()
@@ -152,7 +154,7 @@ async def test_db() -> AsyncGenerator[DatabaseManager, None]:
 async def test_event_bus() -> AsyncGenerator[EventBus, None]:
     """Keep concurrent Redis observers and cleanup in separate namespaces."""
     bus = EventBus(
-        redis_url=f"redis://{_REDIS_HOST}:{_REDIS_PORT}/0",
+        redis_url=os.environ.get("TEST_REDIS_URL") or f"redis://{_REDIS_HOST}:{_REDIS_PORT}/0",
         queue_prefix=f"wisdoverse-cell_test:{uuid4().hex}:events",
     )
     await bus.connect()

@@ -233,13 +233,15 @@ jobs:
             tests/integration/test_physical_retention.py \
             tests/integration/test_requirement_delivery_handoff.py \
             tests/integration/test_dev_qa_delivery.py \
-            --junitxml=/tmp/roadmap-acceptance.xml
+            agents/requirement_manager/tests/e2e/test_resilience.py \
+            agents/requirement_manager/tests/benchmarks/test_benchmarks.py \
+            --benchmark-disable --junitxml=/tmp/roadmap-acceptance.xml
           python - <<'PYTEST_GATE'
           import sys
           import xml.etree.ElementTree as ET
 
           cases = ET.parse('/tmp/roadmap-acceptance.xml').findall('.//testcase')
-          if len(cases) != 95 or any(case.find('skipped') is not None for case in cases):
+          if len(cases) != 126 or any(case.find('skipped') is not None for case in cases):
               sys.exit('Roadmap PostgreSQL acceptance was skipped or not collected')
           if any(case.find('failure') is not None or case.find('error') is not None for case in cases):
               sys.exit('Roadmap PostgreSQL acceptance failed')
