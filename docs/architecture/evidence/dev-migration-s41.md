@@ -60,6 +60,34 @@ PostgreSQL server version. The report is machine-readable and excludes
 connection URLs, credentials and synthetic row payloads. Do not copy private
 deployment details or raw production evidence into this public record.
 
+## Native delivery and value comparison on 2026-12-26
+
+The October report predates `20261002_dev_native_delivery`.
+The [rehearsal](../../../scripts/dev_migration_rehearsal.py) now checks a populated child identity and dispatch checkpoint.
+Both columns remain SQL NULL for the legacy task.
+
+On `694fb82`, Python compared decoded rows after restore.
+A nested integer changed to a Boolean or decimal could compare equal.
+SQL NULL and JSON `null` could also compare equal.
+The PostgreSQL comparison now uses the server's text representation of each row.
+The runner still checks schema inventory separately.
+
+The [migration tests](../../../tests/integration/test_dev_migration_rehearsal.py) exercise a real restore and check the comparison directly.
+All 34 local contract tests passed with SQLite and PostgreSQL 18.7.
+Five additional synthetic PostgreSQL runs changed one value after restore or preserved it as a control.
+
+| Stored value | Value after restore | Result |
+|---|---|---|
+| Integer `1` | Boolean `true` | Rejected |
+| Integer `1` | Decimal `1.0` | Rejected |
+| Integer `1` | Integer `2` | Rejected |
+| SQL NULL | JSON `null` | Rejected |
+| Integer `1` | Integer `1` | Passed |
+
+All four failures occurred during `restore_validation`. All five runs removed their temporary schemas.
+This comparison covers values that PostgreSQL distinguishes in the same output format.
+It cannot recover original JSON formatting lost when PostgreSQL stored the document.
+
 ## Acceptance boundary
 
 This record accepts the synthetic PostgreSQL engineering behavior of the

@@ -250,6 +250,12 @@ Merge-status note: the S4.1 rehearsal work merged as PR #395 at
 S4.1 synthetic engineering scope only. It does not report a new S4.2 staging
 observation or change the Stage 4 exit criteria above.
 
+### S4.1 native delivery restore checks
+
+The [December rehearsal](./evidence/dev-migration-s41.md#native-delivery-and-value-comparison-on-2026-12-26) includes the Dev dispatch checkpoint.
+It rejects changes to JSON scalar types and distinguishes SQL NULL from JSON `null`.
+The shared migration chain retains ownership.
+
 ## Acceptance Record
 
 For each pending milestone, record target commit, status, responsible role,
