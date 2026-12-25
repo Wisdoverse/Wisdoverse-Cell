@@ -317,6 +317,16 @@ reads a versioned skill configuration. Control Plane release/reconcile
 endpoints call this receiver over HTTP; they do not access Evolution-owned
 tables.
 
+### Evaluation evidence
+
+An evaluation result cannot set both `accepted` and `policy_denied` to true.
+The evaluation endpoint returns HTTP 422 for a contradiction in either batch.
+The operator form checks this rule before submitting the request.
+
+Canary and promotion validate the stored baseline and candidate batches before dispatch.
+Invalid batches return HTTP 403 with `evaluation_release_gates_failed`, even when historical aggregate counts look eligible.
+Review the [release recovery procedure](../runbooks/product-governance.md#evolution-and-audit-evidence) before replacing a pending command.
+
 ### Governed skill execution
 
 The optional task-time selection endpoints use the same `/api/v1/evolution`
