@@ -40,8 +40,8 @@ class ExecutorResponse(BaseModel):
     schema_version: Literal["1.0"]
     status: Literal["succeeded", "failed", "accepted", "recorded"]
     summary: str = Field(max_length=20000)
-    cost_usd: float = Field(ge=0)
-    cost_is_estimate: bool = False
+    cost_usd: float = Field(ge=0, strict=True)
+    cost_is_estimate: bool = Field(default=False, strict=True)
     output: dict[str, Any] = Field(default_factory=dict)
     artifact_references: list[str] = Field(default_factory=list, max_length=100)
 

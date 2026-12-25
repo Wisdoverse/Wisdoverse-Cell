@@ -176,6 +176,13 @@ configurable from 1 to 110 seconds. A timed-out or otherwise uncertain intent
 is not automatically redispatched. Reconcile it through the receipt endpoint
 and the owning runtime.
 
+Send `cost_usd` as a JSON number. Send `cost_is_estimate` as a JSON boolean when present.
+The default is `false`. A quoted amount, a boolean amount or a quoted estimate flag invalidates the response.
+For a valid v1 `failed` response, the runner preserves `cost_usd` and `cost_is_estimate` during settlement.
+HTTP and process failures still return their adapter failure when the charge fits the reservation.
+A higher charge returns `executor_cost_ceiling_exceeded`.
+See [execution recovery](../runbooks/product-governance.md#execution-decisions-and-recovery) for estimates and uncertain attempts.
+
 The same adapter is available through `POST /agent/request` only when the
 caller explicitly sends `X-Executor-Contract: 1.0`. Without that header, the
 legacy generic request behavior is preserved.

@@ -58,6 +58,13 @@ class AgentWakeupError(Exception):
         self.run_id = run_id
 
 
+class _FailedExecutorResult(AgentWakeupError):
+    def __init__(self, adapter: str, result: ExecutorResponse) -> None:
+        super().__init__(f"{adapter}_executor_failed", status_code=502)
+        self.cost_usd = result.cost_usd
+        self.cost_is_estimate = result.cost_is_estimate
+
+
 @dataclass(frozen=True)
 class AgentWakeupResult:
     run_id: str
@@ -169,14 +176,18 @@ class ControlPlaneAgentRunner:
         cost = None
         estimated = True
         try:
-            output = await self._execute_adapter(
-                agent,
-                run_id=run.run_id,
-                input_payload=input_payload or {},
-                trace_id=trace_id,
-                goal_id=goal_id,
-                work_item_id=work_item_id,
-            )
+            try:
+                output = await self._execute_adapter(
+                    agent,
+                    run_id=run.run_id,
+                    input_payload=input_payload or {},
+                    trace_id=trace_id,
+                    goal_id=goal_id,
+                    work_item_id=work_item_id,
+                )
+            except _FailedExecutorResult as exc:
+                failure = exc
+                output = {"cost_usd": exc.cost_usd, "cost_is_estimate": exc.cost_is_estimate}
             if ticket is not None and self._governance is not None:
                 estimated = "cost_usd" not in output or output.get("cost_is_estimate") is True
                 reported_cost = bounded_cost(output.get("cost_usd", ticket.ceiling_usd))
@@ -417,7 +428,7 @@ class ControlPlaneAgentRunner:
                     "executor_contract_invalid", status_code=409, error_category="uncertain_effects"
                 ) from exc
             if result.status == "failed":
-                raise AgentWakeupError("http_executor_failed", status_code=502)
+                raise _FailedExecutorResult("http", result)
             if native_request_hash is not None:
                 receipt = result.output.get("executor_receipt")
                 if (
@@ -576,7 +587,7 @@ class ControlPlaneAgentRunner:
             except ValueError as exc:
                 raise AgentWakeupError("executor_contract_invalid", status_code=502) from exc
             if result.status == "failed":
-                raise AgentWakeupError("process_executor_failed", status_code=502)
+                raise _FailedExecutorResult("process", result)
             return {
                 "status": "ok" if result.status == "succeeded" else "recorded",
                 "adapter": "process",

@@ -14,13 +14,14 @@ import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from uuid import uuid4
 
 import pytest
 import pytest_asyncio
 from fastapi import FastAPI
-from httpx import ASGITransport, AsyncClient
+from httpx import ASGITransport, AsyncClient, MockTransport, Request, Response
 from sqlalchemy import select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -560,6 +561,161 @@ async def test_failed_attempt_is_charged_the_reserved_cost_ceiling(
         assert usage[0].cost_usd == pytest.approx(0.3)
         assert usage[0].metadata["failed_attempt"] is True
         assert usage[0].metadata["charged_ceiling"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("adapter", ["http", "process"])
+@pytest.mark.parametrize(
+    ("reported_cost", "estimated", "settled_cost"),
+    [
+        pytest.param(0.02, False, 0.02, id="measured-below-ceiling"),
+        pytest.param(0.2, False, 0.2, id="measured-above-ceiling"),
+        pytest.param(0.0, False, 0.0, id="measured-zero"),
+        pytest.param(0.02, True, 0.1, id="estimated-below-ceiling"),
+        pytest.param(0.2, True, 0.2, id="estimated-above-ceiling"),
+        pytest.param(True, False, None, id="cost-true"),
+        pytest.param(False, False, None, id="cost-false"),
+        pytest.param("0.02", False, None, id="cost-string"),
+        pytest.param(0.02, "false", None, id="estimate-string"),
+    ],
+)
+async def test_failed_v1_executor_results_settle_reported_cost(
+    execution_session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    adapter: str,
+    reported_cost: float | bool | str,
+    estimated: bool | str,
+    settled_cost: float | None,
+) -> None:
+    company_id = CompanyId("cmp_failed_executor_cost")
+    agent_id = AgentRoleId("failed-executor-cost")
+    ceiling = 0.1
+    body = {
+        "schema_version": "1.0",
+        "status": "failed",
+        "summary": "The executor did not finish the task",
+        "cost_usd": reported_cost,
+        "cost_is_estimate": estimated,
+    }
+    if adapter == "http":
+        base_url = "http://agent.test"
+        monkeypatch.setattr(settings, "control_plane_http_adapter_allowlist", base_url)
+        monkeypatch.setattr(settings, "internal_service_key", "")
+
+        def respond(request: Request) -> Response:
+            assert request.headers["X-Executor-Contract"] == "1.0"
+            return Response(200, json=body)
+
+        monkeypatch.setattr(
+            "shared.control_plane.agent_runner.httpx.AsyncClient",
+            partial(AsyncClient, transport=MockTransport(respond)),
+        )
+        transport_config = {"base_url": base_url}
+    else:
+        _enable_process(monkeypatch, agent_id)
+        transport_config = {"command": [sys.executable, "-c", f"print({json.dumps(body)!r})"]}
+
+    async with execution_session_factory() as session:
+        stores = ControlPlaneStores(session)
+        await stores.companies.create_company(CompanyContext(company_id=company_id, name="Billing"))
+        company_policy = await stores.budgets.create_budget_policy(
+            BudgetPolicy(
+                company_id=company_id,
+                scope=BudgetScope.COMPANY,
+                period=BudgetPeriod.TOTAL,
+                limit_usd=0.25,
+            )
+        )
+        agent_policy = await stores.budgets.create_budget_policy(
+            BudgetPolicy(
+                company_id=company_id,
+                scope=BudgetScope.AGENT,
+                scope_id=agent_id,
+                period=BudgetPeriod.TOTAL,
+                limit_usd=1.0,
+            )
+        )
+        agent = await stores.agent_registry.create_agent_role(
+            AgentRole(
+                company_id=company_id,
+                agent_id=agent_id,
+                display_name="Failure Cost Runner",
+                adapter_type=adapter,
+                permissions=["work.execute", f"adapter:{adapter}", "tool:wakeup"],
+                adapter_config={
+                    **transport_config, "contract_version": "1.0", "max_cost_usd": ceiling
+                },
+            )
+        )
+        runner = ControlPlaneAgentRunner(stores.agent_operations)
+        with pytest.raises(AgentWakeupError) as failure:
+            await runner.wake(agent, idempotency_key="failed-execution")
+        await session.commit()
+
+    async with execution_session_factory() as session:
+        stores = ControlPlaneStores(session)
+        expected_budgets = {company_policy.budget_id, agent_policy.budget_id}
+        if settled_cost is None and adapter == "http":
+            assert failure.value.status_code == 409
+            assert failure.value.detail == "executor_contract_invalid"
+            assert failure.value.error_category == "uncertain_effects"
+            (run,) = await stores.agent_runs.list_agent_runs(company_id=company_id)
+            assert run.status == "running"
+            assert await stores.budgets.list_budget_usage(company_id=company_id) == []
+            lease = await session.scalar(
+                select(ExecutionLeaseTable).where(ExecutionLeaseTable.run_id == run.run_id)
+            )
+            assert lease is not None
+            assert lease.state == "recovery_required"
+            reservations = (
+                await session.scalars(
+                    select(ExecutionReservationTable).where(
+                        ExecutionReservationTable.execution_id == lease.execution_id
+                    )
+                )
+            ).all()
+            assert {reservation.budget_id for reservation in reservations} == expected_budgets
+            for reservation in reservations:
+                assert reservation.state == "reserved"
+                assert float(reservation.amount_usd) == pytest.approx(ceiling)
+            return
+
+        assert failure.value.status_code == 502
+        charge_estimated = settled_cost is None or estimated is True
+        if settled_cost is None:
+            assert failure.value.detail == "executor_contract_invalid"
+            assert failure.value.error_category == "wakeup_error"
+            settled_cost = ceiling
+        elif settled_cost > ceiling:
+            runner = ControlPlaneAgentRunner(stores.agent_operations)
+            with pytest.raises(AgentWakeupError, match="execution_budget_exceeded") as denied:
+                await runner.wake(agent, idempotency_key="next-execution")
+            assert denied.value.status_code == 403
+            assert failure.value.detail == "executor_cost_ceiling_exceeded"
+            assert failure.value.error_category == "executor_contract"
+        else:
+            assert failure.value.detail == f"{adapter}_executor_failed"
+            assert failure.value.error_category == "wakeup_error"
+
+        (run,) = await stores.agent_runs.list_agent_runs(company_id=company_id)
+        assert run.status == "failed"
+        assert run.error_message == failure.value.detail
+        assert run.cost_usd == pytest.approx(settled_cost)
+        assert run.metadata["cost_is_estimate"] is charge_estimated
+
+        charges = await stores.budgets.list_budget_usage(company_id=company_id)
+        assert len(charges) == 2
+        assert {charge.budget_id for charge in charges} == expected_budgets
+        for charge in charges:
+            assert charge.run_id == run.run_id
+            assert charge.cost_usd == pytest.approx(settled_cost)
+            assert charge.metadata["failed_attempt"] is True
+            assert charge.metadata["charged_ceiling"] is charge_estimated
+
+        costs = (await stores.operating_metrics.get_metrics(company_id))["costs"]
+        assert costs["failed_run_reported_cost_usd"] == pytest.approx(settled_cost)
+        assert costs["failed_run_budget_charges_usd"] == pytest.approx(settled_cost)
+        assert costs["charged_ceiling_charge_count"] == int(charge_estimated)
 
 
 @pytest.mark.asyncio

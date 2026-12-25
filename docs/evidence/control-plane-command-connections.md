@@ -231,3 +231,31 @@ Each original request returns HTTP 409 with `execution_owner_lost`.
 The recovered run keeps one estimated charge, one artifact and one terminal event.
 Two fault cases interrupt settlement after the database flush.
 They verify that the original reservation remains available for reconciliation and no partial charge survives.
+
+## Failed executor charges
+
+The HTTP and local process adapters previously discarded the bill when a valid v1 result reported failure.
+Both charged an estimate of $0.10 for measured amounts of $0.02 and zero.
+A reported $0.20 allowed another $0.10 reservation against a $0.25 company budget.
+
+The [billing regression](../../tests/control_plane/test_execution_governance.py) uses a $0.10 ceiling and two applicable budget policies.
+Each valid result produces one failed run and one charge per policy.
+Operating metrics count the cost once across those policies.
+
+| Report, USD | Type | Settled, USD | Result |
+| ---: | --- | ---: | --- |
+| 0.00 | Measured | 0.00 | Adapter failure |
+| 0.02 | Measured | 0.02 | Adapter failure |
+| 0.20 | Measured | 0.20 | Ceiling exceeded |
+| 0.02 | Estimated | 0.10 | Adapter failure |
+| 0.20 | Estimated | 0.20 | Ceiling exceeded |
+
+Both overspend cases block the next dispatch because $0.20 plus $0.10 exceeds $0.25.
+The initial fix accepted JSON `false` and `true` as measured charges of $0 and $1.
+The v1 response now requires a numeric amount and a boolean estimate flag when present.
+Four additional cases per adapter reject both boolean amounts, a quoted amount and a quoted estimate flag.
+The HTTP cases retained both reservations for reconciliation. The zero-exit process cases charged the estimated ceiling.
+
+An independent local run repeated all 18 cases on PostgreSQL with loopback HTTP and real subprocesses.
+Each HTTP case received one request. These checks cover successful transport and zero-exit processes.
+The fixture reports synthetic amounts. Provider invoices and historical corrections require separate owner review.

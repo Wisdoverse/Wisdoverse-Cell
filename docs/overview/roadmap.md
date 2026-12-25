@@ -222,6 +222,8 @@ verify that an operator's recovery survives a late success, failure or uncertain
 - Verify budget denial before dispatch, concurrent reservation/reconciliation
   and failure charging. Document provider metering delay and overspend bounds
   rather than promising an unenforceable exact billing limit.
+  The [failed execution cases](../evidence/control-plane-command-connections.md#failed-executor-charges)
+  cover measured and estimated charges from HTTP and local processes.
 - Prove pause/terminate and safe recovery on each supported adapter before
   advertising those controls. Preserve pending human decisions across restart.
 - Measure queue delay, run success, approval age, adapter errors, event lag
