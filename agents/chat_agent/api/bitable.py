@@ -10,6 +10,7 @@ from shared.infra.denial_tracker import DenialTracker
 from shared.integrations.feishu.bitable import bitable_service
 from shared.utils.logger import get_logger
 
+from ..adapters.pending_bitable_store import RedisPendingBitableStore
 from ..core.bitable_operations import (
     BitableConfirmCommand,
     BitableCreateCommand,
@@ -18,8 +19,9 @@ from ..core.bitable_operations import (
     BitableRejectCommand,
 )
 from ..core.card_ports import require_tool_card_renderer
+from ..core.config import ChatAgentCoreConfig
 from ..core.ops_logger import record_op
-from ..core.tools import get_pending_op
+from ..core.tools import _get_redis, configure_pending_bitable_store
 from ..service.config_factory import build_chat_agent_core_config
 
 logger = get_logger("chat_agent.bitable_api")
@@ -43,6 +45,14 @@ _background_tasks: set[asyncio.Task] = set()
 _bitable_operation_use_case = BitableOperationUseCase()
 
 router = APIRouter(prefix="/api/bitable", tags=["bitable"])
+
+
+def get_pending_bitable_store(config: ChatAgentCoreConfig) -> RedisPendingBitableStore:
+    """Return the store that tools and decision routes share."""
+    return RedisPendingBitableStore(_get_redis(config))
+
+
+configure_pending_bitable_store(get_pending_bitable_store)
 
 
 class ConfirmRequest(BaseModel):
@@ -84,32 +94,28 @@ def _track_operation(log: BitableOperationLogCommand | None) -> None:
 def _log_confirm_result(
     *,
     operation: str,
-    record_id: str = "",
     result: str,
-    error_message: str = "",
 ) -> None:
     if result == "success":
-        logger.info(operation, record_id=record_id)
+        logger.info(operation)
     else:
-        logger.error(operation, record_id=record_id, error=error_message)
+        logger.error(operation)
 
 
 @router.post("/confirm")
 async def confirm_update(req: ConfirmRequest) -> dict[str, Any]:
     """Execute the bitable update and return a result card dict."""
+    config = build_chat_agent_core_config()
     result = await _bitable_operation_use_case.confirm_update(
         BitableConfirmCommand(
-            record_id=req.record_id,
-            fields=req.fields,
-            table_id=req.table_id,
             user_id=req.user_id,
             user_name=req.user_name,
             action_id=req.action_id,
         ),
         bitable=bitable_service,
-        pending_lookup=get_pending_op,
+        claim_pending=get_pending_bitable_store(config).claim,
         renderer=require_tool_card_renderer(),
-        config=build_chat_agent_core_config(),
+        config=config,
     )
     _track_operation(result.operation_log)
     if result.operation_log is not None:
@@ -119,9 +125,7 @@ async def confirm_update(req: ConfirmRequest) -> dict[str, Any]:
                 if result.operation_log.result == "success"
                 else "bitable_update_failed"
             ),
-            record_id=result.operation_log.record_id,
             result=result.operation_log.result,
-            error_message=result.operation_log.error_message,
         )
     return result.card
 
@@ -133,6 +137,7 @@ class RejectRequest(BaseModel):
     fields: dict = {}
     table_id: str = ""
     record_id: str = ""
+    action_id: str = ""
 
 
 @router.post("/reject")
@@ -143,36 +148,32 @@ async def reject_operation(req: RejectRequest) -> dict[str, Any]:
             action_type=req.action_type,
             user_id=req.user_id,
             user_name=req.user_name,
-            fields=req.fields,
-            table_id=req.table_id,
-            record_id=req.record_id,
+            action_id=req.action_id,
         ),
         renderer=require_tool_card_renderer(),
-        denial_tracker=(
-            get_denial_tracker() if req.action_type and req.user_id else None
-        ),
+        claim_pending=get_pending_bitable_store(build_chat_agent_core_config()).claim,
+        denial_tracker=get_denial_tracker(),
     )
     _track_operation(result.operation_log)
-    if result.denial_error:
-        logger.warning("denial_tracking_failed", error=result.denial_error)
+    if result.denial_tracking_failed:
+        logger.warning("denial_tracking_failed")
     return result.card
 
 
 @router.post("/create")
 async def create_record(req: CreateRequest) -> dict[str, Any]:
     """Create a new bitable record and return a result card dict."""
+    config = build_chat_agent_core_config()
     result = await _bitable_operation_use_case.create_record(
         BitableCreateCommand(
-            fields=req.fields,
-            table_id=req.table_id,
             user_id=req.user_id,
             user_name=req.user_name,
             action_id=req.action_id,
         ),
         bitable=bitable_service,
-        pending_lookup=get_pending_op,
+        claim_pending=get_pending_bitable_store(config).claim,
         renderer=require_tool_card_renderer(),
-        config=build_chat_agent_core_config(),
+        config=config,
     )
     _track_operation(result.operation_log)
     if result.operation_log is not None:
@@ -182,8 +183,6 @@ async def create_record(req: CreateRequest) -> dict[str, Any]:
                 if result.operation_log.result == "success"
                 else "bitable_create_failed"
             ),
-            record_id=result.operation_log.record_id,
             result=result.operation_log.result,
-            error_message=result.operation_log.error_message,
         )
     return result.card

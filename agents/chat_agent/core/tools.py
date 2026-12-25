@@ -3,10 +3,10 @@ import json
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from typing import Protocol
 
 import redis.asyncio as aioredis
+from pydantic import ValidationError
 
 from shared.core import (
     BitableTablePort,
@@ -16,7 +16,8 @@ from shared.core import (
 )
 from shared.utils.logger import get_logger
 
-from .approval_ports import SensitiveActionApprovalPort
+from .approval_ports import PendingBitableOperationStore, SensitiveActionApprovalPort
+from .bitable_operations import _format_fields_display
 from .card_ports import ToolCardRendererPort
 from .config import ChatAgentCoreConfig
 from .domain.daily_progress import (
@@ -24,12 +25,11 @@ from .domain.daily_progress import (
     coerce_daily_progress_status,
     is_reported_daily_progress_status,
 )
+from .domain.pending_bitable_operation import BitableOperation, PendingBitableOperation
 from .event_ports import GatewayEventPublisherPort
 from .ops_logger import record_op
 
-# Redis for storing pending operation fields (SEC-103)
 _redis: aioredis.Redis | None = None
-_PENDING_OP_TTL = 1800  # 30 minutes
 
 
 def _get_redis(config: ChatAgentCoreConfig | None = None) -> aioredis.Redis:
@@ -39,22 +39,6 @@ def _get_redis(config: ChatAgentCoreConfig | None = None) -> aioredis.Redis:
         _redis = aioredis.from_url(redis_url, decode_responses=True)
     return _redis
 
-
-async def _store_pending_op(data: dict) -> str:
-    """Store pending operation fields in Redis, return the action_id."""
-    action_id = str(uuid.uuid4())
-    r = _get_redis()
-    await r.set(f"pending_op:{action_id}", json.dumps(data, ensure_ascii=False), ex=_PENDING_OP_TTL)
-    return action_id
-
-
-async def get_pending_op(action_id: str) -> dict | None:
-    """Retrieve pending operation fields from Redis by action_id."""
-    r = _get_redis()
-    raw = await r.get(f"pending_op:{action_id}")
-    if raw is None:
-        return None
-    return json.loads(raw)
 
 logger = get_logger("chat_agent.tools")
 
@@ -100,6 +84,21 @@ class ToolDependencies:
 
 
 _tool_dependencies: ToolDependencies | None = None
+_pending_bitable_store_factory: Callable[[ChatAgentCoreConfig], PendingBitableOperationStore] | None = None
+
+
+def configure_pending_bitable_store(
+    factory: Callable[[ChatAgentCoreConfig], PendingBitableOperationStore],
+) -> None:
+    """Connect the proposal tools to the approval store."""
+    global _pending_bitable_store_factory
+    _pending_bitable_store_factory = factory
+
+
+def _require_pending_bitable_store(config: ChatAgentCoreConfig) -> PendingBitableOperationStore:
+    if _pending_bitable_store_factory is None:
+        raise RuntimeError("pending Bitable store is not configured")
+    return _pending_bitable_store_factory(config)
 
 
 def configure_tool_dependencies(dependencies: ToolDependencies | None) -> None:
@@ -113,36 +112,6 @@ def _require_dependencies() -> ToolDependencies:
         raise RuntimeError("tool dependencies are not configured")
     return _tool_dependencies
 
-
-def _format_field_value(v):
-    """Format a bitable field value for human-readable card display."""
-    if v is None:
-        return ""
-    # List of dicts → extract names/text
-    if isinstance(v, list) and v and isinstance(v[0], dict):
-        names = []
-        for item in v:
-            name = item.get("name") or item.get("text") or item.get("id", "")
-            if name:
-                names.append(str(name))
-        return "、".join(names) if names else str(v)
-    # Timestamp in ms (10+ digits, reasonable date range)
-    if isinstance(v, (int, float)) and 1_000_000_000_000 < v < 3_000_000_000_000:
-        try:
-            dt = datetime.fromtimestamp(v / 1000, tz=timezone.utc)
-            return dt.strftime("%Y-%m-%d")
-        except (ValueError, OSError):
-            pass
-    return str(v)
-
-
-def _format_fields_display(fields: dict) -> str:
-    """Format fields dict into readable markdown lines for card display."""
-    return "\n".join(
-        f"- **{k}**: {_format_field_value(v)}"
-        for k, v in fields.items()
-        if v is not None
-    )
 
 # Claude Tool Calling tool definitions
 TOOLS = [
@@ -641,118 +610,99 @@ async def _handle_update_daily_progress(progress_id: int, status: str, note: str
 
 @register_tool("propose_bitable_update")
 async def _handle_propose_bitable_update(
-    record_id: str, fields: dict, context: dict,
-    title: str = "", table_id: str = "",
+    record_id: str,
+    fields: dict,
+    context: dict,
+    title: str = "",
+    table_id: str = "",
 ) -> str:
-    deps = _require_dependencies()
-    user_id = context.get("user_id", "")
-    chat_id = context.get("chat_id", "")
-    chat_type = context.get("chat_type", "p2p")
-
-    if not user_id and not chat_id:
-        return json.dumps({"error": "缺少用户上下文，无法发送确认卡片"}, ensure_ascii=False)
-
-    # Store fields in Redis instead of embedding in card value (SEC-103)
-    pending_data = {
-        "record_id": record_id,
-        "fields": fields,
-        "proposer_id": user_id,
-    }
-    if table_id:
-        pending_data["table_id"] = table_id
-    action_id = await _store_pending_op(pending_data)
-
-    # Build field summary for the card
-    field_lines = _format_fields_display(fields)
-
-    card = deps.card_renderer.build_bitable_update_confirmation(
-        title=title,
-        record_id=record_id,
-        field_lines=field_lines,
-        action_id=action_id,
-        is_group_chat=chat_type == "group",
+    return await _propose_bitable_operation(
+        "update", fields, context, table_id, record_id=record_id, title=title
     )
-
-    card_content = json.dumps(card, ensure_ascii=False)
-
-    if chat_type == "p2p":
-        await deps.messenger.send_message(
-            receive_id=user_id, receive_id_type="open_id",
-            msg_type="interactive", content=card_content,
-        )
-    else:
-        await deps.messenger.send_message(
-            receive_id=chat_id, receive_id_type="chat_id",
-            msg_type="interactive", content=card_content,
-        )
-
-    await record_op(
-        user_id=user_id,
-        user_name=context.get("user_name", ""),
-        action="propose_update",
-        table_id=table_id,
-        record_id=record_id,
-        fields=fields,
-    )
-
-    return json.dumps({
-        "success": True,
-        "card_sent": True,
-    }, ensure_ascii=False)
 
 
 @register_tool("propose_bitable_create")
 async def _handle_propose_bitable_create(fields: dict, context: dict, table_id: str = "") -> str:
+    return await _propose_bitable_operation("create", fields, context, table_id)
+
+
+async def _propose_bitable_operation(
+    operation: BitableOperation,
+    fields: dict,
+    context: dict,
+    table_id: str,
+    *,
+    record_id: str | None = None,
+    title: str = "",
+) -> str:
     deps = _require_dependencies()
     user_id = context.get("user_id", "")
-    chat_id = context.get("chat_id", "")
-    chat_type = context.get("chat_type", "p2p")
+    is_private = context.get("chat_type", "p2p") == "p2p"
+    recipient = user_id if is_private else context.get("chat_id", "")
+    if not isinstance(recipient, str) or not recipient.strip():
+        return json.dumps({"error": "缺少发送确认卡片所需的用户或会话"}, ensure_ascii=False)
 
-    if not user_id and not chat_id:
-        return json.dumps({"error": "缺少用户上下文，无法发送确认卡片"}, ensure_ascii=False)
+    record = {"record_id": record_id} if operation == "update" else {}
+    try:
+        proposal = PendingBitableOperation(
+            operation=operation,
+            proposer_id=user_id,
+            table_id=table_id or deps.config.feishu_bitable_table_id,
+            fields=fields,
+            **record,
+        )
+    except ValidationError:
+        return json.dumps({"error": "缺少确认所需的用户、目标或字段"}, ensure_ascii=False)
 
-    # Store fields in Redis instead of embedding in card value (SEC-103)
-    pending_data = {
-        "fields": fields,
-        "proposer_id": user_id,
-    }
-    if table_id:
-        pending_data["table_id"] = table_id
-    action_id = await _store_pending_op(pending_data)
-
-    field_lines = _format_fields_display(fields)
-
-    card = deps.card_renderer.build_bitable_create_confirmation(
-        field_lines=field_lines,
-        action_id=action_id,
-        is_group_chat=chat_type == "group",
-    )
-
-    card_content = json.dumps(card, ensure_ascii=False)
-
-    if chat_type == "p2p":
-        await deps.messenger.send_message(
-            receive_id=user_id, receive_id_type="open_id",
-            msg_type="interactive", content=card_content,
+    store = _require_pending_bitable_store(deps.config)
+    action_id = str(uuid.uuid4())
+    field_lines = _format_fields_display(proposal.fields)
+    if proposal.record_id is not None:
+        card = deps.card_renderer.build_bitable_update_confirmation(
+            title=title,
+            record_id=proposal.record_id,
+            table_id=proposal.table_id,
+            field_lines=field_lines,
+            action_id=action_id,
+            is_group_chat=not is_private,
         )
     else:
-        await deps.messenger.send_message(
-            receive_id=chat_id, receive_id_type="chat_id",
-            msg_type="interactive", content=card_content,
+        card = deps.card_renderer.build_bitable_create_confirmation(
+            table_id=proposal.table_id,
+            field_lines=field_lines,
+            action_id=action_id,
+            is_group_chat=not is_private,
         )
 
-    await record_op(
-        user_id=user_id,
-        user_name=context.get("user_name", ""),
-        action="propose_create",
-        table_id=table_id,
-        fields=fields,
-    )
+    if card is None:
+        return json.dumps({"error": "确认内容超过卡片大小限制"}, ensure_ascii=False)
 
-    return json.dumps({
-        "success": True,
-        "card_sent": True,
-    }, ensure_ascii=False)
+    try:
+        sent = await deps.messenger.send_message(
+            receive_id=recipient,
+            receive_id_type="open_id" if is_private else "chat_id",
+            msg_type="interactive",
+            content=json.dumps(card, ensure_ascii=False),
+        )
+    except Exception:
+        logger.warning("bitable_proposal_delivery_failed")
+        return json.dumps({"error": "无法发送确认卡片"}, ensure_ascii=False)
+    if not sent:
+        return json.dumps({"error": "无法发送确认卡片"}, ensure_ascii=False)
+
+    # Activate only after delivery so a failed send leaves no claimable approval.
+    if not await store.save(action_id, proposal):
+        return json.dumps({"error": "确认卡片已发送，但无法确认审批状态"}, ensure_ascii=False)
+
+    await record_op(
+        user_id=proposal.proposer_id,
+        user_name=context.get("user_name", ""),
+        action=f"propose_{proposal.operation}",
+        table_id=proposal.table_id,
+        record_id=proposal.record_id or "",
+        fields=proposal.fields,
+    )
+    return json.dumps({"success": True, "card_sent": True}, ensure_ascii=False)
 
 
 async def _publish_sync_trigger(

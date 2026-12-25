@@ -365,11 +365,20 @@ class TestDenialChecking:
 
     @pytest.mark.asyncio
     @pytest.mark.usefixtures("_patch_db")
-    async def test_denial_check_extracts_action_type(self, chat_service):
-        """Denial check should extract action_type from propose_bitable_<action>."""
+    @pytest.mark.parametrize("table_fields, expected_table", [
+        ({"table_id": "tbl_explicit"}, "tbl_explicit"),
+        ({}, "tbl_default"),
+    ])
+    async def test_denial_check_uses_effective_operation_and_table(
+        self, chat_service, table_fields, expected_table
+    ):
+        """Check denials against the same target the proposal uses."""
+        from agents.chat_agent.core.config import ChatAgentCoreConfig
+
+        chat_service._config = ChatAgentCoreConfig(feishu_bitable_table_id="tbl_default")
         propose_block = _make_tool_use_block(
             id="toolu_prop", name="propose_bitable_update",
-            input={"record_id": "rec1", "fields": {}, "table_id": "tbl_abc"},
+            input={"record_id": "rec1", "fields": {}, **table_fields},
         )
         first_response = _make_response(
             stop_reason="tool_use",
@@ -399,7 +408,7 @@ class TestDenialChecking:
                 agent_id="chat-agent",
                 user_id="u1",
                 action_type="update",
-                table_id="tbl_abc",
+                table_id=expected_table,
             )
 
 

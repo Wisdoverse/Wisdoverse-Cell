@@ -1,26 +1,24 @@
 """Application use cases for confirmed Bitable card operations."""
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, Protocol
 
 from shared.core import BitableTablePort
 
 from .card_ports import ToolCardRendererPort
 from .config import ChatAgentCoreConfig
-from .tools import _format_fields_display
+from .domain.pending_bitable_operation import PendingBitableOperation
 
-PendingOperationLookup = Callable[[str], Any]
+PendingOperationClaim = Callable[[str, str, str], Awaitable[PendingBitableOperation | None]]
 
 
 @dataclass(frozen=True, slots=True)
 class BitableConfirmCommand:
     """Command for confirming a Bitable record update."""
 
-    record_id: str = ""
-    fields: dict[str, Any] | None = None
-    table_id: str = ""
     user_id: str = ""
     user_name: str = ""
     action_id: str = ""
@@ -30,8 +28,6 @@ class BitableConfirmCommand:
 class BitableCreateCommand:
     """Command for confirming a Bitable record creation."""
 
-    fields: dict[str, Any] | None = None
-    table_id: str = ""
     user_id: str = ""
     user_name: str = ""
     action_id: str = ""
@@ -44,9 +40,7 @@ class BitableRejectCommand:
     action_type: str = ""
     user_id: str = ""
     user_name: str = ""
-    fields: dict[str, Any] | None = None
-    table_id: str = ""
-    record_id: str = ""
+    action_id: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,7 +63,7 @@ class BitableOperationResult:
 
     card: dict[str, Any]
     operation_log: BitableOperationLogCommand | None = None
-    denial_error: str = ""
+    denial_tracking_failed: bool = False
 
 
 class BitableDenialTrackerPort(Protocol):
@@ -85,6 +79,37 @@ class BitableDenialTrackerPort(Protocol):
         reason: str = "",
     ) -> None:
         """Record that a user rejected a proposed action."""
+
+
+def _format_field_value(v):
+    """Format a bitable field value for human-readable card display."""
+    if v is None:
+        return ""
+    # List of dicts → extract names/text
+    if isinstance(v, list) and v and all(isinstance(item, dict) for item in v):
+        names = []
+        for item in v:
+            name = item.get("name") or item.get("text") or item.get("id", "")
+            if name:
+                names.append(str(name))
+        return "、".join(names) if names else str(v)
+    # Timestamp in ms (10+ digits, reasonable date range)
+    if isinstance(v, (int, float)) and 1_000_000_000_000 < v < 3_000_000_000_000:
+        try:
+            dt = datetime.fromtimestamp(v / 1000, tz=UTC)
+            return dt.strftime("%Y-%m-%d")
+        except (ValueError, OSError):
+            pass
+    return str(v)
+
+
+def _format_fields_display(fields: dict) -> str:
+    """Format fields dict into readable markdown lines for card display."""
+    return "\n".join(
+        f"- {k}: {_format_field_value(v)}"
+        for k, v in fields.items()
+        if v is not None
+    )
 
 
 def sanitize_fields(fields: dict[str, Any], table_id: str = "") -> dict[str, Any]:
@@ -191,25 +216,18 @@ class BitableOperationUseCase:
         command: BitableConfirmCommand,
         *,
         bitable: BitableTablePort,
-        pending_lookup: PendingOperationLookup,
+        claim_pending: PendingOperationClaim,
         renderer: ToolCardRendererPort,
         config: ChatAgentCoreConfig,
     ) -> BitableOperationResult:
-        record_id = command.record_id
-        fields = command.fields or {}
-        table_id = command.table_id
-        if command.action_id:
-            pending = await pending_lookup(command.action_id)
-            if not pending:
-                return BitableOperationResult(
-                    card=renderer.build_bitable_operation_expired(operation="修改")
-                )
-            record_id = pending.get("record_id", record_id)
-            fields = pending.get("fields", fields)
-            table_id = pending.get("table_id", table_id)
+        pending = await claim_pending(command.action_id, command.user_id, "update")
+        if pending is None or pending.record_id is None:
+            return BitableOperationResult(card=renderer.build_bitable_operation_unavailable())
 
+        record_id = pending.record_id
+        fields = pending.fields
+        table_id = pending.table_id
         try:
-            kwargs = {"table_id": table_id} if table_id else {}
             sanitized = sanitize_fields(fields, table_id)
             sanitized = await self.resolve_duplex_links(
                 sanitized,
@@ -217,7 +235,7 @@ class BitableOperationUseCase:
                 bitable=bitable,
                 config=config,
             )
-            await bitable.update_record(record_id, sanitized, **kwargs)
+            await bitable.update_record(record_id, sanitized, table_id=table_id)
             field_lines = _format_fields_display(fields)
             return BitableOperationResult(
                 card=renderer.build_bitable_update_success(
@@ -225,7 +243,7 @@ class BitableOperationUseCase:
                     field_lines=field_lines,
                 ),
                 operation_log=BitableOperationLogCommand(
-                    user_id=command.user_id,
+                    user_id=pending.proposer_id,
                     user_name=command.user_name,
                     action="confirm_update",
                     result="success",
@@ -234,18 +252,18 @@ class BitableOperationUseCase:
                     fields=fields,
                 ),
             )
-        except Exception as exc:
+        except Exception:
             return BitableOperationResult(
                 card=renderer.build_bitable_update_failure(record_id=record_id),
                 operation_log=BitableOperationLogCommand(
-                    user_id=command.user_id,
+                    user_id=pending.proposer_id,
                     user_name=command.user_name,
                     action="confirm_update",
                     result="failed",
                     table_id=table_id,
                     record_id=record_id,
                     fields=fields,
-                    error_message=str(exc),
+                    error_message="The Bitable write result could not be confirmed.",
                 ),
             )
 
@@ -254,23 +272,17 @@ class BitableOperationUseCase:
         command: BitableCreateCommand,
         *,
         bitable: BitableTablePort,
-        pending_lookup: PendingOperationLookup,
+        claim_pending: PendingOperationClaim,
         renderer: ToolCardRendererPort,
         config: ChatAgentCoreConfig,
     ) -> BitableOperationResult:
-        fields = command.fields or {}
-        table_id = command.table_id
-        if command.action_id:
-            pending = await pending_lookup(command.action_id)
-            if not pending:
-                return BitableOperationResult(
-                    card=renderer.build_bitable_operation_expired(operation="创建")
-                )
-            fields = pending.get("fields", fields)
-            table_id = pending.get("table_id", table_id)
+        pending = await claim_pending(command.action_id, command.user_id, "create")
+        if pending is None:
+            return BitableOperationResult(card=renderer.build_bitable_operation_unavailable())
 
+        fields = pending.fields
+        table_id = pending.table_id
         try:
-            kwargs = {"table_id": table_id} if table_id else {}
             sanitized = sanitize_fields(fields, table_id)
             sanitized = await self.resolve_duplex_links(
                 sanitized,
@@ -278,7 +290,7 @@ class BitableOperationUseCase:
                 bitable=bitable,
                 config=config,
             )
-            record_id = await bitable.create_record(sanitized, **kwargs)
+            record_id = await bitable.create_record(sanitized, table_id=table_id)
             field_lines = _format_fields_display(fields)
             return BitableOperationResult(
                 card=renderer.build_bitable_create_success(
@@ -286,7 +298,7 @@ class BitableOperationUseCase:
                     field_lines=field_lines,
                 ),
                 operation_log=BitableOperationLogCommand(
-                    user_id=command.user_id,
+                    user_id=pending.proposer_id,
                     user_name=command.user_name,
                     action="confirm_create",
                     result="success",
@@ -295,17 +307,17 @@ class BitableOperationUseCase:
                     fields=fields,
                 ),
             )
-        except Exception as exc:
+        except Exception:
             return BitableOperationResult(
                 card=renderer.build_bitable_create_failure(),
                 operation_log=BitableOperationLogCommand(
-                    user_id=command.user_id,
+                    user_id=pending.proposer_id,
                     user_name=command.user_name,
                     action="confirm_create",
                     result="failed",
                     table_id=table_id,
                     fields=fields,
-                    error_message=str(exc),
+                    error_message="The Bitable write result could not be confirmed.",
                 ),
             )
 
@@ -313,33 +325,36 @@ class BitableOperationUseCase:
         self,
         command: BitableRejectCommand,
         *,
+        claim_pending: PendingOperationClaim,
         renderer: ToolCardRendererPort,
-        denial_tracker: BitableDenialTrackerPort | None = None,
+        denial_tracker: BitableDenialTrackerPort,
     ) -> BitableOperationResult:
-        action = f"reject_{command.action_type}" if command.action_type else "reject"
-        denial_error = ""
-        if command.action_type and command.user_id and denial_tracker is not None:
-            try:
-                await denial_tracker.record_denial(
-                    agent_id="chat-agent",
-                    user_id=command.user_id,
-                    action_type=command.action_type,
-                    table_id=command.table_id or "",
-                    reason="user_rejected",
-                )
-            except Exception as exc:
-                denial_error = str(exc)
+        pending = await claim_pending(command.action_id, command.user_id, command.action_type)
+        if pending is None:
+            return BitableOperationResult(card=renderer.build_bitable_operation_unavailable())
+
+        denial_tracking_failed = False
+        try:
+            await denial_tracker.record_denial(
+                agent_id="chat-agent",
+                user_id=pending.proposer_id,
+                action_type=pending.operation,
+                table_id=pending.table_id,
+                reason="user_rejected",
+            )
+        except Exception:
+            denial_tracking_failed = True
 
         return BitableOperationResult(
-            card=renderer.build_bitable_rejection(action_type=command.action_type),
+            card=renderer.build_bitable_rejection(action_type=pending.operation),
             operation_log=BitableOperationLogCommand(
-                user_id=command.user_id,
+                user_id=pending.proposer_id,
                 user_name=command.user_name,
-                action=action,
+                action=f"reject_{pending.operation}",
                 result="rejected",
-                table_id=command.table_id,
-                record_id=command.record_id,
-                fields=command.fields or {},
+                table_id=pending.table_id,
+                record_id=pending.record_id or "",
+                fields=pending.fields,
             ),
-            denial_error=denial_error,
+            denial_tracking_failed=denial_tracking_failed,
         )

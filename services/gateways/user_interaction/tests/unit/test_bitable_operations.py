@@ -10,6 +10,7 @@ from agents.chat_agent.core.bitable_operations import (
     sanitize_fields,
 )
 from agents.chat_agent.core.config import ChatAgentCoreConfig
+from agents.chat_agent.core.domain.pending_bitable_operation import PendingBitableOperation
 from shared.integrations.feishu.cards.tools import FeishuToolCardRenderer
 
 
@@ -62,22 +63,25 @@ async def test_resolve_duplex_links_maps_open_ids_to_member_records() -> None:
 async def test_confirm_update_uses_pending_operation_and_returns_log_command() -> None:
     bitable = AsyncMock()
     bitable.update_record = AsyncMock(return_value=True)
-    pending_lookup = AsyncMock(
-        return_value={
-            "record_id": "rec_pending",
-            "fields": {"状态": "已完成"},
-            "table_id": "task-table",
-        }
+    claim_pending = AsyncMock(
+        return_value=PendingBitableOperation(
+            operation="update",
+            proposer_id="ou_1",
+            record_id="rec_pending",
+            fields={"状态": "已完成"},
+            table_id="task-table",
+        )
     )
 
     result = await BitableOperationUseCase().confirm_update(
         BitableConfirmCommand(action_id="act_1", user_id="ou_1", user_name="Alice"),
         bitable=bitable,
-        pending_lookup=pending_lookup,
+        claim_pending=claim_pending,
         renderer=FeishuToolCardRenderer(),
         config=ChatAgentCoreConfig(),
     )
 
+    claim_pending.assert_awaited_once_with("act_1", "ou_1", "update")
     bitable.update_record.assert_awaited_once_with(
         "rec_pending",
         {"状态": "已完成"},
@@ -95,9 +99,16 @@ async def test_create_record_returns_failure_card_and_log_command() -> None:
     bitable.create_record = AsyncMock(side_effect=RuntimeError("API timeout"))
 
     result = await BitableOperationUseCase().create_record(
-        BitableCreateCommand(fields={"任务": "测试"}, user_id="ou_1"),
+        BitableCreateCommand(action_id="act_1", user_id="ou_1"),
         bitable=bitable,
-        pending_lookup=AsyncMock(),
+        claim_pending=AsyncMock(
+            return_value=PendingBitableOperation(
+                operation="create",
+                proposer_id="ou_1",
+                table_id="task-table",
+                fields={"任务": "测试"},
+            )
+        ),
         renderer=FeishuToolCardRenderer(),
         config=ChatAgentCoreConfig(),
     )
@@ -105,8 +116,9 @@ async def test_create_record_returns_failure_card_and_log_command() -> None:
     assert result.operation_log is not None
     assert result.operation_log.action == "confirm_create"
     assert result.operation_log.result == "failed"
-    assert result.operation_log.error_message == "API timeout"
-    assert "失败" in result.card["header"]["title"]["content"]
+    bitable.create_record.assert_awaited_once_with({"任务": "测试"}, table_id="task-table")
+    assert result.operation_log.error_message == "The Bitable write result could not be confirmed."
+    assert "未确认" in result.card["header"]["title"]["content"]
 
 
 @pytest.mark.asyncio
@@ -119,9 +131,16 @@ async def test_reject_operation_records_denial_and_log_command() -> None:
             action_type="update",
             user_id="ou_1",
             user_name="Alice",
-            fields={"状态": "已完成"},
-            table_id="task-table",
-            record_id="rec_1",
+            action_id="act_1",
+        ),
+        claim_pending=AsyncMock(
+            return_value=PendingBitableOperation(
+                operation="update",
+                proposer_id="ou_1",
+                fields={"状态": "已完成"},
+                table_id="task-table",
+                record_id="rec_1",
+            )
         ),
         renderer=FeishuToolCardRenderer(),
         denial_tracker=denial_tracker,
@@ -134,7 +153,7 @@ async def test_reject_operation_records_denial_and_log_command() -> None:
         table_id="task-table",
         reason="user_rejected",
     )
-    assert result.denial_error == ""
+    assert result.denial_tracking_failed is False
     assert result.operation_log is not None
     assert result.operation_log.action == "reject_update"
     assert result.operation_log.result == "rejected"
@@ -148,12 +167,20 @@ async def test_reject_operation_surfaces_denial_tracking_failure() -> None:
     denial_tracker.record_denial = AsyncMock(side_effect=RuntimeError("redis down"))
 
     result = await BitableOperationUseCase().reject_operation(
-        BitableRejectCommand(action_type="create", user_id="ou_1"),
+        BitableRejectCommand(action_type="create", user_id="ou_1", action_id="act_1"),
+        claim_pending=AsyncMock(
+            return_value=PendingBitableOperation(
+                operation="create",
+                proposer_id="ou_1",
+                table_id="task-table",
+                fields={"任务": "测试"},
+            )
+        ),
         renderer=FeishuToolCardRenderer(),
         denial_tracker=denial_tracker,
     )
 
-    assert result.denial_error == "redis down"
+    assert result.denial_tracking_failed is True
     assert result.operation_log is not None
     assert result.operation_log.action == "reject_create"
     assert result.operation_log.result == "rejected"

@@ -230,7 +230,7 @@ class ChatService:
             # E4: Denial check before propose_bitable_* tools
             if tool_name.startswith("propose_bitable_"):
                 action_type = tool_name.replace("propose_bitable_", "")
-                table_id = tool_input.get("table_id", "")
+                table_id = tool_input.get("table_id") or self._config.feishu_bitable_table_id
                 try:
                     denial = await self._denial_tracker.is_denied(
                         agent_id="chat-agent",
@@ -238,8 +238,8 @@ class ChatService:
                         action_type=action_type,
                         table_id=table_id,
                     )
-                except Exception as exc:
-                    logger.warning("denial_check_failed", error=str(exc))
+                except Exception:
+                    logger.warning("denial_check_failed")
                     denial = None
                 if denial:
                     denied_at = denial.get("denied_at", "")

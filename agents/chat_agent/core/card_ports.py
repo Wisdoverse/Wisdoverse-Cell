@@ -14,23 +14,25 @@ class ToolCardRendererPort(Protocol):
         *,
         title: str,
         record_id: str,
+        table_id: str,
         field_lines: str,
         action_id: str,
         is_group_chat: bool,
-    ) -> dict[str, Any]:
-        """Build a confirmation card for a proposed Bitable record update."""
+    ) -> dict[str, Any] | None:
+        """Build a record update card if the full proposal fits."""
 
     def build_bitable_create_confirmation(
         self,
         *,
+        table_id: str,
         field_lines: str,
         action_id: str,
         is_group_chat: bool,
-    ) -> dict[str, Any]:
-        """Build a confirmation card for a proposed Bitable record creation."""
+    ) -> dict[str, Any] | None:
+        """Build a record creation card if the full proposal fits."""
 
-    def build_bitable_operation_expired(self, *, operation: str) -> dict[str, Any]:
-        """Build an expiration card for a pending Bitable operation."""
+    def build_bitable_operation_unavailable(self) -> dict[str, Any]:
+        """Build a card for an unavailable Bitable approval."""
 
     def build_bitable_update_success(
         self,

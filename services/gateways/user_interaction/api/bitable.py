@@ -26,6 +26,7 @@ class RejectRequest(BaseModel):
     fields: dict[str, Any] = Field(default_factory=dict)
     table_id: str = ""
     record_id: str = ""
+    action_id: str = ""
 
 
 class CreateRequest(BaseModel):

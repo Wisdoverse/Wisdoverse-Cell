@@ -96,7 +96,7 @@ async def test_bitable_proxy_calls_chat_agent_client(
         )
         reject = await client.post(
             "/api/bitable/reject",
-            json={"record_id": "rec_1", "action_type": "update"},
+            json={"record_id": "rec_1", "action_type": "update", "action_id": "act_1"},
         )
         create = await client.post(
             "/api/bitable/create",
@@ -127,6 +127,7 @@ async def test_bitable_proxy_calls_chat_agent_client(
                 "fields": {},
                 "table_id": "",
                 "record_id": "rec_1",
+                "action_id": "act_1",
             },
         ),
         (
