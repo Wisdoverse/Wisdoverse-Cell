@@ -254,7 +254,7 @@ Mounted at `/api/v1/control-plane` when `CONTROL_PLANE_ENABLED=true`.
 | `POST` | `/knowledge` | Register company knowledge as an existing same-company artifact URI reference |
 | `POST` | `/knowledge/{knowledge_id}/publish` | Publish or revise a knowledge reference using an expected version |
 | `GET` | `/knowledge/{knowledge_id}` | Read an unexpired record if caller is owner or has a granted company-local reader role |
-| `DELETE` | `/knowledge/{knowledge_id}` | Owner-only deletion that writes an immutable tombstone |
+| `DELETE` | `/knowledge/{knowledge_id}` | Owner-only deletion with `company_id` and optional positive `expected_version` query parameters |
 | `GET` | `/audit-export` | Export redacted audit snapshots for an exact company and explicit range within the last 90 days; keyset pagination supports `after_id` and `limit` (maximum 500) |
 | `POST` | `/retention` | Preview or explicitly apply bounded audit/knowledge cleanup; requires `audit:retention`, exact company, and an idempotency key for apply |
 | `POST` | `/evolution-proposals/{proposal_id}/evaluations` | Create fixed-case comparative evaluation evidence |
@@ -269,6 +269,12 @@ Template v1 exports contain up to 500 goals, 200 roles, and 500 portable budget
 policies. Work-item-scoped budget policies are excluded before applying the
 budget limit. If a company exceeds a limit, the export returns HTTP 422 with
 `company_template_export_limit_exceeded` and omits the template payload.
+
+Send the reviewed knowledge version when deleting a reference.
+If it changed, the owner receives HTTP 409 with `knowledge_version_conflict`.
+The current version stays accessible under its existing grants. The conflict creates no tombstone.
+Successful deletion records an immutable tombstone.
+Legacy requests without `expected_version` still target the current record.
 
 Creation endpoints validate that referenced company, goal, work item, and run
 IDs belong to the same company context.
