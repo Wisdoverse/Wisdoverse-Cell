@@ -52,8 +52,8 @@ class ApprovalFlow:
             if not (entry := call.kwargs["entry"]).action.startswith("propose_")
         ]
 
-    async def propose(self, table_id=EXPLICIT_TABLE):
-        arguments = {"fields": FIELDS}
+    async def propose(self, table_id=EXPLICIT_TABLE, *, fields=None):
+        arguments = {"fields": FIELDS if fields is None else fields}
         if table_id:
             arguments["table_id"] = table_id
         if self.operation == "update":
@@ -107,14 +107,19 @@ class ApprovalFlow:
         assert not {entry.result for entry in self.decision_audits} & {"success", "rejected"}
 
 
+@pytest.fixture
+def member_table():
+    return ""
+
+
 @pytest.fixture(params=["create", "update"])
-async def flow(request, monkeypatch):
+async def flow(request, monkeypatch, member_table):
     redis_url = os.environ.get("TEST_REDIS_URL")
     if not redis_url:
         pytest.skip("TEST_REDIS_URL must provide disposable Redis")
 
     monkeypatch.setattr(settings, "feishu_bitable_table_id", DEFAULT_TABLE)
-    monkeypatch.setattr(settings, "feishu_bitable_member_table_id", "")
+    monkeypatch.setattr(settings, "feishu_bitable_member_table_id", member_table)
     bitable = AsyncMock(spec=BitableTablePort)
     bitable.create_record.return_value = CREATED_RECORD
     bitable.update_record.return_value = True
@@ -180,6 +185,41 @@ async def test_confirmation_uses_reviewed_data(flow, monkeypatch, table_id):
     assert (entry.result, entry.user_id, entry.table_id) == ("success", flow.owner, target)
     assert entry.record_id == (CREATED_RECORD if flow.operation == "create" else RECORD)
     assert json.loads(entry.fields_snapshot) == FIELDS
+
+
+@pytest.mark.parametrize("member_table", ["tbl-members"])
+async def test_confirmation_writes_the_duplex_record_shown_on_the_card(flow, member_table):
+    field_name = "Assignees"
+    open_id = "ou_reviewed_assignee"
+    reviewed_record = "rec_when_reviewed"
+    remapped_record = "rec_after_remap"
+    flow.bitable.list_fields.return_value = [{"field_name": field_name, "type": 21}]
+
+    def members(record_id):
+        return {"items": [{"record_id": record_id, "fields": {"Member": [{"id": open_id}]}}]}
+
+    flow.bitable.list_records.return_value = members(reviewed_record)
+    action_id, _, card = await flow.propose(fields={field_name: [{"id": open_id}]})
+    visible_fields = next(
+        json.loads(content[content.index("\n{") + 1 :])
+        for element in card["elements"]
+        if "\n{" in (content := element.get("text", {}).get("content", ""))
+    )
+    reads = (flow.bitable.list_fields.await_count, flow.bitable.list_records.await_count)
+    flow.bitable.list_records.return_value = members(remapped_record)
+
+    await flow.decide("confirm", action_id, user_id="test-other-operator")
+    flow.assert_no_decision()
+    assert (flow.bitable.list_fields.await_count, flow.bitable.list_records.await_count) == reads
+
+    assert (await flow.decide("confirm", action_id)).is_success
+    flow.write.assert_awaited_once()
+    expected_fields = {field_name: [reviewed_record]}
+    assert (visible_fields, flow.write.await_args.args[-1]) == (expected_fields, expected_fields)
+    assert reads == (1, 1)
+    flow.bitable.list_fields.assert_awaited_once()
+    flow.bitable.list_records.assert_awaited_once()
+    assert flow.bitable.list_records.await_args.kwargs["table_id"] == member_table
 
 
 @pytest.mark.parametrize("decision", ["confirm", "reject"])
