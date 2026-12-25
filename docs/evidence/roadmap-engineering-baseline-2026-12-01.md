@@ -189,6 +189,30 @@ The updated cases assert the current domain and runtime contracts.
 `make test-public` runs the requirement, conversation, and canary properties.
 The migration job requires all six PostgreSQL PJM cases before the round trip.
 
+### Command transactions and runtime evidence on 2026-12-26
+
+The [work-item tests](../../tests/control_plane/test_work_item_use_cases.py) cover changes `3e7ed6e`, `27731f7` and `45da27a`.
+Status, reassign, block and close each wait for a competing writer.
+The writer either commits or rolls back. Each waiting command fails after its audit insert or at transaction commit.
+These 16 schedules compare the work item, audit history and outbox after rollback and retry.
+Four more schedules let the waiting command commit directly after the writer commits.
+Only a status change adds an outbox event. A repeated close leaves all three records unchanged.
+
+The [runtime tests](../../tests/control_plane/test_runtime_plugin.py) extend `8844d68` across stored run states and handler outcomes.
+On `694fb82`, two finalizers could both validate a running row before writing it.
+All four completion and failure pairs produced two artifacts and five audits after both transactions committed.
+Opposite verdicts also replaced the first terminal status.
+
+The plugin now locks and refreshes the run before checking its transition.
+PostgreSQL serializes these finalizers on that row until commit or rollback.
+After a commit, the waiter reads a terminal status and the domain rejects the transition.
+After a rollback, the waiter can finish the original run.
+All eight schedules require one terminal decision, three audits, one walkthrough and one pending artifact event.
+Two missing-row checks ensure a later insert receives no unvalidated update.
+
+These cases force two internal commands to share a run ID.
+Ordinary event handling creates a fresh run per invocation. Broker redelivery and external side effects require separate checks.
+
 ## Performance target
 
 The original pytest benchmarks allowed skips and left their reference means unenforced.
