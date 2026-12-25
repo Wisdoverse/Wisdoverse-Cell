@@ -174,7 +174,15 @@ async def test_partial_write_failure_rolls_back_and_previous_data_remains_readab
     mock_llm,
     upload_payload,
     monkeypatch,
+    isolated_vector_index,
 ):
+    visible_at_index = []
+
+    async def observe_index(_documents):
+        visible_at_index.append(await _ingest_ids(test_db))
+        raise ConnectionError("Search unavailable")
+
+    isolated_vector_index.side_effect = observe_index
     response = await error_client.post(UPLOAD, json=upload_payload)
     assert response.status_code == 200, response.text
     (previous_event,) = await get_published_events(EXTRACTED)
@@ -195,6 +203,8 @@ async def test_partial_write_failure_rolls_back_and_previous_data_remains_readab
         response = await error_client.get(REQUIREMENTS)
 
     assert len(staged) == 1
+    assert visible_at_index == [before]
+    isolated_vector_index.assert_awaited_once()
     assert staged[0] != previous_event.event_id
     assert response.status_code == 200, response.text
     assert {row["id"] for row in response.json()["items"]} == before["requirements"]
