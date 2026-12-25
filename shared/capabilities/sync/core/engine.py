@@ -1,10 +1,11 @@
 """Compatibility orchestrator for split sync capability engines."""
 
-from typing import Any, Callable
+from typing import Any, Callable, Protocol
 
 from shared.core import (
     BitableTablePort,
     EventPublisher,
+    OpenProjectWorkPackageCollectionPort,
     OpenProjectWorkPackagePort,
 )
 
@@ -46,6 +47,10 @@ def _coerce_status(raw: str) -> SyncOperationStatus:
     return _STATUS_TO_ENUM.get(raw, SyncOperationStatus.PARTIAL_FAILURE)
 
 
+class _SyncOpenProjectPort(OpenProjectWorkPackageCollectionPort, OpenProjectWorkPackagePort, Protocol):
+    """Provide collection reads and progress updates for Sync."""
+
+
 class SyncEngine:
     """Orchestrate OpenProject and Feishu Bitable sync boundaries.
 
@@ -60,7 +65,7 @@ class SyncEngine:
         openproject_store: OpenProjectSyncStore,
         lock_store: SyncLockStore,
         feishu_bitable_store: FeishuBitableSyncStore,
-        op_client: OpenProjectWorkPackagePort,
+        op_client: _SyncOpenProjectPort,
         bitable: BitableTablePort,
         event_publisher: EventPublisher | None = None,
         decompose_filter: Callable[[int], bool] | None = None,
@@ -136,9 +141,17 @@ class SyncEngine:
         ):
             combined = SyncOperationStatus.SKIPPED
 
-        return {
+        errors = op_result.get("errors", [])
+        if not errors and op_result.get("error"):
+            errors = [op_result["error"]]
+
+        result = {
             "status": _ENUM_TO_STATUS[combined],
             "total_processed": total,
+            "errors": errors,
             "op_to_feishu": op_result,
             "feishu_to_op": feishu_result,
         }
+        if combined is SyncOperationStatus.FAILED:
+            result["error"] = op_result.get("error") or "sync_scope_failed"
+        return result

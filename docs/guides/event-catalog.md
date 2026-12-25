@@ -315,6 +315,11 @@ ADR-0010 cutover.
 came from the full sync, the OpenProject projection, or the Feishu Bitable
 progress sync.
 
+For an OpenProject run, `sync.completed` reports the committed count and row errors.
+A partial run emits this event so consumers can process the successful projections.
+A failed read or a run with only failed rows emits `sync.failed`.
+Lock contention produces a skipped run metric.
+
 Sync lifecycle events, Feishu progress-update events, and OpenProject-to-PJM
 decomposition handoff events are staged in `sync_agent_event_outbox` before
 publishing. `sync.started`, `sync.completed`, and `sync.failed` are staged

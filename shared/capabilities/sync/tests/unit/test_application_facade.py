@@ -43,14 +43,10 @@ class _HealthStore:
 
 class _Metrics:
     def __init__(self) -> None:
-        self.successes: list[dict] = []
-        self.failures: list[dict] = []
+        self.outcomes: list[dict] = []
 
-    def record_sync_success(self, **kwargs) -> None:
-        self.successes.append(kwargs)
-
-    def record_sync_failure(self, **kwargs) -> None:
-        self.failures.append(kwargs)
+    def record_sync_outcome(self, **kwargs) -> None:
+        self.outcomes.append(kwargs)
 
 
 def _outbox_row(**overrides):
@@ -139,7 +135,8 @@ async def test_sync_application_facade_dispatches_request_use_case() -> None:
 
     assert result == {"status": "success", "processed": 3}
     sync_engine.sync_op_to_feishu.assert_awaited_once_with(trace_id=None)
-    assert metrics.successes[0]["scope"] == "openproject"
+    assert metrics.outcomes[0]["scope"] == "openproject"
+    assert metrics.outcomes[0]["status"] == "success"
 
 
 @pytest.mark.asyncio

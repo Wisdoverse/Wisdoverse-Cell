@@ -238,12 +238,13 @@ the provider returns every child ID. Isolated PostgreSQL, Redis and loopback
 HTTP tests exercise complete and partial writes. See
 [handoff acceptance](../../tests/integration/test_requirement_delivery_handoff.py).
 
-Physical retention now has a default-off, company-scoped path with a minimum
+Control Plane retention has a default-off, company-scoped path with a minimum
 90-day cutoff, batches capped at 1,000, pending-event and artifact-evidence
 pins, and compact replay tombstones. Seven isolated PostgreSQL cases cover its
 preview/apply, batching and replay behavior. The path does not erase WAL or
 backup copies, and operational retention/recovery sign-off remains open.
-Live provider/platform pilots and R0 deployment acceptance also remain open.
+Physical retention of the four native receipt ledgers remains open.
+Live provider pilots and R0 deployment acceptance also remain open.
 
 The native receiver engineering boundary and one scoped handoff are implemented
 and synthetically verified. M2 acceptance still requires target-environment
@@ -261,9 +262,25 @@ tool access is appropriate. These protocols solve different boundaries and
 do not replace Cell's approvals, budgets or company object ownership. No
 framework adoption or new provider roster is required for M0.
 
-Validate one existing platform integration's read/sync and approval handoff
-with synthetic data before broadening platforms. External write actions
-remain gated, idempotent and attributable to the responsible role.
+The [OpenProject sync acceptance](../../tests/integration/test_requirement_delivery_handoff.py)
+follows 101 synthetic work packages through the operator API and Bitable projection to a pending PJM approval.
+One task has a child on the second page. Only the unrelated feature requests decomposition.
+Repeating the sync preserves the mapped records and the pending decision.
+The same test injects a second-page failure and a rejected Bitable write.
+
+For a fixed result set, each validated page adds its declared number of distinct IDs.
+Sync rejects a duplicate ID or a change in the declared total.
+When the count reaches that total, every visible ID occurs once.
+The [pagination tests](../../tests/unit/test_openproject_collection.py) cover different totals, page sizes, and provider orderings.
+
+An equal-size change between requests can escape these checks.
+For example, the first page returns `[1, 2]` from `[1, 2, 3, 4]`.
+After the source becomes `[2, 3, 4, 5]`, the second page returns `[4, 5]`.
+The combined read misses ID 3. OpenProject offset pagination provides no snapshot token.
+
+The [operator API reference](../guides/api-reference.md#openproject-sync-results) describes the reported outcomes.
+The legacy PJM path still needs write and recovery qualification after approval.
+The native requirement handoff has separate approved-write coverage above.
 
 ## M3 — Measured Self-Evolution
 

@@ -182,12 +182,19 @@ class SyncLogRepository:
         await self.session.flush()
         return log
 
-    async def complete(self, log_id: int, records_processed: int, error: str | None = None):
+    async def complete(
+        self,
+        log_id: int,
+        records_processed: int,
+        error: str | None = None,
+        *,
+        status: str | None = None,
+    ) -> None:
         result = await self.session.execute(
             select(SyncLog).where(SyncLog.id == log_id)
         )
         log = result.scalar_one()
-        log.status = "failed" if error else "completed"
+        log.status = status or ("failed" if error else "completed")
         log.records_processed = records_processed
         log.error_message = error
         log.completed_at = datetime.now(UTC)

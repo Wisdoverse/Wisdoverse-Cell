@@ -2681,8 +2681,7 @@ def test_sync_scope_execution_delegates_to_application_use_case() -> None:
     assert "return await self._application.run_sync_scope(" in run_source
     assert "return await self._scope_execution_use_case().run_scope" not in run_source
     assert "async def publish_sync_event_via_outbox" in service_source
-    assert "def record_sync_success" in service_source
-    assert "def record_sync_failure" in service_source
+    assert "def record_sync_outcome" in service_source
     assert "EventTypes.SYNC_STARTED" not in run_source
     assert "EventTypes.SYNC_COMPLETED" not in run_source
     assert "EventTypes.SYNC_FAILED" not in run_source

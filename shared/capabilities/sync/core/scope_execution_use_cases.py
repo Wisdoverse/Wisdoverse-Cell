@@ -8,6 +8,8 @@ from typing import Any, Protocol
 from shared.schemas.event import Event, EventTypes
 from shared.utils.logger import get_logger
 
+from .domain.sync_operation import SyncOperationStatus
+
 logger = get_logger("sync_module.scope_execution")
 
 
@@ -36,18 +38,16 @@ class SyncScopeEventPublisherPort(Protocol):
 class SyncScopeMetricsPort(Protocol):
     """Metrics adapter boundary for Sync scope execution."""
 
-    def record_sync_success(
+    def record_sync_outcome(
         self,
         *,
         triggered_by: str,
         scope: str,
+        status: str,
         synced_count: int,
         duration_seconds: float,
     ) -> None:
-        """Record a successful sync execution."""
-
-    def record_sync_failure(self, *, triggered_by: str) -> None:
-        """Record a failed sync execution."""
+        """Record a terminal sync outcome."""
 
 
 class SyncScopeExecutionUseCase:
@@ -82,47 +82,51 @@ class SyncScopeExecutionUseCase:
 
         try:
             result = await runner()
-            synced_count = _synced_count(result)
-            errors = _sync_errors(result)
-            complete_event = self._event_factory.create_event(
-                EventTypes.SYNC_COMPLETED,
-                {
-                    "synced_count": synced_count,
-                    "scope": scope,
-                    "errors": errors,
-                },
-                trace_id=start_event.metadata.trace_id,
-            )
-            await self._publish_lifecycle_event(complete_event)
-
-            logger.info(
-                "sync_completed",
-                scope=scope,
-                status=result.get("status"),
-                synced_count=synced_count,
-                error_count=len(errors),
-            )
-            self._metrics.record_sync_success(
-                triggered_by=triggered_by,
-                scope=scope,
-                synced_count=synced_count,
-                duration_seconds=time.perf_counter() - start,
-            )
-            return result
         except Exception as exc:
-            fail_event = self._event_factory.create_event(
+            logger.error("sync_scope_failed", scope=scope, error_type=type(exc).__name__)
+            result = {"status": "failed", "error": "sync_scope_failed"}
+
+        status = result.get("status", "success")
+        synced_count = _synced_count(result)
+        errors = _sync_errors(result)
+        if status == SyncOperationStatus.FAILED:
+            terminal_event = self._event_factory.create_event(
                 EventTypes.SYNC_FAILED,
                 {
-                    "error": str(exc),
+                    "error": result.get("error") or "sync_scope_failed",
                     "error_code": "sync_scope_failed",
                     "scope": scope,
                 },
                 trace_id=start_event.metadata.trace_id,
             )
-            await self._publish_lifecycle_event(fail_event)
-            logger.error("sync_failed", error=str(exc))
-            self._metrics.record_sync_failure(triggered_by=triggered_by)
-            return {"status": "failed", "error": str(exc)}
+            await self._publish_lifecycle_event(terminal_event)
+        elif status != SyncOperationStatus.SKIPPED:
+            terminal_event = self._event_factory.create_event(
+                EventTypes.SYNC_COMPLETED,
+                {"synced_count": synced_count, "scope": scope, "errors": errors},
+                trace_id=start_event.metadata.trace_id,
+            )
+            await self._publish_lifecycle_event(terminal_event)
+
+        logger.info(
+            "sync_scope_finished",
+            scope=scope,
+            status=status,
+            synced_count=synced_count,
+            error_count=len(errors),
+        )
+        self._metrics.record_sync_outcome(
+            triggered_by=triggered_by,
+            scope=scope,
+            status=status if status in {
+                SyncOperationStatus.FAILED,
+                SyncOperationStatus.PARTIAL_FAILURE,
+                SyncOperationStatus.SKIPPED,
+            } else "success",
+            synced_count=synced_count,
+            duration_seconds=time.perf_counter() - start,
+        )
+        return result
 
     async def _publish_lifecycle_event(self, event: Event) -> None:
         try:
@@ -131,7 +135,7 @@ class SyncScopeExecutionUseCase:
             logger.error(
                 "event_publish_failed",
                 event_type=event.event_type,
-                error=str(exc),
+                error_type=type(exc).__name__,
             )
 
 
@@ -140,8 +144,4 @@ def _synced_count(result: dict[str, Any]) -> int:
 
 
 def _sync_errors(result: dict[str, Any]) -> list[Any]:
-    return (
-        result.get("op_to_feishu", {}).get("errors", [])
-        + result.get("feishu_to_op", {}).get("errors", [])
-        + result.get("errors", [])
-    )
+    return result.get("errors", []) + result.get("feishu_to_op", {}).get("errors", [])

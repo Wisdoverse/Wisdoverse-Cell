@@ -239,7 +239,7 @@ class TestGenerateReports:
     @pytest.mark.asyncio
     async def test_generate_daily_returns_card_and_stats(self, op_client, bitable):
         service = make_report_service(op_client, bitable, decompose_project_ids="1")
-        op_client.get_work_packages = AsyncMock(
+        op_client.get_all_work_packages = AsyncMock(
             return_value=[
                 _make_wp(1, "Task A", status="In Progress", progress=50),
                 _make_wp(2, "Task B", status="Done", progress=100),
@@ -255,7 +255,7 @@ class TestGenerateReports:
     @pytest.mark.asyncio
     async def test_generate_weekly_returns_card_and_stats(self, op_client, bitable):
         service = make_report_service(op_client, bitable, decompose_project_ids="1")
-        op_client.get_work_packages = AsyncMock(
+        op_client.get_all_work_packages = AsyncMock(
             return_value=[
                 _make_wp(1, "Task A", status="In Progress", progress=50),
             ]
@@ -273,4 +273,4 @@ class TestGenerateReports:
         result = await service.generate_daily()
 
         assert result["stats"]["total"] == 0
-        op_client.get_work_packages.assert_not_awaited()
+        op_client.get_all_work_packages.assert_not_awaited()

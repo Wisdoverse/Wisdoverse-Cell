@@ -109,6 +109,7 @@ class SqlAlchemyFeishuBitableSyncStore(FeishuBitableSyncStore):
 
 class _SqlAlchemyOpenProjectSyncOperation(OpenProjectSyncOperation):
     def __init__(self, session: AsyncSession):
+        self._session = session
         self._log_repo = SyncLogRepository(session)
         self._mapping_repo = SyncMappingRepository(session)
         self._outbox_repo = SyncEventOutboxRepository(session)
@@ -121,8 +122,15 @@ class _SqlAlchemyOpenProjectSyncOperation(OpenProjectSyncOperation):
         log_id: int,
         records_processed: int,
         error: str | None = None,
+        *,
+        status: str,
     ) -> None:
-        await self._log_repo.complete(log_id, records_processed, error)
+        await self._log_repo.complete(log_id, records_processed, error, status=status)
+
+    @asynccontextmanager
+    async def work_package_savepoint(self) -> AsyncIterator[None]:
+        async with self._session.begin_nested():
+            yield
 
     async def get_mapping_by_op_id(self, op_id: int) -> SyncMappingRecord | None:
         return await self._mapping_repo.get_by_op_id(op_id)

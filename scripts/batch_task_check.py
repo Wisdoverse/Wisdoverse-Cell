@@ -7,7 +7,7 @@ from shared.schemas.event import Event, EventTypes
 
 async def main():
     client = get_op_client()
-    wps = await client.get_work_packages(project_id=72)
+    wps = await client.get_all_work_packages(project_id=72)
 
     # Build parent_ids set to find leaf tasks
     parent_ids = set()
@@ -53,4 +53,5 @@ async def main():
     await event_bus.disconnect()
     print("\nTotal: " + str(count) + " task check events published")
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())

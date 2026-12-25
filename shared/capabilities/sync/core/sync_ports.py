@@ -82,8 +82,13 @@ class OpenProjectSyncOperation(Protocol):
         log_id: int,
         records_processed: int,
         error: str | None = None,
+        *,
+        status: str,
     ) -> None:
         """Complete a sync log row."""
+
+    def work_package_savepoint(self) -> AbstractAsyncContextManager[None]:
+        """Isolate the database changes for one work package."""
 
     async def get_mapping_by_op_id(
         self,

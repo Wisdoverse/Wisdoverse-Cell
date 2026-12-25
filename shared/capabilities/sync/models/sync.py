@@ -44,7 +44,10 @@ class SyncLog(Base):
     __tablename__ = "sync_agent_logs"
     __table_args__ = (
         CheckConstraint("sync_type IN ('op_to_feishu', 'feishu_to_op', 'full')", name="ck_sync_type"),
-        CheckConstraint("status IN ('started', 'completed', 'failed')", name="ck_sync_status"),
+        CheckConstraint(
+            "status IN ('started', 'completed', 'partial_failure', 'failed')",
+            name="ck_sync_status",
+        ),
     )
 
     id = Column(Integer, primary_key=True)

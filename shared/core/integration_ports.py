@@ -28,7 +28,7 @@ class OpenProjectWorkPackagePort(Protocol):
         filters: str | None = None,
         page_size: int = 100,
     ) -> list[OpenProjectWorkPackage]:
-        """Return work packages visible to the configured integration user."""
+        """Return one page of visible work packages."""
 
     async def get_work_package(self, wp_id: int) -> OpenProjectWorkPackage:
         """Return one work package by OpenProject ID."""
@@ -56,6 +56,19 @@ class OpenProjectWorkPackagePort(Protocol):
 
     async def close(self) -> None:
         """Release adapter resources."""
+
+
+@runtime_checkable
+class OpenProjectWorkPackageCollectionPort(Protocol):
+    """Read complete OpenProject work-package collections."""
+
+    async def get_all_work_packages(
+        self,
+        *,
+        project_id: int | None = None,
+        filters: str | None = None,
+    ) -> list[OpenProjectWorkPackage]:
+        """Return all visible matches after validation or raise on an incomplete read."""
 
 
 @runtime_checkable
