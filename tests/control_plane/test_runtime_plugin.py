@@ -4,8 +4,10 @@ import asyncio
 import hashlib
 import json
 from contextlib import asynccontextmanager, nullcontext
+from itertools import product
 from types import SimpleNamespace
 from typing import AsyncGenerator
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import delete, select, text
@@ -20,7 +22,7 @@ from shared.control_plane.context import (
     set_current_run_context,
 )
 from shared.control_plane.domain.agent_run import InvalidAgentRunTransitionError
-from shared.control_plane.models import AgentRunStatus
+from shared.control_plane.models import AgentRun, AgentRunStatus, CompanyContext
 from shared.control_plane.runtime_plugin_store import SqlAlchemyControlPlaneRuntimePluginStore
 from shared.control_plane.runtime_plugin_use_cases import (
     complete_event_run,
@@ -100,6 +102,39 @@ async def _ledger(db_session: AsyncSession):
     }
 
 
+def _assert_finalized(ledger, failed: bool):
+    [run] = ledger["runs"]
+    assert run["status"] == ("failed" if failed else "succeeded")
+    final_action = EventTypes.AGENT_RUN_FAILED if failed else EventTypes.AGENT_RUN_SUCCEEDED
+    assert [audit["action"] for audit in ledger["audits"]] == [
+        EventTypes.AGENT_RUN_STARTED,
+        final_action,
+        EventTypes.ARTIFACT_CREATED,
+    ]
+    assert {audit["run_id"] for audit in ledger["audits"]} == {run["run_id"]}
+    assert {audit["trace_id"] for audit in ledger["audits"]} == {run["trace_id"]}
+    [artifact] = ledger["artifacts"]
+    assert artifact["run_id"] == run["run_id"]
+    assert artifact["artifact_type"] == "run_walkthrough"
+    metadata = artifact["metadata"]
+    assert metadata["generated_by"] == "control_plane_runtime_plugin"
+    evidence = metadata["evidence"]
+    encoded = json.dumps(evidence, ensure_ascii=False, sort_keys=True, default=str)
+    assert artifact["content_hash"] == hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+    assert evidence["status"] == run["status"]
+    assert evidence["events"]["input_event_id"] == run["trigger_event_id"]
+    assert evidence["events"]["output_event_ids"] == [
+        event["event_id"] for event in run["output_events"]
+    ]
+    assert evidence["error_category"] == run["error_category"]
+    [artifact_event] = ledger["outbox"]
+    assert artifact_event["event_type"] == EventTypes.ARTIFACT_CREATED
+    assert artifact_event["trace_id"] == run["trace_id"]
+    assert artifact_event["payload"]["target_id"] == artifact["artifact_id"]
+    assert artifact_event["payload"]["run_id"] == run["run_id"]
+    return run
+
+
 async def _roles(db_session: AsyncSession) -> list[AgentRoleTable]:
     result = await db_session.execute(select(AgentRoleTable))
     return list(result.scalars().all())
@@ -111,6 +146,26 @@ def _work_event() -> Event:
         source_agent="test",
         payload={"company_id": "cmp_test", "task": "build ledger"},
         trace_id="trace_work",
+    )
+
+
+async def _finish_event_run(
+    store: SqlAlchemyControlPlaneRuntimePluginStore,
+    run_id: str,
+    event: Event,
+    error: Exception | None,
+) -> bool:
+    if error is not None:
+        return await fail_event_run(
+            store,
+            run_id=run_id,
+            agent_id="recording-agent",
+            event=event,
+            error=error,
+            default_company_id="cmp_test",
+        )
+    return await complete_event_run(
+        store, run_id=run_id, agent_id="recording-agent", event=event, output_events=[]
     )
 
 
@@ -154,13 +209,11 @@ async def test_event_run_finalization_respects_prior_state(
             run.output_tokens = 8
             run.metadata_json = {"checkpoint": "prior writer"}
             if prior_status is AgentRunStatus.FAILED:
-                assert await fail_event_run(
+                assert await _finish_event_run(
                     SqlAlchemyControlPlaneRuntimePluginStore(db_session),
-                    run_id=run_id,
-                    agent_id=agent.agent_id,
-                    event=event,
-                    error=ValueError("prior handler failed"),
-                    default_company_id="cmp_test",
+                    run_id,
+                    event,
+                    ValueError("prior handler failed"),
                 )
             else:
                 run.status = prior_status.value
@@ -207,12 +260,11 @@ async def test_event_run_finalization_respects_prior_state(
         assert after == before
         return
 
-    [run] = after["runs"]
-    status = "failed" if handler_fails else "succeeded"
-    final_action = EventTypes.AGENT_RUN_FAILED if handler_fails else EventTypes.AGENT_RUN_SUCCEEDED
+    run = _assert_finalized(after, handler_fails)
+    assert after["audits"][:1] == before["audits"]
     assert run["completed_at"] is not None
     assert run["completed_at"] >= run["started_at"]
-    expected_run = dict(before["runs"][0], status=status, completed_at=run["completed_at"])
+    expected_run = dict(before["runs"][0], status=run["status"], completed_at=run["completed_at"])
     if handler_fails:
         [persisted_event] = run["output_events"]
         output = Event.model_validate(persisted_event)
@@ -236,113 +288,106 @@ async def test_event_run_finalization_respects_prior_state(
     assert run["trigger_event_id"] == event.event_id
     assert run["input_event"] == event.model_dump(mode="json")
 
-    assert after["audits"][:1] == before["audits"]
-    assert [audit["action"] for audit in after["audits"]] == [
-        EventTypes.AGENT_RUN_STARTED,
-        final_action,
-        EventTypes.ARTIFACT_CREATED,
-    ]
-    assert {audit["run_id"] for audit in after["audits"]} == {run_id}
-    assert {audit["trace_id"] for audit in after["audits"]} == {event.metadata.trace_id}
-    [artifact] = after["artifacts"]
-    assert artifact["run_id"] == run_id
-    assert artifact["artifact_type"] == "run_walkthrough"
-    metadata = artifact["metadata"]
-    assert metadata["generated_by"] == "control_plane_runtime_plugin"
-    evidence = metadata["evidence"]
-    encoded = json.dumps(evidence, ensure_ascii=False, sort_keys=True, default=str)
-    assert artifact["content_hash"] == hashlib.sha256(encoded.encode("utf-8")).hexdigest()
-    assert evidence["status"] == status
-    assert evidence["events"]["input_event_id"] == event.event_id
-    assert evidence["events"]["output_event_ids"] == [output.event_id]
-    assert evidence["error_category"] == run["error_category"]
 
-    [artifact_event] = after["outbox"]
-    assert artifact_event["event_type"] == EventTypes.ARTIFACT_CREATED
-    assert artifact_event["trace_id"] == event.metadata.trace_id
-    assert artifact_event["payload"]["target_id"] == artifact["artifact_id"]
-    assert artifact_event["payload"]["run_id"] == run_id
+@pytest.mark.asyncio
+async def test_postgres_event_run_finalization_serializes():
+    async with _postgres_schema_factory("test_event_run_finalization") as factory:
+        async with factory() as session:
+            previous = await _ledger(session)
+
+        for first_fails, second_fails, first_commits in product((True, False), repeat=3):
+            schedule = f"{first_fails=}, {second_fails=}, {first_commits=}"
+            event = _work_event()
+            async with factory.begin() as session:
+                context = await start_event_run(
+                    SqlAlchemyControlPlaneRuntimePluginStore(session),
+                    agent_id="recording-agent",
+                    event=event,
+                    default_company_id="cmp_test",
+                    default_company_name="Finalization test",
+                )
+
+            async with factory() as first, factory() as second:
+                first_pid = await first.scalar(text("SELECT pg_backend_pid()"))
+                second_pid = await second.scalar(text("SELECT pg_backend_pid()"))
+                cached_run = await second.get(AgentRunTable, context.run_id)
+                assert cached_run is not None and cached_run.status == AgentRunStatus.RUNNING
+                error = RuntimeError("handler failed")
+                assert await _finish_event_run(
+                    SqlAlchemyControlPlaneRuntimePluginStore(first),
+                    context.run_id,
+                    event,
+                    error if first_fails else None,
+                )
+                first_ledger = await _ledger(first)
+                competing = asyncio.create_task(
+                    _finish_event_run(
+                        SqlAlchemyControlPlaneRuntimePluginStore(second),
+                        context.run_id,
+                        event,
+                        error if second_fails else None,
+                    )
+                )
+                winner = first_ledger
+                try:
+                    await _wait_for_transaction_lock(first, first_pid, second_pid)
+                    assert cached_run in second
+                    if first_commits:
+                        await first.commit()
+                        with pytest.raises(InvalidAgentRunTransitionError):
+                            await asyncio.wait_for(competing, timeout=10)
+                    else:
+                        await first.rollback()
+                        assert await asyncio.wait_for(competing, timeout=10), schedule
+                        winner = await _ledger(second)
+                        await second.commit()
+                finally:
+                    if not competing.done():
+                        competing.cancel()
+                        async with asyncio.timeout(10):
+                            await asyncio.gather(competing, return_exceptions=True)
+
+            async with factory() as session:
+                after = await _ledger(session)
+
+            assert after == winner, schedule
+            new_rows = {
+                name: [row for row in rows if row not in previous[name]]
+                for name, rows in after.items()
+            }
+            _assert_finalized(new_rows, first_fails if first_commits else second_fails)
+            if not first_commits:
+                assert after["artifacts"] != first_ledger["artifacts"], schedule
+            previous = after
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("first_fails", [False, True], ids=["complete-first", "fail-first"])
-@pytest.mark.parametrize("second_fails", [False, True], ids=["complete-second", "fail-second"])
-@pytest.mark.parametrize("first_commits", [True, False], ids=["commit", "rollback"])
-async def test_postgres_event_run_finalization_serializes(
-    first_fails: bool, second_fails: bool, first_commits: bool
-) -> None:
-    agent_id = "recording-agent"
-    company_id = "cmp_test"
-    event = _work_event()
-    async with _postgres_schema_factory("test_event_run_finalization") as factory:
-        async with factory.begin() as session:
-            context = await start_event_run(
-                SqlAlchemyControlPlaneRuntimePluginStore(session),
-                agent_id=agent_id,
-                event=event,
-                default_company_id=company_id,
-                default_company_name="Finalization test",
-            )
-
-        async def finish(session: AsyncSession, fails: bool) -> bool:
-            store = SqlAlchemyControlPlaneRuntimePluginStore(session)
-            if fails:
-                return await fail_event_run(
-                    store,
-                    run_id=context.run_id,
-                    agent_id=agent_id,
-                    event=event,
-                    error=RuntimeError("handler failed"),
-                    default_company_id=company_id,
-                )
-            return await complete_event_run(
-                store, run_id=context.run_id, agent_id=agent_id, event=event, output_events=[]
-            )
-
-        async with factory() as first, factory() as second:
-            first_pid = await first.scalar(text("SELECT pg_backend_pid()"))
-            second_pid = await second.scalar(text("SELECT pg_backend_pid()"))
-            # Keep the running row in the waiting session's identity map.
-            cached_run = await second.get(AgentRunTable, context.run_id)
-            assert cached_run is not None and cached_run.status == AgentRunStatus.RUNNING
-            assert await finish(first, first_fails)
-            first_ledger = await _ledger(first)
-            competing = asyncio.create_task(finish(second, second_fails))
-            second_rejected = False
-            try:
-                await _wait_for_transaction_lock(first, first_pid, second_pid)
-                if first_commits:
-                    await first.commit()
-                else:
-                    await first.rollback()
-                try:
-                    assert await competing
-                except InvalidAgentRunTransitionError:
-                    second_rejected = True
-                    await second.rollback()
-                else:
-                    await second.commit()
-            finally:
-                if not competing.done():
-                    competing.cancel()
-                    await asyncio.gather(competing, return_exceptions=True)
-
-        async with factory() as session:
-            after = await _ledger(session)
-
-    [run] = after["runs"]
-    winner_fails = first_fails if first_commits else second_fails
-    expected_status = AgentRunStatus.FAILED if winner_fails else AgentRunStatus.SUCCEEDED
-    counts = {name: len(after[name]) for name in ("audits", "artifacts", "outbox")}
-    assert (run["status"], counts, second_rejected) == (
-        expected_status,
-        {"audits": 3, "artifacts": 1, "outbox": 1},
-        first_commits,
+@pytest.mark.parametrize("fails", [False, True], ids=["complete", "fail"])
+async def test_missing_event_run_leaves_late_insert_untouched(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, fails: bool
+):
+    store = SqlAlchemyControlPlaneRuntimePluginStore(db_session)
+    await store.create_company(CompanyContext(company_id="cmp_test", name="Late insert test"))
+    run = AgentRun(
+        company_id="cmp_test", agent_id="recording-agent", status=AgentRunStatus.CANCELLED
     )
-    if first_commits:
-        assert after == first_ledger
-    else:
-        assert after["artifacts"] != first_ledger["artifacts"]
+    read = store.get_agent_run_for_update
+
+    async def insert_after_miss(run_id: str) -> None:
+        assert await read(run_id) is None
+        await store.create_agent_run(run)
+        return None
+
+    update = AsyncMock(wraps=store.update_agent_run_status)
+    monkeypatch.setattr(store, "get_agent_run_for_update", insert_after_miss)
+    monkeypatch.setattr(store, "update_agent_run_status", update)
+    error = RuntimeError("handler failed") if fails else None
+    assert await _finish_event_run(store, run.run_id, _work_event(), error) is False
+    update.assert_not_awaited()
+    ledger = await _ledger(db_session)
+    [inserted] = ledger["runs"]
+    assert inserted["status"] == AgentRunStatus.CANCELLED
+    assert not any(ledger[name] for name in ("audits", "artifacts", "outbox"))
 
 
 @pytest.mark.asyncio
@@ -413,16 +458,7 @@ async def test_control_plane_ledger_failure_policy(
         assert (output.payload["run_id"] is None) == fault_at_start
     if not fault_at_start:
         assert staged is not None
-        [run] = staged["runs"]
-        assert run["status"] == ("failed" if handler_fails else "succeeded")
-        assert [audit["action"] for audit in staged["audits"]] == [
-            EventTypes.AGENT_RUN_STARTED,
-            EventTypes.AGENT_RUN_FAILED if handler_fails else EventTypes.AGENT_RUN_SUCCEEDED,
-            EventTypes.ARTIFACT_CREATED,
-        ]
-        [artifact] = staged["artifacts"]
-        assert artifact["run_id"] == run["run_id"]
-        assert [event["event_type"] for event in staged["outbox"]] == [EventTypes.ARTIFACT_CREATED]
+        _assert_finalized(staged, handler_fails)
     assert await _ledger(db_session) == before
 
 
