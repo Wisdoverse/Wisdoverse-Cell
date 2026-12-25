@@ -1,5 +1,6 @@
 """Check durable outbox delivery transitions on PostgreSQL."""
 
+import asyncio
 import os
 from contextlib import nullcontext
 from datetime import UTC, datetime
@@ -7,7 +8,7 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import make_url, select
+from sqlalchemy import make_url, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.schema import CreateSchema, DropSchema
 
@@ -169,3 +170,36 @@ async def test_published_outbox_is_terminal(model, repository, outbox_sessions, 
         rows, pending = await snapshot()
         assert pending == [sibling_id], result
         assert rows == expected, result
+
+
+@pytest.mark.parametrize("model", [ChannelGatewayEventOutbox])
+@pytest.mark.parametrize("second", ["success", "failure"])
+async def test_channel_counts_both_results_when_the_first_failure_commits(model, outbox_sessions, second):
+    event = Event.create("outbox.test", "channel-gateway", {})
+    async with outbox_sessions.begin() as session:
+        await ChannelGatewayEventOutboxRepository(session).add(event)
+
+    async with outbox_sessions.begin() as waiter:
+        loaded = await waiter.get(model, event.event_id)
+        assert loaded.attempts == 0
+        waiting_pid = await waiter.scalar(text("SELECT pg_backend_pid()"))
+        repository = ChannelGatewayEventOutboxRepository(waiter)
+        async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+            async with outbox_sessions.begin() as first:
+                await ChannelGatewayEventOutboxRepository(first).mark_failed(event.event_id, "first")
+                tasks.create_task(
+                    repository.mark_published(event.event_id) if second == "success"
+                    else repository.mark_failed(event.event_id, "second")
+                )
+                while not await first.scalar(
+                    text("SELECT pg_backend_pid() = ANY(pg_blocking_pids(:pid))"), {"pid": waiting_pid}
+                ):
+                    await asyncio.sleep(0.01)
+
+    async with outbox_sessions() as session:
+        row = await session.get(model, event.event_id)
+        assert row.attempts == 2
+        if second == "success":
+            assert row.status == "published" and row.published_at and row.last_error is None
+        else:
+            assert (row.status, row.published_at, row.last_error) == ("pending", None, "second")
