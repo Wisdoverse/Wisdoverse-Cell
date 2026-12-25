@@ -21,6 +21,13 @@ class InvalidMeetingMetadataError(ValueError):
         super().__init__("invalid_meeting_metadata")
 
 
+def validate_meeting_text(text: str) -> str:
+    """Reject null characters in inbound meeting text."""
+    if "\x00" in text:
+        raise InvalidMeetingMetadataError()
+    return text
+
+
 @dataclass(frozen=True, slots=True)
 class MeetingPersistenceDraft:
     """Immutable draft for creating one meeting record at the persistence boundary."""
@@ -64,6 +71,9 @@ class MeetingSourceMetadata:
             or len(self.title or "") > MEETING_TITLE_MAX_LENGTH
         ):
             raise InvalidMeetingMetadataError()
+        for text in (self.source, self.source_id, self.title, self.context, *self.participants):
+            if text is not None:
+                validate_meeting_text(text)
 
     @classmethod
     def from_values(
@@ -132,4 +142,9 @@ def _optional_str(value: Any | None) -> str | None:
     return str(value)
 
 
-__all__ = ["InvalidMeetingMetadataError", "MeetingPersistenceDraft", "MeetingSourceMetadata"]
+__all__ = [
+    "InvalidMeetingMetadataError",
+    "MeetingPersistenceDraft",
+    "MeetingSourceMetadata",
+    "validate_meeting_text",
+]

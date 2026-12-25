@@ -20,7 +20,7 @@ from .domain.extraction_materialization import (
     RequirementExtractionPublication,
     RequirementExtractionPublicationPolicy,
 )
-from .domain.meeting_source import MeetingSourceMetadata
+from .domain.meeting_source import MeetingSourceMetadata, validate_meeting_text
 from .requirement_mutation_workflow import REQUIREMENT_MANAGER_AGENT_ID
 from .unit_of_work_ports import RequirementUnitOfWork
 
@@ -80,6 +80,7 @@ class RequirementMeetingIngestWorkflow:
         context: str | None = None,
         source_id: str | None = None,
     ) -> IngestResult:
+        validate_meeting_text(content)
         source_metadata = MeetingSourceMetadata.from_values(
             source=source,
             source_id=source_id,

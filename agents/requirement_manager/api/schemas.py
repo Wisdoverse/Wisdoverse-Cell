@@ -2,37 +2,47 @@
 API schemas - Pydantic models for API requests and responses.
 """
 from datetime import datetime
-from typing import Optional
+from typing import Annotated, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 from ..core.domain.meeting_source import (
     MEETING_SOURCE_ID_MAX_LENGTH,
     MEETING_SOURCE_MAX_LENGTH,
     MEETING_TITLE_MAX_LENGTH,
+    validate_meeting_text,
 )
 
 # ============ Import Models ============
 
+MeetingText = Annotated[str, AfterValidator(validate_meeting_text)]
+MeetingSourceIdText = Annotated[
+    str, Field(max_length=MEETING_SOURCE_ID_MAX_LENGTH), AfterValidator(validate_meeting_text)
+]
+MeetingTitleText = Annotated[
+    str, Field(max_length=MEETING_TITLE_MAX_LENGTH), AfterValidator(validate_meeting_text)
+]
+
+
 class UploadRequest(BaseModel):
     """Manual upload request."""
-    source: str = Field(
+    source: MeetingText = Field(
         default="upload", max_length=MEETING_SOURCE_MAX_LENGTH, description="Source: upload/wechat"
     )
-    content: str = Field(..., min_length=10, description="Meeting content")
-    title: Optional[str] = Field(None, max_length=MEETING_TITLE_MAX_LENGTH, description="Title")
+    content: MeetingText = Field(..., min_length=10, description="Meeting content")
+    title: Optional[MeetingTitleText] = Field(None, description="Title")
     meeting_date: Optional[str] = Field(None, description="Meeting date in ISO format")
-    participants: Optional[list[str]] = Field(None, description="Participant list")
-    context: Optional[str] = Field(None, description="Context notes")
+    participants: Optional[list[MeetingText]] = Field(None, description="Participant list")
+    context: Optional[MeetingText] = Field(None, description="Context notes")
 
 
 class FeishuWebhookRequest(BaseModel):
     """Feishu webhook callback request."""
     event_type: str
-    meeting_id: Optional[str] = Field(None, max_length=MEETING_SOURCE_ID_MAX_LENGTH)
-    topic: Optional[str] = Field(None, max_length=MEETING_TITLE_MAX_LENGTH)
-    summary: str
-    participants: Optional[list[str]] = None
+    meeting_id: Optional[MeetingSourceIdText] = None
+    topic: Optional[MeetingTitleText] = None
+    summary: MeetingText
+    participants: Optional[list[MeetingText]] = None
     meeting_time: Optional[str] = None
 
 
