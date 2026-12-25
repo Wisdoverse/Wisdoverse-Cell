@@ -42,9 +42,8 @@ def service(mock_sdk):
         mock_settings.feishu_bitable_table_id = "tbl_test"
         svc = BitableService()
 
-    # Patch _sdk property to return our mock
-    type(svc)._sdk = property(lambda self: mock_sdk)
-    return svc
+    with patch.object(BitableService, "_sdk", mock_sdk):
+        yield svc
 
 
 # ──────────────────────────────────────────────

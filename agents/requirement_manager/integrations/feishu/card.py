@@ -35,8 +35,8 @@ class CardHandler:
     - {"action": "list_reject_requirement", "req_id": "xxx", "page": 1, "chat_id": "xxx"}
     - {"action": "list_prev_page", "page": 1, "chat_id": "xxx"}
     - {"action": "list_next_page", "page": 2, "chat_id": "xxx"}
-    - {"action": "approve_decomposition", "wp_id": 123}
-    - {"action": "reject_decomposition", "wp_id": 123}
+    - {"action": "approve_decomposition", "wp_id": 123, "proposal_id": "6a52e2181e43414494c651653a0e44ae"}
+    - {"action": "reject_decomposition", "wp_id": 123, "proposal_id": "6a52e2181e43414494c651653a0e44ae"}
     """
 
     def __init__(self, feishu_client, agent, pm_client=None):

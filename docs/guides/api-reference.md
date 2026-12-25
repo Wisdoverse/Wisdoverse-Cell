@@ -612,7 +612,13 @@ async def submit_review(wp_id: int, operator: str, reviewed_proposal_id: str) ->
     result = await client.approve_decomposition(
         wp_id=wp_id, operator=operator, proposal_id=reviewed_proposal_id
     )
-    return result is not None and result.get("success") is True
+    return (
+        isinstance(result, dict)
+        and result.get("success") is True
+        and result.get("action") == "approve"
+        and type(result.get("wp_id")) is int
+        and result["wp_id"] == wp_id
+    )
 ```
 
 For asynchronous collaboration, publish an EventBus event and include `trace_id`

@@ -79,3 +79,13 @@ The second plan repeats task titles across two stories.
 The [database and HTTP cases](../../tests/integration/test_requirement_delivery_handoff.py) exercise races, missing types, uncertain writes, rollback and lost commit acknowledgements.
 Run `make test-roadmap` with isolated `TEST_DATABASE_URL` and `TEST_REDIS_URL` services.
 Run `python -m pytest -q agents/pjm_agent/tests` for writer and approval checks.
+
+## Test order
+
+The Bitable unit fixture left a mock SDK on the service class. Five later operator cases failed before sending a create request.
+The fixture now restores the SDK property after every test. All 22 cases passed together in the original order.
+
+```sh
+python -m pytest -q shared/integrations/feishu/tests/test_bitable.py \
+  tests/integration/test_requirement_delivery_handoff.py -k 'test_bitable or test_openproject_operator_sync'
+```
