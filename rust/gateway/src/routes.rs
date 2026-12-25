@@ -2024,6 +2024,76 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn feishu_chat_bridge_ignores_invalid_private_identifiers() {
+        let open_id = "/event/sender/sender_id/open_id";
+        let chat_id = "/event/message/chat_id";
+        let message_id = "/event/message/message_id";
+        let invalid = [
+            ("leading_user_space", open_id, " ou_chat_user"),
+            ("trailing_user_space", open_id, "ou_chat_user\t"),
+            ("anonymous_user", open_id, "AnOnYmOuS"),
+            ("leading_chat_space", chat_id, "\toc_chat"),
+            ("trailing_chat_space", chat_id, "oc_chat "),
+            ("anonymous_chat", chat_id, "ANONYMOUS"),
+            ("leading_message_space", message_id, " msg_leading_space"),
+            ("trailing_message_space", message_id, "msg_trailing_space\t"),
+        ];
+        let mut forwarded = Vec::new();
+        let mut deliveries = Vec::new();
+        for path in ["/api/feishu/webhook", "/webhook/feishu"] {
+            let ChatBridgeFixture {
+                app,
+                messenger,
+                mut requests,
+                chat_turns,
+                ..
+            } = feishu_chat_bridge("Private reply".into(), None).await;
+
+            let control = feishu_chat_event("valid_ids", "  hello  private chat  ");
+            acknowledge_chat_callback(&app, path, &control).await;
+            let request = take_chat_request(&mut requests).await;
+            assert_eq!(request["message"], "hello  private chat");
+            assert_eq!(request["user_id"], "ou_chat_user");
+            assert_eq!(request["chat_id"], "oc_chat");
+            timeout(Duration::from_secs(2), messenger.card_sent.notified())
+                .await
+                .expect("deliver the valid private reply");
+            assert_eq!(
+                messenger.sent.lock().unwrap().pop().unwrap().1,
+                "ou_chat_user"
+            );
+
+            for (case, field, value) in invalid {
+                let mut callback = feishu_chat_event(case, case);
+                *callback.pointer_mut(field).unwrap() = serde_json::json!(value);
+                acknowledge_chat_callback(&app, path, &callback).await;
+            }
+
+            // The webhook acquires a permit before it acknowledges each private chat task.
+            let _drained = timeout(
+                Duration::from_secs(2),
+                chat_turns.acquire_many(MAX_CHAT_TURNS),
+            )
+            .await
+            .expect("finish all private chat tasks")
+            .unwrap();
+            while let Ok(request) = requests.try_recv() {
+                forwarded.push((path, request.body["message"].clone()));
+            }
+            let sent = messenger.sent.lock().unwrap().len();
+            let replies = messenger.replies.lock().unwrap().len();
+            if sent + replies > 0 {
+                deliveries.push((path, sent, replies));
+            }
+        }
+
+        assert!(
+            forwarded.is_empty() && deliveries.is_empty(),
+            "Invalid private turns reached Chat Agent {forwarded:?} or Feishu delivery {deliveries:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn feishu_chat_bridge_skips_send_for_empty_tool_reply() {
         let ChatBridgeFixture {
             app,
