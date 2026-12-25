@@ -526,6 +526,26 @@ async def test_verified_provider_id_must_fit_the_dev_store(child_id):
     assert len(provider.posts) == 1
 
 
+@pytest.mark.parametrize("status", ["writing", "write_failed", "approved"])
+async def test_historical_oversized_id_never_restarts_a_write(status):
+    plan = proposal(direct=True)
+    plan["subtasks"].pop()
+    plan["openproject_write"].update(
+        confirmed_ids=[2_147_483_648],
+        confirmed_markers=["original-marker"],
+        dev_event_id="original-release" if status == "approved" else None,
+    )
+    store = Store(plan)
+    store.row.status = status
+    before = deepcopy(store.row)
+    provider = OpenProject(store)
+
+    outcome, events = await run(store, provider)
+
+    assert outcome["success"] is (status == "approved")
+    assert (store.row, events, provider.posts) == (before, (), [])
+
+
 @pytest.mark.parametrize("field", ["subject", "marker", "project", "parent", "type"])
 async def test_mismatched_canonical_provider_receipt_preserves_reservation(field):
     store = Store(proposal(direct=True))
