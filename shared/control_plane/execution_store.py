@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.expression import ScalarSelect
 
 from shared.schemas.event import EventTypes
 
@@ -110,6 +111,15 @@ class SqlAlchemyExecutionGovernanceStore:
     async def rollback(self) -> None:
         await self._session.rollback()
 
+    async def _lock_company(self, company_id: str | ScalarSelect[str]) -> bool:
+        # Lock the company before leases and budgets while allowing foreign-key checks.
+        locked_id = await self._session.scalar(
+            select(CompanyContextTable.company_id)
+            .where(CompanyContextTable.company_id == company_id)
+            .with_for_update(key_share=True)
+        )
+        return locked_id is not None
+
     async def claim(
         self,
         agent: Any,
@@ -166,14 +176,7 @@ class SqlAlchemyExecutionGovernanceStore:
         namespace: str = "",
         scheduled_heartbeat: bool = False,
     ) -> ExecutionTicket:
-        # A company lock orders claims and multi-policy reservations consistently.
-        # Allow concurrent foreign-key checks while role updates hold a role lock.
-        company = await self._session.scalar(
-            select(CompanyContextTable)
-            .where(CompanyContextTable.company_id == agent.company_id)
-            .with_for_update(key_share=True)
-        )
-        if company is None:
+        if not await self._lock_company(agent.company_id):
             raise ExecutionDenied("company_not_found", 404)
         row = await self._session.scalar(
             select(AgentRoleTable)
@@ -518,6 +521,8 @@ class SqlAlchemyExecutionGovernanceStore:
         self, *, company_id: str, agent_id: str, run_id: str
     ) -> bool:
         now = datetime.now(UTC)
+        if not await self._lock_company(company_id):
+            return False
         result = await self._session.execute(
             select(ExecutionLeaseTable, AgentRunTable)
             .join(AgentRunTable, AgentRunTable.run_id == ExecutionLeaseTable.run_id)
@@ -612,6 +617,8 @@ class SqlAlchemyExecutionGovernanceStore:
     async def recover(
         self, *, run_id: str, company_id: str, reason: str, actor_id: str
     ) -> dict[str, Any]:
+        if not await self._lock_company(company_id):
+            raise ExecutionDenied("execution_not_found", 404)
         lease = await self._session.scalar(
             select(ExecutionLeaseTable)
             .where(
@@ -636,7 +643,7 @@ class SqlAlchemyExecutionGovernanceStore:
             )
         ).all()
         ceiling = max((r.amount_usd for r in reservations), default=Decimal(0))
-        await self.settle(
+        await self._settle(
             ExecutionTicket(lease.execution_id, lease.run_id, lease.owner_id, ceiling),
             cost_usd=ceiling,
             failed=True,
@@ -693,6 +700,18 @@ class SqlAlchemyExecutionGovernanceStore:
 
     async def settle(
         self, ticket: ExecutionTicket, *, cost_usd: Decimal, failed: bool, estimated: bool = False
+    ) -> None:
+        company_id = (
+            select(ExecutionLeaseTable.company_id)
+            .where(ExecutionLeaseTable.execution_id == ticket.execution_id)
+            .scalar_subquery()
+        )
+        if not await self._lock_company(company_id):
+            raise ExecutionDenied("execution_owner_lost")
+        await self._settle(ticket, cost_usd=cost_usd, failed=failed, estimated=estimated)
+
+    async def _settle(
+        self, ticket: ExecutionTicket, *, cost_usd: Decimal, failed: bool, estimated: bool
     ) -> None:
         lease = await self._session.get(
             ExecutionLeaseTable, ticket.execution_id, with_for_update=True, populate_existing=True
