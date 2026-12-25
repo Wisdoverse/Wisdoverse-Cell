@@ -1862,12 +1862,14 @@ mod tests {
     async fn feishu_text_skill_confirm_calls_requirement_service_once() {
         let (requirement_addr, calls) = spawn_recording_requirement_server().await;
         let feishu = Arc::new(RecordingFeishuMessenger::default());
+        let encrypt_key = "test-encrypt-key";
         let client =
             RequirementClient::connect_lazy(&requirement_addr.to_string(), Duration::from_secs(5))
                 .expect("build requirement client");
         let app = router_with_components(
             GatewayConfig::from_lookup(|key| match key {
-                "GATEWAY_FEISHU_VERIFY_SIGNATURE" => Some("false".to_string()),
+                "GATEWAY_FEISHU_VERIFY_SIGNATURE" => Some("true".to_string()),
+                "GATEWAY_FEISHU_ENCRYPT_KEY" => Some(encrypt_key.to_string()),
                 "GATEWAY_GRPC_AI_SERVICE_ADDR" => Some(requirement_addr.to_string()),
                 _ => None,
             }),
@@ -1894,22 +1896,35 @@ mod tests {
                     "content": "{\"text\":\"/confirm req_123\"}"
                 }
             }
-        });
+        })
+        .to_string();
+        let timestamp = "1704067200";
+        let nonce = test_nonce();
+        let signature = signature_for(timestamp, &nonce, encrypt_key, body.as_bytes());
+        let request = |signature: &str| {
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/feishu/webhook")
+                .header("content-type", "application/json")
+                .header("x-lark-request-timestamp", timestamp)
+                .header("x-lark-request-nonce", nonce.as_str())
+                .header("x-lark-signature", signature)
+                .body(Body::from(body.clone()))
+                .unwrap()
+        };
+
+        let response = app
+            .clone()
+            .oneshot(request("invalid-signature"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert!(calls.lock().unwrap().confirm.is_empty());
+        assert!(feishu.replies.lock().unwrap().is_empty());
+        assert!(feishu.sent.lock().unwrap().is_empty());
 
         for _ in 0..2 {
-            let response = app
-                .clone()
-                .oneshot(
-                    Request::builder()
-                        .method(Method::POST)
-                        .uri("/api/feishu/webhook")
-                        .header("content-type", "application/json")
-                        .body(Body::from(body.to_string()))
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-
+            let response = app.clone().oneshot(request(&signature)).await.unwrap();
             assert_eq!(response.status(), StatusCode::OK);
         }
 
