@@ -4,6 +4,7 @@ import asyncio
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from itertools import product
 from types import SimpleNamespace
 
 import httpx
@@ -26,6 +27,7 @@ from shared.control_plane.domain.parent_delivery import DELIVERY_ACTION, all_chi
 from shared.control_plane.execution_models import ExecutionLeaseTable, ExecutionReservationTable
 from shared.control_plane.models import (
     AgentRole,
+    ArtifactType,
     BudgetPeriod,
     BudgetPolicy,
     BudgetScope,
@@ -34,12 +36,18 @@ from shared.control_plane.models import (
     WorkItem,
     WorkItemStatus,
 )
+from shared.control_plane.outcome_models import OutcomeAcceptanceTable
 from shared.control_plane.parent_delivery_gateway import (
     ParentDeliveryGateway,
     PJMDeliveryProjection,
 )
 from shared.control_plane.store_factory import ControlPlaneStores
-from shared.control_plane.tables import ArtifactTable, BudgetUsageTable, control_plane_metadata
+from shared.control_plane.tables import (
+    ArtifactTable,
+    AuditEventTable,
+    BudgetUsageTable,
+    control_plane_metadata,
+)
 from shared.core.ids import IDPrefix, generate_id
 from shared.schemas.native_delivery import (
     NativeChildProjection,
@@ -50,6 +58,7 @@ from shared.schemas.native_delivery import (
 _PJM_URL = "http://pjm-agent:8012"
 _DIGEST = "b" * 64
 _HEAD = "c" * 40
+_NATIVE_PROVENANCE = (ArtifactType.RUN_WALKTHROUGH, "pjm-agent")
 
 
 @pytest_asyncio.fixture
@@ -217,7 +226,91 @@ async def _seed(factory, *, budget=True, approval_required=False):
         )
 
 
-async def _exercise_delivery(factory, monkeypatch, *, concurrent=False):
+async def _review_delivery(factory, client, scoped_url, seeded, artifact_id, provenance_check):
+    work_url = scoped_url.removesuffix("/delivery")
+    company_id = seeded.work.company_id
+    work_item_id = seeded.work.work_item_id
+    close_body = {"company_id": company_id}
+    review_body = {
+        "company_id": company_id,
+        "artifact_id": artifact_id,
+        "verdict": "accepted",
+        "reason": "Reviewed each child's source evidence.",
+    }
+    phase, walkthrough_only = provenance_check or (None, None)
+
+    async def outcome_state():
+        async with factory() as session:
+            work = await ControlPlaneStores(session).work_items.get_work_item(work_item_id)
+            reviews = await session.execute(
+                select(OutcomeAcceptanceTable.__table__).where(
+                    OutcomeAcceptanceTable.company_id == company_id,
+                    OutcomeAcceptanceTable.work_item_id == work_item_id,
+                )
+            )
+            audits = await session.scalars(
+                select(AuditEventTable).where(
+                    AuditEventTable.company_id == company_id,
+                    AuditEventTable.work_item_id == work_item_id,
+                )
+            )
+            return work, set(reviews), {
+                (audit.audit_event_id, audit.action, audit.detail.get("command")) for audit in audits
+            }
+
+    async def set_provenance(artifact_type, creator):
+        async with factory.begin() as session:
+            artifact = await session.get(ArtifactTable, artifact_id)
+            artifact.artifact_type = artifact_type.value
+            artifact.created_by_agent_id = creator
+
+    async def reject_provenance(route, body):
+        before = await outcome_state()
+        for pair in product(ArtifactType, ("pjm-agent", None, "dev-agent")):
+            is_walkthrough = pair[0] == ArtifactType.RUN_WALKTHROUGH
+            if pair == _NATIVE_PROVENANCE or is_walkthrough != walkthrough_only:
+                continue
+            await set_provenance(*pair)
+            read = await client.get(scoped_url, params=seeded.selectors)
+            assert (read.status_code, read.headers.get("X-Error-Code")) == (
+                409, "control_plane.delivery_evidence_integrity_failed",
+            ), pair
+            denied = await client.post(f"{work_url}/{route}", json=body)
+            assert (
+                denied.status_code,
+                denied.headers.get("X-Error-Code"),
+                await outcome_state() == before,
+            ) == (409, "control_plane.native_delivery_artifact_required", True), pair
+        await set_provenance(*_NATIVE_PROVENANCE)
+
+    if phase == "first":
+        await reject_provenance("accept", review_body)
+    outcome = await client.post(f"{work_url}/accept", json=review_body)
+    assert outcome.status_code == 200, outcome.text
+    acceptance_id = outcome.json()["acceptance"]["acceptance_id"]
+    before_close = await outcome_state()
+    _, reviews, audits = before_close
+    assert {review.acceptance_id for review in reviews} == {acceptance_id}
+    assert sum(action == "outcome.accepted" for _, action, _ in audits) == 1
+
+    if phase == "replay":
+        await reject_provenance("accept", review_body)
+    replay = await client.post(f"{work_url}/accept", json=review_body)
+    assert replay.status_code == 200 and replay.json() == outcome.json(), replay.text
+    assert await outcome_state() == before_close
+
+    if phase == "close":
+        await reject_provenance("close", close_body)
+    closed = await client.post(f"{work_url}/close", json=close_body)
+    assert closed.status_code == 200 and closed.json()["status"] == "completed", closed.text
+    closed_work, closed_reviews, closed_audits = await outcome_state()
+    assert closed_work.status == WorkItemStatus.COMPLETED
+    assert closed_reviews == reviews
+    assert audits <= closed_audits
+    assert [command for _, _, command in closed_audits - audits] == ["close"]
+
+
+async def _exercise_delivery(factory, monkeypatch, provenance_check, *, concurrent=False):
     seeded = await _seed(factory)
     scoped_url = f"/api/v1/control-plane/work-items/{seeded.work.work_item_id}/delivery"
     owner_context = dict(seeded.owner_context)
@@ -387,23 +480,7 @@ async def _exercise_delivery(factory, monkeypatch, *, concurrent=False):
             "verdict": "accepted", "reason": "A copy with identical bytes.",
         })
         assert other_artifact.status_code == 409 and "native_delivery_artifact_required" in other_artifact.text
-        outcome = await client.post(
-            scoped_url.removesuffix("/delivery") + "/accept",
-            json={
-                "company_id": seeded.work.company_id,
-                "artifact_id": artifact_id,
-                "verdict": "accepted",
-                "reason": "Reviewed each child's source evidence.",
-            },
-        )
-        assert outcome.status_code == 200, outcome.text
-        closed = await client.post(
-            scoped_url.removesuffix("/delivery") + "/close",
-            json={
-                "company_id": seeded.work.company_id,
-            },
-        )
-        assert closed.status_code == 200 and closed.json()["status"] == "completed", closed.text
+        await _review_delivery(factory, client, scoped_url, seeded, artifact_id, provenance_check)
         assert (await client.get(scoped_url, params=seeded.selectors)).json() == result.json()
 
         async with factory() as session:
@@ -433,19 +510,37 @@ def native_flags(monkeypatch):
     monkeypatch.setattr(settings, "control_plane_operators_json", "")
 
 
+@pytest.fixture(
+    params=[
+        pytest.param(None, id="valid"),
+        *(
+            pytest.param((phase, walkthrough), id=f"{phase}-{field}")
+            for phase, (walkthrough, field) in product(
+                ("first", "replay", "close"), ((False, "type"), (True, "creator"))
+            )
+        ),
+    ]
+)
+def provenance_check(request):
+    return request.param
+
+
 @pytest.mark.asyncio
 async def test_delivery_recovers_lost_response_and_settles_once(
     parent_delivery_sessions,
     native_flags,
     monkeypatch,
+    provenance_check,
 ):
-    await _exercise_delivery(parent_delivery_sessions, monkeypatch)
+    await _exercise_delivery(parent_delivery_sessions, monkeypatch, provenance_check)
 
 
 @pytest.mark.asyncio
-async def test_delivery_postgres_run_and_reservation_are_durable(native_flags, monkeypatch):
+async def test_delivery_postgres_run_and_reservation_are_durable(
+    native_flags, monkeypatch, provenance_check
+):
     async with _postgres_schema_factory("native_parent_delivery") as factory:
-        await _exercise_delivery(factory, monkeypatch, concurrent=True)
+        await _exercise_delivery(factory, monkeypatch, provenance_check, concurrent=True)
 
 
 @pytest.mark.parametrize(
