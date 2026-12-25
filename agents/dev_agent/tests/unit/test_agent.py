@@ -102,7 +102,7 @@ async def test_critical_task_rejected():
         event_type=EventTypes.PM_TASKS_READY_FOR_DEV,
         source_agent="pjm-agent",
         payload={
-            "wp_id": 1,
+            "wp_id": 100,
             "tasks": [
                 {
                     "id": 1,

@@ -292,70 +292,6 @@ class TestSchedulerRuntimeBoundary:
 
 
 class TestChildTaskUniqueIDs:
-    def test_wbs_children_get_unique_ids(self):
-        """Each child task in full WBS decomposition gets a unique ID."""
-        wbs_result = {
-            "summary": "Test",
-            "subtasks": [
-                {
-                    "subject": "Story 1",
-                    "children": [
-                        {"subject": "Task A", "estimated_hours": 4},
-                        {"subject": "Task B", "estimated_hours": 8},
-                    ],
-                },
-                {
-                    "subject": "Story 2",
-                    "children": [
-                        {"subject": "Task C", "estimated_hours": 2},
-                    ],
-                },
-            ],
-        }
-
-        wp_id = 42
-        is_refinement = wbs_result.get("type") == "task_refinement"
-        assert not is_refinement
-
-        # Replicate the actual code logic
-        dev_tasks = []
-        child_idx = 0
-        for story in wbs_result.get("subtasks", []):
-            for child in story.get("children", []):
-                child_idx += 1
-                dev_tasks.append({
-                    "id": wp_id * 10000 + child_idx,
-                    "title": child.get("subject", ""),
-                })
-
-        assert len(dev_tasks) == 3
-        ids = [t["id"] for t in dev_tasks]
-        # All IDs must be unique
-        assert len(set(ids)) == 3
-        # IDs should not equal parent wp_id
-        assert all(task_id != wp_id for task_id in ids)
-
-    def test_refinement_subtasks_get_unique_ids(self):
-        """Each subtask in task_refinement gets a unique ID."""
-        wbs_result = {
-            "type": "task_refinement",
-            "subtasks": [
-                {"subject": "Sub 1", "estimated_hours": 2},
-                {"subject": "Sub 2", "estimated_hours": 4},
-                {"subject": "Sub 3", "estimated_hours": 6},
-            ],
-        }
-
-        wp_id = 99
-        dev_tasks = [
-            {"id": wp_id * 10000 + idx + 1}
-            for idx, t in enumerate(wbs_result.get("subtasks", []))
-        ]
-
-        ids = [t["id"] for t in dev_tasks]
-        assert len(set(ids)) == 3
-        assert all(task_id != wp_id for task_id in ids)
-
     @pytest.mark.asyncio
     async def test_handle_tasks_ready_creates_separate_records(self):
         """Each task in pm.tasks-ready-for-dev with unique IDs creates
@@ -448,7 +384,7 @@ class TestChildTaskUniqueIDs:
             call.kwargs.get("wp_id", call.args[0] if call.args else None)
             for call in mock_repo.create_task.call_args_list
         ]
-        assert len(set(wp_ids_used)) == 3, f"Expected 3 unique wp_ids, got {wp_ids_used}"
+        assert wp_ids_used == [1000, 1001, 1002]
 
 
 # --- I2: Approval with missing workflow log ---

@@ -136,9 +136,11 @@ def test_runtime_modules_expose_event_contracts() -> None:
     assert modules["coordinator"].published_events == (
         "coordinator.response",
         "coordinator.dispatch",
-        "pm.tasks-ready-for-dev",
         "qa.run-requested",
     )
+    release = "pm.tasks-ready-for-dev"
+    assert [m.agent_id for m in RUNTIME_MODULES if release in m.published_events] == ["pjm-agent"]
+    assert release in modules["dev-agent"].subscribed_events
     assert "qa.run-requested" in modules["dev-agent"].published_events
     assert "qa.run-requested" in modules["qa-agent"].subscribed_events
 

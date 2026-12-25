@@ -9,3 +9,11 @@ def test_system_prompt_uses_canonical_event_names() -> None:
 
     assert EventTypes.PM_PRD_READY in prompt
     assert "pm.prd_ready" not in prompt
+
+
+def test_system_prompt_omits_coordinator_dev_release_instructions() -> None:
+    prompt = build_system_prompt()
+
+    assert '"dev-agent"' not in prompt
+    assert "- For dev-agent:" not in prompt
+    assert "before sending work to dev-agent" not in prompt

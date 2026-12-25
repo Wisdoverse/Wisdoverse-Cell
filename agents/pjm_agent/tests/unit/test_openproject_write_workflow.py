@@ -539,8 +539,21 @@ async def test_parent_project_mismatch_blocks_writes():
     assert provider.posts == []
 
 
+async def test_release_preserves_the_longest_dev_title():
+    plan = proposal(direct=True)
+    title = "é" * 200
+    plan["subtasks"] = [task(title)]
+    store = Store(plan)
+
+    outcome, events = await run(store, OpenProject(store))
+
+    assert outcome["success"] is True
+    assert events[-1].payload["tasks"][0]["title"] == title
+
+
 @pytest.mark.parametrize(
-    "invalid", [[], [task()] * 11, [task(" ")], [{"subject": "Task", "estimated_hours": True}]]
+    "invalid",
+    [[], [task()] * 11, [task(" ")], [task("x" * 201)], [{"subject": "Task", "estimated_hours": True}]],
 )
 async def test_invalid_refinement_plan_fails_before_provider_io(invalid):
     result = proposal(direct=True)

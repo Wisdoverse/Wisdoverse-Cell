@@ -3,7 +3,7 @@
 import asyncio
 import json
 import os
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
@@ -501,7 +501,7 @@ async def test_postgres_normal_dev_intake_recovers_original_input_and_trace_afte
     trace_id = "trace-normal-pjm-intake"
     intake = Event.create(
         event_type=EventTypes.PM_TASKS_READY_FOR_DEV, source_agent="pjm-agent", trace_id=trace_id,
-        payload={"wp_id": 42, "tasks": [{
+        payload={"wp_id": 41, "tasks": [{
             "id": 42, "title": "Preserve the report link", "description": "Use the existing report reference.",
             "estimated_hours": 3.25, "parent_story": "Reporting", "related_files": ["agents/dev_agent/service/agent.py"],
         }]},
@@ -1344,6 +1344,78 @@ async def test_maximum_native_roster_uses_one_task_query_and_preserves_order(dev
     assert len(selects) == 1
     assert [row.child_wp_id for row in result.children] == ids
     assert all(row.status == "pending" and row.qa_receipt is None for row in result.children)
+
+
+@pytest.mark.skipif(not os.environ.get("TEST_REDIS_URL"), reason="TEST_REDIS_URL must provide disposable Redis")
+@pytest.mark.parametrize("release", ["pjm", "coordinator", "malformed-pjm"])
+async def test_dev_broker_release_requires_pjm_and_valid_children(
+    dev_database, forge_workflow_http, monkeypatch, release,
+):
+    from agents.dev_agent.adapters.agentforge_client import ForgeClient
+
+    database, _ = dev_database
+    forge_url, workflows, requests, _ = forge_workflow_http
+    bus = EventBus(redis_url=os.environ["TEST_REDIS_URL"], queue_prefix=f"dev-release:{uuid4().hex}")
+    dev = _agent(database, AsyncMock(spec=DevNotifier), bus=bus)
+    dev._planner.plan = AsyncMock(return_value=WorkflowPlan.model_validate({
+        "name": "Native child fixture", "nodes": [{"name": "verify", "config": {
+            "tags": ["review", "acceptance"], "prompt": "Verify output and git push to dev/wp-42.",
+        }}],
+    }))
+    dev._scanner = AsyncMock()
+    dev._scanner.scan.return_value = SimpleNamespace(passed=True, issues=[])
+
+    trace_id = generate_id("tr")
+    task = {"id": 42, "title": "Preserve the report link", "estimated_hours": 1}
+    payload = {"wp_id": 41, "tasks": [task]}
+    if release == "coordinator":
+        payload["instruction"] = "Preserve the report link."
+    if release == "malformed-pjm":
+        payload["tasks"].append({"title": "Update report help"})
+    intake = Event.create(
+        event_type=EventTypes.PM_TASKS_READY_FOR_DEV,
+        source_agent="coordinator" if release == "coordinator" else "pjm-agent",
+        payload=payload, trace_id=trace_id,
+    )
+
+    # Leaving the delivery pending simulates a consumer loss before acknowledgment.
+    monkeypatch.setattr(bus, "_pending_claim_idle_ms", lambda: 0)
+
+    async def deliver():
+        async with asyncio.timeout(10), aclosing(bus.subscribe([intake.event_type], group="dev-agent")) as events:
+            inbound = await anext(events)
+            assert inbound == intake
+            return await dev.handle_event(inbound)
+
+    await bus.connect()
+    dev._forge = ForgeClient(forge_url, "synthetic-forge-token")
+    try:
+        assert await bus.publish(intake)
+        produced = await deliver()
+        assert await bus.get_pending_count(intake.event_type, "dev-agent") == 1
+        replayed = await deliver()
+        async with database.session() as session:
+            task_ids = list(await session.scalars(select(DevAgentTask.wp_id).order_by(DevAgentTask.wp_id)))
+            logs = list(await session.scalars(select(DevAgentWorkflowLog)))
+        planned_ids = [call.args[0].wp_id for call in dev._planner.plan.await_args_list]
+        if release == "pjm":
+            [created] = produced
+            assert created.event_type == EventTypes.DEV_WORKFLOW_CREATED
+            assert created.metadata.trace_id == trace_id
+            assert task_ids == planned_ids == [42]
+            assert len(logs) == 2
+            assert {row.workflow_json["metadata"]["trace_id"] for row in logs} == {trace_id}
+            assert requests == [("POST", "/api/v1/workflows"), ("POST", "/api/v1/workflows/forge-fixture-1/run")]
+            assert [workflow["status"] for workflow in workflows.values()] == ["running"]
+        else:
+            assert (task_ids, planned_ids, len(logs), requests, workflows, produced) == ([], [], 0, [], {}, [])
+        assert replayed == []
+    finally:
+        keys = [key async for key in bus._redis.scan_iter(match=f"{bus.queue_prefix}:*")]
+        if keys:
+            await bus._redis.delete(*keys)
+        await bus.disconnect()
+        await dev._forge.close()
 
 
 def _native_intake(*, title="Preserve the report link"):

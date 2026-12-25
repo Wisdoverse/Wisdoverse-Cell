@@ -37,7 +37,8 @@ def test_dispatch_route_classifies_known_and_unknown_targets() -> None:
 
     assert dev_route.target == CoordinatorDispatchTarget.DEV_AGENT
     assert dev_route.relationship == CoordinatorTargetRelationship.CUSTOMER_SUPPLIER
-    assert dev_route.uses_specialized_contract is True
+    assert dev_route.target_agent == "dev-agent"
+    assert dev_route.uses_specialized_contract is False
 
     assert unknown_route.target is None
     assert unknown_route.relationship == CoordinatorTargetRelationship.OPEN_HOST_SERVICE
@@ -45,19 +46,15 @@ def test_dispatch_route_classifies_known_and_unknown_targets() -> None:
     assert unknown_route.uses_specialized_contract is False
 
 
-def test_dispatch_policy_maps_dev_contract() -> None:
-    """Dev decisions use the typed PM-to-Dev event contract."""
+def test_dispatch_policy_blocks_dev_release() -> None:
     envelope = CoordinatorDispatchPolicy().envelope_for(
         _decision(
             target_agent="dev-agent",
-            context={"wp_id": 42, "tasks": [{"title": "Implement"}]},
+            context={"wp_id": 42, "tasks": [{"id": 43, "title": "Implement"}]},
         )
     )
 
-    assert envelope.event_type == EventTypes.PM_TASKS_READY_FOR_DEV
-    assert envelope.payload["wp_id"] == 42
-    assert envelope.payload["tasks"][0]["title"] == "Implement"
-    assert envelope.route.target == CoordinatorDispatchTarget.DEV_AGENT
+    assert envelope is None
 
 
 def test_dispatch_policy_maps_qa_contract() -> None:
