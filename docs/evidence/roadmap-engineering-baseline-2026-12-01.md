@@ -736,5 +736,6 @@ The failure subsets cover two plan shapes. They do not prove all workflows or hi
 
 The [command sample](control-plane-command-connections.md#concurrent-command-sample) verified 9 of 24 attempts on `e2377f1` and 24 of 24 with company-first settlement.
 Six baseline attempts started a process without recording a charge. The revised path recorded one charge per process.
-The archive counter measured 156,008 implementation lines, up 21 from `e2377f1`.
-The gap to 74,331 lines is 81,677. The 100× end-to-end target remains open.
+The [recovery cases](control-plane-command-connections.md#late-responses-after-recovery) also cover late responses and rollback after a failed settlement.
+The archive counter measured 156,018 implementation lines, up 31 from `e2377f1`.
+The gap to 74,331 lines is 81,687. The 100× end-to-end target remains open.

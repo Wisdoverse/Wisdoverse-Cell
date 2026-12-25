@@ -198,9 +198,11 @@ runbook](../runbooks/product-governance.md#execution-decisions-and-recovery)
 covers role policy changes, recovery, rollout and rollback.
 
 The [PostgreSQL settlement tests](../evidence/control-plane-command-connections.md#claim-and-settlement-order)
-hold a claim open during normal completion and operator recovery.
+hold the company row during normal completion and operator recovery.
 Both paths wait for the company before locking the lease and reservation.
 Each test checks one recorded effect, one charge and one terminal audit event.
+Three [late response cases](../evidence/control-plane-command-connections.md#late-responses-after-recovery)
+verify that an operator's recovery survives a late success, failure or uncertain result.
 
 - Atomically claim the selected work item/due execution; bound leases,
   concurrency, timeout, retry/backoff and abandoned-run reconciliation.

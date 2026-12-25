@@ -169,8 +169,8 @@ remains open.
 The earlier company lock fix addressed competing foreign key checks on the company row.
 It left a different cycle between an incoming claim and a finishing execution.
 
-1. A claim locks the company, then waits for a budget policy.
-2. Settlement inserts usage, which takes a foreign key lock on that policy.
+1. Settlement inserts usage, which takes a foreign key lock on a budget policy.
+2. A claim locks the company, then waits for that policy.
 3. Settlement needs the company lock to update the work item.
 
 PostgreSQL can abort either transaction. The adapter may already have finished when settlement rolls back.
@@ -191,9 +191,11 @@ The claim still locks the budget policy. It sums usage and active reservations i
 Without serialization, a settlement could move a reservation to usage between those reads.
 The first read would miss the charge and the second would miss the reservation.
 
-The [regression cases](../../tests/control_plane/test_execution_governance.py) hold the company and policy locks in another session.
-They wait for a PostgreSQL blocking relationship before checking the lease and reservation with `SKIP LOCKED`.
-On `71b11c2`, neither row was available. With the new order, both remain available to the first session.
+The [regression cases](../../tests/control_plane/test_execution_governance.py) hold the company row with `FOR UPDATE` in a separate session.
+This stronger lock also blocks the old foreign key check on the company.
+The tests wait for PostgreSQL to report the blocked transaction.
+They then check the budget policy, lease and reservation with `SKIP LOCKED`.
+The original store locked the lease and reservation before waiting. With the new order, all three rows remain available.
 Each case checks a single effect, charge, artifact and terminal run event.
 Normal settlement records the measured $0.10. Operator recovery records the $0.30 ceiling as an estimate.
 
@@ -206,9 +208,26 @@ Leave alignment disabled. The order was base, change, change, base. All warmups 
 | Revision | Verified / attempted | Deadlocks | Starts | Usage rows | Recorded cost | Verified per second | Acceptance p50 / p95 (ms) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `e2377f1` | 9 / 24 | 15 | 15 | 9 | $0.18 | 0.349 | 3,508.7 / 5,916.5 |
-| Company first | 24 / 24 | 0 | 24 | 24 | $0.48 | 1.453 | 2,081.7 / 3,279.8 |
+| Company first (`632826d`) | 24 / 24 | 0 | 24 | 24 | $0.48 | 1.453 | 2,081.7 / 3,279.8 |
 
 Six failed baseline attempts started the local process without recording usage. Each fixture start represents $0.02 in synthetic cost.
 Each revised attempt started one process and recorded one charge. Neither version used a model provider.
-Throughput includes failed attempts and verification. Latency uses verified outcomes only, with the median and nearest-rank p95.
+Throughput divides verified outcomes by the elapsed time for all attempts, including failures.
+The timer stops before evidence checks and cost reconciliation.
+Latency uses verified outcomes only, with the median and nearest-rank p95.
 The host was busy and the baseline lost most requests. These samples cannot establish a general speedup or a production service level.
+
+### Late responses after recovery
+
+The operator can reconcile an expired execution before the original adapter responds.
+The initial lock change preserved the recorded charge but returned HTTP 500 to the original caller.
+A successful response also caused the runner to attempt settlement twice.
+The runner now handles adapter errors before attempting a single ledger operation.
+A rejected ledger write rolls back before the API handles the conflict.
+
+Three authenticated API cases let the operator recover first.
+The adapter then reports success, failure or an uncertain effect.
+Each original request returns HTTP 409 with `execution_owner_lost`.
+The recovered run keeps one estimated charge, one artifact and one terminal event.
+Two fault cases interrupt settlement after the database flush.
+They verify that the original reservation remains available for reconciliation and no partial charge survives.

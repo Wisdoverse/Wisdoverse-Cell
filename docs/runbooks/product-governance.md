@@ -63,6 +63,8 @@ Use an operator with `execution:recover` for the affected company.
 After reconciliation, send `POST /api/v1/control-plane/executions/{run_id}/recover` with `company_id`, a redacted `reason` and `effects_reconciled: true`.
 Recovery closes the run as failed and charges the reserved ceiling as an estimate.
 Verify the terminal audit and the charge for each applicable budget.
+A late response from the original executor can return HTTP 409 with `execution_owner_lost`.
+Check the reconciled run before authorizing any new attempt.
 Resume traffic after all replicas use the same lock order.
 Follow the same drain procedure before rollback.
 

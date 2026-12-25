@@ -165,7 +165,9 @@ class ControlPlaneAgentRunner:
             # Persist both intent and RUNNING before any external side effect.
             await self._governance.checkpoint()
 
-        settled = False
+        failure: Exception | None = None
+        cost = None
+        estimated = True
         try:
             output = await self._execute_adapter(
                 agent,
@@ -177,39 +179,47 @@ class ControlPlaneAgentRunner:
             )
             if ticket is not None and self._governance is not None:
                 estimated = "cost_usd" not in output or output.get("cost_is_estimate") is True
-                cost = bounded_cost(output.get("cost_usd", ticket.ceiling_usd))
-                if estimated:
-                    cost = max(cost, ticket.ceiling_usd)
+                reported_cost = bounded_cost(output.get("cost_usd", ticket.ceiling_usd))
+                cost = max(reported_cost, ticket.ceiling_usd) if estimated else reported_cost
+        except Exception as exc:
+            failure = exc
+
+        if ticket is not None and self._governance is not None:
+            if cost is not None and cost > ticket.ceiling_usd:
+                failure = AgentWakeupError(
+                    "executor_cost_ceiling_exceeded",
+                    status_code=502,
+                    error_category="executor_contract",
+                )
+            try:
+                if (
+                    isinstance(failure, AgentWakeupError)
+                    and failure.error_category == "uncertain_effects"
+                ):
+                    await self._governance.mark_uncertain(ticket)
+                    raise failure
+                # Unknown costs are charged at the reserved ceiling.
                 await self._governance.settle(
                     ticket,
-                    cost_usd=cost,
-                    failed=cost > ticket.ceiling_usd,
-                    estimated=estimated,
+                    cost_usd=ticket.ceiling_usd if cost is None else cost,
+                    failed=failure is not None,
+                    estimated=cost is None or estimated,
                 )
-                settled = True
-                if cost > ticket.ceiling_usd:
-                    raise AgentWakeupError(
-                        "executor_cost_ceiling_exceeded",
-                        status_code=502,
-                        error_category="executor_contract",
-                    )
-        except Exception as exc:
-            error_category = (
-                exc.error_category if isinstance(exc, AgentWakeupError) else type(exc).__name__
-            )
-            error_message = exc.detail if isinstance(exc, AgentWakeupError) else str(exc)
-            if (
-                error_category == "uncertain_effects"
-                and ticket is not None
-                and self._governance is not None
-            ):
-                await self._governance.mark_uncertain(ticket)
-                raise
-            if ticket is not None and self._governance is not None and not settled:
-                # Unknown/failed work is conservatively charged its reserved ceiling.
-                await self._governance.settle(
-                    ticket, cost_usd=ticket.ceiling_usd, failed=True, estimated=True
-                )
+            except ExecutionDenied as exc:
+                # The API commits wakeup errors to preserve ordinary failure evidence.
+                await self._governance.rollback()
+                raise AgentWakeupError(
+                    exc.reason,
+                    status_code=exc.status_code,
+                    error_category="execution_denied",
+                    run_id=ticket.run_id,
+                ) from exc
+
+        if failure is not None:
+            if isinstance(failure, AgentWakeupError):
+                error_category, error_message = failure.error_category, failure.detail
+            else:
+                error_category, error_message = type(failure).__name__, str(failure)
             await fail_agent_wakeup_run(
                 self._repo,
                 agent,
@@ -226,13 +236,13 @@ class ControlPlaneAgentRunner:
             )
             if scheduled_heartbeat and self._governance is not None:
                 await self._governance.checkpoint()
-            if isinstance(exc, AgentWakeupError):
-                raise
+            if isinstance(failure, AgentWakeupError):
+                raise failure
             raise AgentWakeupError(
                 "agent_wakeup_failed",
                 status_code=502,
                 error_category=error_category,
-            ) from exc
+            ) from failure
 
         evidence_artifact_id = await complete_agent_wakeup_run(
             self._repo,
