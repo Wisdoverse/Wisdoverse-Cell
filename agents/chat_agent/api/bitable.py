@@ -115,7 +115,6 @@ async def confirm_update(req: ConfirmRequest) -> dict[str, Any]:
         bitable=bitable_service,
         claim_pending=get_pending_bitable_store(config).claim,
         renderer=require_tool_card_renderer(),
-        config=config,
     )
     _track_operation(result.operation_log)
     if result.operation_log is not None:
@@ -173,7 +172,6 @@ async def create_record(req: CreateRequest) -> dict[str, Any]:
         bitable=bitable_service,
         claim_pending=get_pending_bitable_store(config).claim,
         renderer=require_tool_card_renderer(),
-        config=config,
     )
     _track_operation(result.operation_log)
     if result.operation_log is not None:

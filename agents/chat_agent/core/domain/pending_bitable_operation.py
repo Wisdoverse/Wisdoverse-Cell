@@ -16,14 +16,14 @@ class PendingBitableOperation(BaseModel):
     operation: BitableOperation
     proposer_id: NonBlank
     table_id: NonBlank
-    fields: dict[NonBlank, JsonValue] = Field(min_length=1)
+    approved_fields: dict[NonBlank, JsonValue] = Field(min_length=1)
     record_id: NonBlank | None = None
 
     @model_validator(mode="after")
     def validate_review(self) -> "PendingBitableOperation":
         """Require reviewed fields and a record only for updates."""
-        if all(value is None for value in self.fields.values()):
-            raise ValueError("A proposal requires an effective field")
+        if any(value is None for value in self.approved_fields.values()):
+            raise ValueError("Approved fields cannot contain omitted values")
         if self.operation == "update" and self.record_id is None:
             raise ValueError("An update requires a record ID")
         if self.operation == "create" and "record_id" in self.model_fields_set:

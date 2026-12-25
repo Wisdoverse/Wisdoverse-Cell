@@ -17,7 +17,12 @@ from shared.core import (
 from shared.utils.logger import get_logger
 
 from .approval_ports import PendingBitableOperationStore, SensitiveActionApprovalPort
-from .bitable_operations import _format_fields_display, sanitize_fields
+from .bitable_operations import (
+    BitableLinkResolutionError,
+    _format_fields_display,
+    resolve_duplex_links,
+    sanitize_fields,
+)
 from .card_ports import ToolCardRendererPort
 from .config import ChatAgentCoreConfig
 from .domain.daily_progress import (
@@ -642,25 +647,37 @@ async def _propose_bitable_operation(
     if not isinstance(recipient, str) or not recipient.strip():
         return json.dumps({"error": "缺少发送确认卡片所需的用户或会话"}, ensure_ascii=False)
 
+    if not isinstance(fields, dict):
+        return json.dumps({"error": "确认字段必须是对象"}, ensure_ascii=False)
+
     record = {"record_id": record_id} if operation == "update" else {}
     try:
+        effective_fields = sanitize_fields(fields)
+        if not effective_fields:
+            return json.dumps({"error": "没有可供确认的字段"}, ensure_ascii=False)
         proposal = PendingBitableOperation(
             operation=operation,
             proposer_id=user_id,
             table_id=table_id or deps.config.feishu_bitable_table_id,
-            fields=fields,
+            approved_fields=effective_fields,
             **record,
         )
-    except ValidationError:
+    except ValueError:
         return json.dumps({"error": "缺少确认所需的用户、目标或字段"}, ensure_ascii=False)
 
-    effective_fields = sanitize_fields(proposal.fields, proposal.table_id)
-    if not effective_fields:
-        return json.dumps({"error": "没有可供确认的字段"}, ensure_ascii=False)
+    try:
+        approved_fields = await resolve_duplex_links(
+            proposal.approved_fields, proposal.table_id, bitable=deps.bitable, config=deps.config
+        )
+        proposal = PendingBitableOperation.model_validate(
+            {**proposal.model_dump(exclude_unset=True), "approved_fields": approved_fields}
+        )
+    except (BitableLinkResolutionError, ValidationError):
+        return json.dumps({"error": "无法确认完整的关联成员记录"}, ensure_ascii=False)
 
     store = _require_pending_bitable_store(deps.config)
     action_id = str(uuid.uuid4())
-    field_lines = _format_fields_display(effective_fields)
+    field_lines = _format_fields_display(proposal.approved_fields)
     if proposal.record_id is not None:
         card = deps.card_renderer.build_bitable_update_confirmation(
             title=title,
@@ -704,7 +721,7 @@ async def _propose_bitable_operation(
         action=f"propose_{proposal.operation}",
         table_id=proposal.table_id,
         record_id=proposal.record_id or "",
-        fields=proposal.fields,
+        fields=fields,
     )
     return json.dumps({"success": True, "card_sent": True}, ensure_ascii=False)
 

@@ -25,6 +25,7 @@ def tool_dependencies():
 
     mock_op = AsyncMock()
     mock_bitable = AsyncMock()
+    mock_bitable.list_fields.return_value = [{"field_name": "Assignee", "type": 11}]
     mock_messenger = AsyncMock()
     mock_contact_lookup = AsyncMock()
     mock_event_publisher = AsyncMock()
@@ -602,3 +603,56 @@ async def test_bitable_proposals_require_effective_fields(
         assert (send_message.await_count, save.await_count) == (0, 0)
         assert "error" in result
         assert not result.get("card_sent")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lookup", ["missing", "ambiguous"])
+async def test_duplex_proposal_requires_every_member_to_resolve_uniquely(
+    bitable_proposal, tool_dependencies, lookup
+):
+    propose, send_message, save = bitable_proposal
+    bitable = tool_dependencies["bitable"]
+    bitable.list_fields.return_value = [{"field_name": "Assignee", "type": 21}]
+
+    def member(record_id, open_id):
+        return {"record_id": record_id, "fields": {"Member": [{"id": open_id}]}}
+
+    rows = [member("rec_one", "ou_one")]
+    if lookup == "ambiguous":
+        bitable.list_records.side_effect = [
+            {"items": rows, "has_more": True, "page_token": "next"},
+            {"items": [member("rec_duplicate", "ou_one"), member("rec_two", "ou_two")]},
+        ]
+    else:
+        bitable.list_records.return_value = {"items": rows}
+
+    result = await propose("create", {"Assignee": [{"id": "ou_one"}, {"id": "ou_two"}]})
+
+    assert "error" in result
+    bitable.list_records.assert_awaited()
+    send_message.assert_not_awaited()
+    save.assert_not_awaited()
+    bitable.create_record.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fields, expect_metadata",
+    [
+        ({"Summary": "Reviewed", "Attachments": [{"id": "file_example"}]}, False),
+        ({"Assignee": [{"id": "ou_person"}]}, True),
+    ],
+)
+async def test_simple_bitable_proposal_preserves_values_without_member_lookup(
+    bitable_proposal, tool_dependencies, fields, expect_metadata
+):
+    propose, send_message, save = bitable_proposal
+    bitable = tool_dependencies["bitable"]
+
+    assert (await propose("create", fields))["card_sent"] is True
+
+    send_message.assert_awaited_once()
+    save.assert_awaited_once()
+    assert save.await_args.args[1].approved_fields == fields
+    assert bitable.list_fields.await_count == int(expect_metadata)
+    bitable.list_records.assert_not_awaited()

@@ -9,6 +9,7 @@ from agents.chat_agent.core.bitable_operations import (
     BitableOperationUseCase,
     BitableRejectCommand,
     _format_fields_display,
+    resolve_duplex_links,
     sanitize_fields,
 )
 from agents.chat_agent.core.config import ChatAgentCoreConfig
@@ -53,9 +54,9 @@ async def test_resolve_duplex_links_maps_open_ids_to_member_records() -> None:
         feishu_bitable_member_table_id="member-table",
     )
 
-    result = await BitableOperationUseCase().resolve_duplex_links(
+    result = await resolve_duplex_links(
         {"DRI": [{"id": "ou_1"}]},
-        "",
+        "task-table",
         bitable=bitable,
         config=config,
     )
@@ -69,6 +70,7 @@ async def test_resolve_duplex_links_maps_open_ids_to_member_records() -> None:
         app_token="app-token",
         table_id="member-table",
         page_size=100,
+        page_token=None,
     )
 
 
@@ -81,7 +83,7 @@ async def test_confirm_update_uses_pending_operation_and_returns_log_command() -
             operation="update",
             proposer_id="ou_1",
             record_id="rec_pending",
-            fields={"状态": "已完成"},
+            approved_fields={"状态": "已完成"},
             table_id="task-table",
         )
     )
@@ -91,7 +93,6 @@ async def test_confirm_update_uses_pending_operation_and_returns_log_command() -
         bitable=bitable,
         claim_pending=claim_pending,
         renderer=FeishuToolCardRenderer(),
-        config=ChatAgentCoreConfig(),
     )
 
     claim_pending.assert_awaited_once_with("act_1", "ou_1", "update")
@@ -119,11 +120,10 @@ async def test_create_record_returns_failure_card_and_log_command() -> None:
                 operation="create",
                 proposer_id="ou_1",
                 table_id="task-table",
-                fields={"任务": "测试"},
+                approved_fields={"任务": "测试"},
             )
         ),
         renderer=FeishuToolCardRenderer(),
-        config=ChatAgentCoreConfig(),
     )
 
     assert result.operation_log is not None
@@ -150,7 +150,7 @@ async def test_reject_operation_records_denial_and_log_command() -> None:
             return_value=PendingBitableOperation(
                 operation="update",
                 proposer_id="ou_1",
-                fields={"状态": "已完成"},
+                approved_fields={"状态": "已完成"},
                 table_id="task-table",
                 record_id="rec_1",
             )
@@ -186,7 +186,7 @@ async def test_reject_operation_surfaces_denial_tracking_failure() -> None:
                 operation="create",
                 proposer_id="ou_1",
                 table_id="task-table",
-                fields={"任务": "测试"},
+                approved_fields={"任务": "测试"},
             )
         ),
         renderer=FeishuToolCardRenderer(),

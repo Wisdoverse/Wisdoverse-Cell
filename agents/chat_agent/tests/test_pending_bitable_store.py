@@ -15,7 +15,7 @@ REVIEWED = {
     "proposer_id": "ou_owner",
     "table_id": "tbl_reviewed",
     "record_id": "rec_reviewed",
-    "fields": {"Status": "Done"},
+    "approved_fields": {"Status": "Done"},
 }
 
 
@@ -38,12 +38,16 @@ def redis_pipeline():
         json.dumps({**REVIEWED, "proposer_id": " "}),
         json.dumps({**REVIEWED, "table_id": ""}),
         json.dumps({**REVIEWED, "record_id": ""}),
-        json.dumps({**REVIEWED, "fields": {}}),
-        json.dumps({**REVIEWED, "fields": {"Status": None}}),
+        json.dumps({**REVIEWED, "approved_fields": {}}),
+        json.dumps({**REVIEWED, "approved_fields": {"Status": None}}),
+        json.dumps({
+            **{key: value for key, value in REVIEWED.items() if key != "approved_fields"},
+            "fields": {"Status": "Done"},
+        }),
     ],
     ids=[
         "invalid-json", "legacy", "blank-owner", "blank-table", "blank-record",
-        "empty-fields", "null-only-fields",
+        "empty-fields", "null-only-fields", "unreviewed-fields",
     ],
 )
 async def test_invalid_stored_proposal_cannot_be_claimed(redis_pipeline, raw):

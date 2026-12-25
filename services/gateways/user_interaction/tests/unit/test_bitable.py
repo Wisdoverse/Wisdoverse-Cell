@@ -140,7 +140,7 @@ async def test_confirm_update_returns_uncertain_result_on_failure(pending_store)
         proposer_id="ou_1",
         table_id="task-table",
         record_id="rec_test",
-        fields={"状态": "已完成"},
+        approved_fields={"状态": "已完成"},
     )
     with (
         patch.object(bitable_api, "bitable_service", new=AsyncMock()) as service,
@@ -164,7 +164,7 @@ async def test_create_record_returns_uncertain_result_on_failure(pending_store):
         operation="create",
         proposer_id="ou_1",
         table_id="task-table",
-        fields={"任务": "测试任务"},
+        approved_fields={"任务": "测试任务"},
     )
     with (
         patch.object(bitable_api, "bitable_service", new=AsyncMock()) as service,
@@ -187,7 +187,7 @@ async def test_confirm_update_success_returns_success_card(pending_store):
         proposer_id="ou_1",
         table_id="task-table",
         record_id="rec_ok",
-        fields={"状态": "已完成"},
+        approved_fields={"状态": "已完成"},
     )
     with (
         patch.object(bitable_api, "bitable_service", new=AsyncMock()) as service,
