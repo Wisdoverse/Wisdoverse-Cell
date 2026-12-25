@@ -2,7 +2,12 @@
 
 from datetime import date
 
-from shared.core import BitableTablePort, FeishuMessengerPort, OpenProjectWorkPackagePort
+from shared.core import (
+    BitableTablePort,
+    FeishuMessengerPort,
+    OpenProjectWorkPackage,
+    OpenProjectWorkPackageCollectionPort,
+)
 from shared.observability.privacy import hash_identifier
 from shared.utils.logger import get_logger
 
@@ -17,7 +22,7 @@ _DONE_STATUSES = {"closed", "done", "resolved", "已完成", "complete", "finish
 class ReportService:
     def __init__(
         self,
-        op_client: OpenProjectWorkPackagePort,
+        op_client: OpenProjectWorkPackageCollectionPort,
         bitable: BitableTablePort,
         *,
         card_renderer: PJMCardRendererPort,
@@ -30,13 +35,13 @@ class ReportService:
         self._messenger = messenger
         self._config = config or PJMCoreConfig()
 
-    async def _fetch_op_work_packages(self) -> list[dict]:
+    async def _fetch_op_work_packages(self) -> list[OpenProjectWorkPackage]:
         if not self._config.decompose_project_ids:
             return []
         wps = []
         for pid in self._config.decompose_project_ids:
             try:
-                items = await self._op.get_work_packages(project_id=int(pid))
+                items = await self._op.get_all_work_packages(project_id=int(pid))
                 wps.extend(items)
             except Exception as e:
                 logger.error("report_fetch_wp_failed", project_id=pid, error=str(e))
@@ -53,7 +58,7 @@ class ReportService:
         )
         return [r.get("fields", {}) for r in records]
 
-    def _extract_wp_fields(self, wp: dict) -> dict:
+    def _extract_wp_fields(self, wp: OpenProjectWorkPackage) -> dict:
         links = wp.get("_links", {})
         return {
             "id": wp.get("id"),

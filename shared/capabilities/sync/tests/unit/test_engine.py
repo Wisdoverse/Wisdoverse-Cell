@@ -13,8 +13,10 @@ from shared.capabilities.sync.core import (
     FeishuBitableSyncEngine,
     OpenProjectSyncEngine,
 )
+from shared.capabilities.sync.core.api_use_cases import SyncApiUseCase
 from shared.capabilities.sync.core.engine import SyncEngine
 from shared.capabilities.sync.core.mapper import DataMapper
+from shared.capabilities.sync.service.agent import SyncModule
 from shared.schemas.event import EventTypes
 
 
@@ -105,10 +107,13 @@ class FakeOpenProjectSyncOperation:
         log_id: int,
         records_processed: int,
         error: str | None = None,
+        *,
+        status: str,
     ) -> None:
         self.completed.append(
             {
                 "log_id": log_id,
+                "status": status,
                 "records_processed": records_processed,
                 "error": error,
             }
@@ -117,20 +122,10 @@ class FakeOpenProjectSyncOperation:
     async def get_mapping_by_op_id(self, op_id: int) -> object | None:
         return self.mappings_by_op_id.get(op_id)
 
-    async def upsert_mapping(
-        self,
-        *,
-        op_id: int,
-        record_id: str,
-        project_id: int | None = None,
-        title: str | None = None,
-    ) -> None:
-        self.mappings_by_op_id[op_id] = SimpleNamespace(
-            op_work_package_id=op_id,
-            feishu_record_id=record_id,
-            op_project_id=project_id,
-            title=title,
-        )
+    async def complete_create(self, reservation_id: int, record_id: str, title: str) -> None:
+        mapping = self.mappings_by_op_id[reservation_id]
+        mapping.feishu_record_id = record_id
+        mapping.title = title
 
     async def stage_event(self, event: object) -> None:
         self.staged_events.append(event)
@@ -145,6 +140,14 @@ class FakeOpenProjectSyncStore:
     @asynccontextmanager
     async def transaction(self):
         yield self.operation
+
+    async def reserve_create(self, op_id: int, project_id: int | None, target: str) -> int | None:
+        assert op_id not in self.operation.mappings_by_op_id
+        self.operation.mappings_by_op_id[op_id] = SimpleNamespace(
+            id=op_id, op_work_package_id=op_id, op_project_id=project_id,
+            feishu_record_id=None, bitable_target=target,
+        )
+        return op_id
 
     async def mark_event_published(self, event_id: str) -> None:
         self.published_event_ids.append(event_id)
@@ -217,7 +220,7 @@ def feishu_bitable_engine(fake_lock_store, fake_feishu_bitable_store, mock_op_cl
 @pytest.mark.asyncio
 async def test_openproject_sync_empty(openproject_engine, mock_op_client):
     """Return success with processed=0 when OpenProject has no work packages."""
-    mock_op_client.get_work_packages.return_value = []
+    mock_op_client.get_all_work_packages.return_value = []
     result = await openproject_engine.sync_to_bitable()
     assert result["status"] == "success"
     assert result["processed"] == 0
@@ -230,7 +233,7 @@ async def test_openproject_sync_creates_mapping(
     mock_bitable,
 ):
     """Create a Feishu record and mapping for a new OpenProject work package."""
-    mock_op_client.get_work_packages.return_value = [
+    mock_op_client.get_all_work_packages.return_value = [
         {
             "id": 100,
             "subject": "测试任务",
@@ -273,10 +276,11 @@ async def test_openproject_sync_updates_existing_mapping(
     fake_openproject_store.operation.mappings_by_op_id[100] = SimpleNamespace(
         op_work_package_id=100,
         feishu_record_id="rec_existing",
+        bitable_target=None,
         op_project_id=1,
         title="Old title",
     )
-    mock_op_client.get_work_packages.return_value = [
+    mock_op_client.get_all_work_packages.return_value = [
         {
             "id": 100,
             "subject": "Updated task",
@@ -324,7 +328,7 @@ async def test_openproject_sync_preserves_trace_id_on_decompose_event(
         event_publisher=event_publisher,
         decompose_filter=lambda project_id: project_id == 1,
     )
-    mock_op_client.get_work_packages.return_value = [
+    mock_op_client.get_all_work_packages.return_value = [
         {
             "id": 101,
             "subject": "Feature X",
@@ -378,7 +382,7 @@ async def test_openproject_sync_stages_decompose_event_before_publish(
     )
     engine._mark_sync_event_published = AsyncMock()
     engine._mark_sync_event_failed = AsyncMock()
-    mock_op_client.get_work_packages.return_value = [
+    mock_op_client.get_all_work_packages.return_value = [
         {
             "id": 101,
             "subject": "Feature X",
@@ -567,7 +571,7 @@ async def test_feishu_bitable_sync_publishes_staged_progress_event(
 @pytest.mark.asyncio
 async def test_full_sync(engine, mock_op_client, mock_bitable):
     """Full sync should call both split sync boundaries."""
-    mock_op_client.get_work_packages.return_value = []
+    mock_op_client.get_all_work_packages.return_value = []
     mock_bitable.list_all_records.return_value = []
 
     result = await engine.full_sync()
@@ -578,21 +582,94 @@ async def test_full_sync(engine, mock_op_client, mock_bitable):
 
 
 @pytest.mark.asyncio
-async def test_openproject_sync_handles_wp_error(
-    openproject_engine,
-    mock_op_client,
-    mock_bitable,
+async def test_full_sync_exposes_openproject_read_failure(engine, mock_op_client):
+    mock_op_client.get_all_work_packages.side_effect = RuntimeError("private-provider-body")
+
+    result = await engine.full_sync()
+
+    assert result["status"] == "partial_failure"
+    assert result["total_processed"] == 0
+    assert result["errors"] == ["openproject_read_failed"]
+    assert result["op_to_feishu"]["status"] == "failed"
+    assert result["feishu_to_op"]["status"] == "success"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count", [1, 25])
+async def test_openproject_sync_bounds_malformed_row_errors(
+    openproject_engine, mock_op_client, mock_bitable, fake_openproject_store, count,
 ):
-    """Record an error and continue when one work package fails to sync."""
-    mock_op_client.get_work_packages.return_value = [
-        {"id": 300, "subject": "失败任务", "_links": {}, "percentageDone": 0},
+    mock_op_client.get_all_work_packages.return_value = [
+        {"id": 300 + index, "_links": None, "subject": "private-provider-data"}
+        for index in range(count)
     ]
 
-    with patch("shared.capabilities.sync.core.openproject.engine.data_mapper") as mock_mapper:
-        mock_mapper.op_to_work_package_data.side_effect = ValueError("bad data")
+    result = await openproject_engine.sync_to_bitable()
 
-        result = await openproject_engine.sync_to_bitable()
-
-    assert result["status"] == "success"
+    assert result["status"] == "failed"
     assert result["processed"] == 0
-    assert len(result["errors"]) == 1
+    assert result["errors"][0] == "openproject_projection_failed: wp_id=300"
+    assert len(result["errors"]) == (1 if count == 1 else 11)
+    assert result["error"].startswith(f"{count} work packages failed: ")
+    assert "private-provider-data" not in result["error"]
+    [log] = fake_openproject_store.operation.completed
+    assert log["status"] == "failed"
+    assert log["error"] == result["error"]
+    mock_bitable.create_record.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("scope", "fault", "status", "event_type"),
+    [
+        ("feishu_bitable", "read", "failed", EventTypes.SYNC_FAILED),
+        ("full", "read", "partial_failure", EventTypes.SYNC_COMPLETED),
+        ("full", "both_reads", "failed", EventTypes.SYNC_FAILED),
+        ("full", "row", "success", EventTypes.SYNC_COMPLETED),
+    ],
+)
+async def test_reverse_sync_diagnostics_are_safe_in_api_log_and_outbox(
+    engine, mock_bitable, mock_op_client, fake_feishu_bitable_store,
+    scope, fault, status, event_type,
+):
+    sentinel = "synthetic-provider-private-error"
+    if fault in {"read", "both_reads"}:
+        mock_bitable.list_all_records.side_effect = RuntimeError(sentinel)
+        expected = ["feishu_bitable_read_failed"]
+        if fault == "both_reads":
+            mock_op_client.get_all_work_packages.side_effect = RuntimeError(sentinel)
+            expected.insert(0, "openproject_read_failed")
+    else:
+        mock_bitable.list_all_records.return_value = [
+            {"record_id": sentinel, "fields": {DataMapper.FIELD_PARENT_OP_ID: sentinel}},
+            {"record_id": "rec_11", "fields": {DataMapper.FIELD_PARENT_OP_ID: 11}},
+        ]
+        mock_op_client.update_work_package.side_effect = RuntimeError(sentinel)
+        expected = ["feishu_bitable_record_invalid", "feishu_bitable_progress_failed: wp_id=11"]
+
+    outbox = AsyncMock()
+    publisher = AsyncMock()
+    publisher.publish.return_value = True
+    agent = SyncModule(event_publisher=publisher, outbox_store=outbox)
+    agent._sync_engine = engine
+    sync_api = SyncApiUseCase(agent)
+    trigger = (
+        sync_api.trigger_sync if scope == "full" else sync_api.trigger_feishu_bitable_sync
+    )
+    response = await trigger()
+
+    events = [call.args[0] for call in outbox.add.await_args_list]
+    assert [event.event_type for event in events] == [EventTypes.SYNC_STARTED, event_type]
+    assert events[1].payload["scope"] == scope
+    assert response["status"] == status
+    assert response["total_processed"] == 0
+    [log] = fake_feishu_bitable_store.operation.completed
+    if event_type == EventTypes.SYNC_FAILED:
+        assert response["error"] == events[1].payload["error"] == "; ".join(expected)
+        assert response["errors"] == (expected if scope == "full" else [])
+    else:
+        assert response["errors"] == events[1].payload["errors"] == expected
+        assert events[1].payload["synced_count"] == 0
+    assert log["error"] == (None if fault == "row" else "feishu_bitable_read_failed")
+    assert sentinel not in str(response)
+    assert sentinel not in str(events[1].payload)

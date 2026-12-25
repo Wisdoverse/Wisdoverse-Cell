@@ -33,6 +33,9 @@ class SyncMappingQueryRepository(Protocol):
     async def list_all(self) -> Sequence[SyncMappingRecord]:
         """Return persisted sync mapping rows."""
 
+    async def list_pending_creates(self) -> Sequence[SyncMappingRecord]:
+        """Return unresolved Bitable creation rows."""
+
 
 class SyncMappingQueryService:
     """Application use case for listing sync mapping read models."""
@@ -40,6 +43,9 @@ class SyncMappingQueryService:
     def __init__(self, repository: SyncMappingQueryRepository):
         self._repository = repository
 
-    async def list_mappings(self) -> list[SyncMappingView]:
-        rows = await self._repository.list_all()
+    async def list_mappings(self, *, pending_create: bool = False) -> list[SyncMappingView]:
+        rows = (
+            await self._repository.list_pending_creates()
+            if pending_create else await self._repository.list_all()
+        )
         return [SyncMappingView.from_row(row) for row in rows]

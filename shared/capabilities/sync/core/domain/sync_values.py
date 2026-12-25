@@ -84,6 +84,7 @@ class SyncMappingRecord:
     title: str | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
+    bitable_target: str | None = None
 
     def __post_init__(self) -> None:
         if self.id is not None and int(self.id) <= 0:
@@ -108,6 +109,7 @@ class SyncMappingRecord:
             title=getattr(row, "title", None),
             created_at=getattr(row, "created_at", None),
             updated_at=getattr(row, "updated_at", None),
+            bitable_target=getattr(row, "bitable_target", None),
         )
 
 

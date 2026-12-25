@@ -70,6 +70,35 @@ termination on timeout or cancellation. External HTTP execution has redirect
 handling disabled and bounded request/response behavior. These controls reduce
 exposure but do not establish native executor conformance or certify a runtime.
 
+## Recover an OpenProject projection
+
+Sync reserves each new work package in PostgreSQL before it sends a Bitable create request.
+The reservation identifies the original Bitable destination. A later sync can recover a record after an acknowledgement or a local commit fails.
+
+The unique work package ID allows one reservation to win a concurrent insert.
+Only that insert permits a create request. Pending reservations permit a lookup. Linked mappings permit an update.
+Only a definite rejection can release a reservation automatically.
+If the provider honors those rejections, retries cannot issue a second accepted create for that work package.
+
+1. List unresolved work packages with `GET /api/v1/sync/mappings?pending_create=true`.
+2. Verify the configured Base and table against the original destination.
+3. Check records in that table for the exact numeric OpenProject work package ID.
+4. If exactly one record matches, trigger OpenProject sync again.
+5. If multiple records match, ask the table owner to resolve the conflict before retrying.
+
+A retry leaves the reservation pending when the target changes or the lookup finds no unique record.
+A documented provider rejection can release a reservation when the provider rejected the create before writing.
+After correcting that error, retry the sync. [Feishu create record errors](https://open.feishu.cn/document/server-docs/docs/bitable-v1/app-table-record/create)
+
+Pause all Sync writers before a manual mapping repair.
+For a legacy mapping without a destination, link only the record verified by the table owner.
+Release an outstanding reservation only after the provider confirms that the create did not commit.
+Record the work package, verified destination, decision, and reviewer in the deployment audit.
+
+Stop old Sync writers before applying the migration.
+Reconcile historical uncertain writes that have no local mapping before enabling the new writer.
+Resolve outstanding create reservations before rolling back to an older writer.
+
 ## Review and accept work
 
 The first-success CLI currently demonstrates a synthetic report through a real

@@ -4,7 +4,8 @@ SyncModule repository layer.
 import inspect
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, or_, select, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.schemas.event import Event
@@ -30,6 +31,36 @@ class SyncMappingRepository:
         )
         mapping = result.scalar_one_or_none()
         return SyncMappingRecord.from_record(mapping) if mapping else None
+
+    async def reserve_create(self, op_id: int, project_id: int | None, target: str) -> int | None:
+        result = await self.session.execute(
+            insert(SyncMapping)
+            .values(op_work_package_id=op_id, op_project_id=project_id, bitable_target=target)
+            .on_conflict_do_nothing(index_elements=[SyncMapping.op_work_package_id])
+            .returning(SyncMapping.id)
+        )
+        return result.scalar_one_or_none()
+
+    async def complete_create(self, reservation_id: int, record_id: str, title: str) -> None:
+        result = await self.session.execute(
+            update(SyncMapping)
+            .where(
+                SyncMapping.id == reservation_id,
+                or_(SyncMapping.feishu_record_id.is_(None), SyncMapping.feishu_record_id == record_id),
+            )
+            .values(feishu_record_id=record_id, title=title)
+            .returning(SyncMapping.id)
+        )
+        if result.scalar_one_or_none() is None:
+            raise RuntimeError("projection_reservation_conflict")
+
+    async def release_create(self, reservation_id: int) -> None:
+        await self.session.execute(
+            delete(SyncMapping).where(
+                SyncMapping.id == reservation_id,
+                SyncMapping.feishu_record_id.is_(None),
+            )
+        )
 
     async def upsert(
         self,
@@ -61,7 +92,17 @@ class SyncMappingRepository:
         return SyncMappingRecord.from_record(mapping)
 
     async def list_all(self) -> list[SyncMappingRecord]:
-        result = await self.session.execute(select(SyncMapping))
+        result = await self.session.execute(
+            select(SyncMapping).where(or_(
+                SyncMapping.feishu_record_id.is_not(None), SyncMapping.bitable_target.is_(None),
+            ))
+        )
+        return [SyncMappingRecord.from_record(row) for row in result.scalars().all()]
+
+    async def list_pending_creates(self) -> list[SyncMappingRecord]:
+        result = await self.session.execute(
+            select(SyncMapping).where(SyncMapping.feishu_record_id.is_(None))
+        )
         return [SyncMappingRecord.from_record(row) for row in result.scalars().all()]
 
     async def _get_row_by_op_id(self, op_id: int) -> SyncMapping | None:
@@ -182,12 +223,19 @@ class SyncLogRepository:
         await self.session.flush()
         return log
 
-    async def complete(self, log_id: int, records_processed: int, error: str | None = None):
+    async def complete(
+        self,
+        log_id: int,
+        records_processed: int,
+        error: str | None = None,
+        *,
+        status: str | None = None,
+    ) -> None:
         result = await self.session.execute(
             select(SyncLog).where(SyncLog.id == log_id)
         )
         log = result.scalar_one()
-        log.status = "failed" if error else "completed"
+        log.status = status or ("failed" if error else "completed")
         log.records_processed = records_processed
         log.error_message = error
         log.completed_at = datetime.now(UTC)

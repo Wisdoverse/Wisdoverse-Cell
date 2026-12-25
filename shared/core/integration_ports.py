@@ -28,7 +28,7 @@ class OpenProjectWorkPackagePort(Protocol):
         filters: str | None = None,
         page_size: int = 100,
     ) -> list[OpenProjectWorkPackage]:
-        """Return work packages visible to the configured integration user."""
+        """Return one page of visible work packages."""
 
     async def get_work_package(self, wp_id: int) -> OpenProjectWorkPackage:
         """Return one work package by OpenProject ID."""
@@ -56,6 +56,23 @@ class OpenProjectWorkPackagePort(Protocol):
 
     async def close(self) -> None:
         """Release adapter resources."""
+
+
+@runtime_checkable
+class OpenProjectWorkPackageCollectionPort(Protocol):
+    """Read complete OpenProject work-package collections."""
+
+    async def get_all_work_packages(
+        self,
+        *,
+        project_id: int | None = None,
+        filters: str | None = None,
+    ) -> list[OpenProjectWorkPackage]:
+        """Return all visible matches after validation or raise on an incomplete read."""
+
+
+class BitableCreateRejected(RuntimeError):
+    """The provider rejected the record before writing it."""
 
 
 @runtime_checkable
@@ -112,6 +129,14 @@ class BitableTablePort(Protocol):
         table_id: str | None = None,
     ) -> dict[str, Any]:
         """Create a table field and return adapter-specific metadata."""
+
+
+class BitableProjectionPort(BitableTablePort, Protocol):
+    """Bitable operations with a durable identity for the configured target."""
+
+    @property
+    def projection_target(self) -> str:
+        """Return the opaque identity of the target used by default calls."""
 
 
 @runtime_checkable

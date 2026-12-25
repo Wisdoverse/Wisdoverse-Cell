@@ -13,6 +13,7 @@ from shared.core import (
     GitLabMergeRequestNotePort,
     GitLabMergeRequestPort,
     OpenClawIntegrationPort,
+    OpenProjectWorkPackageCollectionPort,
     OpenProjectWorkPackagePort,
     WecomMessengerPort,
 )
@@ -28,6 +29,7 @@ from shared.integrations.wecom.adapter import WecomChannelAdapter
 def test_openproject_client_satisfies_work_package_port() -> None:
     client = OpenProjectClient(base_url="https://openproject.example", api_key="test")
     assert isinstance(client, OpenProjectWorkPackagePort)
+    assert isinstance(client, OpenProjectWorkPackageCollectionPort)
 
 
 def test_wecom_adapter_satisfies_named_messenger_port() -> None:

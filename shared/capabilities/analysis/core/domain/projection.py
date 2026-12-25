@@ -2,7 +2,7 @@
 
 Seeds the Published-Language read-model that Analysis use cases will
 consume in place of direct source-domain reads
-(`OpenProjectWorkPackagePort.get_work_packages`,
+(`OpenProjectWorkPackageCollectionPort.get_all_work_packages`,
 `BitableTablePort.list_all_records`) per ``data-ownership.md`` rule 4
 ("Analysis reads only projections"), the §2.9 broken Customer/Supplier
 finding in ``module-boundaries.md``, and audit row DDD-004.
@@ -24,7 +24,7 @@ Projection contract (rule from `data-ownership.md` §1.8):
   source-domain events (`pjm.decomposition-*`, `sync.completed`,
   `qa.acceptance-completed`, etc.) and writes the projected rows.
 - Analysis must depend only on `WorkPackageProjectionPort`; the
-  existing `OpenProjectWorkPackagePort` and `BitableTablePort`
+  existing `OpenProjectWorkPackageCollectionPort` and `BitableTablePort`
   imports in `daily_report.py` and `weekly_report.py` are migrated
   to read through this port instead.
 """

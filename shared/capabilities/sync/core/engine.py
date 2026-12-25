@@ -1,12 +1,13 @@
 """Compatibility orchestrator for split sync capability engines."""
 
-from typing import Any, Callable
+from typing import Any, Callable, Protocol
 
 from shared.core import (
-    BitableTablePort,
     EventPublisher,
+    OpenProjectWorkPackageCollectionPort,
     OpenProjectWorkPackagePort,
 )
+from shared.core.integration_ports import BitableProjectionPort
 
 from .domain.sync_operation import SyncOperationStatus, combine_side_statuses
 from .feishu_bitable import FeishuBitableSyncEngine
@@ -46,6 +47,10 @@ def _coerce_status(raw: str) -> SyncOperationStatus:
     return _STATUS_TO_ENUM.get(raw, SyncOperationStatus.PARTIAL_FAILURE)
 
 
+class _SyncOpenProjectPort(OpenProjectWorkPackageCollectionPort, OpenProjectWorkPackagePort, Protocol):
+    """Provide collection reads and progress updates for Sync."""
+
+
 class SyncEngine:
     """Orchestrate OpenProject and Feishu Bitable sync boundaries.
 
@@ -60,8 +65,8 @@ class SyncEngine:
         openproject_store: OpenProjectSyncStore,
         lock_store: SyncLockStore,
         feishu_bitable_store: FeishuBitableSyncStore,
-        op_client: OpenProjectWorkPackagePort,
-        bitable: BitableTablePort,
+        op_client: _SyncOpenProjectPort,
+        bitable: BitableProjectionPort,
         event_publisher: EventPublisher | None = None,
         decompose_filter: Callable[[int], bool] | None = None,
         member_table_app_token: str | None = None,
@@ -136,9 +141,21 @@ class SyncEngine:
         ):
             combined = SyncOperationStatus.SKIPPED
 
-        return {
+        errors: list[str] = []
+        failures: list[str] = []
+        for side_result in (op_result, feishu_result):
+            error = side_result.get("error")
+            if error:
+                failures.append(error)
+            errors.extend(side_result.get("errors") or ([error] if error else []))
+
+        result = {
             "status": _ENUM_TO_STATUS[combined],
             "total_processed": total,
+            "errors": errors,
             "op_to_feishu": op_result,
             "feishu_to_op": feishu_result,
         }
+        if combined is SyncOperationStatus.FAILED:
+            result["error"] = "; ".join(failures) or "sync_scope_failed"
+        return result

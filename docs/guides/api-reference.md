@@ -462,6 +462,24 @@ Decomposition status responses use these workflow states:
 | `POST` | `/api/bitable/create` | Confirm a proposed Bitable create through the chat-agent boundary |
 | `POST` | `/webhook/feishu` | Receive Feishu webhook traffic |
 
+## OpenProject sync results
+
+`POST /api/v1/sync/openproject/trigger` reads every page visible to the configured OpenProject user before it writes Bitable records.
+Sync keeps the original query scope and requests a stable sort.
+OpenProject uses one-based page numbers and reports the total collection size. [OpenProject work packages](https://www.openproject.org/docs/api/endpoints/work-packages/)
+
+| HTTP | Status | Operator result |
+|---|---|---|
+| 200 | `success` | All selected records completed. An empty collection has a count of zero. |
+| 200 | `partial_failure` | Some records completed. The response includes the committed count and row diagnostics. |
+| 502 | `failed` | The source read failed or every selected record failed. |
+| 200 | `skipped` | Another sync holds the lock. |
+
+`total_processed` counts completed projections. A provider can accept a write before the local mapping commits.
+`GET /api/v1/sync/mappings?pending_create=true` lists work packages whose mapping lacks a Bitable record ID.
+The default query omits new reservations and preserves the existing view of legacy mappings.
+See [projection recovery](../runbooks/product-governance.md#recover-an-openproject-projection).
+
 ## Analysis, Sync, Quality, Development, and Evolution APIs
 
 | Module | Method | Path | Purpose |

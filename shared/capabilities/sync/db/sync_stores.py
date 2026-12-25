@@ -121,26 +121,16 @@ class _SqlAlchemyOpenProjectSyncOperation(OpenProjectSyncOperation):
         log_id: int,
         records_processed: int,
         error: str | None = None,
+        *,
+        status: str,
     ) -> None:
-        await self._log_repo.complete(log_id, records_processed, error)
+        await self._log_repo.complete(log_id, records_processed, error, status=status)
 
     async def get_mapping_by_op_id(self, op_id: int) -> SyncMappingRecord | None:
         return await self._mapping_repo.get_by_op_id(op_id)
 
-    async def upsert_mapping(
-        self,
-        *,
-        op_id: int,
-        record_id: str,
-        project_id: int | None = None,
-        title: str | None = None,
-    ) -> SyncMappingRecord:
-        return await self._mapping_repo.upsert(
-            op_id=op_id,
-            record_id=record_id,
-            project_id=project_id,
-            title=title,
-        )
+    async def complete_create(self, reservation_id: int, record_id: str, title: str) -> None:
+        await self._mapping_repo.complete_create(reservation_id, record_id, title)
 
     async def stage_event(self, event: Event) -> None:
         await self._outbox_repo.add(event)
@@ -158,6 +148,14 @@ class SqlAlchemyOpenProjectSyncStore(OpenProjectSyncStore):
     ) -> AsyncIterator[OpenProjectSyncOperation]:
         async with self._db_manager.session() as session:
             yield _SqlAlchemyOpenProjectSyncOperation(session)
+
+    async def reserve_create(self, op_id: int, project_id: int | None, target: str) -> int | None:
+        async with self._db_manager.session() as session:
+            return await SyncMappingRepository(session).reserve_create(op_id, project_id, target)
+
+    async def release_create(self, reservation_id: int) -> None:
+        async with self._db_manager.session() as session:
+            await SyncMappingRepository(session).release_create(reservation_id)
 
     async def mark_event_published(self, event_id: str) -> None:
         async with self._db_manager.session() as session:

@@ -20,29 +20,13 @@ class _FakeOpenProject:
     def __init__(self, work_packages: list[dict[str, Any]]):
         self._work_packages = work_packages
 
-    async def get_work_packages(
+    async def get_all_work_packages(
         self,
+        *,
         project_id: int | None = None,
         filters: str | None = None,
-        page_size: int = 100,
     ) -> list[dict[str, Any]]:
         return list(self._work_packages)
-
-    async def get_work_package(self, wp_id: int) -> dict[str, Any]:
-        raise NotImplementedError
-
-    async def update_work_package(
-        self, wp_id: int, data: dict[str, Any]
-    ) -> dict[str, Any]:
-        raise NotImplementedError
-
-    async def create_work_package(
-        self, project_id: int, data: dict[str, Any]
-    ) -> dict[str, Any]:
-        raise NotImplementedError
-
-    async def close(self) -> None:
-        pass
 
 
 class _FakeBitable:

@@ -8,7 +8,7 @@ can stop reading those domains directly. Per `data-ownership.md`
 side that consumers (e.g. `sync.completed` event handlers) call.
 
 The updater is intentionally pure: it depends on the typed source
-ports (`OpenProjectWorkPackagePort`, `BitableTablePort`) and the
+ports (`OpenProjectWorkPackageCollectionPort`, `BitableTablePort`) and the
 typed projection write port (`WorkPackageProjectionWriter`). It
 performs the field-by-field translation from source-domain shapes
 to projection value objects and upserts row-at-a-time so failures
@@ -24,7 +24,11 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
-from shared.core import BitableTablePort, OpenProjectWorkPackagePort
+from shared.core import (
+    BitableTablePort,
+    OpenProjectWorkPackage,
+    OpenProjectWorkPackageCollectionPort,
+)
 from shared.utils.logger import get_logger
 
 from .domain.projection import (
@@ -102,7 +106,7 @@ def _parse_optional_datetime(value: Any) -> datetime | None:
         return None
 
 
-def _project_work_package(wp: dict[str, Any]) -> WorkPackageProjection:
+def _project_work_package(wp: OpenProjectWorkPackage) -> WorkPackageProjection:
     """Translate one OpenProject work package dict into a projection."""
     links = wp.get("_links", {}) or {}
     project_href = (links.get("project") or {}).get("href") or ""
@@ -178,7 +182,7 @@ class ProjectionUpdater:
     def __init__(
         self,
         *,
-        op_client: OpenProjectWorkPackagePort,
+        op_client: OpenProjectWorkPackageCollectionPort,
         bitable: BitableTablePort,
         writer: WorkPackageProjectionWriter,
         bitable_app_token: str | None = None,
@@ -195,7 +199,7 @@ class ProjectionUpdater:
     ) -> int:
         """Pull work packages from OpenProject and upsert the projection."""
         try:
-            work_packages = await self._op.get_work_packages(project_id=project_id)
+            work_packages = await self._op.get_all_work_packages(project_id=project_id)
         except Exception as exc:
             logger.error("projection_refresh_op_fetch_failed", error=str(exc))
             return 0

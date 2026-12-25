@@ -16,6 +16,9 @@ PYTEST_PUBLIC_PATHS = \
 	tests/unit/test_docker_contracts.py \
 	tests/unit/test_middleware.py \
 	tests/unit/test_outbox_dispatcher_plugins.py \
+	tests/unit/test_openproject_collection.py \
+	shared/capabilities/sync/tests/unit/test_engine.py \
+	shared/capabilities/sync/tests/unit/test_scope_execution_use_cases.py \
 	tests/unit/test_tracing.py \
 	shared/observability/tests/test_privacy.py \
 	tests/unit/test_rust_python_migration_audit.py \

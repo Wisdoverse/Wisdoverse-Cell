@@ -10,7 +10,7 @@ from shared.app import AgentRuntime
 
 
 def test_channel_gateway_app_uses_shared_runtime() -> None:
-    paths = {route.path for route in app.routes if hasattr(route, "path")}
+    paths = app.openapi()["paths"]
 
     assert isinstance(app.state.runtime, AgentRuntime)
     assert app.state.runtime.agent_id == "channel-gateway"

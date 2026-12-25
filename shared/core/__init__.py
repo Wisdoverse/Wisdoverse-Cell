@@ -10,6 +10,7 @@ from .integration_ports import (
     GitLabMergeRequestNotePort,
     GitLabMergeRequestPort,
     OpenClawIntegrationPort,
+    OpenProjectWorkPackageCollectionPort,
     OpenProjectWorkPackagePort,
     WecomMessengerPort,
 )
@@ -73,6 +74,7 @@ __all__ = [
     "OpenProjectLinkRef",
     "OpenProjectLinks",
     "OpenProjectWorkPackage",
+    "OpenProjectWorkPackageCollectionPort",
     "OpenProjectWorkPackagePort",
     "WecomMessengerPort",
     "QA_API_STATUS_ERROR",

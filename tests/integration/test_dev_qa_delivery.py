@@ -928,10 +928,10 @@ async def test_verified_dev_qa_recovery_crosses_broker_and_survives_restart(dev_
                     )
 
                     reads = list(fixture.requests)
-                    for event in (unavailable, completed):
-                        await redis.delete(bus._processed_event_key("dev-agent", event.event_id))
-                        assert await bus.publish(event)
-                        await wait_for_ack("dev-agent", event)
+                    for redelivery in (unavailable, completed):
+                        await redis.delete(bus._processed_event_key("dev-agent", redelivery.event_id))
+                        assert await bus.publish(redelivery)
+                        await wait_for_ack("dev-agent", redelivery)
                     assert await dev.handle_request(status_request) == accepted
                     assert fixture.requests == reads
                     assert await bus.get_dead_letter_count() == 0

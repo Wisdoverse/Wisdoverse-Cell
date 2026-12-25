@@ -18,6 +18,7 @@ class SyncMapping(Base):
     id = Column(Integer, primary_key=True)
     op_work_package_id = Column(Integer, nullable=False, unique=True, index=True)
     feishu_record_id = Column(String(64), index=True)
+    bitable_target = Column(String(64))
     op_project_id = Column(Integer)
     title = Column(String(500))
     last_op_update = Column(DateTime(timezone=True))
@@ -44,7 +45,10 @@ class SyncLog(Base):
     __tablename__ = "sync_agent_logs"
     __table_args__ = (
         CheckConstraint("sync_type IN ('op_to_feishu', 'feishu_to_op', 'full')", name="ck_sync_type"),
-        CheckConstraint("status IN ('started', 'completed', 'failed')", name="ck_sync_status"),
+        CheckConstraint(
+            "status IN ('started', 'completed', 'partial_failure', 'failed')",
+            name="ck_sync_status",
+        ),
     )
 
     id = Column(Integer, primary_key=True)

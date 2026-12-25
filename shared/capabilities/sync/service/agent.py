@@ -177,24 +177,21 @@ class SyncModule(BaseAgent):
     async def publish_sync_event_via_outbox(self, event: Event) -> None:
         await self._application.publish_sync_event_via_outbox(event)
 
-    def record_sync_success(
+    def record_sync_outcome(
         self,
         *,
         triggered_by: str,
         scope: str,
+        status: str,
         synced_count: int,
         duration_seconds: float,
     ) -> None:
         if not _metrics_available:
             return
-        SYNC_RUNS.labels(triggered_by=triggered_by, status="success").inc()
-        SYNC_DURATION.observe(duration_seconds)
-        SYNC_RECORDS_PROCESSED.labels(direction=scope).inc(synced_count)
-
-    def record_sync_failure(self, *, triggered_by: str) -> None:
-        if not _metrics_available:
-            return
-        SYNC_RUNS.labels(triggered_by=triggered_by, status="failed").inc()
+        SYNC_RUNS.labels(triggered_by=triggered_by, status=status).inc()
+        if status in {"success", "partial_failure"}:
+            SYNC_DURATION.observe(duration_seconds)
+            SYNC_RECORDS_PROCESSED.labels(direction=scope).inc(synced_count)
 
     async def publish_pending_sync_events(self, limit: int = 100) -> dict[str, int]:
         """
