@@ -226,7 +226,7 @@ async def _seed(factory, *, budget=True, approval_required=False):
         )
 
 
-async def _review_delivery(factory, client, scoped_url, seeded, artifact_id, provenance_check):
+async def _review_delivery(factory, client, scoped_url, seeded, artifact_id):
     work_url = scoped_url.removesuffix("/delivery")
     company_id = seeded.work.company_id
     work_item_id = seeded.work.work_item_id
@@ -237,7 +237,6 @@ async def _review_delivery(factory, client, scoped_url, seeded, artifact_id, pro
         "verdict": "accepted",
         "reason": "Reviewed each child's source evidence.",
     }
-    phase, walkthrough_only = provenance_check or (None, None)
 
     async def outcome_state():
         async with factory() as session:
@@ -264,27 +263,25 @@ async def _review_delivery(factory, client, scoped_url, seeded, artifact_id, pro
             artifact.artifact_type = artifact_type.value
             artifact.created_by_agent_id = creator
 
-    async def reject_provenance(route, body):
+    async def reject_provenance(phase, route, body):
         before = await outcome_state()
         for pair in product(ArtifactType, ("pjm-agent", None, "dev-agent")):
-            is_walkthrough = pair[0] == ArtifactType.RUN_WALKTHROUGH
-            if pair == _NATIVE_PROVENANCE or is_walkthrough != walkthrough_only:
+            if pair == _NATIVE_PROVENANCE:
                 continue
             await set_provenance(*pair)
             read = await client.get(scoped_url, params=seeded.selectors)
             assert (read.status_code, read.headers.get("X-Error-Code")) == (
                 409, "control_plane.delivery_evidence_integrity_failed",
-            ), pair
+            ), (phase, pair)
             denied = await client.post(f"{work_url}/{route}", json=body)
             assert (
                 denied.status_code,
                 denied.headers.get("X-Error-Code"),
                 await outcome_state() == before,
-            ) == (409, "control_plane.native_delivery_artifact_required", True), pair
+            ) == (409, "control_plane.native_delivery_artifact_required", True), (phase, pair)
         await set_provenance(*_NATIVE_PROVENANCE)
 
-    if phase == "first":
-        await reject_provenance("accept", review_body)
+    await reject_provenance("first", "accept", review_body)
     outcome = await client.post(f"{work_url}/accept", json=review_body)
     assert outcome.status_code == 200, outcome.text
     acceptance_id = outcome.json()["acceptance"]["acceptance_id"]
@@ -293,14 +290,12 @@ async def _review_delivery(factory, client, scoped_url, seeded, artifact_id, pro
     assert {review.acceptance_id for review in reviews} == {acceptance_id}
     assert sum(action == "outcome.accepted" for _, action, _ in audits) == 1
 
-    if phase == "replay":
-        await reject_provenance("accept", review_body)
+    await reject_provenance("replay", "accept", review_body)
     replay = await client.post(f"{work_url}/accept", json=review_body)
     assert replay.status_code == 200 and replay.json() == outcome.json(), replay.text
     assert await outcome_state() == before_close
 
-    if phase == "close":
-        await reject_provenance("close", close_body)
+    await reject_provenance("close", "close", close_body)
     closed = await client.post(f"{work_url}/close", json=close_body)
     assert closed.status_code == 200 and closed.json()["status"] == "completed", closed.text
     closed_work, closed_reviews, closed_audits = await outcome_state()
@@ -310,7 +305,7 @@ async def _review_delivery(factory, client, scoped_url, seeded, artifact_id, pro
     assert [command for _, _, command in closed_audits - audits] == ["close"]
 
 
-async def _exercise_delivery(factory, monkeypatch, provenance_check, *, concurrent=False):
+async def _exercise_delivery(factory, monkeypatch, *, concurrent=False):
     seeded = await _seed(factory)
     scoped_url = f"/api/v1/control-plane/work-items/{seeded.work.work_item_id}/delivery"
     owner_context = dict(seeded.owner_context)
@@ -480,7 +475,7 @@ async def _exercise_delivery(factory, monkeypatch, provenance_check, *, concurre
             "verdict": "accepted", "reason": "A copy with identical bytes.",
         })
         assert other_artifact.status_code == 409 and "native_delivery_artifact_required" in other_artifact.text
-        await _review_delivery(factory, client, scoped_url, seeded, artifact_id, provenance_check)
+        await _review_delivery(factory, client, scoped_url, seeded, artifact_id)
         assert (await client.get(scoped_url, params=seeded.selectors)).json() == result.json()
 
         async with factory() as session:
@@ -510,37 +505,19 @@ def native_flags(monkeypatch):
     monkeypatch.setattr(settings, "control_plane_operators_json", "")
 
 
-@pytest.fixture(
-    params=[
-        pytest.param(None, id="valid"),
-        *(
-            pytest.param((phase, walkthrough), id=f"{phase}-{field}")
-            for phase, (walkthrough, field) in product(
-                ("first", "replay", "close"), ((False, "type"), (True, "creator"))
-            )
-        ),
-    ]
-)
-def provenance_check(request):
-    return request.param
-
-
 @pytest.mark.asyncio
 async def test_delivery_recovers_lost_response_and_settles_once(
     parent_delivery_sessions,
     native_flags,
     monkeypatch,
-    provenance_check,
 ):
-    await _exercise_delivery(parent_delivery_sessions, monkeypatch, provenance_check)
+    await _exercise_delivery(parent_delivery_sessions, monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_delivery_postgres_run_and_reservation_are_durable(
-    native_flags, monkeypatch, provenance_check
-):
+async def test_delivery_postgres_run_and_reservation_are_durable(native_flags, monkeypatch):
     async with _postgres_schema_factory("native_parent_delivery") as factory:
-        await _exercise_delivery(factory, monkeypatch, provenance_check, concurrent=True)
+        await _exercise_delivery(factory, monkeypatch, concurrent=True)
 
 
 @pytest.mark.parametrize(
