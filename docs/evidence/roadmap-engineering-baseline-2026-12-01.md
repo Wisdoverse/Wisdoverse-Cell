@@ -728,6 +728,6 @@ These cases measure correctness. The 100× accepted-workflow latency target and 
 ## PJM approval and recovery on 2026-12-25
 
 The [PJM evidence](pjm-approved-writes.md) covers confirmed OpenProject IDs, lost acknowledgements and human approval.
-The archive counter measured 155,907 implementation lines after this change, up 1,272 from `71b11c2`.
-The gap to 74,331 lines is 81,576. The recovery work adds no table, worker or queue.
+The archive counter measured 155,913 implementation lines after this change, up 1,278 from `71b11c2`.
+The gap to 74,331 lines is 81,582. The recovery work adds no table, worker or queue.
 The failure subsets cover two plan shapes. They do not prove all workflows or historical fixes.

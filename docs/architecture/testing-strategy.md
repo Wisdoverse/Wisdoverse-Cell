@@ -245,6 +245,8 @@ issue no additional creates. [PostgreSQL delivery tests](../../tests/integration
 For non-native work, the same suite drives the authenticated PJM routes with a single database connection.
 It checks plan identity, competing human decisions, type availability, lost acknowledgements and recovery after a local commit fails.
 The [writer tests](../../agents/pjm_agent/tests/unit/test_openproject_write_workflow.py) exercise the confirmed prefix, outstanding marker and final outbox commit.
+One PostgreSQL case pauses the original sender immediately after its first reservation commits.
+An early retry must leave that reservation intact. The sender then creates all three children and dispatches once.
 The [OpenProject evidence](../evidence/pjm-approved-writes.md) identifies the conditions required for safe recovery.
 
 ---

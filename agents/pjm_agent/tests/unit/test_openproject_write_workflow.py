@@ -335,14 +335,16 @@ async def test_exact_marker_required_and_repeated_absence_does_not_stage_events(
         },
     }
 
+    before = deepcopy(store.row)
     first, events = await run(store, provider)
-    assert first["status"] == "write_failed"
-    assert len(events) == 1
+    assert first["status"] == "writing"
+    assert events == ()
     second, events = await run(store, provider)
     assert second == first
     assert events == ()
     assert provider.posts == []
-    assert store.row.decompose_result["openproject_write"]["pending_marker"] == "missing-marker"
+    assert store.row == before
+    assert store.events == []
 
 
 @pytest.mark.parametrize("durable", [True, False])
@@ -389,7 +391,10 @@ async def test_lost_final_ack_reads_approved_and_keeps_single_outbox_release():
     assert len(provider.posts) == 2
 
 
-async def test_delayed_create_failure_cannot_overwrite_concurrent_release():
+@pytest.mark.parametrize("fail_during_recovery", [False, True])
+async def test_confirmed_receipt_releases_despite_concurrent_sender_failure(
+    monkeypatch, fail_during_recovery
+):
     result = proposal(direct=True)
     result["subtasks"].pop()
     store = Store(result)
@@ -404,19 +409,31 @@ async def test_delayed_create_failure_cannot_overwrite_concurrent_release():
 
     provider.on_create = lose_ack
     sender = asyncio.create_task(run(store, provider))
+    if fail_during_recovery:
+        get_package = provider.get_work_package
+
+        async def read_package(wp_id):
+            package = await get_package(wp_id)
+            if wp_id == 101:
+                release_ack.set()
+                await asyncio.wait_for(sender, 2)
+            return package
+
+        monkeypatch.setattr(provider, "get_work_package", read_package)
+
     try:
         await asyncio.wait_for(created.wait(), 2)
-        recovered, events = await run(store, provider)
+        recovered, recovery_events = await asyncio.wait_for(run(store, provider), 2)
         assert recovered["success"] is True
-        assert len(events) == 2
+        assert len(recovery_events) == 2
     finally:
         release_ack.set()
-        stale, events = await sender
+        sent, sender_events = await asyncio.wait_for(sender, 2)
 
-    assert stale["success"] is True
-    assert events == ()
+    assert sent["status"] == ("write_failed" if fail_during_recovery else "approved")
+    assert len(sender_events) == (1 if fail_during_recovery else 0)
     assert len(provider.posts) == 1
-    assert len(store.events) == 2
+    assert store.events == [*sender_events, *recovery_events]
 
 
 @pytest.mark.parametrize(
@@ -610,19 +627,23 @@ async def test_retry_can_resume_after_zero_match_before_sender_reply():
     sender = asyncio.create_task(run(store, provider))
     try:
         await asyncio.wait_for(sent.wait(), 2)
-        failed, events = await run(store, provider)
-        assert failed["status"] == "write_failed"
-        assert len(events) == 1
+        before = deepcopy(store.row)
+        pending, events = await asyncio.wait_for(run(store, provider), 2)
+        assert pending["status"] == "writing"
+        assert events == ()
+        assert store.row == before
+        assert store.events == []
     finally:
         release_ack.set()
-        recovered, events = await sender
+        recovered, events = await asyncio.wait_for(sender, 2)
 
     assert recovered["success"] is True
     assert len(events) == 2
     assert len(provider.posts) == 1
 
 
-async def test_sender_fenced_after_concurrent_marker_reconciliation():
+@pytest.mark.parametrize("provider_read", ["empty", "unavailable_type", "matching_receipt"])
+async def test_retry_after_reservation_fences_sender_only_on_confirmed_receipt(provider_read):
     result = proposal(direct=True)
     result["subtasks"].pop()
     store = Store(result)
@@ -640,27 +661,48 @@ async def test_sender_fenced_after_concurrent_marker_reconciliation():
     sender = asyncio.create_task(run(store, provider))
     try:
         await asyncio.wait_for(reserved.wait(), 2)
+        before = deepcopy(store.row)
         marker = store.row.decompose_result["openproject_write"]["pending_marker"]
-        provider.packages[101] = {
-            "id": 101,
-            "subject": task()["subject"],
-            "description": {"raw": marker},
-            "_links": {
-                "project": provider.project_link,
-                "parent": {"href": "/api/v3/work_packages/7"},
-                "type": {"href": "/api/v3/types/267"},
-            },
-        }
-        recovered, events = await run(store, provider)
-        assert recovered["success"] is True
-        assert len(events) == 2
+        assert marker
+        if provider_read == "unavailable_type":
+            provider.type_ids = frozenset()
+        if provider_read == "matching_receipt":
+            provider.packages[101] = {
+                "id": 101,
+                "subject": task()["subject"],
+                "description": {"raw": marker},
+                "_links": {
+                    "project": provider.project_link,
+                    "parent": {"href": "/api/v3/work_packages/7"},
+                    "type": {"href": "/api/v3/types/267"},
+                },
+            }
+        retried, retry_events = await asyncio.wait_for(run(store, provider), 2)
+        assert provider.posts == []
+        if provider_read == "matching_receipt":
+            assert retried["status"] == "approved"
+            assert len(retry_events) == 2
+        else:
+            assert retried["status"] == "writing"
+            assert retry_events == ()
+            assert store.row == before
+            assert store.events == []
     finally:
         release_sender.set()
-        stale, events = await sender
+        sent, sender_events = await asyncio.wait_for(sender, 2)
 
-    assert stale["success"] is True
-    assert events == ()
-    assert provider.posts == []
+    assert sent["status"] == store.row.status == "approved"
+    if provider_read == "matching_receipt":
+        assert sender_events == ()
+        assert provider.posts == []
+    else:
+        assert len(sender_events) == 2
+        assert len(provider.posts) == 1
+        assert provider.posts[0]["description"]["raw"] == marker
+    assert [event.event_type for event in store.events] == [
+        EventTypes.PM_DECOMPOSE_COMPLETED,
+        EventTypes.PM_TASKS_READY_FOR_DEV,
+    ]
 
 
 async def test_missing_project_type_leaves_no_legacy_post_or_reservation():

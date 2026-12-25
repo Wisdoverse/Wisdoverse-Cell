@@ -202,7 +202,9 @@ class OpenProjectWriteWorkflow:
                 ):
                     raise ValueError("openproject_work_package_id_invalid")
             except Exception:
-                return await self._failed(request, plan, state, "provider_receipt_unverified")
+                return await self._failed(
+                    request, plan, state, "provider_receipt_unverified", owns_reservation=not recover
+                )
 
             progress = OpenProjectWriteProgress(
                 confirmed_ids=(*progress.confirmed_ids, wp_id),
@@ -245,8 +247,11 @@ class OpenProjectWriteWorkflow:
         plan: OpenProjectWritePlan | None,
         state: _WriteState,
         reason: str,
+        *,
+        owns_reservation: bool = False,
     ) -> tuple[dict, tuple[Event, ...]]:
-        if state.status == WRITING:
+        # A retry cannot fail another sender's outstanding create.
+        if state.status == WRITING and (state.progress.pending_marker is None or owns_reservation):
             failed = _WriteState(
                 WRITE_FAILED, replace(state.progress, reconciliation_reason=reason)
             )
@@ -270,6 +275,7 @@ class OpenProjectWriteWorkflow:
             if current is None or current.status not in _WRITABLE:
                 return False
             if confirms_marker:
+                # The sender can fail while recovery verifies the same receipt.
                 if (
                     replace(
                         current.progress,

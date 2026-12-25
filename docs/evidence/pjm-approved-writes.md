@@ -48,7 +48,7 @@ Assume stable provider IDs, complete reads and no external edits to the markers 
 
 1. A human decision for the current plan commits an empty list of confirmed IDs and no marker.
 2. With no marker, one locked update can reserve the next position. Only the successful caller may issue that POST.
-3. Other callers see the marker or a later position. They can look up the marked child but cannot submit that position again.
+3. Other callers can look up the marked child. A failed lookup leaves the sender's reservation intact.
 4. A verified receipt appends one distinct ID and clears the marker in the same transaction. A stale save cannot replace a longer prefix.
 5. Induction over the ordered plan gives at most one PJM create request per position. Task positions select their parent from the confirmed prefix.
 6. Only a complete prefix permits the final transaction. The state, completion event and Dev event commit together. The terminal state blocks another release.
@@ -58,6 +58,10 @@ A crash after reservation but before transmission can leave a marker with no pro
 An accepted request with an invisible result can leave the same evidence.
 Repeating the create in the second case can produce two children, so recovery waits for evidence in both cases.
 An externally copied marker or an incomplete collection can defeat identification. Operators must retain the original audit evidence.
+
+A concurrent retry exposed a separate race. The original sender had committed the marker and had yet to send its POST.
+The retry saw no child and changed the row to `write_failed`. The sender then stopped with zero creates.
+Only the sender can record a failed create. A retry that confirms an existing child still prevents another create.
 
 The [writer property](../../agents/pjm_agent/tests/unit/test_openproject_write_workflow.py) covers all 36 acknowledgement-loss subsets for two direct tasks and a five-position work breakdown.
 The second plan repeats task titles across two stories.

@@ -149,6 +149,8 @@ A server replacement at the same URL requires manual verification.
 PJM verifies the confirmed children before it continues.
 For a pending marker, it checks the exact description, project, parent, type and subject.
 A missing or ambiguous match keeps the write unresolved. A timeout does not establish that the provider refused a create.
+If the sender is still active, an unsuccessful lookup leaves its reservation and `writing` state intact.
+Check the state again after the sender finishes.
 
 If recovery stops, pause all writers for that work package.
 Ask the OpenProject owner to check the original requests and all children, including closed work.

@@ -1684,6 +1684,67 @@ async def test_postgres_legacy_pjm_openproject_recovery(monkeypatch, fault):
         )
 
 
+async def test_postgres_pjm_retry_preserves_sender_before_first_create(monkeypatch):
+    provider = FastAPI()
+    delivery = _OpenProjectDelivery(provider, _PJM_PARENT)
+    marker_saved = asyncio.Event()
+    release_sender = asyncio.Event()
+    transaction = SqlAlchemyPJMDecompositionStore.transaction
+    async with (
+        _database(single_connection=True) as (sessions, _),
+        _delivery_bus() as bus,
+        _listen(provider) as endpoint,
+        _legacy_pjm(monkeypatch, sessions, bus, endpoint) as (pjm, decompose),
+        _pjm_http(monkeypatch, pjm) as pm,
+    ):
+        @asynccontextmanager
+        async def pause_after_marker(store):
+            async with transaction(store) as active:
+                yield active
+            if marker_saved.is_set():
+                return
+            async with sessions() as session:
+                result = await session.scalar(select(DecompositionRecord.decompose_result))
+            if result.get("openproject_write", {}).get("pending_marker"):
+                marker_saved.set()
+                await asyncio.wait_for(release_sender.wait(), 25)
+
+        handoff = await _legacy_handoff(sessions, bus, pjm)
+        proposal = await _pjm_proposal(pm, _PJM_REVIEW_URL)
+        command = {"operator": _PJM_REVIEWER, "proposal_id": proposal["proposal_id"]}
+        completion_type = EventTypes.PM_DECOMPOSE_COMPLETED
+        completions_before_retry = await bus.get_queue_length(completion_type)
+        monkeypatch.setattr(SqlAlchemyPJMDecompositionStore, "transaction", pause_after_marker)
+        async with asyncio.TaskGroup() as requests:
+            in_flight = requests.create_task(pm.post(f"{_PJM_REVIEW_URL}/approve", json=command))
+            try:
+                await asyncio.wait_for(marker_saved.wait(), 10)
+                retry = await pm.post(f"{_PJM_REVIEW_URL}/retry")
+                record = await _assert_no_legacy_dev(sessions, bus)
+                creates_during_retry = list(delivery.creates)
+                completions_during_retry = await bus.get_queue_length(completion_type)
+            finally:
+                release_sender.set()
+
+        assert retry.status_code == 200 and retry.json()["success"] is False, retry.text
+        approved = in_flight.result()
+        assert approved.status_code == 200 and approved.json()["success"] is True, approved.text
+        assert record.status == "writing"
+        journal = record.decompose_result["openproject_write"]
+        assert journal["confirmed_ids"] == []
+        assert journal["pending_marker"] == delivery.creates[0]["description"]["raw"]
+        assert creates_during_retry == []
+        assert completions_during_retry == completions_before_retry
+        assert [body["subject"] for body in delivery.creates] == [
+            "Deliver the feature", "Implement the feature", "Verify the feature",
+        ]
+        decompose.assert_awaited_once()
+        await _assert_legacy_dev(
+            sessions, bus, handoff, confirmed_ids=[7712, 8814, 8832], task_ids=[8814, 8832],
+            operator=_PJM_REVIEWER,
+        )
+
+
 async def test_legacy_pjm_untagged_write_failure_requires_reconciliation(monkeypatch):
     provider = FastAPI()
     delivery = _OpenProjectDelivery(provider, _PJM_PARENT)
