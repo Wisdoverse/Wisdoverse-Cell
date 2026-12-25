@@ -3,13 +3,20 @@
 from types import SimpleNamespace
 
 import pytest
+from pydantic import BaseModel, ValidationError
 
 from shared.control_plane.company_template_use_cases import (
     export_company_template_for_company,
     import_company_template,
 )
 from shared.control_plane.domain.company_template import (
+    CompanyTemplateBudget,
+    CompanyTemplateCompany,
     CompanyTemplateError,
+    CompanyTemplateGoal,
+    CompanyTemplatePlaybook,
+    CompanyTemplatePlaybookStep,
+    CompanyTemplateRole,
     export_company_template,
     validate_company_template,
 )
@@ -21,6 +28,113 @@ from shared.control_plane.models import (
     CompanyContext,
     Goal,
 )
+
+
+@pytest.fixture
+def reporting_template() -> dict:
+    return {
+        "company": {"name": "Reporting Cell", "mission": " \t\n"},
+        "goals": [
+            {
+                "local_key": " reporting-goal ",
+                "title": " Deliver a report ",
+                "description": " \t\n",
+                "owner_role_key": "\treviewer ",
+            }
+        ],
+        "roles": [
+            {
+                "local_key": " reviewer\n",
+                "display_name": " Reviewer ",
+                "role": " analyst ",
+                "title": " \t\n",
+                "budget_key": "\treview-budget ",
+            }
+        ],
+        "budgets": [
+            {
+                "local_key": " review-budget ",
+                "scope": "agent",
+                "scope_key": " reviewer ",
+                "period": "monthly",
+                "ceiling_usd": 10.0,
+            }
+        ],
+        "playbooks": [
+            {
+                "key": " reporting ",
+                "title": " Prepare reports ",
+                "steps": [{"role_key": " reviewer ", "action": " Review the report "}],
+            }
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    "blank", [" ", "\t\r\n", "\u00a0\u2003"], ids=["space", "ascii", "unicode"]
+)
+@pytest.mark.parametrize(
+    ("model", "path"),
+    [
+        (CompanyTemplateCompany, ("company", "name")),
+        (CompanyTemplateGoal, ("goals", 0, "local_key")),
+        (CompanyTemplateGoal, ("goals", 0, "title")),
+        (CompanyTemplateRole, ("roles", 0, "local_key")),
+        (CompanyTemplateRole, ("roles", 0, "display_name")),
+        (CompanyTemplateRole, ("roles", 0, "role")),
+        (CompanyTemplateBudget, ("budgets", 0, "local_key")),
+        (CompanyTemplatePlaybook, ("playbooks", 0, "key")),
+        (CompanyTemplatePlaybook, ("playbooks", 0, "title")),
+        (CompanyTemplatePlaybookStep, ("playbooks", 0, "steps", 0, "role_key")),
+        (CompanyTemplatePlaybookStep, ("playbooks", 0, "steps", 0, "action")),
+    ],
+    ids=lambda value: str(value[-1]) if isinstance(value, tuple) else None,
+)
+def test_template_rejects_whitespace_only_required_text(
+    reporting_template: dict, model: type[BaseModel], path: tuple[str | int, ...], blank: str
+) -> None:
+    record = reporting_template
+    for part in path[:-1]:
+        record = record[part]
+    record[path[-1]] = blank
+
+    with pytest.raises(ValidationError):
+        model.model_validate(record)
+
+
+def test_template_keeps_trimmed_content_and_allows_blank_optional_prose(
+    reporting_template: dict,
+) -> None:
+    reporting_template["company"]["name"] = "\tReporting Cell "
+
+    template = validate_company_template(reporting_template)
+    goal = template.goals[0]
+    role = template.roles[0]
+    budget = template.budgets[0]
+    playbook = template.playbooks[0]
+    step = playbook.steps[0]
+
+    assert template.company.name == "Reporting Cell"
+    assert goal.title == "Deliver a report"
+    assert (role.display_name, role.role) == ("Reviewer", "analyst")
+    assert (playbook.key, playbook.title) == ("reporting", "Prepare reports")
+    assert step.action == "Review the report"
+    assert (template.company.mission, goal.description, role.title) == ("", "", "")
+    assert goal.owner_role_key == role.local_key == budget.scope_key == step.role_key == "reviewer"
+    assert role.budget_key == budget.local_key == "review-budget"
+    assert validate_company_template(template) == template
+
+
+@pytest.mark.parametrize(("field", "limit"), [("name", 256), ("mission", 4000)])
+def test_template_checks_raw_length_before_trimming(
+    reporting_template: dict, field: str, limit: int
+) -> None:
+    reporting_template["company"][field] = "X" + " " * (limit - 1)
+    assert getattr(validate_company_template(reporting_template).company, field) == "X"
+
+    reporting_template["company"][field] += " "
+    with pytest.raises(CompanyTemplateError, match="^invalid_company_template$"):
+        validate_company_template(reporting_template)
 
 
 def test_company_template_round_trip_contains_only_portable_fields() -> None:

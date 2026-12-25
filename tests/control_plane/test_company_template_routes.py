@@ -6,9 +6,11 @@ from typing import Literal
 import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.control_plane.api_routes.company_templates import create_company_template_router
+from shared.control_plane.company_template_models import CompanyTemplateNameTable
 from shared.control_plane.models import (
     AgentRole,
     BudgetPeriod,
@@ -18,6 +20,12 @@ from shared.control_plane.models import (
     Goal,
 )
 from shared.control_plane.store_factory import ControlPlaneStores
+from shared.control_plane.tables import (
+    AgentRoleTable,
+    BudgetPolicyTable,
+    CompanyContextTable,
+    GoalTable,
+)
 from shared.control_plane.unit_of_work import ControlPlaneUnitOfWork
 
 
@@ -347,3 +355,54 @@ async def test_template_import_rejects_invalid_refs_and_unsupported_top_level_in
     assert invalid.status_code == 422
     assert invalid.json()["detail"] == "invalid_company_template"
     assert "postgres://private" not in str(unsupported.json())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", ["budget", "parent-goal", "role", "playbook-action"])
+async def test_template_import_rejects_blank_values_without_writes(
+    db_session: AsyncSession, target: str
+) -> None:
+    source = await _seed_export_company(db_session)
+    tables = (
+        CompanyContextTable,
+        CompanyTemplateNameTable,
+        GoalTable,
+        AgentRoleTable,
+        BudgetPolicyTable,
+    )
+    counts = select(
+        *(select(func.count()).select_from(table).scalar_subquery() for table in tables)
+    )
+    before = (await db_session.execute(counts)).one()
+    await db_session.commit()
+
+    async with AsyncClient(
+        transport=ASGITransport(app=_app(db_session)), base_url="http://test"
+    ) as client:
+        exported = await client.get(f"/companies/{source.company_id}/template")
+        assert exported.status_code == 200
+        template = exported.json()
+        template["company"]["name"] = "Portable Blank Value Copy"
+        step = template["playbooks"][0]["steps"][0]
+        if target == "budget":
+            template["budgets"][0]["local_key"] = "\u00a0"
+            template["roles"][0]["budget_key"] = " \t"
+        elif target == "parent-goal":
+            template["goals"].append({"local_key": "\u00a0", "title": "Reporting program"})
+            template["goals"][0]["parent_key"] = " \t"
+        elif target == "role":
+            template["roles"][0].update(local_key="\u00a0", reports_to_key=None)
+            template["roles"][1]["reports_to_key"] = " \t"
+            template["goals"][0]["owner_role_key"] = " \t"
+            template["budgets"][0]["scope_key"] = " \t"
+            step["role_key"] = " \t"
+        else:
+            step["action"] = " \t"
+        rejected = await client.post(
+            "/company-templates/import", json={"template": template, "permissions_reviewed": True}
+        )
+
+    assert not db_session.in_transaction()
+    after = (await db_session.execute(counts)).one()
+    assert (rejected.status_code, after) == (422, before)
+    assert rejected.json() == {"detail": "invalid_company_template"}
