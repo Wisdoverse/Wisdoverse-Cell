@@ -27,8 +27,8 @@ class SqlAlchemyRequirementMeetingStore(RequirementMeetingStore):
     async def get_by_id(self, meeting_id: MeetingId):
         return await self._meetings.get_by_id(meeting_id)
 
-    async def get_by_source_id(self, source: str, source_id: str):
-        return await self._meetings.get_by_source_id(source, source_id)
+    async def lock_and_find_feishu_meeting_id(self, source_id: str) -> str | None:
+        return await self._meetings.lock_and_find_feishu_meeting_id(source_id)
 
     async def mark_processed(self, meeting_id: MeetingId) -> None:
         await self._meetings.mark_processed(meeting_id)

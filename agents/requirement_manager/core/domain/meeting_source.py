@@ -8,6 +8,7 @@ from datetime import datetime
 from typing import Any
 
 NATIVE_EXECUTOR_SOURCE = "native_executor"
+FEISHU_MEETING_SOURCES = ("feishu", "feishu_meeting")
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,6 +71,13 @@ class MeetingSourceMetadata:
     def participants_list(self) -> list[str]:
         """Return a mutable list copy for persistence boundaries."""
         return list(self.participants)
+
+    @property
+    def feishu_meeting_id(self) -> str | None:
+        """Return the external ID for a Feishu meeting with a nonblank ID."""
+        if self.source in FEISHU_MEETING_SOURCES and self.source_id and self.source_id.strip():
+            return self.source_id
+        return None
 
     def participants_for_extraction(self) -> list[str] | None:
         """Return extractor-ready participants while preserving the no-data signal."""

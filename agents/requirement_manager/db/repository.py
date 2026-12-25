@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Optional
 if TYPE_CHECKING:
     from ..models.feedback import FeedbackRecord
 
-from sqlalchemy import Integer, and_, delete, func, select, update
+from sqlalchemy import Integer, and_, delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -31,6 +31,7 @@ from ..core.domain.lifecycle.requirement_lifecycle import (
     mark_confirmed,
     mark_rejected,
 )
+from ..core.domain.meeting_source import FEISHU_MEETING_SOURCES
 from ..core.domain.requirement import (
     InvalidRequirementTransitionError,
 )
@@ -62,15 +63,19 @@ class MeetingRepository:
         )
         return result.scalar_one_or_none()
 
-    async def get_by_source_id(self, source: str, source_id: str) -> Optional[Meeting]:
-        """Get a meeting by source-system ID for deduplication."""
-        result = await self.session.execute(
-            select(Meeting).where(
-                Meeting.source == source,
-                Meeting.source_id == source_id
-            )
+    async def lock_and_find_feishu_meeting_id(self, source_id: str) -> str | None:
+        """Return the stored Feishu meeting ID under a transaction lock."""
+        await self.session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+            {"key": f"requirement-manager:feishu-meeting:{source_id}"},
         )
-        return result.scalar_one_or_none()
+        # A separate query sees commits made while this transaction waited for the lock.
+        return await self.session.scalar(
+            select(Meeting.id)
+            .where(Meeting.source.in_(FEISHU_MEETING_SOURCES), Meeting.source_id == source_id)
+            .order_by(Meeting.processed.desc(), Meeting.created_at, Meeting.id)
+            .limit(1)
+        )
 
     async def list_unprocessed(self, limit: int = 100) -> list[Meeting]:
         """List unprocessed meetings."""

@@ -39,6 +39,7 @@ class IngestResult:
     requirements: list[Any] = field(default_factory=list, repr=False)
     open_questions: list[Any] = field(default_factory=list, repr=False)
     staged_events: list[Event] = field(default_factory=list, repr=False)
+    deduplicated: bool = False
 
 
 class RequirementExtractorPort(Protocol):
@@ -98,6 +99,18 @@ class RequirementMeetingIngestWorkflow:
             participants=participants,
             context=context,
         )
+        feishu_meeting_id = source_metadata.feishu_meeting_id
+        if feishu_meeting_id is not None:
+            existing_id = await uow.meetings.lock_and_find_feishu_meeting_id(feishu_meeting_id)
+            if existing_id is not None:
+                return IngestResult(
+                    meeting_id=existing_id,
+                    requirements_extracted=0,
+                    questions_generated=0,
+                    requirement_ids=[],
+                    deduplicated=True,
+                )
+
         extraction = await self._extractor.extract(
             content=content,
             source=source_metadata.source,
