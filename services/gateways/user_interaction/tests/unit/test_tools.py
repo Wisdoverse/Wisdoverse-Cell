@@ -513,3 +513,92 @@ async def test_oversized_bitable_proposal_never_sends_or_activates_a_truncated_c
     store.save.assert_not_awaited()
     assert "error" in result
     assert "card_sent" not in result
+
+
+@pytest.fixture
+def bitable_proposal(executor, tool_dependencies, monkeypatch):
+    from agents.chat_agent.core import ops_logger, tools
+
+    store = AsyncMock()
+    store.save.return_value = True
+    monkeypatch.setattr(ops_logger, "_operation_log_store", AsyncMock())
+    monkeypatch.setattr(tools, "_pending_bitable_store_factory", lambda _: store)
+    send_message = tool_dependencies["messenger"].send_message
+    send_message.return_value = "msg_reviewed"
+
+    async def propose(operation, fields):
+        arguments = {"fields": fields}
+        if operation == "update":
+            arguments["record_id"] = "rec_reviewed"
+        result = await executor.execute(
+            f"propose_bitable_{operation}", arguments, context={"user_id": "ou_proposer"}
+        )
+        return json.loads(result)
+
+    return propose, send_message, store.save
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["create", "update"])
+@pytest.mark.parametrize(
+    "first, second",
+    [
+        (
+            {"Assignee": [{"id": "ou_alex_1", "name": "Alex"}]},
+            {"Assignee": [{"id": "ou_alex_2", "name": "Alex"}]},
+        ),
+        ({"Due": 1709251200000}, {"Due": 1709251200001}),
+        ({"Score": 42}, {"Score": "42"}),
+        ({"Note": "Ready\n- Priority: Urgent"}, {"Note": "Ready", "Priority": "Urgent"}),
+    ],
+    ids=["assignee-identity", "timestamp-precision", "number-type", "field-boundary"],
+)
+async def test_bitable_proposals_show_distinct_reviewed_values(
+    bitable_proposal, operation, first, second
+):
+    propose, send_message, save = bitable_proposal
+    for fields in (first, second):
+        assert (await propose(operation, fields))["card_sent"] is True
+
+    assert save.await_count == 2
+    cards = [json.loads(call.kwargs["content"]) for call in send_message.await_args_list]
+    assert len(cards) == 2
+    for card in cards:
+        for element in card["elements"]:
+            for button in element.get("actions", []):
+                button["value"].pop("action_id")
+
+    assert cards[0] != cards[1]
+    visible_text = [
+        [element["text"]["content"] for element in card["elements"] if "text" in element]
+        for card in cards
+    ]
+    assert visible_text[0] != visible_text[1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["create", "update"])
+@pytest.mark.parametrize(
+    "fields, expect_card",
+    [
+        ({"Note": None}, False),
+        ({"Link": [{"record_ids": []}]}, False),
+        ({"Note": None, "Active": False, "Rank": 0, "Watchers": []}, True),
+    ],
+    ids=["null-only", "discarded-link-only", "effective-falsy-values"],
+)
+async def test_bitable_proposals_require_effective_fields(
+    bitable_proposal, operation, fields, expect_card
+):
+    propose, send_message, save = bitable_proposal
+
+    result = await propose(operation, fields)
+
+    if expect_card:
+        assert result["card_sent"] is True
+        send_message.assert_awaited_once()
+        save.assert_awaited_once()
+    else:
+        assert (send_message.await_count, save.await_count) == (0, 0)
+        assert "error" in result
+        assert not result.get("card_sent")
