@@ -11,6 +11,7 @@ import { PageHeader } from "@/shared/ui/page-header";
 export function CompanyGovernancePage() {
   const t = useTranslations("companyGovernance");
   const [companyId, setCompanyId] = useState("");
+  const scopedCompanyId = companyId.trim();
 
   return (
     <div className="mx-auto w-full max-w-6xl space-y-6">
@@ -20,8 +21,8 @@ export function CompanyGovernancePage() {
         <Input id="governance-company-id" value={companyId} onChange={(event) => setCompanyId(event.target.value)} placeholder={t("companyIdPlaceholder")} />
       </div>
       <div className="grid gap-5 lg:grid-cols-2">
-        <CompanyTemplatePanel companyId={companyId.trim()} />
-        <CompanyKnowledgePanel companyId={companyId.trim()} />
+        <CompanyTemplatePanel companyId={scopedCompanyId} />
+        <CompanyKnowledgePanel key={scopedCompanyId} companyId={scopedCompanyId} />
       </div>
     </div>
   );

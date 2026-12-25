@@ -244,4 +244,47 @@ test("recovers a failed run and closes work only after a persisted artifact acce
   expect(reviewEvents).toHaveLength(2);
   expect(reviewEvents).toContainEqual(reviewEvent("rejected", rejectionReason, rejectionId));
   expect(reviewEvents).toContainEqual(reviewEvent("accepted", reviewerReason, acceptanceId));
+
+  await test.step("require a new deletion review after a competing access revision", async () => {
+    const path = "/api/operator/control-plane/knowledge";
+    const pointer = { company_id: companyId, source_artifact_id: artifact.artifact_id, reader_role_ids: [] };
+    const headers = { origin: browserOrigin };
+    const created = await page.request.post(path, { data: pointer, headers });
+    expect(created.status()).toBe(201);
+    const { knowledge_id: id, version } = await created.json();
+    const record = `${path}/${id}`;
+    await page.goto("/en/company");
+    await page.getByLabel("Company ID", { exact: true }).fill(companyId);
+    await page.getByLabel("Knowledge ID").fill(id);
+    const read = page.getByRole("button", { name: "Read reference" });
+    const review = page.getByRole("checkbox", { name: /I reviewed the owner-only deletion/ });
+    const remove = page.getByRole("button", { name: "Delete reference" });
+    await read.click();
+    await review.check();
+    const revised = await page.request.post(`${record}/publish`, {
+      headers,
+      data: { ...pointer, expected_version: version },
+    });
+    expect(revised.status()).toBe(200);
+    const revision = await revised.json();
+    expect(revision.version).toBe(version + 1);
+    const attemptDelete = async () => {
+      const response = page.waitForResponse((result) =>
+        result.request().method() === "DELETE" && new URL(result.url()).pathname === record,
+      );
+      await remove.click();
+      return response;
+    };
+    expect((await attemptDelete()).status()).toBe(409);
+    await expect(review).toHaveCount(0);
+    await read.click();
+    await expect(review).not.toBeChecked();
+    await expect(remove).toBeDisabled();
+    await review.check();
+    const deletion = await attemptDelete();
+    expect(deletion.status()).toBe(200);
+    expect((await deletion.json()).version).toBe(revision.version);
+    const hidden = await page.request.get(`${record}?company_id=${encodeURIComponent(companyId)}`);
+    expect(hidden.status()).toBe(404);
+  });
 });

@@ -140,6 +140,22 @@ describe("CompanyGovernancePage knowledge", () => {
     }
   });
 
+  it("requires a fresh read after a version conflict", async () => {
+    fetchMock.mockResolvedValueOnce(readResponse())
+      .mockResolvedValueOnce(Response.json({ detail: "knowledge_version_conflict" }, { status: 409 }))
+      .mockResolvedValueOnce(readResponse({ ...recordA, version: 2 }));
+    readKnowledge(recordA.knowledge_id);
+    await screen.findByText(recordA.knowledge_id);
+    fireEvent.click(screen.getByRole("checkbox", { name: "deleteReview" }));
+    fireEvent.click(screen.getByRole("button", { name: "delete" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("knowledge_version_conflict");
+    expect(screen.queryByLabelText("record")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("knowledgeId")).toHaveValue(recordA.knowledge_id);
+    fireEvent.click(screen.getByRole("button", { name: "read" }));
+    expect(await screen.findByRole("checkbox", { name: "deleteReview" })).not.toBeChecked();
+    expect(screen.getByRole("button", { name: "delete" })).toBeDisabled();
+  });
+
   it.each([
     "2030-03-31T01:15:42.123456Z",
     "2030-10-27T02:15:42.123456+01:00",
@@ -150,6 +166,10 @@ describe("CompanyGovernancePage knowledge", () => {
     readKnowledge(original.knowledge_id);
     await screen.findByText(original.knowledge_id);
 
+    const local = new Date(retentionUntil);
+    const date = local.toLocaleDateString("sv-SE");
+    const time = local.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+    expect(screen.getByLabelText("retention")).toHaveValue(`${date}T${time}`);
     fireEvent.change(screen.getByLabelText("readerRoles"), { target: { value: "reader-b" } });
     fireEvent.click(screen.getByRole("button", { name: "reviseAccess" }));
 

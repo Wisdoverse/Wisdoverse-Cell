@@ -180,6 +180,17 @@ async def test_knowledge_routes_enforce_scopes_owner_acl_versions_and_tombstones
         )
         assert stale.status_code == 409
 
+        nonowner_delete = await client.delete(
+            f"/api/v1/control-plane/knowledge/{knowledge_id}",
+            headers={
+                "X-Control-Plane-Operator-Token": _token(
+                    "other", ["cmp_knowledge"], ["knowledge:delete"]
+                )
+            },
+            params={"company_id": "cmp_knowledge", "expected_version": 1},
+        )
+        assert nonowner_delete.status_code == 403
+
         stale_delete = await client.delete(
             f"/api/v1/control-plane/knowledge/{knowledge_id}",
             headers={"X-Control-Plane-Operator-Token": owner_token},

@@ -41,8 +41,9 @@ export function reviseCompanyKnowledge(knowledgeId: string, payload: {
   return apiClient.post<CompanyKnowledgeRecord>(`/control-plane/knowledge/${encodeURIComponent(knowledgeId)}/publish`, payload);
 }
 
-export function deleteCompanyKnowledge(knowledgeId: string, companyId: string) {
+export function deleteCompanyKnowledge(knowledgeId: string, companyId: string, expectedVersion: number) {
+  const query = new URLSearchParams({ company_id: companyId, expected_version: String(expectedVersion) });
   return apiClient.delete<Record<string, unknown>>(
-    `/control-plane/knowledge/${encodeURIComponent(knowledgeId)}?company_id=${encodeURIComponent(companyId)}`,
+    `/control-plane/knowledge/${encodeURIComponent(knowledgeId)}?${query}`,
   );
 }

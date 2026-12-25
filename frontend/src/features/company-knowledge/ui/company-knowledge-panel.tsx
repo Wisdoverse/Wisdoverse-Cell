@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useTranslations } from "next-intl";
 
+import { ApiClientError } from "@/lib/api/client";
 import { Button } from "@/shared/ui/button";
 import { Input } from "@/shared/ui/input";
 
@@ -25,6 +26,12 @@ function retentionValue(value: string): string | null {
   return date.toISOString();
 }
 
+function retentionInputValue(value: string | null): string {
+  if (!value) return "";
+  const date = new Date(value);
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+}
+
 export function CompanyKnowledgePanel({ companyId }: { companyId: string }) {
   const t = useTranslations("companyKnowledge");
   const [artifactId, setArtifactId] = useState("");
@@ -32,7 +39,7 @@ export function CompanyKnowledgePanel({ companyId }: { companyId: string }) {
   const [retention, setRetention] = useState("");
   const [lookupId, setLookupId] = useState("");
   const [record, setRecord] = useState<CompanyKnowledgeRecord>();
-  const [sourceArtifact, setSourceArtifact] = useState<{ artifact_id: string; uri: string; content_hash: string | null }>();
+  const [sourceUri, setSourceUri] = useState<string>();
   const [deleteReviewed, setDeleteReviewed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -44,12 +51,24 @@ export function CompanyKnowledgePanel({ companyId }: { companyId: string }) {
     finally { setBusy(false); }
   }
 
-  function payload() {
+  function showRecord(next?: CompanyKnowledgeRecord, uri?: string) {
+    setRecord(next);
+    setSourceUri(uri);
+    setDeleteReviewed(false);
+    setArtifactId(next?.source_artifact_id ?? "");
+    setRoleIds(next?.reader_role_ids.join(", ") ?? "");
+    setRetention(retentionInputValue(next?.retention_until ?? null));
+    if (next) setLookupId(next.knowledge_id);
+  }
+
+  function payload(originalRetention: string | null = null) {
     return {
       company_id: companyId,
       source_artifact_id: artifactId.trim(),
       reader_role_ids: parseRoleIds(roleIds),
-      retention_until: retentionValue(retention),
+      retention_until: retention === retentionInputValue(originalRetention)
+        ? originalRetention
+        : retentionValue(retention),
     };
   }
 
@@ -61,27 +80,29 @@ export function CompanyKnowledgePanel({ companyId }: { companyId: string }) {
       </div>
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       <div className="grid gap-3 md:grid-cols-2">
-        <Input aria-label={t("sourceArtifact")} value={artifactId} onChange={(event) => setArtifactId(event.target.value)} placeholder={t("sourceArtifactPlaceholder")} />
-        <Input aria-label={t("readerRoles")} value={roleIds} onChange={(event) => setRoleIds(event.target.value)} placeholder={t("readerRolesPlaceholder")} />
+        <Input aria-label={t("sourceArtifact")} value={artifactId} disabled={busy} onChange={(event) => setArtifactId(event.target.value)} placeholder={t("sourceArtifactPlaceholder")} />
+        <Input aria-label={t("readerRoles")} value={roleIds} disabled={busy} onChange={(event) => setRoleIds(event.target.value)} placeholder={t("readerRolesPlaceholder")} />
         <div className="space-y-1">
           <label className="text-sm" htmlFor="knowledge-retention">{t("retention")}</label>
-          <Input id="knowledge-retention" type="datetime-local" value={retention} onChange={(event) => setRetention(event.target.value)} />
+          <Input id="knowledge-retention" type="datetime-local" value={retention} disabled={busy} onChange={(event) => setRetention(event.target.value)} />
         </div>
         <div className="flex items-end gap-2">
           <Button disabled={busy || !companyId.trim() || !artifactId.trim()} onClick={() => void act(async () => {
             const created = await createCompanyKnowledge(payload());
-            setRecord(created); setLookupId(created.knowledge_id);
+            showRecord(created);
           })}>{t("create")}</Button>
         </div>
       </div>
       <div className="flex flex-wrap gap-2 border-t pt-4">
-        <Input aria-label={t("knowledgeId")} value={lookupId} onChange={(event) => setLookupId(event.target.value)} placeholder={t("knowledgeIdPlaceholder")} />
+        <Input aria-label={t("knowledgeId")} value={lookupId} disabled={busy} onChange={(event) => {
+          const value = event.target.value;
+          if (record && value.trim() !== record.knowledge_id) showRecord();
+          setLookupId(value);
+        }} placeholder={t("knowledgeIdPlaceholder")} />
         <Button variant="outline" disabled={busy || !lookupId.trim() || !companyId.trim()} onClick={() => void act(async () => {
+          if (record) showRecord();
           const result = await readCompanyKnowledge(lookupId.trim(), companyId.trim());
-          setRecord(result.knowledge); setSourceArtifact(result.source_artifact); setArtifactId(result.knowledge.source_artifact_id);
-          setRoleIds(result.knowledge.reader_role_ids.join(", "));
-          setRetention(result.knowledge.retention_until ? new Date(result.knowledge.retention_until).toISOString().slice(0, 16) : "");
-          setDeleteReviewed(false);
+          showRecord(result.knowledge, result.source_artifact.uri);
         })}>{t("read")}</Button>
       </div>
       {record && <div className="space-y-3 rounded-lg border p-4" aria-label={t("record")}>
@@ -93,16 +114,25 @@ export function CompanyKnowledgePanel({ companyId }: { companyId: string }) {
           <div><dt className="text-muted-foreground">{t("sourceArtifact")}</dt><dd>{record.source_artifact_id}</dd></div>
           <div><dt className="text-muted-foreground">{t("retention")}</dt><dd>{record.retention_until ?? t("noRetentionExpiry")}</dd></div>
         </dl>
-        {sourceArtifact && <a className="text-sm underline" href={sourceArtifact.uri} target="_blank" rel="noreferrer">{t("openSourceArtifact")}</a>}
+        {sourceUri && <a className="text-sm underline" href={sourceUri} target="_blank" rel="noreferrer">{t("openSourceArtifact")}</a>}
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="outline" disabled={busy || !artifactId.trim()} onClick={() => void act(async () => {
-            const revised = await reviseCompanyKnowledge(record.knowledge_id, { ...payload(), expected_version: record.version });
-            setRecord(revised);
+            const revised = await reviseCompanyKnowledge(record.knowledge_id, {
+              ...payload(record.retention_until),
+              expected_version: record.version,
+            });
+            showRecord(revised, sourceUri);
           })}>{t("reviseAccess")}</Button>
-          <label className="flex items-start gap-2 text-xs"><input type="checkbox" checked={deleteReviewed} onChange={(event) => setDeleteReviewed(event.target.checked)} /><span>{t("deleteReview")}</span></label>
+          <label className="flex items-start gap-2 text-xs"><input type="checkbox" checked={deleteReviewed} disabled={busy} onChange={(event) => setDeleteReviewed(event.target.checked)} /><span>{t("deleteReview")}</span></label>
           <Button variant="destructive" disabled={busy || !deleteReviewed} onClick={() => void act(async () => {
-            await deleteCompanyKnowledge(record.knowledge_id, companyId);
-            setRecord(undefined); setSourceArtifact(undefined); setDeleteReviewed(false);
+            try {
+              await deleteCompanyKnowledge(record.knowledge_id, companyId, record.version);
+            } catch (cause) {
+              if (cause instanceof ApiClientError && cause.status === 409) showRecord();
+              throw cause;
+            }
+            showRecord();
+            setLookupId("");
           })}>{t("delete")}</Button>
         </div>
       </div>}
