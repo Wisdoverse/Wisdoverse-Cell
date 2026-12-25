@@ -41,6 +41,7 @@ from agents.pjm_agent.service.agent import PMAgent
 from agents.requirement_manager.adapters.delivery_context import HttpDeliveryContextVerifier
 from agents.requirement_manager.api import delivery_handoff as handoff_api
 from agents.requirement_manager.api import dependencies as requirement_dependencies
+from agents.requirement_manager.api import feedback_router
 from agents.requirement_manager.api.delivery_handoff import (
     get_handoff_use_case,
 )
@@ -86,7 +87,7 @@ from shared.integrations.feishu.client import FeishuClient
 from shared.integrations.openproject.client import OpenProjectClient
 from shared.middleware import RateLimitMiddleware
 from shared.middleware.internal_auth import verify_internal_key
-from shared.schemas.event import Event, EventTypes
+from shared.schemas.event import Event, EventTypes, event_from_outbox_row
 from shared.schemas.event_payloads import PMTasksReadyForDevPayload
 
 DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "")
@@ -1860,6 +1861,76 @@ async def _native_requirement_app(monkeypatch, sessions, bus, *, company_id, req
         native_executor_actions=frozenset({"ingest"}),
     )
     return app, rm, extract, headers
+
+
+async def test_postgres_late_confirmation_publish_failure_preserves_redis_delivery(monkeypatch):
+    async with _database() as (sessions, _), _delivery_bus() as bus:
+        requirement_id = "req_late_publish"
+        confirmed_by = "synthetic-delivery-reviewer"
+        async with sessions() as session:
+            session.add(Requirement(
+                id=requirement_id,
+                title="Add a reviewed export",
+                description="Include approved rows.",
+                status="pending",
+            ))
+            await session.commit()
+
+        publish_started = asyncio.Event()
+        allow_publish_failure = asyncio.Event()
+
+        async def fail_after_dispatch(_event):
+            publish_started.set()
+            await allow_publish_failure.wait()
+            return False
+
+        slow_bus = Mock(spec=EventBus, publish=AsyncMock(side_effect=fail_after_dispatch))
+        app, _, _, headers = await _native_requirement_app(
+            monkeypatch, sessions, slow_bus, company_id="cmp_late_publish",
+        )
+        app.include_router(feedback_router, dependencies=[Depends(verify_internal_key)])
+        dispatch_db = RequirementDatabase(DATABASE_URL)
+        monkeypatch.setattr(dispatch_db, "async_session", sessions)
+        dispatcher = RequirementManagerAgent(db=dispatch_db, bus=bus)
+
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://cell.test", headers=headers,
+        ) as client:
+            confirmation = asyncio.create_task(client.put(
+                f"/api/v1/requirements/{requirement_id}/confirm",
+                json={"confirmed_by": confirmed_by},
+            ))
+            try:
+                await asyncio.wait_for(publish_started.wait(), timeout=5)
+                slow_bus.publish.assert_awaited_once()
+                attempted_event = slow_bus.publish.await_args.args[0]
+                assert await dispatcher.publish_pending_requirement_events() == {
+                    "total": 1, "published": 1, "failed": 0,
+                }
+            finally:
+                allow_publish_failure.set()
+                response = await asyncio.wait_for(confirmation, timeout=5)
+
+        assert response.status_code == 200, response.text
+        assert response.json()["id"] == requirement_id
+        assert response.json()["status"] == "confirmed"
+        assert response.json()["confirmed_by"] == confirmed_by
+        async with sessions() as session:
+            (row,) = await session.scalars(select(RequirementEventOutbox))
+        assert row.event_id == attempted_event.event_id
+        assert row.event_type == EventTypes.REQUIREMENT_CONFIRMED
+        assert row.payload == attempted_event.model_dump(mode="json")["payload"]
+        assert row.status == "published"
+        assert row.attempts == 1
+        assert row.published_at is not None
+        assert row.last_error is None
+        assert await dispatcher.publish_pending_requirement_events() == {
+            "total": 0, "published": 0, "failed": 0,
+        }
+
+        stream = bus._get_stream_key(EventTypes.REQUIREMENT_CONFIRMED)
+        ((_, fields),) = await bus._redis.xrange(stream)
+        assert Event.model_validate_json(fields["data"]) == event_from_outbox_row(row)
 
 
 async def _seed_native_work(

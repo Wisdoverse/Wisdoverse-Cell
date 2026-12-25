@@ -229,6 +229,7 @@ jobs:
             tests/integration/test_evolution_loop_acceptance.py \
             tests/integration/test_recurring_worker_runtime.py \
             tests/integration/test_recurring_work_acceptance.py \
+            tests/integration/test_outbox_delivery.py \
             tests/integration/test_physical_retention.py \
             tests/integration/test_requirement_delivery_handoff.py \
             tests/integration/test_dev_qa_delivery.py \
@@ -238,7 +239,7 @@ jobs:
           import xml.etree.ElementTree as ET
 
           cases = ET.parse('/tmp/roadmap-acceptance.xml').findall('.//testcase')
-          if len(cases) != 68 or any(case.find('skipped') is not None for case in cases):
+          if len(cases) != 93 or any(case.find('skipped') is not None for case in cases):
               sys.exit('Roadmap PostgreSQL acceptance was skipped or not collected')
           if any(case.find('failure') is not None or case.find('error') is not None for case in cases):
               sys.exit('Roadmap PostgreSQL acceptance failed')
