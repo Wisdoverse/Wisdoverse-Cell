@@ -5,7 +5,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from shared.core.identifiers import CompanyId
+from shared.core.identifiers import AgentRunId, CompanyId
 
 from .agent_run_store import SqlAlchemyControlPlaneAgentRunStore
 from .approval_store import SqlAlchemyControlPlaneApprovalStore
@@ -43,8 +43,8 @@ class SqlAlchemyControlPlaneRuntimePluginStore(ControlPlaneRuntimePluginStore):
     async def create_agent_run(self, run: AgentRun) -> AgentRun:
         return await self._agent_runs.create_agent_run(run)
 
-    async def get_agent_run(self, run_id: str) -> AgentRun | None:
-        return await self._agent_runs.get_agent_run(run_id)
+    async def get_agent_run_for_update(self, run_id: str) -> AgentRun | None:
+        return await self._agent_runs.get_agent_run_for_update(AgentRunId(run_id))
 
     async def update_agent_run_status(
         self,
