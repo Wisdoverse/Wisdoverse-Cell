@@ -285,7 +285,11 @@ available.
 A required denial can satisfy a policy check. It cannot count as an accepted business outcome.
 Include the cost of denied and failed attempts in both comparison arms.
 Keep historical evaluations intact if a case was marked both accepted and denied.
-Submit corrected evidence through the normal evaluation and approval process.
+For a frozen release, reconcile the original proposal before requesting a rollback.
+Use its original evaluation report ID and version hashes for the approved rollback.
+Check the selected report ID before submitting the command. The newest report can differ from the frozen report.
+Use the release API with the original ID if the panel selects another report.
+Submit corrected evidence on a new proposal after the release has been frozen.
 
 Task-time skill selection is a separate opt-in path, disabled by default with
 `EVOLUTION_SKILL_EXECUTION_ENABLED=false`. If enabled, the traced LLM task
