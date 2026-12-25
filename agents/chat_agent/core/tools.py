@@ -84,26 +84,12 @@ class ToolDependencies:
     event_publisher: GatewayEventPublisherPort
     card_operation_store: CardOperationQueryStore
     daily_progress_store: DailyProgressMutationStore
+    pending_bitable_store: PendingBitableOperationStore
     approval_gate: SensitiveActionApprovalPort | None = None
     config: ChatAgentCoreConfig = field(default_factory=ChatAgentCoreConfig)
 
 
 _tool_dependencies: ToolDependencies | None = None
-_pending_bitable_store_factory: Callable[[ChatAgentCoreConfig], PendingBitableOperationStore] | None = None
-
-
-def configure_pending_bitable_store(
-    factory: Callable[[ChatAgentCoreConfig], PendingBitableOperationStore],
-) -> None:
-    """Connect the proposal tools to the approval store."""
-    global _pending_bitable_store_factory
-    _pending_bitable_store_factory = factory
-
-
-def _require_pending_bitable_store(config: ChatAgentCoreConfig) -> PendingBitableOperationStore:
-    if _pending_bitable_store_factory is None:
-        raise RuntimeError("pending Bitable store is not configured")
-    return _pending_bitable_store_factory(config)
 
 
 def configure_tool_dependencies(dependencies: ToolDependencies | None) -> None:
@@ -669,13 +655,13 @@ async def _propose_bitable_operation(
         approved_fields = await resolve_duplex_links(
             proposal.approved_fields, proposal.table_id, bitable=deps.bitable, config=deps.config
         )
-        proposal = PendingBitableOperation.model_validate(
-            {**proposal.model_dump(exclude_unset=True), "approved_fields": approved_fields}
-        )
+        if approved_fields is not proposal.approved_fields:
+            proposal = PendingBitableOperation.model_validate(
+                {**proposal.model_dump(exclude_unset=True), "approved_fields": approved_fields}
+            )
     except (BitableLinkResolutionError, ValidationError):
         return json.dumps({"error": "无法确认完整的关联成员记录"}, ensure_ascii=False)
 
-    store = _require_pending_bitable_store(deps.config)
     action_id = str(uuid.uuid4())
     field_lines = _format_fields_display(proposal.approved_fields)
     if proposal.record_id is not None:
@@ -712,7 +698,7 @@ async def _propose_bitable_operation(
         return json.dumps({"error": "无法发送确认卡片"}, ensure_ascii=False)
 
     # Activate only after delivery so a failed send leaves no claimable approval.
-    if not await store.save(action_id, proposal):
+    if not await deps.pending_bitable_store.save(action_id, proposal):
         return json.dumps({"error": "确认卡片已发送，但无法确认审批状态"}, ensure_ascii=False)
 
     await record_op(

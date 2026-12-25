@@ -18,6 +18,7 @@ from shared.schemas.agent import BaseAgent
 from shared.schemas.event import Event, EventTypes
 from shared.utils.logger import get_logger
 
+from ..adapters.pending_bitable_store import RedisPendingBitableStore
 from ..core.application_facade import ChatAgentApplicationFacade
 from ..core.card_ports import configure_tool_card_renderer
 from ..core.chat_ports import ChatHistoryStore
@@ -30,7 +31,7 @@ from ..core.daily_tasks import (
 from ..core.event_ports import ChatAgentEventOutboxStore
 from ..core.health_ports import ChatAgentHealthStore
 from ..core.ops_logger import configure_operation_log_store
-from ..core.tools import ToolDependencies, configure_tool_dependencies
+from ..core.tools import ToolDependencies, _get_redis, configure_tool_dependencies
 from ..db.chat_store import SqlAlchemyChatHistoryStore
 from ..db.daily_progress_store import SqlAlchemyDailyProgressStore
 from ..db.database import DatabaseManager, db_manager
@@ -126,6 +127,7 @@ class ChatAgent(BaseAgent):
                 event_publisher=self,
                 card_operation_store=operation_log_store,
                 daily_progress_store=daily_progress_store,
+                pending_bitable_store=RedisPendingBitableStore(_get_redis(core_config)),
                 approval_gate=ApprovalGateService(source_agent_id=self.agent_id),
                 config=core_config,
             )

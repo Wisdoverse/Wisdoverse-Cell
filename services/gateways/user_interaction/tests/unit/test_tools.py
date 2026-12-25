@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from agents.chat_agent.core.approval_ports import PendingBitableOperationStore
 from agents.chat_agent.core.config import ChatAgentCoreConfig
 from shared.integrations.feishu.cards.builder import CARD_SIZE_LIMIT
 from shared.integrations.feishu.cards.tools import FeishuToolCardRenderer
@@ -32,6 +33,8 @@ def tool_dependencies():
     mock_event_publisher.publish_sync_trigger = AsyncMock(return_value=True)
     mock_card_operation_store = AsyncMock()
     mock_daily_progress_store = AsyncMock()
+    pending_bitable_store = AsyncMock(spec=PendingBitableOperationStore)
+    pending_bitable_store.save.return_value = True
     card_renderer = FeishuToolCardRenderer()
     approval_gate = FakeApprovalGate()
     configure_tool_dependencies(
@@ -44,6 +47,7 @@ def tool_dependencies():
             event_publisher=mock_event_publisher,
             card_operation_store=mock_card_operation_store,
             daily_progress_store=mock_daily_progress_store,
+            pending_bitable_store=pending_bitable_store,
             approval_gate=approval_gate,
             config=ChatAgentCoreConfig.from_values(
                 redis_url="redis://redis:6379/2",
@@ -64,6 +68,7 @@ def tool_dependencies():
         "event_publisher": mock_event_publisher,
         "card_operation_store": mock_card_operation_store,
         "daily_progress_store": mock_daily_progress_store,
+        "pending_bitable_store": pending_bitable_store,
         "approval_gate": approval_gate,
     }
     configure_tool_dependencies(None)
@@ -470,13 +475,10 @@ async def test_query_pm_table_uses_injected_report_table_config(
 
 @pytest.mark.asyncio
 async def test_failed_bitable_card_delivery_does_not_activate_approval(
-    executor, tool_dependencies, monkeypatch
+    executor, tool_dependencies
 ):
     """A card delivery error leaves no pending proposal."""
-    from agents.chat_agent.core import tools
-
-    store = AsyncMock()
-    monkeypatch.setattr(tools, "_pending_bitable_store_factory", lambda _: store)
+    store = tool_dependencies["pending_bitable_store"]
     messenger = tool_dependencies["messenger"]
     messenger.send_message.side_effect = TimeoutError("Private request details")
 
@@ -496,13 +498,10 @@ async def test_failed_bitable_card_delivery_does_not_activate_approval(
 
 @pytest.mark.asyncio
 async def test_oversized_bitable_proposal_never_sends_or_activates_a_truncated_card(
-    executor, tool_dependencies, monkeypatch
+    executor, tool_dependencies
 ):
     """The Feishu card must show the whole proposal before it can be approved."""
-    from agents.chat_agent.core import tools
-
-    store = AsyncMock()
-    monkeypatch.setattr(tools, "_pending_bitable_store_factory", lambda _: store)
+    store = tool_dependencies["pending_bitable_store"]
 
     result = json.loads(await executor.execute(
         "propose_bitable_update",
@@ -518,12 +517,10 @@ async def test_oversized_bitable_proposal_never_sends_or_activates_a_truncated_c
 
 @pytest.fixture
 def bitable_proposal(executor, tool_dependencies, monkeypatch):
-    from agents.chat_agent.core import ops_logger, tools
+    from agents.chat_agent.core import ops_logger
 
-    store = AsyncMock()
-    store.save.return_value = True
+    store = tool_dependencies["pending_bitable_store"]
     monkeypatch.setattr(ops_logger, "_operation_log_store", AsyncMock())
-    monkeypatch.setattr(tools, "_pending_bitable_store_factory", lambda _: store)
     send_message = tool_dependencies["messenger"].send_message
     send_message.return_value = "msg_reviewed"
 

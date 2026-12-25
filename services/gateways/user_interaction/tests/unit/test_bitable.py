@@ -15,13 +15,13 @@ from agents.chat_agent.api.bitable import (
     confirm_update,
     create_record,
 )
+from agents.chat_agent.core.approval_ports import PendingBitableOperationStore
 from agents.chat_agent.core.bitable_operations import (
     sanitize_fields as _sanitize_fields,
 )
 from agents.chat_agent.core.card_ports import (
     configure_tool_card_renderer,
 )
-from agents.chat_agent.core.config import ChatAgentCoreConfig
 from agents.chat_agent.core.domain.pending_bitable_operation import PendingBitableOperation
 from shared.integrations.feishu.cards.tools import (
     FeishuToolCardRenderer,
@@ -126,10 +126,8 @@ def test_sanitize_fields_empty_dict():
 
 
 @pytest.fixture
-def pending_store(monkeypatch):
-    store = AsyncMock()
-    monkeypatch.setattr(bitable_api, "get_pending_bitable_store", lambda _: store)
-    return store
+def pending_store():
+    return AsyncMock(spec=PendingBitableOperationStore)
 
 
 @pytest.mark.asyncio
@@ -144,12 +142,11 @@ async def test_confirm_update_returns_uncertain_result_on_failure(pending_store)
     )
     with (
         patch.object(bitable_api, "bitable_service", new=AsyncMock()) as service,
-        patch.object(bitable_api, "build_chat_agent_core_config", return_value=ChatAgentCoreConfig()),
         patch.object(bitable_api, "record_op", new_callable=AsyncMock),
     ):
         service.update_record.side_effect = TimeoutError("API timeout")
         req = ConfirmRequest(user_id="ou_1", action_id="act_1")
-        result = await confirm_update(req)
+        result = await confirm_update(req, pending_store)
 
         assert result["header"]["title"]["content"] == "⚠️ 更新结果未确认"
         service.update_record.assert_awaited_once_with(
@@ -168,12 +165,11 @@ async def test_create_record_returns_uncertain_result_on_failure(pending_store):
     )
     with (
         patch.object(bitable_api, "bitable_service", new=AsyncMock()) as service,
-        patch.object(bitable_api, "build_chat_agent_core_config", return_value=ChatAgentCoreConfig()),
         patch.object(bitable_api, "record_op", new_callable=AsyncMock),
     ):
         service.create_record.side_effect = TimeoutError("API timeout")
         req = CreateRequest(user_id="ou_1", action_id="act_1")
-        result = await create_record(req)
+        result = await create_record(req, pending_store)
 
         assert result["header"]["title"]["content"] == "⚠️ 创建结果未确认"
         service.create_record.assert_awaited_once_with({"任务": "测试任务"}, table_id="task-table")
@@ -191,12 +187,11 @@ async def test_confirm_update_success_returns_success_card(pending_store):
     )
     with (
         patch.object(bitable_api, "bitable_service", new=AsyncMock()) as service,
-        patch.object(bitable_api, "build_chat_agent_core_config", return_value=ChatAgentCoreConfig()),
         patch.object(bitable_api, "record_op", new_callable=AsyncMock),
     ):
         service.update_record.return_value = True
         req = ConfirmRequest(user_id="ou_1", action_id="act_1")
-        result = await confirm_update(req)
+        result = await confirm_update(req, pending_store)
 
         assert result["header"]["template"] == "green"
         service.update_record.assert_awaited_once_with(

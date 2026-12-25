@@ -18,7 +18,12 @@ class SensitiveActionApprovalPort(Protocol):
 
 
 class PendingBitableOperationStore(Protocol):
-    """Persist a Bitable proposal after card delivery."""
+    """Persist delivered Bitable proposals and claim reviewed values."""
 
     async def save(self, action_id: str, operation: PendingBitableOperation) -> bool:
         """Activate a delivered approval."""
+
+    async def claim(
+        self, action_id: str, user_id: str, operation: str
+    ) -> PendingBitableOperation | None:
+        """Consume a matching pending proposal once."""

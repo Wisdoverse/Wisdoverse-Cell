@@ -1,16 +1,16 @@
 """Bitable confirm/reject API owned by the chat-agent runtime."""
 
 import asyncio
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
 from shared.infra.denial_tracker import DenialTracker
 from shared.integrations.feishu.bitable import bitable_service
 from shared.utils.logger import get_logger
 
-from ..adapters.pending_bitable_store import RedisPendingBitableStore
+from ..core.approval_ports import PendingBitableOperationStore
 from ..core.bitable_operations import (
     BitableConfirmCommand,
     BitableCreateCommand,
@@ -19,10 +19,8 @@ from ..core.bitable_operations import (
     BitableRejectCommand,
 )
 from ..core.card_ports import require_tool_card_renderer
-from ..core.config import ChatAgentCoreConfig
 from ..core.ops_logger import record_op
-from ..core.tools import _get_redis, configure_pending_bitable_store
-from ..service.config_factory import build_chat_agent_core_config
+from ..core.tools import _require_dependencies
 
 logger = get_logger("chat_agent.bitable_api")
 
@@ -47,12 +45,9 @@ _bitable_operation_use_case = BitableOperationUseCase()
 router = APIRouter(prefix="/api/bitable", tags=["bitable"])
 
 
-def get_pending_bitable_store(config: ChatAgentCoreConfig) -> RedisPendingBitableStore:
-    """Return the store that tools and decision routes share."""
-    return RedisPendingBitableStore(_get_redis(config))
-
-
-configure_pending_bitable_store(get_pending_bitable_store)
+def get_pending_bitable_store() -> PendingBitableOperationStore:
+    """Return the store that startup supplies to the proposal tools."""
+    return _require_dependencies().pending_bitable_store
 
 
 class ConfirmRequest(BaseModel):
@@ -103,9 +98,11 @@ def _log_confirm_result(
 
 
 @router.post("/confirm")
-async def confirm_update(req: ConfirmRequest) -> dict[str, Any]:
+async def confirm_update(
+    req: ConfirmRequest,
+    pending_store: Annotated[PendingBitableOperationStore, Depends(get_pending_bitable_store)],
+) -> dict[str, Any]:
     """Execute the bitable update and return a result card dict."""
-    config = build_chat_agent_core_config()
     result = await _bitable_operation_use_case.confirm_update(
         BitableConfirmCommand(
             user_id=req.user_id,
@@ -113,7 +110,7 @@ async def confirm_update(req: ConfirmRequest) -> dict[str, Any]:
             action_id=req.action_id,
         ),
         bitable=bitable_service,
-        claim_pending=get_pending_bitable_store(config).claim,
+        claim_pending=pending_store.claim,
         renderer=require_tool_card_renderer(),
     )
     _track_operation(result.operation_log)
@@ -140,7 +137,10 @@ class RejectRequest(BaseModel):
 
 
 @router.post("/reject")
-async def reject_operation(req: RejectRequest) -> dict[str, Any]:
+async def reject_operation(
+    req: RejectRequest,
+    pending_store: Annotated[PendingBitableOperationStore, Depends(get_pending_bitable_store)],
+) -> dict[str, Any]:
     """Record rejection and return a cancelled card dict."""
     result = await _bitable_operation_use_case.reject_operation(
         BitableRejectCommand(
@@ -150,7 +150,7 @@ async def reject_operation(req: RejectRequest) -> dict[str, Any]:
             action_id=req.action_id,
         ),
         renderer=require_tool_card_renderer(),
-        claim_pending=get_pending_bitable_store(build_chat_agent_core_config()).claim,
+        claim_pending=pending_store.claim,
         denial_tracker=get_denial_tracker(),
     )
     _track_operation(result.operation_log)
@@ -160,9 +160,11 @@ async def reject_operation(req: RejectRequest) -> dict[str, Any]:
 
 
 @router.post("/create")
-async def create_record(req: CreateRequest) -> dict[str, Any]:
+async def create_record(
+    req: CreateRequest,
+    pending_store: Annotated[PendingBitableOperationStore, Depends(get_pending_bitable_store)],
+) -> dict[str, Any]:
     """Create a new bitable record and return a result card dict."""
-    config = build_chat_agent_core_config()
     result = await _bitable_operation_use_case.create_record(
         BitableCreateCommand(
             user_id=req.user_id,
@@ -170,7 +172,7 @@ async def create_record(req: CreateRequest) -> dict[str, Any]:
             action_id=req.action_id,
         ),
         bitable=bitable_service,
-        claim_pending=get_pending_bitable_store(config).claim,
+        claim_pending=pending_store.claim,
         renderer=require_tool_card_renderer(),
     )
     _track_operation(result.operation_log)

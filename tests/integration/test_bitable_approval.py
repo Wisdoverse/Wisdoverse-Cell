@@ -12,6 +12,7 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from redis.asyncio import Redis
 
+from agents.chat_agent.adapters.pending_bitable_store import RedisPendingBitableStore
 from agents.chat_agent.api import bitable as bitable_api
 from agents.chat_agent.core import card_ports, ops_logger, tools
 from agents.chat_agent.service.config_factory import build_chat_agent_core_config
@@ -129,22 +130,10 @@ async def flow(request, monkeypatch, member_table):
     unused = AsyncMock()
     renderer = FeishuToolCardRenderer()
     config = replace(build_chat_agent_core_config(), redis_url=redis_url)
-    dependencies = tools.ToolDependencies(
-        op_client=unused,
-        bitable=bitable,
-        messenger=messenger,
-        contact_lookup=unused,
-        card_renderer=renderer,
-        event_publisher=unused,
-        card_operation_store=unused,
-        daily_progress_store=unused,
-        config=config,
-    )
     monkeypatch.setattr(bitable_api, "bitable_service", bitable)
     monkeypatch.setattr(bitable_api, "get_denial_tracker", lambda: denial)
     monkeypatch.setattr(card_ports, "_tool_card_renderer", renderer)
     monkeypatch.setattr(ops_logger, "_operation_log_store", audit)
-    monkeypatch.setattr(tools, "_tool_dependencies", dependencies)
 
     app = FastAPI()
     app.include_router(bitable_api.router)
@@ -152,7 +141,19 @@ async def flow(request, monkeypatch, member_table):
         Redis.from_url(redis_url, decode_responses=True) as redis,
         AsyncClient(transport=ASGITransport(app=app), base_url="http://chat-agent.test") as client,
     ):
-        monkeypatch.setattr(tools, "_redis", redis)
+        dependencies = tools.ToolDependencies(
+            op_client=unused,
+            bitable=bitable,
+            messenger=messenger,
+            contact_lookup=unused,
+            card_renderer=renderer,
+            event_publisher=unused,
+            card_operation_store=unused,
+            daily_progress_store=unused,
+            pending_bitable_store=RedisPendingBitableStore(redis),
+            config=config,
+        )
+        monkeypatch.setattr(tools, "_tool_dependencies", dependencies)
         approval = ApprovalFlow(request.param, client, redis, bitable, messenger, audit, denial)
         try:
             yield approval
