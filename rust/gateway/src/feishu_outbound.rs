@@ -81,6 +81,17 @@ impl Card {
     }
 }
 
+pub fn build_private_chat_reply_card(reply: &str) -> Card {
+    Card {
+        config: Some(json!({ "enable_forward": false })),
+        header: None,
+        elements: vec![json!({
+            "tag": "div",
+            "text": { "tag": "plain_text", "content": reply },
+        })],
+    }
+}
+
 pub fn build_requirements_list_card(
     requirements: &[CardRequirement],
     page: i32,

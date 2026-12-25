@@ -1,6 +1,6 @@
 use axum::{
     body::Bytes,
-    extract::{Query, State},
+    extract::{Extension, Query, State},
     http::{
         header::{HeaderName, HeaderValue, USER_AGENT},
         HeaderMap, Request, StatusCode,
@@ -21,18 +21,21 @@ use std::{
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+use tokio::{sync::Semaphore, time::timeout};
 use tracing::{error, info, warn};
+
+pub use crate::RequestContext;
 
 use crate::{
     bitable_forward::{BitableActionForwarder, BitableError, NoopBitableActionForwarder},
     config::GatewayConfig,
     feishu,
-    feishu_forward::{FeishuEventForwarder, NoopFeishuEventForwarder},
+    feishu_forward::ChatAgent,
     feishu_outbound::{
         build_bitable_duplicate_card, build_bitable_error_card, build_bitable_uncertain_card,
         build_decomposition_action_result_card, build_decomposition_error_card, build_help_card,
-        build_operation_result_card, build_requirements_list_card, build_requirements_search_card,
-        CardRequirement, FeishuMessenger, NoopFeishuMessenger,
+        build_operation_result_card, build_private_chat_reply_card, build_requirements_list_card,
+        build_requirements_search_card, CardRequirement, FeishuMessenger, NoopFeishuMessenger,
     },
     matcher::{MatchType, Matcher, SkillMatch},
     pjm_forward::{NoopPjmActionForwarder, PjmActionForwarder, PjmForwardError},
@@ -51,6 +54,7 @@ use crate::{
 };
 
 pub const VERSION: &str = "0.1.0-rust";
+pub const MAX_CHAT_TURNS: u32 = 16;
 static REQUEST_COUNTER: AtomicU64 = AtomicU64::new(1);
 static X_REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 static X_TRACE_ID: HeaderName = HeaderName::from_static("x-trace-id");
@@ -64,7 +68,8 @@ pub struct AppState {
     pub deduplicator: Deduplicator,
     pub session_manager: SessionManager,
     pub bitable_forwarder: Arc<dyn BitableActionForwarder>,
-    pub feishu_forwarder: Arc<dyn FeishuEventForwarder>,
+    pub chat_agent: Option<Arc<dyn ChatAgent>>,
+    pub chat_turns: Arc<Semaphore>,
     pub feishu_messenger: Arc<dyn FeishuMessenger>,
     pub pjm_forwarder: Arc<dyn PjmActionForwarder>,
     pub wecom_messenger: Arc<dyn WecomMessenger>,
@@ -73,7 +78,8 @@ pub struct AppState {
 pub struct GatewayComponents {
     pub requirement_client: Option<RequirementClient>,
     pub bitable_forwarder: Arc<dyn BitableActionForwarder>,
-    pub feishu_forwarder: Arc<dyn FeishuEventForwarder>,
+    pub chat_agent: Option<Arc<dyn ChatAgent>>,
+    pub chat_turns: Arc<Semaphore>,
     pub feishu_messenger: Arc<dyn FeishuMessenger>,
     pub pjm_forwarder: Arc<dyn PjmActionForwarder>,
     pub wecom_messenger: Arc<dyn WecomMessenger>,
@@ -84,18 +90,13 @@ impl Default for GatewayComponents {
         Self {
             requirement_client: None,
             bitable_forwarder: Arc::new(NoopBitableActionForwarder),
-            feishu_forwarder: Arc::new(NoopFeishuEventForwarder),
+            chat_agent: None,
+            chat_turns: Arc::new(Semaphore::new(MAX_CHAT_TURNS as usize)),
             feishu_messenger: Arc::new(NoopFeishuMessenger),
             pjm_forwarder: Arc::new(NoopPjmActionForwarder),
             wecom_messenger: Arc::new(NoopWecomMessenger),
         }
     }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RequestContext {
-    pub request_id: String,
-    pub trace_id: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -204,7 +205,8 @@ pub fn router_with_components(
     let GatewayComponents {
         requirement_client,
         bitable_forwarder,
-        feishu_forwarder,
+        chat_agent,
+        chat_turns,
         feishu_messenger,
         pjm_forwarder,
         wecom_messenger,
@@ -219,7 +221,8 @@ pub fn router_with_components(
         deduplicator,
         session_manager,
         bitable_forwarder,
-        feishu_forwarder,
+        chat_agent,
+        chat_turns,
         feishu_messenger,
         pjm_forwarder,
         wecom_messenger,
@@ -406,6 +409,7 @@ async fn ready(State(state): State<AppState>) -> Json<HealthResponse> {
 
 async fn feishu_webhook(
     State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -437,7 +441,7 @@ async fn feishu_webhook(
 
     if let Some(header) = payload.header.as_ref() {
         if header.event_type == "im.message.receive_v1" {
-            handle_feishu_message_event(&state, header, &payload.event, &parse_body).await;
+            handle_feishu_message_event(&state, header, &payload.event, context).await;
             return Json(json!({ "code": 0 })).into_response();
         }
         if header.event_type == "card.action.trigger" {
@@ -460,63 +464,140 @@ async fn feishu_webhook(
 async fn handle_feishu_message_event(
     state: &AppState,
     header: &FeishuEventHeader,
-    event: &Value,
-    forward_body: &[u8],
+    payload: &Value,
+    context: RequestContext,
 ) {
-    if !header.event_id.is_empty()
-        && matches!(
-            state.deduplicator.is_duplicate(&header.event_id).await,
-            Ok(true)
-        )
-    {
-        return;
-    }
-
-    let Ok(event) = serde_json::from_value::<feishu::MessageEvent>(event.clone()) else {
-        return;
-    };
-
-    if !event.message.message_id.is_empty()
-        && matches!(
-            state
-                .deduplicator
-                .is_duplicate(&event.message.message_id)
-                .await,
-            Ok(true)
-        )
-    {
-        return;
-    }
-
-    let content =
-        feishu::parse_message_content(&event.message.message_type, &event.message.content);
-    let user_id = event.sender.sender_id.open_id;
-    let chat_id = event.message.chat_id;
-
-    let _ = state
-        .session_manager
-        .add_message(&chat_id, &user_id, "user", &content)
-        .await;
-
-    let Some(skill_match) = state.matcher.match_message(&content) else {
-        if let Err(err) = state.feishu_forwarder.forward(forward_body).await {
-            warn!(
-                error = %err,
-                event_id = %header.event_id,
-                "failed to forward unmatched Feishu message to Python chat gateway",
-            );
+    let Ok(event) = serde_json::from_value::<feishu::MessageEvent>(payload.clone()) else {
+        if !header.event_id.is_empty() {
+            let _ = state.deduplicator.is_duplicate(&header.event_id).await;
         }
         return;
     };
+    let content =
+        feishu::parse_message_content(&event.message.message_type, &event.message.content);
+    let skill_match = state.matcher.match_message(&content);
+    if skill_match.is_none()
+        && state.config.feishu_verify_signature
+        && payload["sender"]["sender_type"] == "user"
+        && payload["message"]["chat_type"] == "p2p"
+        && event.message.message_type == "text"
+        && !event.sender.sender_id.open_id.trim().is_empty()
+        && !event.message.chat_id.trim().is_empty()
+        && !event.message.message_id.trim().is_empty()
+    {
+        if let (Some(chat_agent), Some(message)) = (
+            state.chat_agent.clone(),
+            feishu::private_chat_text(&event.message.content),
+        ) {
+            let Ok(permit) = state.chat_turns.clone().try_acquire_owned() else {
+                warn!("Feishu private chat capacity exhausted");
+                return;
+            };
+            let state = state.clone();
+            let event_id = header.event_id.clone();
+            tokio::spawn(async move {
+                let _permit = permit;
+                if timeout(Duration::from_secs(40), async {
+                    if record_feishu_message(&state, &event_id, &event, &content, true).await {
+                        run_private_chat(&state, chat_agent.as_ref(), &event, &message, &context)
+                            .await;
+                    }
+                })
+                .await
+                .is_err()
+                {
+                    warn!("Feishu private chat timed out");
+                }
+            });
+            return;
+        }
+    }
 
-    execute_feishu_requirement_skill(
-        state,
-        &skill_match,
-        &chat_id,
-        &user_id,
-        &event.message.message_id,
-    )
-    .await;
+    if record_feishu_message(state, &header.event_id, &event, &content, false).await {
+        if let Some(skill_match) = skill_match {
+            execute_feishu_requirement_skill(
+                state,
+                &skill_match,
+                &event.message.chat_id,
+                &event.sender.sender_id.open_id,
+                &event.message.message_id,
+            )
+            .await;
+        }
+    }
+}
+
+async fn record_feishu_message(
+    state: &AppState,
+    event_id: &str,
+    event: &feishu::MessageEvent,
+    content: &str,
+    fail_closed: bool,
+) -> bool {
+    for id in [event_id, event.message.message_id.as_str()] {
+        if id.is_empty() {
+            continue;
+        }
+        match state.deduplicator.is_duplicate(id).await {
+            Ok(true) => return false,
+            Err(_) if fail_closed => {
+                warn!("Feishu private chat callback claim failed");
+                return false;
+            }
+            _ => {}
+        }
+    }
+
+    let _ = state
+        .session_manager
+        .add_message(
+            &event.message.chat_id,
+            &event.sender.sender_id.open_id,
+            "user",
+            content,
+        )
+        .await;
+    true
+}
+
+async fn run_private_chat(
+    state: &AppState,
+    chat_agent: &dyn ChatAgent,
+    event: &feishu::MessageEvent,
+    message: &str,
+    context: &RequestContext,
+) {
+    let message_id = event.message.message_id.trim();
+    let claim = format!("dedup:feishu:chat:{message_id}");
+    match state
+        .state_store
+        .set_nx_with_ttl(&claim, b"1", Duration::from_secs(300))
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(_) => {
+            warn!("Feishu private chat message claim failed");
+            return;
+        }
+    }
+
+    let user_id = event.sender.sender_id.open_id.trim();
+    let chat_id = event.message.chat_id.trim();
+    match chat_agent.reply(message, user_id, chat_id, context).await {
+        Ok(reply) if !reply.trim().is_empty() => {
+            if state
+                .feishu_messenger
+                .send_card("open_id", user_id, &build_private_chat_reply_card(&reply))
+                .await
+                .is_err()
+            {
+                warn!("Feishu private chat reply delivery failed");
+            }
+        }
+        Ok(_) => {}
+        Err(error) => warn!(?error, "Feishu private chat request failed"),
+    }
 }
 
 async fn handle_feishu_card_action_trigger(state: &AppState, event: &Value) -> Response {
@@ -1546,12 +1627,12 @@ fn wecom_crypto(config: &GatewayConfig) -> Result<WecomCrypto, Box<Response>> {
 mod tests {
     use super::{
         request_context_from_headers, router, router_with_components, router_with_services,
-        GatewayComponents, X_REQUEST_ID, X_TRACE_ID,
+        GatewayComponents, MAX_CHAT_TURNS, X_REQUEST_ID, X_TRACE_ID,
     };
     use crate::bitable_forward::{BitableActionForwarder, BitableError};
     use crate::config::GatewayConfig;
     use crate::feishu::verify_signature;
-    use crate::feishu_forward::HttpFeishuEventForwarder;
+    use crate::feishu_forward::HttpChatAgent;
     use crate::feishu_outbound::{Card, FeishuError, FeishuMessenger};
     use crate::pjm_forward::{PjmActionForwarder, PjmDecompositionResult, PjmForwardError};
     use crate::requirement_client::{
@@ -1563,7 +1644,7 @@ mod tests {
         },
         RequirementClient,
     };
-    use crate::state::InMemoryStateStore;
+    use crate::state::{dedup_key, GatewayStateStore, InMemoryStateStore};
     use crate::wecom::{decode_encoding_aes_key, WecomCrypto};
     use crate::wecom_outbound::{WecomError, WecomMessenger};
     use aes::Aes256;
@@ -1583,7 +1664,11 @@ mod tests {
         },
         time::{Duration, Instant, SystemTime, UNIX_EPOCH},
     };
-    use tokio::{net::TcpListener, sync::mpsc, time::timeout};
+    use tokio::{
+        net::TcpListener,
+        sync::{mpsc, Notify, Semaphore},
+        time::timeout,
+    };
     use tokio_stream::wrappers::TcpListenerStream;
     use tonic::{Response as TonicResponse, Status};
     use tower::ServiceExt;
@@ -1840,7 +1925,13 @@ mod tests {
     #[tokio::test]
     async fn feishu_chat_bridge_sends_one_private_reply_for_duplicate_callbacks() {
         let reply = "Here is your answer.";
-        let (app, messenger, mut requests) = feishu_chat_bridge(reply).await;
+        let ChatBridgeFixture {
+            app,
+            messenger,
+            mut requests,
+            store,
+            ..
+        } = feishu_chat_bridge(reply.into(), None).await;
         let mut callback = feishu_chat_event("ordinary", "  @_user_1 hello ordinary question  ");
 
         acknowledge_chat_callback(&app, "/api/feishu/webhook", &callback).await;
@@ -1863,16 +1954,35 @@ mod tests {
             .await
             .expect("one reply card");
         assert_no_chat_requests(&mut requests).await;
+        // Simulate expiration of the ten-second callback claims.
+        for id in ["evt_ordinary", "evt_ordinary_redelivery", "msg_ordinary"] {
+            store.delete(&dedup_key(id)).await.unwrap();
+        }
+        acknowledge_chat_callback(&app, "/webhook/feishu", &callback).await;
+        assert_no_chat_requests(&mut requests).await;
         let sent = messenger.sent.lock().unwrap();
         assert_eq!(sent.len(), 1);
         assert_eq!((&*sent[0].0, &*sent[0].1), ("open_id", "ou_chat_user"));
         assert!(sent[0].2["elements"].to_string().contains(reply));
+        assert_eq!(sent[0].2["config"]["enable_forward"], false);
+        assert_eq!(
+            sent[0].2["elements"],
+            serde_json::json!([{
+                "tag": "div",
+                "text": { "tag": "plain_text", "content": reply }
+            }])
+        );
         assert!(messenger.replies.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
     async fn feishu_chat_bridge_ignores_unsupported_callbacks() {
-        let (app, messenger, mut requests) = feishu_chat_bridge("Unexpected reply").await;
+        let ChatBridgeFixture {
+            app,
+            messenger,
+            mut requests,
+            ..
+        } = feishu_chat_bridge("Unexpected reply".into(), None).await;
         let mut group = feishu_chat_event("group", "hello group");
         group["event"]["message"]["chat_type"] = serde_json::json!("group");
         let mut missing_chat_type = feishu_chat_event("missing_chat_type", "hello");
@@ -1888,7 +1998,23 @@ mod tests {
         image["event"]["message"]["message_type"] = serde_json::json!("image");
         image["event"]["message"]["content"] = serde_json::json!(r#"{"image_key":"img_test"}"#);
 
-        for callback in [group, missing_chat_type, bot, malformed, image] {
+        let mut missing_sender_type = feishu_chat_event("missing_sender_type", "hello");
+        missing_sender_type["event"]["sender"]
+            .as_object_mut()
+            .unwrap()
+            .remove("sender_type");
+        let mut blank_user_id = feishu_chat_event("blank_user_id", "hello");
+        blank_user_id["event"]["sender"]["sender_id"]["open_id"] = serde_json::json!("   ");
+
+        for callback in [
+            group,
+            missing_chat_type,
+            bot,
+            malformed,
+            image,
+            missing_sender_type,
+            blank_user_id,
+        ] {
             acknowledge_chat_callback(&app, "/api/feishu/webhook", &callback).await;
         }
 
@@ -1899,7 +2025,12 @@ mod tests {
 
     #[tokio::test]
     async fn feishu_chat_bridge_skips_send_for_empty_tool_reply() {
-        let (app, messenger, mut requests) = feishu_chat_bridge("").await;
+        let ChatBridgeFixture {
+            app,
+            messenger,
+            mut requests,
+            ..
+        } = feishu_chat_bridge("".into(), None).await;
         let callback = feishu_chat_event("tool", "please draft a proposal");
         acknowledge_chat_callback(&app, "/webhook/feishu", &callback).await;
 
@@ -1908,6 +2039,40 @@ mod tests {
             "please draft a proposal"
         );
         assert_no_chat_requests(&mut requests).await;
+        assert!(messenger.sent.lock().unwrap().is_empty());
+        assert!(messenger.replies.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn feishu_chat_bridge_releases_capacity_after_malformed_reply() {
+        let finish_reply = Arc::new(Notify::new());
+        let ChatBridgeFixture {
+            app,
+            messenger,
+            mut requests,
+            chat_turns,
+            ..
+        } = feishu_chat_bridge(42.into(), Some(finish_reply.clone())).await;
+        let occupied = chat_turns.acquire_many(MAX_CHAT_TURNS - 1).await.unwrap();
+        let callback = feishu_chat_event("malformed_reply", "@someone hello");
+        acknowledge_chat_callback(&app, "/api/feishu/webhook", &callback).await;
+        assert_eq!(
+            take_chat_request(&mut requests).await["message"],
+            "@someone hello"
+        );
+
+        let overflow = feishu_chat_event("overflow", "hello overflow");
+        acknowledge_chat_callback(&app, "/api/feishu/webhook", &overflow).await;
+        assert_no_chat_requests(&mut requests).await;
+        finish_reply.notify_one();
+        drop(occupied);
+        let _drained = timeout(
+            Duration::from_secs(2),
+            chat_turns.acquire_many(MAX_CHAT_TURNS),
+        )
+        .await
+        .expect("release capacity after an invalid reply")
+        .unwrap();
         assert!(messenger.sent.lock().unwrap().is_empty());
         assert!(messenger.replies.lock().unwrap().is_empty());
     }
@@ -2923,7 +3088,7 @@ mod tests {
 
     #[derive(Default)]
     struct RecordingFeishuMessenger {
-        card_sent: tokio::sync::Notify,
+        card_sent: Notify,
         sent: Mutex<Vec<(String, String, Value)>>,
         replies: Mutex<Vec<(String, Value)>>,
     }
@@ -2962,13 +3127,18 @@ mod tests {
         body: Value,
     }
 
+    struct ChatBridgeFixture {
+        app: Router,
+        messenger: Arc<RecordingFeishuMessenger>,
+        requests: mpsc::UnboundedReceiver<RecordedChatRequest>,
+        chat_turns: Arc<Semaphore>,
+        store: Arc<InMemoryStateStore>,
+    }
+
     async fn feishu_chat_bridge(
-        reply: &'static str,
-    ) -> (
-        Router,
-        Arc<RecordingFeishuMessenger>,
-        mpsc::UnboundedReceiver<RecordedChatRequest>,
-    ) {
+        reply: Value,
+        finish_reply: Option<Arc<Notify>>,
+    ) -> ChatBridgeFixture {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (sender, receiver) = mpsc::unbounded_channel();
@@ -2987,6 +3157,9 @@ mod tests {
                         body,
                     })
                     .expect("record the chat request");
+                if let Some(finish_reply) = finish_reply {
+                    finish_reply.notified().await;
+                }
                 (status, Json(serde_json::json!({ "reply": reply })))
             },
         );
@@ -2997,22 +3170,32 @@ mod tests {
         });
 
         let messenger = Arc::new(RecordingFeishuMessenger::default());
+        let components = GatewayComponents::default();
+        let chat_turns = components.chat_turns.clone();
+        let store = Arc::new(InMemoryStateStore::new());
         let app = router_with_components(
             GatewayConfig::from_lookup(|key| match key {
                 "GATEWAY_FEISHU_ENCRYPT_KEY" => Some(FEISHU_CHAT_ENCRYPT_KEY.to_owned()),
                 _ => None,
             }),
-            Arc::new(InMemoryStateStore::new()),
+            store.clone(),
             GatewayComponents {
-                feishu_forwarder: Arc::new(HttpFeishuEventForwarder::new(
-                    addr.to_string(),
-                    FEISHU_CHAT_INTERNAL_KEY,
-                )),
+                chat_agent: Some(Arc::new(HttpChatAgent::new(
+                    &addr.to_string(),
+                    FEISHU_CHAT_INTERNAL_KEY.to_owned(),
+                    "test-chat-api-key".to_owned(),
+                ))),
                 feishu_messenger: messenger.clone(),
-                ..GatewayComponents::default()
+                ..components
             },
         );
-        (app, messenger, receiver)
+        ChatBridgeFixture {
+            app,
+            messenger,
+            requests: receiver,
+            chat_turns,
+            store,
+        }
     }
 
     fn feishu_chat_event(id: &str, text: &str) -> Value {
@@ -3080,6 +3263,7 @@ mod tests {
         assert_eq!(request.method, Method::POST);
         assert_eq!(request.uri, CHAT_REQUEST_PATH);
         assert_eq!(request.headers["x-internal-key"], FEISHU_CHAT_INTERNAL_KEY);
+        assert_eq!(request.headers["x-api-key"], "test-chat-api-key");
         assert_eq!(request.headers[X_REQUEST_ID.clone()], "chat-request-test");
         assert_eq!(request.headers[X_TRACE_ID.clone()], "chat-trace-test");
         request.body
