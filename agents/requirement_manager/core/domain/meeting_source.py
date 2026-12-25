@@ -15,7 +15,7 @@ MEETING_TITLE_MAX_LENGTH = 256
 
 
 class InvalidMeetingMetadataError(ValueError):
-    """Report source metadata that exceeds a meeting field limit."""
+    """Report invalid source metadata without exposing the original content."""
 
     def __init__(self) -> None:
         super().__init__("invalid_meeting_metadata")

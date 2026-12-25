@@ -55,6 +55,7 @@ PYTEST_PUBLIC_PATHS = \
 	agents/pjm_agent/tests/unit/test_outbox.py \
 	agents/dev_agent/tests/unit/test_result_collector.py \
 	agents/requirement_manager/tests/contracts/test_events.py::TestAgentEventContracts::test_update_publishes_valid_event \
+	agents/requirement_manager/tests/unit/test_event_use_cases.py \
 	agents/requirement_manager/tests/unit/test_ingest_use_cases.py \
 	agents/requirement_manager/tests/unit/test_llm_extraction_response.py \
 	agents/requirement_manager/tests/unit/test_meeting_ingest_workflow.py \
