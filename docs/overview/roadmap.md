@@ -173,6 +173,10 @@ company operations as well as software delivery.
   [worker cases](../../tests/integration/test_dev_qa_delivery.py) exercise
   current-source checks, safe retry and unknown provider responses.
   The selected providers are deterministic loopback fixtures.
+- [Requirement intake recovery](../evidence/requirement-intake-recovery.md)
+  distinguishes an empty extraction from a failed attempt.
+  Concurrent Feishu deliveries with the same source ID use one committed meeting.
+  A rolled-back attempt leaves the source available for retry.
 - [Outbox recovery](../evidence/roadmap-engineering-baseline-2026-12-01.md#outbox-publication-and-replay)
   covers overlapping publishers during requirement confirmation.
   The first committed publication survives late results. Consumers still need to recognize duplicate event IDs.

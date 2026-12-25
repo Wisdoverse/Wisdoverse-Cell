@@ -85,6 +85,25 @@ termination on timeout or cancellation. External HTTP execution has redirect
 handling disabled and bounded request/response behavior. These controls reduce
 exposure but do not establish native executor conformance or certify a runtime.
 
+## Recover requirement intake
+
+1. Check the original meeting source, identifier and recorded outcome in the authorized system.
+2. Inspect the stored meeting, requirements and pending publication before replaying an ambiguous request.
+3. Use [outbox recovery](#recover-outbox-publication) when extraction committed but delivery failed.
+4. Correct malformed metadata or restore the extraction provider before another attempt.
+5. Confirm the provider charge and obtain any required approval before retrying.
+6. Preserve the exact Feishu identifier across REST, direct requests and `meeting.uploaded` events.
+
+A Feishu subscription acknowledgment can precede successful storage or acknowledge a failed handler.
+Check the meeting record even when the subscription returns code zero.
+An HTTP upload without a stable Feishu ID can create another meeting.
+Keep dead-letter content and provider responses inside the authorized system.
+
+A native executor retry with the original identity replays the recorded failure.
+Use the governed retry process for a new attempt.
+Reconcile historical duplicates, unprocessed records and suspected false successes with the owner.
+The [intake checks](../evidence/requirement-intake-recovery.md) leave existing rows intact.
+
 ## Recover outbox publication
 
 The runtime can publish immediately after commit while a dispatcher retries pending events.
