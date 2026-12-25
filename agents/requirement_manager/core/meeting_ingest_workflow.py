@@ -7,7 +7,6 @@ from typing import Any, Protocol
 
 from shared.core.identifiers import MeetingId, RequirementId
 from shared.schemas.event import Event, EventTypes
-from shared.utils.logger import get_logger
 
 from .domain.aggregate_consistency import (
     MEETING,
@@ -25,8 +24,6 @@ from .domain.meeting_source import MeetingSourceMetadata
 from .requirement_mutation_workflow import REQUIREMENT_MANAGER_AGENT_ID
 from .unit_of_work_ports import RequirementUnitOfWork
 
-logger = get_logger("requirement_manager.ingest")
-
 
 @dataclass
 class IngestResult:
@@ -40,6 +37,7 @@ class IngestResult:
     open_questions: list[Any] = field(default_factory=list, repr=False)
     staged_events: list[Event] = field(default_factory=list, repr=False)
     deduplicated: bool = False
+    publication: RequirementExtractionPublication | None = field(default=None, repr=False)
 
 
 class RequirementExtractorPort(Protocol):
@@ -57,13 +55,6 @@ class RequirementExtractorPort(Protocol):
         """Extract structured requirements and questions from meeting content."""
 
 
-class RequirementVectorIndexPort(Protocol):
-    """Search index boundary used for best-effort requirement indexing."""
-
-    async def add_requirements_batch(self, requirements: list[dict[str, Any]]) -> None:
-        """Index extracted requirements for semantic search."""
-
-
 class RequirementMeetingIngestWorkflow:
     """Ingest meeting content into Requirement aggregates inside one UOW."""
 
@@ -71,10 +62,8 @@ class RequirementMeetingIngestWorkflow:
         self,
         *,
         extractor: RequirementExtractorPort,
-        vector_index: RequirementVectorIndexPort,
     ) -> None:
         self._extractor = extractor
-        self._vector_index = vector_index
         self._extraction_materializer = RequirementExtractionMaterializer()
         self._publication_policy = RequirementExtractionPublicationPolicy()
         self._consistency_policy = RequirementAggregateConsistencyPolicy()
@@ -151,7 +140,6 @@ class RequirementMeetingIngestWorkflow:
                 meeting_id=MeetingId(meeting.id),
                 requirements=requirements,
             )
-            await self._index_requirements(publication)
 
         questions = []
         if requirements:
@@ -180,23 +168,8 @@ class RequirementMeetingIngestWorkflow:
             requirements=requirements,
             open_questions=questions,
             staged_events=[extracted_event] if extracted_event else [],
+            publication=publication,
         )
-
-    async def _index_requirements(
-        self,
-        publication: RequirementExtractionPublication,
-    ) -> None:
-        try:
-            await self._vector_index.add_requirements_batch(
-                publication.search_index_documents(),
-            )
-        except Exception as exc:
-            logger.warning(
-                "vector_store_batch_add_failed",
-                meeting_id=str(publication.meeting_id),
-                count=publication.count,
-                error_type=type(exc).__name__,
-            )
 
 
 def create_requirements_extracted_event(

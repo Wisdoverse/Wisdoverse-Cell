@@ -99,9 +99,8 @@ def _uow():
 async def test_failed_extraction_leaves_no_writes_in_a_caller_owned_transaction():
     extractor = AsyncMock()
     extractor.extract.side_effect = RuntimeError("extraction failed")
-    vector_index = AsyncMock()
     uow = _uow()
-    workflow = RequirementMeetingIngestWorkflow(extractor=extractor, vector_index=vector_index)
+    workflow = RequirementMeetingIngestWorkflow(extractor=extractor)
 
     with pytest.raises(RuntimeError, match="extraction failed"):
         await workflow.ingest_meeting(content="Meeting notes", source="upload", uow=uow)
@@ -111,11 +110,10 @@ async def test_failed_extraction_leaves_no_writes_in_a_caller_owned_transaction(
     assert not uow.requirements.created
     assert not uow.questions.created
     assert not uow.outbox.staged
-    vector_index.add_requirements_batch.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_ingest_meeting_persists_requirements_questions_index_and_event():
+async def test_ingest_meeting_persists_requirements_questions_and_event():
     extractor = AsyncMock()
     extractor.extract = AsyncMock(
         return_value=SimpleNamespace(
@@ -123,14 +121,9 @@ async def test_ingest_meeting_persists_requirements_questions_index_and_event():
             open_questions=[_extracted_question()],
         ),
     )
-    vector_index = AsyncMock()
-    vector_index.add_requirements_batch = AsyncMock()
     uow = _uow()
 
-    result = await RequirementMeetingIngestWorkflow(
-        extractor=extractor,
-        vector_index=vector_index,
-    ).ingest_meeting(
+    result = await RequirementMeetingIngestWorkflow(extractor=extractor).ingest_meeting(
         content="Meeting notes",
         source="upload",
         uow=uow,
@@ -163,25 +156,23 @@ async def test_ingest_meeting_persists_requirements_questions_index_and_event():
     assert len(uow.requirements.created) == 2
     assert uow.questions.created[0].requirement_id == "req_1"
     assert uow.outbox.staged[0].event_type == EventTypes.REQUIREMENT_EXTRACTED
-    vector_index.add_requirements_batch.assert_awaited_once()
-    vector_doc = vector_index.add_requirements_batch.await_args.args[0][0]
-    assert vector_doc["metadata"] == {"meeting_id": "mtg_1", "priority": "high"}
+    assert result.publication is not None
+    assert result.publication.requirement_ids == ("req_1", "req_2")
+    assert result.publication.event_payload() == uow.outbox.staged[0].payload
+    assert "Capture notes without connectivity" not in repr(result)
 
 
 @pytest.mark.asyncio
-async def test_ingest_meeting_without_requirements_skips_index_questions_and_event():
+async def test_ingest_meeting_without_requirements_skips_publication_questions_and_event():
     extractor = AsyncMock()
     extractor.extract = AsyncMock(
         return_value=SimpleNamespace(requirements=[], open_questions=[]),
     )
-    vector_index = AsyncMock()
-    vector_index.add_requirements_batch = AsyncMock()
     uow = _uow()
 
-    result = await RequirementMeetingIngestWorkflow(
-        extractor=extractor,
-        vector_index=vector_index,
-    ).ingest_meeting(content="Chit chat", source="upload", uow=uow)
+    result = await RequirementMeetingIngestWorkflow(extractor=extractor).ingest_meeting(
+        content="Chit chat", source="upload", uow=uow
+    )
 
     extractor.extract.assert_awaited_once_with(
         content="Chit chat",
@@ -197,29 +188,7 @@ async def test_ingest_meeting_without_requirements_skips_index_questions_and_eve
     assert uow.requirements.created == []
     assert uow.questions.created == []
     assert uow.outbox.staged == []
-    vector_index.add_requirements_batch.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_vector_index_failure_does_not_block_ingest_transaction():
-    extractor = AsyncMock()
-    extractor.extract = AsyncMock(
-        return_value=SimpleNamespace(
-            requirements=[_extracted_requirement()],
-            open_questions=[],
-        ),
-    )
-    vector_index = AsyncMock()
-    vector_index.add_requirements_batch = AsyncMock(side_effect=RuntimeError("down"))
-    uow = _uow()
-
-    result = await RequirementMeetingIngestWorkflow(
-        extractor=extractor,
-        vector_index=vector_index,
-    ).ingest_meeting(content="Meeting notes", source="upload", uow=uow)
-
-    assert result.requirement_ids == ["req_1"]
-    assert uow.outbox.staged[0].event_type == EventTypes.REQUIREMENT_EXTRACTED
+    assert result.publication is None
 
 
 def test_create_requirements_extracted_event_uses_requirement_contract():

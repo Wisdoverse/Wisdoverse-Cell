@@ -1,14 +1,22 @@
 """Requirement ingest side-effect use case tests."""
 
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from agents.requirement_manager.core import ingest_side_effect_use_cases
+from agents.requirement_manager.core.domain.extraction_materialization import (
+    RequirementExtractionPublicationPolicy,
+)
 from agents.requirement_manager.core.ingest_side_effect_use_cases import (
     RequirementIngestSideEffectUseCase,
     RequirementSessionExtractionCardUseCase,
+    RequirementVectorIndexPort,
 )
 from agents.requirement_manager.core.meeting_ingest_workflow import IngestResult
+from shared.core.identifiers import MeetingId
 from shared.schemas.event import Event, EventTypes
 
 
@@ -97,22 +105,47 @@ def _ingest_result(**overrides) -> IngestResult:
         "requirement_ids": ["req_1"],
         "requirements": [{"id": "req_1", "title": "Offline capture"}],
         "staged_events": [_event()],
+        "publication": RequirementExtractionPublicationPolicy().build(
+            meeting_id=MeetingId("mtg_1"),
+            requirements=[
+                SimpleNamespace(
+                    id="req_1",
+                    title="Offline capture",
+                    description="Capture notes without connectivity",
+                    category="功能",
+                    priority="high",
+                )
+            ],
+        ),
     }
     values.update(overrides)
     return IngestResult(**values)
 
 
 @pytest.mark.asyncio
-async def test_publish_ingest_side_effects_publishes_events_and_notification():
+async def test_publish_ingest_side_effects_indexes_and_publishes():
     publisher = FakePublisher()
     notifier = FakeNotifier()
+    vector_index = AsyncMock(spec=RequirementVectorIndexPort)
 
     await RequirementIngestSideEffectUseCase(
+        vector_index=vector_index,
         event_publisher=publisher,
         notifier=notifier,
         notification_channel="feishu",
     ).publish_ingest_side_effects(_ingest_result())
 
+    vector_index.add_requirements_batch.assert_awaited_once_with(
+        [
+            {
+                "id": "req_1",
+                "title": "Offline capture",
+                "description": "Capture notes without connectivity",
+                "category": "功能",
+                "metadata": {"meeting_id": "mtg_1", "priority": "high"},
+            }
+        ]
+    )
     assert len(publisher.published) == 1
     event, requirement_id = publisher.published[0]
     assert event.event_type == EventTypes.REQUIREMENT_EXTRACTED
@@ -127,11 +160,13 @@ async def test_publish_ingest_side_effects_publishes_events_and_notification():
 
 
 @pytest.mark.asyncio
-async def test_publish_ingest_side_effects_skips_notification_without_requirements():
+async def test_publish_ingest_side_effects_skips_index_and_notification_without_requirements():
     publisher = FakePublisher()
     notifier = FakeNotifier()
+    vector_index = AsyncMock(spec=RequirementVectorIndexPort)
 
     await RequirementIngestSideEffectUseCase(
+        vector_index=vector_index,
         event_publisher=publisher,
         notifier=notifier,
         notification_channel="feishu",
@@ -141,11 +176,41 @@ async def test_publish_ingest_side_effects_skips_notification_without_requiremen
             questions_generated=0,
             requirement_ids=[],
             requirements=[],
+            publication=None,
         )
     )
 
     assert len(publisher.published) == 1
     assert notifier.sent == []
+    vector_index.add_requirements_batch.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_vector_index_failure_does_not_block_committed_ingest_side_effects(monkeypatch):
+    publisher = FakePublisher()
+    notifier = FakeNotifier()
+    vector_index = AsyncMock(spec=RequirementVectorIndexPort)
+    vector_index.add_requirements_batch.side_effect = ConnectionError("Private search error")
+    logger = Mock()
+    monkeypatch.setattr(ingest_side_effect_use_cases, "logger", logger)
+    result = _ingest_result()
+
+    await RequirementIngestSideEffectUseCase(
+        vector_index=vector_index,
+        event_publisher=publisher,
+        notifier=notifier,
+        notification_channel="feishu",
+    ).publish_ingest_side_effects(result)
+
+    vector_index.add_requirements_batch.assert_awaited_once()
+    assert publisher.published == [(result.staged_events[0], None)]
+    assert len(notifier.sent) == 1
+    logger.warning.assert_called_once_with(
+        "vector_store_batch_add_failed",
+        meeting_id="mtg_1",
+        count=1,
+        error_type="ConnectionError",
+    )
 
 
 @pytest.mark.asyncio
@@ -154,6 +219,7 @@ async def test_publish_ingest_side_effects_tolerates_notification_failure():
     notifier = FakeNotifier(fail=True)
 
     await RequirementIngestSideEffectUseCase(
+        vector_index=AsyncMock(spec=RequirementVectorIndexPort),
         event_publisher=publisher,
         notifier=notifier,
         notification_channel="feishu",
