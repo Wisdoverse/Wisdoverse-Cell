@@ -269,11 +269,10 @@ export const AGENT_REGISTRY: Record<string, AgentMeta> = {
     publishedEvents: [
       "coordinator.response",
       "coordinator.dispatch",
-      "pm.tasks-ready-for-dev",
       "qa.run-requested",
     ],
     upstream: ["chat-agent"],
-    downstream: ["pjm-agent", "dev-agent", "qa-agent"],
+    downstream: ["pjm-agent", "qa-agent"],
   },
   "sync-module": {
     id: "sync-module",
@@ -408,7 +407,7 @@ export const AGENT_REGISTRY: Record<string, AgentMeta> = {
       "dev.task-failed",
       "qa.run-requested",
     ],
-    upstream: ["pjm-agent", "coordinator"],
+    upstream: ["pjm-agent"],
     downstream: ["qa-agent"],
   },
   "evolution-module": {

@@ -132,12 +132,16 @@ class DecompositionApprovalWorkflow:
     async def _native_wbs_approval(self, record: DecompositionSnapshot) -> ApprovalRequest | None:
         result = record.decompose_result or {}
         approval_id = result.get("control_plane_approval_id")
-        if not approval_id:
+        if not approval_id or result.get("type") not in (None, "wbs"):
             return None
         if "native_write_target" in result:
             if result["native_write_target"] != self._write_target:
                 return None
         elif not self._op_writer.uses_default_types:
+            return None
+        try:
+            OpenProjectWritePlan.from_result(result)
+        except ValueError:
             return None
         context = result["delivery_context"]
         approval = await self._approval_gate.get_sensitive_action_approval(approval_id)

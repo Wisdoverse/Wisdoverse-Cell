@@ -241,7 +241,6 @@ RUNTIME_MODULES: tuple[RuntimeModule, ...] = (
         published_events=(
             "coordinator.response",
             "coordinator.dispatch",
-            "pm.tasks-ready-for-dev",
             "qa.run-requested",
         ),
     ),
