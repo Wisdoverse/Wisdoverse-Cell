@@ -448,7 +448,8 @@ Decomposition status responses use these workflow states:
 ### Review a PJM proposal
 
 These decisions apply to non-native work. Native delivery requires the separate Control Plane release.
-Use the authenticated service route. Read the current plan with `GET /api/v1/pm/decompose/{wp_id}`.
+Send the service credentials in `X-API-Key` and `X-Internal-Key`.
+Read the current plan with `GET /api/v1/pm/decompose/{wp_id}`.
 Send the exact `decompose_result.proposal_id` with the human operator ID after review.
 Each new review has a different ID, even when the work package and plan text match.
 The server rejects a missing or stale ID on a pending proposal with HTTP 403.
@@ -600,6 +601,7 @@ owning deployment manifest when enabled.
 
 Use typed clients from `shared.infra.agent_client` for synchronous inter-agent
 calls. Do not import another deployable agent's Python module directly.
+Configure `PJM_AGENT_URL` for the deployment. The PJM client sends the API key only to that configured service.
 
 ```python
 from shared.infra.agent_client import PMAgentClient

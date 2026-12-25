@@ -62,6 +62,7 @@ from agents.requirement_manager.db.executor_ledger import executor_table
 from agents.requirement_manager.models import Base as RequirementBase
 from agents.requirement_manager.models import Requirement, RequirementEventOutbox
 from agents.requirement_manager.service.agent import RequirementManagerAgent
+from shared.api import ApiErrorCode
 from shared.app import create_agent_app
 from shared.capabilities.sync.api import sync as sync_api
 from shared.capabilities.sync.db.database import DatabaseManager as SyncDatabase
@@ -77,6 +78,7 @@ from shared.control_plane.models import AgentRole, CompanyContext, Goal, WorkIte
 from shared.control_plane.store_factory import ControlPlaneStores
 from shared.control_plane.tables import ApprovalRequestTable, control_plane_metadata
 from shared.core.identifiers import OpenProjectProjectId, WorkPackageId
+from shared.infra.agent_client import PMAgentClient
 from shared.infra.event_bus import EventBus
 from shared.infra.native_executor_store import SqlAlchemyNativeExecutorLedger
 from shared.integrations.feishu import bitable as feishu_bitable
@@ -1152,9 +1154,17 @@ def _pjm_orchestrator(pjm, op, decompose, bus, company_id, *, check_task=None):
 @asynccontextmanager
 async def _pjm_http(monkeypatch, pjm, *, control_plane_sessions=None):
     monkeypatch.setattr(pjm_api, "get_agent", lambda: pjm)
-    app = FastAPI()
-    app.include_router(pjm_api.router, dependencies=[Depends(verify_internal_key)])
-    if control_plane_sessions is not None:
+    if control_plane_sessions is None:
+        app = FastAPI()
+        app.include_router(pjm_api.router, dependencies=[Depends(verify_internal_key)])
+    else:
+        monkeypatch.setattr(RateLimitMiddleware, "_get_redis", AsyncMock(return_value=None))
+        app = create_agent_app(
+            pjm,
+            evolution_enabled=False,
+            harden_excluded=True,
+            routers=[(pjm_api.router, [Depends(verify_internal_key)])],
+        )
         app.include_router(create_control_plane_router(
             session_provider=_session_provider(control_plane_sessions),
         ))
@@ -1459,8 +1469,23 @@ async def test_legacy_pjm_task_refinement_http_approval(monkeypatch, decision):
             assert (await _assert_no_legacy_dev(sessions, bus)).status == "pending"
 
         if decision == "approve":
+            for header, error_code in (
+                ("X-API-Key", ApiErrorCode.API_KEY_INVALID_OR_MISSING),
+                ("X-Internal-Key", ApiErrorCode.INTERNAL_AUTH_UNAUTHORIZED),
+            ):
+                request = pm.build_request("POST", f"{_PJM_REVIEW_URL}/approve", json=command)
+                del request.headers[header]
+                denied = await pm.send(request)
+                assert denied.status_code == 401, denied.text
+                assert denied.headers["X-Error-Code"] == error_code
+            assert (await _assert_no_legacy_dev(sessions, bus)).status == "pending"
+            assert delivery.creates == []
+
+            monkeypatch.setattr(settings, "pjm_agent_url", str(pm.base_url))
             async with asyncio.TaskGroup() as requests:
-                in_flight = requests.create_task(pm.post(f"{_PJM_REVIEW_URL}/approve", json=command))
+                in_flight = requests.create_task(PMAgentClient().approve_decomposition(
+                    _PJM_PARENT["id"], _PJM_REVIEWER, proposal_id=proposal["proposal_id"],
+                ))
                 try:
                     await asyncio.wait_for(creating.wait(), 10)
                     rejected = await pm.post(f"{_PJM_REVIEW_URL}/reject", json=command)
@@ -1469,8 +1494,8 @@ async def test_legacy_pjm_task_refinement_http_approval(monkeypatch, decision):
                 finally:
                     release_create.set()
             approved = in_flight.result()
-            assert approved.status_code == 200 and approved.json()["success"] is True, approved.text
-            assert (approved.json()["story_count"], approved.json()["task_count"]) == (0, 2)
+            assert approved is not None and approved["success"] is True, approved
+            assert (approved["story_count"], approved["task_count"]) == (0, 2)
             assert [request["_links"]["parent"]["href"] for request in delivery.creates] == [
                 "/api/v3/work_packages/902", "/api/v3/work_packages/902",
             ]

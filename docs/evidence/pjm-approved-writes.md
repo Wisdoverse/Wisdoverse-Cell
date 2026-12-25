@@ -16,6 +16,17 @@ The authenticated PJM route used PostgreSQL, Redis and an HTTP provider fixture.
 | The provider committed the task and returned HTTP 503 | The writer submitted the task twice. | Read the matching receipt before continuing. |
 | The database pool allowed one connection | Approval returned HTTP 500 before any create. | Release the PJM connection before approval or provider calls. |
 
+## Authenticated decisions
+
+The router alone accepted the internal key. The full PJM application also required an API key.
+Before the client fix, the Python request returned HTTP 401 and the Rust gateway could not approve or reject a proposal.
+
+The local test sent a Python client request and signed Feishu callbacks through a compiled Rust gateway.
+Both approval paths completed three creates and committed one Dev event each.
+Rejection and a stale proposal created no children. A lost acknowledgement left the plan in `write_failed`.
+None of these three paths released a Dev event.
+The [HTTP tests](../../tests/integration/test_requirement_delivery_handoff.py) also remove each credential separately and require HTTP 401 before any create.
+
 ## Local OpenProject
 
 The disposable instance ran OpenProject 18.0.3 on loopback.

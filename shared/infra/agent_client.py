@@ -140,12 +140,20 @@ class AgentClient:
                 raise
 
 
+class _PJMHTTPClient(AgentClient):
+    def _headers(self, trace_id: str | None = None) -> dict[str, str]:
+        headers = super()._headers(trace_id)
+        if self.base_url == settings.pjm_agent_url.rstrip("/") and settings.pm_api_key:
+            headers["X-API-Key"] = settings.pm_api_key
+        return headers
+
+
 class PMAgentClient:
     """Typed client for pjm_agent's decomposition API."""
 
     def __init__(self, base_url: str | None = None) -> None:
         url = base_url or settings.pjm_agent_url
-        self._client = AgentClient(url)
+        self._client = _PJMHTTPClient(url)
 
     async def approve_decomposition(
         self,

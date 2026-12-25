@@ -50,11 +50,20 @@ impl PjmActionForwarder for NoopPjmActionForwarder {
 pub struct HttpPjmActionForwarder {
     base_url: String,
     internal_key: String,
+    api_key: String,
     http: reqwest::Client,
 }
 
 impl HttpPjmActionForwarder {
     pub fn new(pjm_agent_addr: impl Into<String>, internal_key: impl Into<String>) -> Self {
+        Self::with_api_key(pjm_agent_addr, internal_key, "")
+    }
+
+    pub fn with_api_key(
+        pjm_agent_addr: impl Into<String>,
+        internal_key: impl Into<String>,
+        api_key: impl Into<String>,
+    ) -> Self {
         let pjm_agent_addr = pjm_agent_addr.into();
         let base_url =
             if pjm_agent_addr.starts_with("http://") || pjm_agent_addr.starts_with("https://") {
@@ -66,7 +75,9 @@ impl HttpPjmActionForwarder {
         Self {
             base_url,
             internal_key: internal_key.into(),
+            api_key: api_key.into(),
             http: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(12))
                 .build()
                 .expect("build PJM forward HTTP client"),
@@ -97,11 +108,23 @@ impl PjmActionForwarder for HttpPjmActionForwarder {
                 reason,
             });
 
-        if !self.internal_key.is_empty() {
-            request = request.header("x-internal-key", self.internal_key.as_str());
+        let credentials = [
+            ("x-internal-key", self.internal_key.as_str()),
+            ("x-api-key", self.api_key.as_str()),
+        ];
+        for (name, value) in credentials {
+            if !value.is_empty() {
+                request = request.header(name, value);
+            }
         }
 
-        let response = request.send().await?;
+        let mut request = request.build()?;
+        for (name, _) in credentials {
+            if let Some(value) = request.headers_mut().get_mut(name) {
+                value.set_sensitive(true);
+            }
+        }
+        let response = self.http.execute(request).await?;
         let status = response.status();
         if !status.is_success() {
             return Err(PjmForwardError::Status(status.as_u16()));
@@ -147,8 +170,8 @@ struct DecompositionActionRequest<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::{HttpPjmActionForwarder, PjmActionForwarder};
-    use axum::{extract::State, http::HeaderMap, routing::post, Json, Router};
+    use super::{HttpPjmActionForwarder, PjmActionForwarder, PjmForwardError};
+    use axum::{extract::State, http::HeaderMap, response::Redirect, routing::post, Json, Router};
     use serde_json::{json, Value};
     use std::{
         net::SocketAddr,
@@ -157,10 +180,14 @@ mod tests {
     use tokio::net::TcpListener;
 
     #[tokio::test]
-    async fn forwards_decomposition_decisions_to_pjm_api_with_internal_key() {
+    async fn forwards_decomposition_decisions_to_pjm_api_with_both_keys() {
         let recorder = Arc::new(Mutex::new(RecordedPjmForward::default()));
         let addr = spawn_pjm_recorder(recorder.clone()).await;
-        let forwarder = HttpPjmActionForwarder::new(addr.to_string(), "secret-key");
+        let forwarder = HttpPjmActionForwarder::with_api_key(
+            addr.to_string(),
+            "fixture-internal-key",
+            "fixture-api-key",
+        );
         for (decision, proposal_id, reason, expected_body) in [
             (
                 "approve",
@@ -195,9 +222,46 @@ mod tests {
             assert_eq!(result.wp_id, 42);
             let recorded = recorder.lock().unwrap();
             assert_eq!(recorded.path, format!("/api/v1/pm/decompose/42/{decision}"));
-            assert_eq!(recorded.internal_key, "secret-key");
+            assert_eq!(recorded.headers["x-internal-key"], "fixture-internal-key");
+            assert_eq!(recorded.headers["x-api-key"], "fixture-api-key");
             assert_eq!(recorded.body, expected_body);
         }
+    }
+
+    #[tokio::test]
+    async fn omits_empty_pjm_credentials() {
+        let recorder = Arc::new(Mutex::new(RecordedPjmForward::default()));
+        let addr = spawn_pjm_recorder(recorder.clone()).await;
+        for internal_key in ["fixture-internal-key", ""] {
+            HttpPjmActionForwarder::new(addr.to_string(), internal_key)
+                .forward_decomposition_action(42, "approve", "ou_operator", None, None)
+                .await
+                .expect("forward a development decision");
+            let recorded = recorder.lock().unwrap();
+            assert!(!recorded.headers.contains_key("x-api-key"));
+            assert_eq!(
+                recorded.headers.contains_key("x-internal-key"),
+                !internal_key.is_empty(),
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn does_not_follow_pjm_decision_redirects() {
+        let recorder = Arc::new(Mutex::new(RecordedPjmForward::default()));
+        let addr = spawn_pjm_recorder(recorder.clone()).await;
+        let forwarder = HttpPjmActionForwarder::with_api_key(
+            addr.to_string(),
+            "fixture-internal-key",
+            "fixture-api-key",
+        );
+
+        let result = forwarder
+            .forward_decomposition_action(44, "approve", "ou_operator", None, None)
+            .await;
+
+        assert!(matches!(result, Err(PjmForwardError::Status(307))));
+        assert!(recorder.lock().unwrap().path.is_empty());
     }
 
     #[tokio::test]
@@ -216,7 +280,7 @@ mod tests {
     #[derive(Default)]
     struct RecordedPjmForward {
         path: String,
-        internal_key: String,
+        headers: HeaderMap,
         body: Value,
     }
 
@@ -231,6 +295,10 @@ mod tests {
             .route(
                 "/api/v1/pm/decompose/43/approve",
                 post(|| async { Json(json!({"success": true})) }),
+            )
+            .route(
+                "/api/v1/pm/decompose/44/approve",
+                post(|| async { Redirect::temporary("/api/v1/pm/decompose/42/approve") }),
             )
             .with_state(recorder);
 
@@ -250,11 +318,7 @@ mod tests {
     ) -> Json<Value> {
         let mut recorded = recorder.lock().unwrap();
         recorded.path = uri.path().to_string();
-        recorded.internal_key = headers
-            .get("x-internal-key")
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or_default()
-            .to_string();
+        recorded.headers = headers;
         recorded.body = body;
         Json(json!({
             "success": true,

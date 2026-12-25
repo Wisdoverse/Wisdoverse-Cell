@@ -61,6 +61,7 @@ PYTEST_PUBLIC_PATHS = \
 	shared/integrations/wecom/tests \
 	shared/tests/integration/test_conversation_engine_integration.py::TestFullConversationLifecycle::test_microcompact_then_tool_calls \
 	shared/tests/test_event_payloads.py \
+	shared/tests/test_agent_client.py \
 	agents/requirement_manager/tests/test_grpc_servicer.py
 
 PYTEST_UNIT_PATHS = \

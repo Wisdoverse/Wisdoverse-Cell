@@ -386,6 +386,11 @@ def test_rust_gateway_is_default_and_only_gateway_runtime() -> None:
     assert "image: ${REGISTRY:-}wisdoverse/cell-rust-gateway:${VERSION:-latest}" in shadow_runtime
     assert "GATEWAY_IMPLEMENTATION: rust-shadow" in shadow_runtime
     assert "${RUST_GATEWAY_SHADOW_PORT:-18080}:8080" in shadow_runtime
+
+    for gateway in (app_gateway, root_gateway, prod_shadow_runtime, shadow_runtime):
+        assert "PM_API_KEY: ${PM_API_KEY:-}" in gateway
+        assert "GATEWAY_FEISHU_INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:-}" in gateway
+
     assert "external: false" in shadow
     assert "RUST_GATEWAY_SHADOW_PORT=18080" in env_example
     assert "RUST_GATEWAY_LOCAL_EVIDENCE_REPORT=" in env_example

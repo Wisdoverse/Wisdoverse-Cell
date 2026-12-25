@@ -113,9 +113,17 @@ The marker links a receipt to a plan position. It grants no permissions.
 3. Check pending `pm.tasks-ready-for-dev` messages in PostgreSQL and Redis against OpenProject.
 4. Hold any message whose task IDs lack provider evidence. Earlier releases could derive IDs from the parent.
 5. Upgrade all PJM replicas. Old replicas ignore the proposal ID.
-6. Upgrade both Feishu callback handlers before resuming reviews.
-7. Verify the configured OpenProject destination and the project's work package types.
-8. Resume only verified deliveries. Keep the audit record under the deployment owner's access controls.
+6. Configure both Feishu callback handlers as described below.
+7. Upgrade both handlers before resuming reviews.
+8. Verify the configured OpenProject destination and the project's work package types.
+9. Resume only verified deliveries. Keep the audit record under the deployment owner's access controls.
+
+The PJM service requires `PM_API_KEY` and `INTERNAL_SERVICE_KEY` in production.
+Provide both secrets to Requirement Manager and the Rust gateway through the deployment secret store.
+The gateway maps the internal key to `GATEWAY_FEISHU_INTERNAL_SERVICE_KEY`.
+Configure only trusted PJM destinations in `PJM_AGENT_URL` and `GATEWAY_FEISHU_PM_AGENT_ADDR`.
+Use a private network with encrypted transport. Keep both keys out of cards, browser code and logs.
+An HTTP 401 response from PJM requires checking both credentials before repeating the decision.
 
 For an old pending review, request `POST /api/v1/pm/decompose/{wp_id}/retry` once.
 PJM requires verifiable ownership before it can renew the proposal.
