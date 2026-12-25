@@ -531,6 +531,84 @@ async def test_duplicate_execution_replays_one_effect_and_changed_intent_conflic
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("event_fields", "requires_recovery"),
+    [
+        pytest.param({"payload": None}, True, id="null-payload"),
+        pytest.param({"payload": []}, True, id="list-payload"),
+        pytest.param({"payload": "invalid"}, True, id="string-payload"),
+        pytest.param({"payload": {"output": None}}, True, id="null-output"),
+        pytest.param({"payload": {"output": []}}, True, id="list-output"),
+        pytest.param({"payload": {"output": "invalid"}}, True, id="string-output"),
+        pytest.param({}, False, id="legacy-completion"),
+        pytest.param({"metadata": []}, False, id="malformed-metadata"),
+        pytest.param(
+            {"metadata": {"evidence_artifact_id": 123}},
+            False,
+            id="malformed-artifact-id",
+        ),
+        pytest.param(
+            {
+                "event_type": EventTypes.AGENT_RUN_SUCCEEDED,
+                "metadata": {"evidence_artifact_id": "art_unrelated"},
+            },
+            False,
+            id="unrelated-event",
+        ),
+        pytest.param(None, False, id="no-output-events"),
+    ],
+)
+async def test_terminal_replay_validates_historical_output_without_repeating_effects(
+    execution_session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    event_fields: dict[str, object] | None,
+    requires_recovery: bool,
+) -> None:
+    agent_id = "legacy-replay-runner"
+    marker = tmp_path / "effects.txt"
+    wakeup = {
+        "input_payload": {"task": "same"},
+        "actor_id": "human:operator",
+        "idempotency_key": "legacy-execution-key",
+    }
+    _enable_process(monkeypatch, agent_id)
+    async with execution_session_factory() as session:
+        agent, _ = await _seed_agent(
+            session,
+            company_id=CompanyId("cmp_exec_legacy_replay"),
+            agent_id=agent_id,
+            command=_append_marker_command(str(marker)),
+        )
+        runner = ControlPlaneAgentRunner(ControlPlaneStores(session).agent_operations)
+        first = await runner.wake(agent, **wakeup)
+        assert first.evidence_artifact_id
+        run = await session.get(AgentRunTable, first.run_id)
+        assert run is not None
+        assert run.status == AgentRunStatus.SUCCEEDED
+        event = dict(run.output_events[-1])
+        del event["metadata"]
+        run.output_events = [] if event_fields is None else [{**event, **event_fields}]
+        await session.commit()
+
+    async with execution_session_factory() as session:
+        runner = ControlPlaneAgentRunner(ControlPlaneStores(session).agent_operations)
+        if requires_recovery:
+            with pytest.raises(AgentWakeupError, match="^execution_recovery_required$") as exc:
+                await runner.wake(agent, **wakeup)
+            assert exc.value.status_code == 409
+            assert exc.value.replay
+        else:
+            replay = await runner.wake(agent, **wakeup)
+            assert replay.replay
+            assert replay.run_id == first.run_id
+            assert replay.output == (first.output if event_fields is not None else {})
+            assert replay.evidence_artifact_id is None
+
+    assert marker.read_text(encoding="utf-8").splitlines() == ["effect"]
+
+
+@pytest.mark.asyncio
 async def test_failed_attempt_is_charged_the_reserved_cost_ceiling(
     execution_session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
