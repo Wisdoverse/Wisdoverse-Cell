@@ -96,6 +96,25 @@ def _uow():
 
 
 @pytest.mark.asyncio
+async def test_failed_extraction_leaves_no_writes_in_a_caller_owned_transaction():
+    extractor = AsyncMock()
+    extractor.extract.side_effect = RuntimeError("extraction failed")
+    vector_index = AsyncMock()
+    uow = _uow()
+    workflow = RequirementMeetingIngestWorkflow(extractor=extractor, vector_index=vector_index)
+
+    with pytest.raises(RuntimeError, match="extraction failed"):
+        await workflow.ingest_meeting(content="Meeting notes", source="upload", uow=uow)
+
+    assert not uow.meetings.created
+    assert not uow.meetings.processed
+    assert not uow.requirements.created
+    assert not uow.questions.created
+    assert not uow.outbox.staged
+    vector_index.add_requirements_batch.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_ingest_meeting_persists_requirements_questions_index_and_event():
     extractor = AsyncMock()
     extractor.extract = AsyncMock(

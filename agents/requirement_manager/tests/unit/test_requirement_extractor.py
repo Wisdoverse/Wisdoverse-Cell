@@ -1,4 +1,5 @@
-from unittest.mock import AsyncMock
+import asyncio
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -67,12 +68,28 @@ async def test_requirement_extractor_uses_injected_llm_and_prompt_resolver():
 
 
 @pytest.mark.asyncio
-async def test_requirement_extractor_returns_empty_result_for_invalid_json():
+@pytest.mark.parametrize("stage", ["resolver", "provider", "parse"])
+async def test_extraction_failure_hides_source_details(stage):
+    marker = "synthetic-provider-detail"
     llm = AsyncMock()
-    llm.complete = AsyncMock(return_value="not json")
+    resolver = AsyncMock(return_value="resolved prompt")
+    llm.complete.return_value = marker
+    if stage == "resolver":
+        resolver.side_effect = RuntimeError(marker)
+    elif stage == "provider":
+        llm.complete.side_effect = TimeoutError(marker)
 
-    result = await _extractor(llm=llm).extract(content="Meeting notes.")
+    with patch("agents.requirement_manager.core.extractor.logger") as logger:
+        with pytest.raises(RuntimeError, match="^requirement_extraction_failed$") as caught:
+            await _extractor(llm, resolver).extract(content="Meeting notes.")
+    assert caught.value.__suppress_context__
+    assert marker not in str(logger.mock_calls)
+    assert llm.complete.await_count == (0 if stage == "resolver" else 1)
 
-    assert result.requirements == []
-    assert result.decisions == []
-    assert result.open_questions == []
+
+@pytest.mark.asyncio
+async def test_extraction_preserves_cancellation():
+    llm = AsyncMock()
+    llm.complete.side_effect = asyncio.CancelledError
+    with pytest.raises(asyncio.CancelledError):
+        await _extractor(llm).extract(content="Meeting notes.")
