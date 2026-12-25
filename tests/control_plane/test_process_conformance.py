@@ -268,3 +268,37 @@ Path({str(child_effect_path)!r}).touch()
                     await asyncio.sleep(0.01)
 
     assert not child_effect_path.exists(), f"Child survived {stop} after the group leader exited"
+
+
+@pytest.mark.asyncio
+async def test_process_can_exit_successfully_while_pause_is_polled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    spawned = None
+    spawn = asyncio.create_subprocess_exec
+
+    async def capture_process(*args, **kwargs):
+        nonlocal spawned
+        spawned = await spawn(*args, **kwargs)
+        return spawned
+
+    class PauseAfterExit:
+        async def control_action(self, _ticket: ExecutionTicket) -> str:
+            assert spawned is not None
+            assert await asyncio.wait_for(spawned.wait(), timeout=4) == 0
+            return "pause"
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", capture_process)
+    runner = ControlPlaneAgentRunner(repo=object())
+    runner._ticket = ExecutionTicket(
+        execution_id="execution-pause-exit",
+        run_id="run-pause-exit",
+        owner_id="process-owner",
+        ceiling_usd=0,
+    )
+    runner._governance = PauseAfterExit()
+    result = await runner._execute_process(
+        _process_config(source="print('complete')"), {"run_id": "run-pause-exit"}
+    )
+    assert result["status"] == "ok"
+    assert result["stdout"].strip() == "complete"
