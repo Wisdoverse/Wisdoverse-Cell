@@ -25,8 +25,17 @@ is disabled until an operator configures an explicit allowlist.
 Execution approvals are bound to the intended inputs and request payload. A
 changed intent requires a new matching approval, and approvals are consumed
 once. Before dispatch, the budget ledger reserves the declared maximum cost.
-When an attempt fails or has an uncertain outcome and measured cost is
-unavailable, the reservation is charged conservatively.
+A valid v1 failure can include a measured cost, including zero.
+The ledger uses that amount even when it exceeds the reservation.
+An estimate settles at the greater of the report and the reservation.
+A terminal failure without a usable bill charges the reservation as an estimate.
+An uncertain effect needs reconciliation.
+
+Review the failed run and its policy charges together.
+Check the estimate flag before comparing charges with the provider invoice.
+Each applicable policy records the same run cost. Count the run once when calculating company spend.
+Investigate `executor_cost_ceiling_exceeded` before authorizing a new attempt.
+Reconcile historical estimates with provider records. This change leaves past entries intact.
 
 For a heartbeat that requires review, approve the current scheduler request.
 The scheduler keeps that request's original slot and parameters across polls
