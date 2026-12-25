@@ -154,6 +154,7 @@ def create_knowledge_router(
     async def delete(
         knowledge_id: str,
         company_id: str = Query(min_length=1, max_length=48),
+        expected_version: int | None = Query(default=None, ge=1),
         uow: ControlPlaneUnitOfWork = Depends(get_uow),
         principal: OperatorPrincipal = Depends(require_operator),
     ):
@@ -165,6 +166,7 @@ def create_knowledge_router(
                 knowledge_id=knowledge_id,
                 company_id=company_id,
                 actor_id=principal.actor_id,
+                expected_version=expected_version,
             )
         except KnowledgeOwnerRequiredError:
             raise_control_plane_api_error(status_code=403, detail="knowledge_owner_required")

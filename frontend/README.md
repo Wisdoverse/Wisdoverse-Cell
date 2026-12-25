@@ -154,6 +154,17 @@ E2E_BACKEND_HEALTH_URL=http://127.0.0.1:8000/health \
 npm run test:e2e
 ```
 
+### Knowledge review
+
+The [real API case](e2e/control-plane-real-api.spec.ts) checks deletion after a concurrent access revision.
+The owner reviews the latest version before retrying.
+The [company panel tests](src/widgets/company-governance/ui/company-governance-page.test.tsx) cover company changes, pending reads and original retention timestamps.
+
+```bash
+TZ=Europe/Berlin npm test -- company-governance --maxWorkers=1
+TZ=UTC npm test -- company-governance --maxWorkers=1
+```
+
 ### Native intake browser fixture
 
 Set `TEST_DATABASE_URL` to a disposable PostgreSQL database using

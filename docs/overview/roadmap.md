@@ -366,6 +366,10 @@ retention and deletion path. Test retrieval under allow/deny cases and keep
 private evaluation data separate from public synthetic examples. Reuse the
 existing artifact/vector boundaries before proposing another memory service.
 
+The [browser case](../../frontend/e2e/control-plane-real-api.spec.ts) changes access after the owner reviews a knowledge record.
+Deletion requires a new read and review after a version conflict.
+The [company tests](../../tests/integration/test_company_reuse_acceptance.py) verify the stored reference and tombstone on PostgreSQL.
+
 ## R0 — Deployment Acceptance and Backend Migration
 
 [Backend Migration Plan](../architecture/migration-plan.md) remains canonical

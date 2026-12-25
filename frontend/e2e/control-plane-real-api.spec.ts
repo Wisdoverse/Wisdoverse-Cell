@@ -244,4 +244,62 @@ test("recovers a failed run and closes work only after a persisted artifact acce
   expect(reviewEvents).toHaveLength(2);
   expect(reviewEvents).toContainEqual(reviewEvent("rejected", rejectionReason, rejectionId));
   expect(reviewEvents).toContainEqual(reviewEvent("accepted", reviewerReason, acceptanceId));
+
+  await test.step("require a new deletion review after a competing access revision", async () => {
+    const operatorPath = "/api/operator/control-plane";
+    const companyQuery = `company_id=${encodeURIComponent(companyId)}`;
+    const ownerAgent = await page.request.get(`${operatorPath}/agents/${encodeURIComponent(ownerAgentId)}?${companyQuery}`);
+    expect(ownerAgent.status()).toBe(200);
+    const agent = await ownerAgent.json();
+    expect(agent).toMatchObject({ company_id: companyId, agent_id: ownerAgentId, role_id: expect.stringMatching(/\S/) });
+    const roleId = agent.role_id as string;
+
+    const path = `${operatorPath}/knowledge`;
+    const pointer = { company_id: companyId, source_artifact_id: artifact.artifact_id };
+    const headers = { origin: browserOrigin };
+    const created = await page.request.post(path, { data: { ...pointer, reader_role_ids: [roleId] }, headers });
+    expect(created.status()).toBe(201);
+    const { knowledge_id: id, version } = await created.json();
+    const record = `${path}/${id}`;
+    await page.goto("/en/company");
+    await page.getByLabel("Company ID", { exact: true }).fill(companyId);
+    await page.getByLabel("Knowledge ID").fill(id);
+    const read = page.getByRole("button", { name: "Read reference" });
+    const review = page.getByRole("checkbox", { name: /I reviewed the owner-only deletion/ });
+    const remove = page.getByRole("button", { name: "Delete reference" });
+    const knowledge = page.getByLabel("Knowledge record", { exact: true });
+    await read.click();
+    await expect(knowledge.getByText(roleId, { exact: true })).toBeVisible();
+    await review.check();
+    const revised = await page.request.post(`${record}/publish`, {
+      headers,
+      data: { ...pointer, reader_role_ids: [], expected_version: version },
+    });
+    expect(revised.status()).toBe(200);
+    const revision = await revised.json();
+    expect(revision).toMatchObject({ version: version + 1, reader_role_ids: [] });
+    const attemptDelete = async (expectedVersion: number) => {
+      const response = page.waitForResponse((result) =>
+        result.request().method() === "DELETE" && new URL(result.url()).pathname === record,
+      );
+      await remove.click();
+      const deleted = await response;
+      expect(new URL(deleted.url()).searchParams.get("expected_version")).toBe(String(expectedVersion));
+      return deleted;
+    };
+    const staleDeletion = await attemptDelete(version);
+    expect(staleDeletion.status()).toBe(409);
+    expect((await staleDeletion.json()).detail).toBe("knowledge_version_conflict");
+    await expect(review).toHaveCount(0);
+    await read.click();
+    await expect(knowledge.getByText("Owner only", { exact: true })).toBeVisible();
+    await expect(review).not.toBeChecked();
+    await expect(remove).toBeDisabled();
+    await review.check();
+    const deletion = await attemptDelete(revision.version);
+    expect(deletion.status()).toBe(200);
+    expect((await deletion.json()).version).toBe(revision.version);
+    const hidden = await page.request.get(`${record}?${companyQuery}`);
+    expect(hidden.status()).toBe(404);
+  });
 });

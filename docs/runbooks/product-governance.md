@@ -272,6 +272,13 @@ are inaccessible. Owner deletion creates a durable tombstone; it does not
 erase the audit history. Review source artifact, owner, granted roles, expiry,
 and version before publication or revision.
 
+Deploy the version-aware API before upgrading the operator console.
+Older servers can ignore the version parameter. Older clients can still omit it.
+Confirm the company, source and current access before deleting a reference.
+After a conflict, read the current record and repeat the review.
+Changing company, source or record clears the previous review.
+The editor uses local time and preserves an unchanged expiry exactly when revising access.
+
 ## Evolution and audit evidence
 
 Evolution release transitions use signed commands bound to a frozen release

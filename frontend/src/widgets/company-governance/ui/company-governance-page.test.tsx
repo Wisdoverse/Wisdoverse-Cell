@@ -1,0 +1,192 @@
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { CompanyKnowledgeRecord } from "@/features/company-knowledge";
+
+import { CompanyGovernancePage } from "./company-governance-page";
+
+const knowledgePath = "/api/operator/control-plane/knowledge";
+const recordA: CompanyKnowledgeRecord = {
+  knowledge_id: "knowledge-a",
+  company_id: "company-a",
+  source_artifact_id: "artifact-a",
+  source_company_id: "company-a",
+  owner_actor_id: "operator-a",
+  reader_role_ids: ["reader-a"],
+  version: 1,
+  retention_until: null,
+  created_at: "2030-01-01T12:00:00Z",
+  updated_at: "2030-01-01T12:00:00Z",
+  deleted_at: null,
+  deleted_by_actor_id: null,
+};
+const sourceUri = "https://example.test/artifact-a";
+
+function readResponse(knowledge = recordA) {
+  return Response.json({
+    knowledge,
+    source_artifact: {
+      artifact_id: knowledge.source_artifact_id,
+      company_id: knowledge.company_id,
+      uri: sourceUri,
+      content_hash: null,
+    },
+  });
+}
+
+function readKnowledge(id: string) {
+  fireEvent.change(screen.getByLabelText("knowledgeId"), { target: { value: id } });
+  fireEvent.click(screen.getByRole("button", { name: "read" }));
+}
+
+describe("CompanyGovernancePage knowledge", () => {
+  const fetchMock = vi.fn<typeof fetch>();
+
+  beforeEach(() => {
+    fetchMock.mockReset().mockImplementation(async () => Response.json({ detail: "Not found" }, { status: 404 }));
+    vi.stubGlobal("fetch", fetchMock);
+    render(<CompanyGovernancePage />);
+    fireEvent.change(screen.getByLabelText("companyId"), { target: { value: "company-a" } });
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("requires a fresh deletion review and clears the old source link after creating another record", async () => {
+    const recordB = { ...recordA, knowledge_id: "knowledge-b", source_artifact_id: "artifact-b" };
+    fetchMock.mockResolvedValueOnce(readResponse()).mockResolvedValueOnce(Response.json(recordB));
+    readKnowledge(recordA.knowledge_id);
+    expect(await screen.findByRole("link", { name: "openSourceArtifact" })).toHaveAttribute("href", sourceUri);
+    fireEvent.click(screen.getByRole("checkbox", { name: "deleteReview" }));
+    expect(screen.getByRole("button", { name: "delete" })).toBeEnabled();
+
+    fireEvent.change(screen.getByLabelText("sourceArtifact"), { target: { value: recordB.source_artifact_id } });
+    expect(screen.queryByLabelText("record")).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "openSourceArtifact" })).not.toBeInTheDocument();
+    expect(screen.getByLabelText("readerRoles")).toHaveValue("");
+    fireEvent.click(screen.getByRole("button", { name: "create" }));
+
+    expect(await screen.findByText(recordB.knowledge_id)).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenLastCalledWith(knowledgePath, expect.objectContaining({
+      method: "POST",
+    }));
+    expect(JSON.parse(String(fetchMock.mock.lastCall?.[1]?.body))).toMatchObject({
+      company_id: "company-a",
+      source_artifact_id: "artifact-b",
+    });
+    expect.soft(screen.getByRole("checkbox", { name: "deleteReview" })).not.toBeChecked();
+    expect.soft(screen.getByRole("button", { name: "delete" })).toBeDisabled();
+    expect.soft(screen.queryByRole("link", { name: "openSourceArtifact" })).not.toBeInTheDocument();
+  });
+
+  it("requires a fresh deletion review after revising the record version", async () => {
+    const revised = { ...recordA, version: 2, reader_role_ids: ["reader-b"] };
+    fetchMock.mockResolvedValueOnce(readResponse()).mockResolvedValueOnce(Response.json(revised));
+    readKnowledge(recordA.knowledge_id);
+    await screen.findByText(recordA.knowledge_id);
+    fireEvent.click(screen.getByRole("checkbox", { name: "deleteReview" }));
+    expect(screen.getByRole("button", { name: "delete" })).toBeEnabled();
+
+    fireEvent.change(screen.getByLabelText("readerRoles"), { target: { value: "reader-b" } });
+    fireEvent.click(screen.getByRole("button", { name: "reviseAccess" }));
+
+    expect(await within(screen.getByLabelText("record")).findByText("2")).toBeInTheDocument();
+    expect.soft(screen.getByRole("checkbox", { name: "deleteReview" })).not.toBeChecked();
+    expect.soft(screen.getByRole("button", { name: "delete" })).toBeDisabled();
+  });
+
+  it("clears the previous company state and ignores its pending read", async () => {
+    const pending = Promise.withResolvers<Response>();
+    const original = { ...recordA, retention_until: "2030-12-01T12:00:00Z" };
+    const delayed = { ...original, knowledge_id: "knowledge-delayed" };
+    fetchMock.mockResolvedValueOnce(readResponse(original)).mockReturnValueOnce(pending.promise);
+    readKnowledge(original.knowledge_id);
+    expect(await screen.findByRole("link", { name: "openSourceArtifact" })).toHaveAttribute("href", sourceUri);
+    fireEvent.click(screen.getByRole("checkbox", { name: "deleteReview" }));
+    readKnowledge(delayed.knowledge_id);
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      `${knowledgePath}/${delayed.knowledge_id}?company_id=company-a`,
+      expect.any(Object),
+    );
+
+    fireEvent.change(screen.getByLabelText("companyId"), { target: { value: "company-b" } });
+    expect.soft(screen.queryByText(original.knowledge_id)).not.toBeInTheDocument();
+    expect.soft(screen.queryByRole("checkbox", { name: "deleteReview" })).not.toBeInTheDocument();
+    expect.soft(screen.queryByRole("link", { name: "openSourceArtifact" })).not.toBeInTheDocument();
+    for (const label of ["knowledgeId", "sourceArtifact", "readerRoles", "retention"]) {
+      expect.soft(screen.getByLabelText(label)).toHaveValue("");
+    }
+
+    await act(async () => pending.resolve(readResponse(delayed)));
+    expect.soft(screen.queryByText(delayed.knowledge_id)).not.toBeInTheDocument();
+    expect.soft(screen.queryByRole("checkbox", { name: "deleteReview" })).not.toBeInTheDocument();
+    expect.soft(screen.queryByRole("link", { name: "openSourceArtifact" })).not.toBeInTheDocument();
+    for (const label of ["knowledgeId", "sourceArtifact", "readerRoles", "retention"]) {
+      expect.soft(screen.getByLabelText(label)).toHaveValue("");
+    }
+  });
+
+  it("deletes only the reviewed version and clears the deleted record", async () => {
+    fetchMock.mockResolvedValueOnce(readResponse()).mockResolvedValueOnce(Response.json({ version: 1 }));
+    readKnowledge(recordA.knowledge_id);
+    await screen.findByText(recordA.knowledge_id);
+    fireEvent.click(screen.getByRole("checkbox", { name: "deleteReview" }));
+    fireEvent.click(screen.getByRole("button", { name: "delete" }));
+    await waitFor(() => expect(screen.queryByLabelText("record")).not.toBeInTheDocument());
+    const [url, options] = fetchMock.mock.lastCall!;
+    const request = new URL(String(url), "http://localhost");
+    expect(request.pathname).toBe(`${knowledgePath}/${recordA.knowledge_id}`);
+    expect(options?.method).toBe("DELETE");
+    expect(request.searchParams.get("company_id")).toBe("company-a");
+    expect(request.searchParams.get("expected_version")).toBe("1");
+    for (const label of ["knowledgeId", "sourceArtifact", "readerRoles", "retention"]) {
+      expect(screen.getByLabelText(label)).toHaveValue("");
+    }
+  });
+
+  it.each(["delete", "reviseAccess"])("requires a fresh read after a %s version conflict", async (action) => {
+    fetchMock.mockResolvedValueOnce(readResponse())
+      .mockResolvedValueOnce(Response.json({ detail: "knowledge_version_conflict" }, { status: 409 }))
+      .mockResolvedValueOnce(readResponse({ ...recordA, version: 2 }));
+    readKnowledge(recordA.knowledge_id);
+    await screen.findByText(recordA.knowledge_id);
+    fireEvent.click(screen.getByRole("checkbox", { name: "deleteReview" }));
+    fireEvent.click(screen.getByRole("button", { name: action }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("knowledge_version_conflict");
+    expect(screen.queryByLabelText("record")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("knowledgeId")).toHaveValue(recordA.knowledge_id);
+    fireEvent.click(screen.getByRole("button", { name: "read" }));
+    expect(await screen.findByRole("checkbox", { name: "deleteReview" })).not.toBeChecked();
+    expect(screen.getByRole("button", { name: "delete" })).toBeDisabled();
+  });
+
+  it.each([
+    "2030-03-31T01:15:42.123456Z",
+    "2030-10-27T02:15:42.123456+01:00",
+  ])("preserves the original retention timestamp %s when only reader roles change", async (retentionUntil) => {
+    const original = { ...recordA, retention_until: retentionUntil };
+    const revised = { ...original, version: 2, reader_role_ids: ["reader-b"] };
+    fetchMock.mockResolvedValueOnce(readResponse(original)).mockResolvedValueOnce(Response.json(revised));
+    readKnowledge(original.knowledge_id);
+    await screen.findByText(original.knowledge_id);
+
+    const local = new Date(retentionUntil);
+    const date = local.toLocaleDateString("sv-SE");
+    const time = local.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+    expect(screen.getByLabelText("retention")).toHaveValue(`${date}T${time}`);
+    fireEvent.change(screen.getByLabelText("readerRoles"), { target: { value: "reader-b" } });
+    fireEvent.click(screen.getByRole("button", { name: "reviseAccess" }));
+
+    expect(await within(screen.getByLabelText("record")).findByText("2")).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      `${knowledgePath}/${original.knowledge_id}/publish`,
+      expect.objectContaining({ method: "POST" }),
+    );
+    expect(JSON.parse(String(fetchMock.mock.lastCall?.[1]?.body))).toEqual({
+      company_id: "company-a",
+      source_artifact_id: "artifact-a",
+      reader_role_ids: ["reader-b"],
+      retention_until: retentionUntil,
+      expected_version: 1,
+    });
+  });
+});

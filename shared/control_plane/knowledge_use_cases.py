@@ -141,6 +141,7 @@ async def delete_knowledge(
     knowledge_id: str,
     company_id: str,
     actor_id: str,
+    expected_version: int | None = None,
 ) -> KnowledgeTombstone:
     record = await store.get_knowledge(knowledge_id, company_id=company_id)
     if record is None:
@@ -151,6 +152,8 @@ async def delete_knowledge(
         if str(exc) == "knowledge_owner_required":
             raise KnowledgeOwnerRequiredError(knowledge_id) from exc
         raise KnowledgeNotFoundError(knowledge_id) from exc
+    if expected_version is not None and expected_version != record.version:
+        raise KnowledgeConflictError(knowledge_id)
     assert deleted.deleted_at is not None
     tombstone = KnowledgeTombstone(
         knowledge_id=record.knowledge_id,
