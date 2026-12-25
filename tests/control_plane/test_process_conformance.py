@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 from pathlib import Path
 
@@ -165,3 +166,105 @@ async def test_process_terminate_kills_child_and_reports_cancelled(
     assert governance.calls >= 2
     await asyncio.sleep(1.1)
     assert not child_effect_path.exists()
+
+
+@pytest.mark.skipif(not Path("/proc/self/stat").is_file(), reason="Requires Linux process state")
+@pytest.mark.parametrize(
+    ("stop", "detail", "status_code", "category"),
+    [
+        ("timeout", "local_adapter_timeout", 504, "timeout"),
+        ("terminate", "execution_terminated", 409, "cancelled"),
+        ("cancel", None, None, None),
+    ],
+    ids=["timeout", "terminate", "cancel"],
+)
+@pytest.mark.asyncio
+async def test_process_stop_kills_child_after_leader_exits(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    stop: str,
+    detail: str | None,
+    status_code: int | None,
+    category: str | None,
+) -> None:
+    child_pid_path = tmp_path / "child.pid"
+    release_path = tmp_path / "release-child"
+    child_effect_path = tmp_path / "child-survived"
+    child_source = f"""
+import time
+from pathlib import Path
+
+release = Path({str(release_path)!r})
+deadline = time.monotonic() + 6
+while not release.exists() and time.monotonic() < deadline:
+    time.sleep(0.01)
+Path({str(child_effect_path)!r}).touch()
+"""
+    parent_source = (
+        "import pathlib,subprocess,sys; "
+        f"child=subprocess.Popen([sys.executable, '-c', {child_source!r}]); "
+        f"pathlib.Path({str(child_pid_path)!r}).write_text(str(child.pid))"
+    )
+    spawn = asyncio.create_subprocess_exec
+
+    async def spawn_with_exited_leader(*args, **kwargs):
+        assert kwargs["start_new_session"]
+        process = await spawn(*args, **kwargs)
+        # The child holds the output pipes open after the leader exits.
+        while process.returncode is None:
+            await asyncio.sleep(0.01)
+        assert process.returncode == 0
+        child_pid = int(child_pid_path.read_text(encoding="utf-8"))
+        assert os.getpgid(child_pid) == process.pid
+        assert _pid_is_running(child_pid)
+        return process
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn_with_exited_leader)
+    started = asyncio.Event()
+
+    class StopAfterStart:
+        async def control_action(self, _ticket: ExecutionTicket) -> str:
+            if started.is_set() and stop == "terminate":
+                return "terminate"
+            started.set()
+            return "resume"
+
+    run_id = f"run-process-orphan-{stop}"
+    runner = ControlPlaneAgentRunner(repo=object())
+    runner._ticket = ExecutionTicket(
+        execution_id=f"execution-process-orphan-{stop}",
+        run_id=run_id,
+        owner_id="process-owner",
+        ceiling_usd=0,
+    )
+    runner._governance = StopAfterStart()
+    execution = asyncio.create_task(
+        runner._execute_process(
+            _process_config(source=parent_source, timeout=1 if stop == "timeout" else 10),
+            {"run_id": run_id},
+        )
+    )
+    try:
+        if stop == "cancel":
+            await asyncio.wait_for(started.wait(), timeout=4)
+            execution.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(asyncio.shield(execution), timeout=4)
+        else:
+            with pytest.raises(AgentWakeupError) as failure:
+                await asyncio.wait_for(asyncio.shield(execution), timeout=4)
+            assert failure.value.detail == detail
+            assert failure.value.status_code == status_code
+            assert failure.value.error_category == category
+    finally:
+        release_path.touch()
+        if not execution.done():
+            execution.cancel()
+        await asyncio.gather(execution, return_exceptions=True)
+        if child_pid_path.exists():
+            child_pid = int(child_pid_path.read_text(encoding="utf-8"))
+            async with asyncio.timeout(6):
+                while _pid_is_running(child_pid):
+                    await asyncio.sleep(0.01)
+
+    assert not child_effect_path.exists(), f"Child survived {stop} after the group leader exited"
