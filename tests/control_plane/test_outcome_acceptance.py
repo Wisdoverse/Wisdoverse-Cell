@@ -103,6 +103,155 @@ async def test_recorded_or_empty_executor_output_cannot_be_accepted(
         )
 
 
+@pytest.mark.parametrize("payload", [None, [], {"output": "ok"}, {"output": [1]}])
+@pytest.mark.asyncio
+async def test_malformed_stored_result_cannot_be_accepted(db_session: AsyncSession, payload) -> None:
+    work, run, artifact = await _seed_reviewable(db_session, output={"report": "ready"})
+    stored = await db_session.get(AgentRunTable, run.run_id)
+    stored.output_events = [{"payload": payload}]
+    await db_session.flush()
+    with pytest.raises(ExecutionDenied, match="recorded_run_is_not_business_output"):
+        await ControlPlaneStores(db_session).outcomes.review(
+            company_id=work.company_id,
+            work_item_id=work.work_item_id,
+            artifact_id=artifact.artifact_id,
+            actor_id="reviewer",
+            verdict="accepted",
+            reason="Check stored evidence.",
+        )
+
+
+def _versioned_output(adapter: str, **fields: object) -> dict:
+    return {
+        "status": "ok",
+        "adapter": adapter,
+        "cost_usd": 0.02,
+        "cost_is_estimate": False,
+        "summary": "",
+        "response": {},
+        "artifact_references": [],
+        **fields,
+    }
+
+
+@pytest.mark.parametrize("adapter", ["http", "process"])
+@pytest.mark.parametrize("close", [False, True], ids=["review", "close"])
+@pytest.mark.parametrize(
+    "fields",
+    [
+        pytest.param({}, id="empty"),
+        pytest.param({"summary": " \t\n", "artifact_references": ["", " \n"]}, id="blank"),
+        pytest.param({"response": ["report"]}, id="invalid-response"),
+        pytest.param({"summary": {"report": "ready"}}, id="invalid-summary"),
+        pytest.param(
+            {"artifact_references": "artifact://reports/r-1"}, id="invalid-reference-list"
+        ),
+        pytest.param({"artifact_references": [17, " "]}, id="invalid-reference-entry"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_executor_envelope_without_evidence_cannot_be_accepted_or_closed(
+    db_session: AsyncSession, adapter: str, close: bool, fields: dict
+) -> None:
+    work, run, artifact = await _seed_reviewable(
+        db_session, output=_versioned_output(adapter, **fields)
+    )
+    stores = ControlPlaneStores(db_session)
+    scope = {"company_id": work.company_id, "work_item_id": work.work_item_id}
+    if close:
+        # Seed the acceptance that could exist before this validation rule.
+        previous = OutcomeAcceptanceTable(
+            **scope,
+            acceptance_id="acc_before_evidence_check",
+            artifact_id=artifact.artifact_id,
+            artifact_hash=artifact.content_hash,
+            run_id=run.run_id,
+            verdict="accepted",
+            actor_id="reviewer",
+            reason="The executor reported success.",
+            created_at=datetime.now(UTC),
+        )
+        db_session.add(previous)
+        work_row = await db_session.get(WorkItemTable, work.work_item_id)
+        assert work_row is not None
+        work_row.metadata_json = {
+            **work_row.metadata_json,
+            "acceptance_id": previous.acceptance_id,
+            "accepted_artifact_id": artifact.artifact_id,
+        }
+        await db_session.flush()
+        with pytest.raises(ExecutionDenied, match="recorded_run_is_not_business_output"):
+            await close_work_item(
+                stores.work_items, **scope, status=WorkItemStatus.COMPLETED, actor_id="reviewer"
+            )
+        assert work_row.status == WorkItemStatus.BLOCKED
+        await stores.outcomes.review(
+            **scope,
+            artifact_id=artifact.artifact_id,
+            actor_id="reviewer",
+            verdict="rejected",
+            reason="The claimed result contains no deliverable.",
+        )
+        assert "acceptance_id" not in work_row.metadata_json
+        assert "accepted_artifact_id" not in work_row.metadata_json
+    else:
+        with pytest.raises(ExecutionDenied, match="recorded_run_is_not_business_output"):
+            await stores.outcomes.review(
+                **scope,
+                artifact_id=artifact.artifact_id,
+                actor_id="reviewer",
+                verdict="accepted",
+                reason="The executor reported success.",
+            )
+        assert await db_session.scalar(select(OutcomeAcceptanceTable.acceptance_id)) is None
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        pytest.param(
+            _versioned_output("process", summary="Three inventory items verified."), id="summary"
+        ),
+        pytest.param(_versioned_output("http", response={"discrepancies": 0}), id="response"),
+        pytest.param(
+            _versioned_output("http", artifact_references=[" ", "artifact://reports/r-1"]),
+            id="reference",
+        ),
+        pytest.param({"status": "ok", "response": {"report": "ready"}}, id="unversioned-response"),
+        pytest.param(
+            {
+                "status": "ok",
+                "adapter": "process",
+                "exit_code": 0,
+                "stdout": "Three inventory items verified.\n",
+                "stderr": "",
+                "summary": "Three inventory items verified.",
+            },
+            id="legacy-stdout",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_reviewable_executor_output_can_be_accepted_and_closed(
+    db_session: AsyncSession, output: dict
+) -> None:
+    work, _, artifact = await _seed_reviewable(db_session, output=output)
+    stores = ControlPlaneStores(db_session)
+    scope = {"company_id": work.company_id, "work_item_id": work.work_item_id}
+    review = await stores.outcomes.review(
+        **scope,
+        artifact_id=artifact.artifact_id,
+        actor_id="reviewer",
+        verdict="accepted",
+        reason="Reviewed the output.",
+    )
+    assert review["acceptance"]["verdict"] == "accepted"
+    closed = await close_work_item(
+        stores.work_items, **scope, status=WorkItemStatus.COMPLETED, actor_id="reviewer"
+    )
+    assert closed.status == WorkItemStatus.COMPLETED
+
+
 @pytest.mark.asyncio
 async def test_artifact_evidence_tampering_is_rejected_before_acceptance(
     db_session: AsyncSession,

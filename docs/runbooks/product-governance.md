@@ -249,6 +249,14 @@ reason before accepting. Acceptance records the artifact hash and run and is
 valid only while that run remains the work item's latest run. A later run
 invalidates prior acceptance. Empty or placeholder output is not acceptable.
 
+A successful executor can report its status and cost without producing reviewable content.
+Inspect the summary, output or linked artifacts before accepting a result.
+A structured value of zero can be meaningful. Judge it against the requested outcome.
+An earlier acceptance of an empty v1 result cannot authorize completion.
+For open work, record a rejection with a reason before arranging a new attempt.
+Completed work stays closed. A repeated completion check still rejects the empty result.
+Preserve the previous run and review history.
+
 ## Company templates and knowledge
 
 Company template export/import scrubs secrets. Imported runtime roles start

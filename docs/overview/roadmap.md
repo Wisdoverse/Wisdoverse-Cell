@@ -166,6 +166,10 @@ company operations as well as software delivery.
   browser reload. The API refuses closure after rejection and the operator
   closes the work after acceptance. The company and
   local-process output are synthetic. Backend restart is a separate gate.
+- The [outcome checks](../../tests/control_plane/test_outcome_acceptance.py)
+  require reviewable content before accepting a successful v1 executor result.
+  The same check applies when closing work with a historical acceptance.
+  Operators still judge the quality of the submitted evidence.
 - The [native Chromium case](../../frontend/e2e/native-requirement-intake-real-api.spec.ts)
   confirms a requirement, resolves the linked human WBS approval, starts a
   budgeted parent run, inspects the exact released children's evidence,
