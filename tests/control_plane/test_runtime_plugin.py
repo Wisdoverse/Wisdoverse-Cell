@@ -1,5 +1,6 @@
 """Tests for ControlPlanePlugin runtime ledger integration."""
 
+import asyncio
 import hashlib
 import json
 from contextlib import asynccontextmanager, nullcontext
@@ -7,7 +8,7 @@ from types import SimpleNamespace
 from typing import AsyncGenerator
 
 import pytest
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.app.plugins.control_plane import ControlPlanePlugin
@@ -21,7 +22,11 @@ from shared.control_plane.context import (
 from shared.control_plane.domain.agent_run import InvalidAgentRunTransitionError
 from shared.control_plane.models import AgentRunStatus
 from shared.control_plane.runtime_plugin_store import SqlAlchemyControlPlaneRuntimePluginStore
-from shared.control_plane.runtime_plugin_use_cases import fail_event_run
+from shared.control_plane.runtime_plugin_use_cases import (
+    complete_event_run,
+    fail_event_run,
+    start_event_run,
+)
 from shared.control_plane.tables import (
     AgentRoleTable,
     AgentRunTable,
@@ -31,6 +36,10 @@ from shared.control_plane.tables import (
 )
 from shared.schemas.agent import BaseAgent
 from shared.schemas.event import Event, EventTypes
+from tests.control_plane.test_execution_governance import (
+    _postgres_schema_factory,
+    _wait_for_transaction_lock,
+)
 
 
 class RecordingAgent(BaseAgent):
@@ -253,6 +262,87 @@ async def test_event_run_finalization_respects_prior_state(
     assert artifact_event["trace_id"] == event.metadata.trace_id
     assert artifact_event["payload"]["target_id"] == artifact["artifact_id"]
     assert artifact_event["payload"]["run_id"] == run_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_fails", [False, True], ids=["complete-first", "fail-first"])
+@pytest.mark.parametrize("second_fails", [False, True], ids=["complete-second", "fail-second"])
+@pytest.mark.parametrize("first_commits", [True, False], ids=["commit", "rollback"])
+async def test_postgres_event_run_finalization_serializes(
+    first_fails: bool, second_fails: bool, first_commits: bool
+) -> None:
+    agent_id = "recording-agent"
+    company_id = "cmp_test"
+    event = _work_event()
+    async with _postgres_schema_factory("test_event_run_finalization") as factory:
+        async with factory.begin() as session:
+            context = await start_event_run(
+                SqlAlchemyControlPlaneRuntimePluginStore(session),
+                agent_id=agent_id,
+                event=event,
+                default_company_id=company_id,
+                default_company_name="Finalization test",
+            )
+
+        async def finish(session: AsyncSession, fails: bool) -> bool:
+            store = SqlAlchemyControlPlaneRuntimePluginStore(session)
+            if fails:
+                return await fail_event_run(
+                    store,
+                    run_id=context.run_id,
+                    agent_id=agent_id,
+                    event=event,
+                    error=RuntimeError("handler failed"),
+                    default_company_id=company_id,
+                )
+            return await complete_event_run(
+                store, run_id=context.run_id, agent_id=agent_id, event=event, output_events=[]
+            )
+
+        async with factory() as first, factory() as second:
+            first_pid = await first.scalar(text("SELECT pg_backend_pid()"))
+            second_pid = await second.scalar(text("SELECT pg_backend_pid()"))
+            # Keep the running row in the waiting session's identity map.
+            cached_run = await second.get(AgentRunTable, context.run_id)
+            assert cached_run is not None and cached_run.status == AgentRunStatus.RUNNING
+            assert await finish(first, first_fails)
+            first_ledger = await _ledger(first)
+            competing = asyncio.create_task(finish(second, second_fails))
+            second_rejected = False
+            try:
+                await _wait_for_transaction_lock(first, first_pid, second_pid)
+                if first_commits:
+                    await first.commit()
+                else:
+                    await first.rollback()
+                try:
+                    assert await competing
+                except InvalidAgentRunTransitionError:
+                    second_rejected = True
+                    await second.rollback()
+                else:
+                    await second.commit()
+            finally:
+                if not competing.done():
+                    competing.cancel()
+                    await asyncio.gather(competing, return_exceptions=True)
+
+        async with factory() as session:
+            after = await _ledger(session)
+
+    [run] = after["runs"]
+    winner_fails = first_fails if first_commits else second_fails
+    expected_status = AgentRunStatus.FAILED if winner_fails else AgentRunStatus.SUCCEEDED
+    counts = {name: len(after[name]) for name in ("audits", "artifacts", "outbox")}
+    assert (run["status"], counts, second_rejected) == (
+        expected_status,
+        {"audits": 3, "artifacts": 1, "outbox": 1},
+        first_commits,
+    )
+    if first_commits:
+        assert after == first_ledger
+    else:
+        assert after["artifacts"] != first_ledger["artifacts"]
 
 
 @pytest.mark.asyncio
