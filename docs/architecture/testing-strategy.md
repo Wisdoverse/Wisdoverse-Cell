@@ -111,6 +111,13 @@ reason. The test checks the committed status, timestamp, and original audit
 entry through the SQLAlchemy store on SQLite. The PostgreSQL test in the
 same file covers concurrent review and close.
 
+The [native delivery tests](../../tests/control_plane/test_parent_delivery.py)
+extend the review replay checks from `039beb8` to persisted artifact identity.
+SQLite and PostgreSQL exercise all eight artifact types with PJM, Dev and an absent creator.
+Each phase varies only these fields on the original artifact, leaving the evidence hash intact.
+Only a PJM walkthrough passes delivery lookup, first acceptance, identical replay and closure.
+For each invalid pair, the tests compare saved work, review records and audit identifiers before and after the request.
+
 ### 2.4 API Contract Tests
 
 - Location: `tests/contract/http/<runtime>/`.
