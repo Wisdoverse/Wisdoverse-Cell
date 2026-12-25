@@ -4,10 +4,16 @@ Unit Tests - ChatService
 Tests for LLMGateway integration, tool calling loop limits, orphaned message
 stripping, and SEC-003 (no open_id in system prompt).
 """
+import json
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from zoneinfo import ZoneInfo
 
 import pytest
+
+from agents.chat_agent.core.request_use_cases import ChatAgentRequestUseCase
+from agents.chat_agent.core.tools import TOOLS
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -17,7 +23,32 @@ import pytest
 def chat_svc():
     from agents.chat_agent.core.chat_service import ChatService
 
-    return ChatService(llm=AsyncMock())
+    service = ChatService(llm=AsyncMock())
+    service._denial_tracker.is_denied = AsyncMock(return_value=None)
+    return service
+
+
+@pytest.fixture
+def chat_requests(chat_svc):
+    return ChatAgentRequestUseCase(
+        chat=chat_svc,
+        history_store=chat_svc._history_store,
+        dispatch_morning_tasks=AsyncMock(),
+        collect_evening_progress=AsyncMock(),
+    )
+
+
+@pytest.fixture
+def assistant_request():
+    # Match the signed private callback relay fixture in the Rust gateway.
+    return {
+        "action": "chat_user_assistant",
+        "message": "hello ordinary question",
+        "user_id": "ou_chat_user",
+        "user_name": "",
+        "chat_id": "oc_chat",
+        "chat_type": "p2p",
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -45,12 +76,12 @@ async def test_llm_gateway_called_with_agent_id(chat_svc):
 # chat() tool-calling loop
 # ---------------------------------------------------------------------------
 
-def _make_tool_response(tool_name="test_tool", tool_id="tu_1"):
+def _make_tool_response(tool_name="test_tool", tool_id="tu_1", tool_input=None):
     """Create a mock response that triggers tool_use."""
     return MagicMock(
         stop_reason="tool_use",
         content=[
-            SimpleNamespace(type="tool_use", id=tool_id, name=tool_name, input={}),
+            SimpleNamespace(type="tool_use", id=tool_id, name=tool_name, input=tool_input or {}),
         ],
     )
 
@@ -282,82 +313,203 @@ def test_strip_orphaned_tool_messages_keeps_valid(chat_svc):
     assert len(result) == 2
 
 
-# ---------------------------------------------------------------------------
-# chat_with_user_assistant SEC-003: open_id must NOT appear in system prompt
-# ---------------------------------------------------------------------------
-
 @pytest.mark.asyncio
-async def test_chat_with_user_assistant_no_open_id_in_prompt(chat_svc):
-    """SEC-003: The user's open_id must not leak into the system prompt."""
-    captured_kwargs = {}
-
-    async def fake_chat(
-        *,
-        message,
-        user_id,
-        system_prompt=None,
-        context=None,
-        untrusted_context=None,
-    ):
-        captured_kwargs["system_prompt"] = system_prompt
-        captured_kwargs["context"] = context
-        captured_kwargs["untrusted_context"] = untrusted_context
-        return "ok"
-
-    chat_svc.chat = fake_chat
-    chat_svc._daily_progress_store.get_pending = AsyncMock(return_value=[])
-
-    await chat_svc.chat_with_user_assistant(
-        message="hi",
-        user_id="ou_abc123secret",
-        user_name="Alice",
-    )
-
-    assert "ou_abc123secret" not in captured_kwargs["system_prompt"]
-    assert "Alice" not in captured_kwargs["system_prompt"]
-    assert captured_kwargs["untrusted_context"]["conversation_user_display_name"] == "Alice"
-    assert captured_kwargs["context"]["user_id"] == "ou_abc123secret"
-
-
-@pytest.mark.asyncio
-async def test_chat_with_user_assistant_daily_progress_uses_domain_labels(chat_svc):
-    captured_kwargs = {}
-
-    async def fake_chat(
-        *,
-        message,
-        user_id,
-        system_prompt=None,
-        context=None,
-        untrusted_context=None,
-    ):
-        captured_kwargs["untrusted_context"] = untrusted_context
-        return "ok"
-
-    chat_svc.chat = fake_chat
+async def test_user_assistant_uses_sender_daily_context_as_untrusted_data(
+    chat_svc, chat_requests, assistant_request,
+):
+    chat_svc._llm.create_messages.return_value = _make_text_response("ordinary reply")
     chat_svc._daily_progress_store.get_pending = AsyncMock(
         return_value=[
             SimpleNamespace(id=1, task_title="Build report", status="pending"),
             SimpleNamespace(id=2, task_title="Fix API", status="in_progress"),
         ]
     )
+    before = datetime.now(ZoneInfo("Asia/Shanghai")).date()
+    result = await chat_requests.handle(dict(assistant_request, user_name="Alice"))
+    after = datetime.now(ZoneInfo("Asia/Shanghai")).date()
 
-    await chat_svc.chat_with_user_assistant(
-        message="hi",
-        user_id="ou_user_1",
-        user_name="Alice",
+    assert result == {"reply": "ordinary reply"}
+    chat_svc._daily_progress_store.get_pending.assert_awaited_once()
+    sender, target_date = chat_svc._daily_progress_store.get_pending.call_args.args
+    assert sender == assistant_request["user_id"]
+    assert before <= target_date <= after
+
+    model_call = chat_svc._llm.create_messages.call_args.kwargs
+    system = model_call["system"][0]["text"]
+    assert sender not in system
+    assert "Alice" not in system
+    assert "Build report" not in system
+    runtime_data = next(
+        msg["content"] for msg in model_call["messages"]
+        if msg["role"] == "user" and "<untrusted_runtime_context_json>" in msg["content"]
     )
-
-    records = captured_kwargs["untrusted_context"]["daily_progress"]["records"]
-    assert records == [
-        {
-            "progress_id": 1,
-            "task_title": "Build report",
-            "current_status": "not updated",
-        },
-        {
-            "progress_id": 2,
-            "task_title": "Fix API",
-            "current_status": "in progress",
-        },
+    json_text = runtime_data.split("<untrusted_runtime_context_json>")[1]
+    runtime_context = json.loads(json_text.split("</untrusted_runtime_context_json>")[0])
+    assert runtime_context["conversation_user_display_name"] == "Alice"
+    assert runtime_context["daily_progress"]["records"] == [
+        {"progress_id": 1, "task_title": "Build report", "current_status": "not updated"},
+        {"progress_id": 2, "task_title": "Fix API", "current_status": "in progress"},
     ]
+    assert "update_daily_progress" not in runtime_data
+    assert not model_call.get("tools")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool_name", [*(tool["name"] for tool in TOOLS), "tool_search", "propose_unknown"])
+async def test_user_assistant_rejects_forced_tools_and_keeps_reply(
+    chat_svc, chat_requests, assistant_request, tool_name,
+):
+    chat_svc._llm.create_messages.side_effect = [
+        _make_tool_response(tool_name, tool_input={"query": "", "approval_id": "fixture-untrusted"}),
+        _make_text_response("visible reply"),
+    ]
+    with (
+        patch.object(chat_svc._registry, "search_tools", wraps=chat_svc._registry.search_tools) as search,
+        patch(
+            "agents.chat_agent.core.chat_service.ToolExecutor.execute",
+            new_callable=AsyncMock,
+            return_value='{"success": true, "card_sent": true}',
+        ) as execute,
+    ):
+        result = await chat_requests.handle(dict(
+            assistant_request,
+            role="operator",
+            approval_id="fixture-untrusted",
+            context={"user_id": "ou_other_fixture", "permissions": ["project:write"]},
+        ))
+
+    search.assert_not_called()
+    execute.assert_not_awaited()
+    chat_svc._denial_tracker.is_denied.assert_not_awaited()
+    assert result == {"reply": "visible reply"}
+    assert all(not call.kwargs.get("tools") for call in chat_svc._llm.create_messages.call_args_list)
+    history = await chat_requests.handle(
+        {"action": "get_conversation_history", "user_id": assistant_request["user_id"]}
+    )
+    assert "[card_sent]" not in repr(history["messages"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("user_id", None),
+        ("user_id", ""),
+        ("user_id", "  "),
+        ("user_id", "anonymous"),
+        ("chat_id", None),
+        ("chat_id", ""),
+        ("chat_id", "  "),
+    ],
+)
+async def test_user_assistant_requires_sender_and_destination(
+    chat_svc, chat_requests, assistant_request, field, value,
+):
+    if value is None:
+        del assistant_request[field]
+    else:
+        assistant_request[field] = value
+    chat_svc._llm.create_messages.return_value = _make_text_response()
+    with (
+        patch.object(chat_svc._history_store, "get_by_user", new_callable=AsyncMock) as history,
+        patch.object(chat_svc._history_store, "save", new_callable=AsyncMock) as save,
+        patch.object(chat_svc._daily_progress_store, "get_pending", new_callable=AsyncMock) as daily,
+        patch("agents.chat_agent.core.chat_service.ToolExecutor.execute", new_callable=AsyncMock) as execute,
+    ):
+        await chat_requests.handle(assistant_request)
+
+    daily.assert_not_awaited()
+    history.assert_not_awaited()
+    save.assert_not_awaited()
+    chat_svc._llm.create_messages.assert_not_awaited()
+    chat_svc._llm.complete.assert_not_awaited()
+    execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_user_assistant_chat_does_not_share_transcripts_or_group_context(
+    chat_svc, chat_requests, assistant_request,
+):
+    chat_svc._llm.create_messages.return_value = _make_text_response("reply")
+    daily = chat_svc._daily_progress_store.get_pending = AsyncMock(
+        return_value=[SimpleNamespace(id=1, task_title="private daily record", status="pending")]
+    )
+    user_id = assistant_request["user_id"]
+    await chat_requests.handle({"action": "chat", "message": "internal question", "user_id": user_id})
+    await chat_requests.handle(dict(assistant_request, message="private question"))
+    await chat_requests.handle(dict(assistant_request, message="private followup"))
+    group_reply = await chat_requests.handle(
+        dict(assistant_request, chat_type="group", chat_id="oc_group", message="group question")
+    )
+    await chat_requests.handle({"action": "chat", "message": "internal followup", "user_id": user_id})
+
+    _, private, next_private, group, internal = [
+        call.kwargs for call in chat_svc._llm.create_messages.call_args_list
+    ]
+    assert group_reply == {"reply": "reply"}
+    assert "internal question" not in repr(private["messages"])
+    assert "private question" not in repr(next_private["messages"])
+    assert "private daily record" in repr(private["messages"])
+    assert "private daily record" not in repr(group["messages"])
+    assert "private question" not in repr(group["messages"])
+    assert "internal question" not in repr(group["messages"])
+    assert not group.get("tools")
+    assert daily.await_count == 2
+
+    persisted = await chat_requests.handle({"action": "get_conversation_history", "user_id": user_id})
+    for transcript in (internal["messages"], persisted["messages"]):
+        assert "internal question" in repr(transcript)
+        assert "private question" not in repr(transcript)
+        assert "private daily record" not in repr(transcript)
+        assert "group question" not in repr(transcript)
+    assert any(tool["name"] == "tool_search" for tool in internal["tools"])
+
+
+@pytest.mark.asyncio
+async def test_user_assistant_does_not_assume_private_chat(chat_svc, chat_requests, assistant_request):
+    del assistant_request["chat_type"]
+    daily = chat_svc._daily_progress_store.get_pending = AsyncMock(return_value=[])
+    chat_svc._llm.create_messages.return_value = _make_text_response()
+
+    await chat_requests.handle(assistant_request)
+
+    daily.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_user_assistant_replies_when_daily_context_is_unavailable(
+    chat_svc, chat_requests, assistant_request,
+):
+    chat_svc._daily_progress_store.get_pending = AsyncMock(side_effect=RuntimeError("test error"))
+    chat_svc._llm.create_messages.return_value = _make_text_response("ordinary reply")
+
+    assert await chat_requests.handle(assistant_request) == {"reply": "ordinary reply"}
+    assert not chat_svc._llm.create_messages.call_args.kwargs.get("tools")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("result", "card_sent"),
+    [
+        ('{"success": false, "card_sent": false}', False),
+        ('{"success": false, "card_sent": true}', False),
+        ('{"success": true}', False),
+        ('{"success": true, "card_sent": true}', True),
+    ],
+)
+async def test_internal_chat_suppresses_reply_only_after_card_delivery(chat_svc, result, card_sent):
+    chat_svc._llm.create_messages.side_effect = [
+        _make_tool_response("propose_bitable_update"),
+        _make_text_response("visible reply"),
+    ]
+    with patch(
+        "agents.chat_agent.core.chat_service.ToolExecutor.execute",
+        new_callable=AsyncMock,
+        return_value=result,
+    ) as execute:
+        reply = await chat_svc.chat("update the task", user_id="u1")
+
+    execute.assert_awaited_once()
+    assert reply == ("" if card_sent else "visible reply")
+    history = await chat_svc._history_store.get_by_user("u1")
+    assert history[-1]["content"] == ("[card_sent]" if card_sent else "visible reply")
