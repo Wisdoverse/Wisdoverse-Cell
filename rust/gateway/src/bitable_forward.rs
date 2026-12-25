@@ -192,8 +192,8 @@ fn object_field(value: &Value, field: &str) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{BitableActionForwarder, HttpBitableActionForwarder};
-    use axum::{extract::State, http::HeaderMap, routing::post, Json, Router};
+    use super::{BitableActionForwarder, BitableError, HttpBitableActionForwarder};
+    use axum::{extract::State, http::HeaderMap, response::Redirect, routing::post, Json, Router};
     use serde_json::{json, Value};
     use std::{
         net::SocketAddr,
@@ -201,57 +201,86 @@ mod tests {
     };
     use tokio::net::TcpListener;
 
+    const ACTION_ID: &str = "0ceb5272-6afc-47b6-9b71-bcc9f2d03806";
+    const INTERNAL_KEY: &str = "fixture-internal-key";
+    const OPERATOR: &str = "ou_operator";
+
     #[tokio::test]
-    async fn forwards_confirm_update_payload_and_parses_card() {
+    async fn bitable_forwarder_sends_only_approval_reference_and_operator() {
         let recorder = Arc::new(Mutex::new(RecordedBitableForward::default()));
         let addr = spawn_bitable_recorder(recorder.clone()).await;
-        let forwarder = HttpBitableActionForwarder::new(addr.to_string(), "secret-key");
+        let forwarder = HttpBitableActionForwarder::new(addr.to_string(), INTERNAL_KEY);
+        let value = bitable_card_value();
+        let expected = json!({"user_id": OPERATOR, "action_id": ACTION_ID});
 
         let card = forwarder
-            .confirm_update(
-                &json!({
-                    "record_id": "rec_1",
-                    "table_id": "tbl_1",
-                    "fields": {"状态": "已完成"},
-                }),
-                "ou_user",
-            )
+            .confirm_update(&value, OPERATOR)
             .await
-            .expect("forward confirm update");
-
+            .expect("forward update approval");
         assert_eq!(card.header.unwrap()["template"], "green");
-        let recorded = recorder.lock().unwrap();
-        assert_eq!(recorded.path, "/api/bitable/confirm");
-        assert_eq!(recorded.internal_key, "secret-key");
-        assert_eq!(recorded.body["record_id"], "rec_1");
-        assert_eq!(recorded.body["table_id"], "tbl_1");
-        assert_eq!(recorded.body["user_id"], "ou_user");
-        assert_eq!(recorded.body["fields"]["状态"], "已完成");
+        assert_bitable_forward(&recorder, "/api/bitable/confirm", &expected);
+
+        forwarder
+            .create_record(&value, OPERATOR)
+            .await
+            .expect("forward create approval");
+        assert_bitable_forward(&recorder, "/api/bitable/create", &expected);
     }
 
     #[tokio::test]
-    async fn forwards_reject_operation_payload() {
+    async fn bitable_forwarder_sends_only_rejection_reference_operator_and_type() {
         let recorder = Arc::new(Mutex::new(RecordedBitableForward::default()));
         let addr = spawn_bitable_recorder(recorder.clone()).await;
-        let forwarder = HttpBitableActionForwarder::new(addr.to_string(), "secret-key");
+        let forwarder = HttpBitableActionForwarder::new(addr.to_string(), INTERNAL_KEY);
+        let value = bitable_card_value();
 
-        forwarder
-            .reject_operation(
+        for action_type in ["create", "update"] {
+            forwarder
+                .reject_operation(&value, OPERATOR, action_type)
+                .await
+                .expect("forward rejection");
+            assert_bitable_forward(
+                &recorder,
+                "/api/bitable/reject",
                 &json!({
-                    "record_id": "rec_2",
-                    "table_id": "tbl_2",
-                    "fields": {"标题": "Task"},
+                    "user_id": OPERATOR,
+                    "action_id": ACTION_ID,
+                    "action_type": action_type,
                 }),
-                "ou_user",
-                "update",
-            )
-            .await
-            .expect("forward reject update");
+            );
+        }
+    }
 
+    #[tokio::test]
+    async fn bitable_forwarder_does_not_follow_redirects() {
+        let recorder = Arc::new(Mutex::new(RecordedBitableForward::default()));
+        let addr = spawn_bitable_recorder(recorder.clone()).await;
+        let forwarder = HttpBitableActionForwarder::new(format!("{addr}/redirect"), INTERNAL_KEY);
+
+        let result = forwarder
+            .confirm_update(&bitable_card_value(), OPERATOR)
+            .await;
+
+        assert!(recorder.lock().unwrap().path.is_empty());
+        assert!(matches!(result, Err(BitableError::Status(307))));
+    }
+
+    fn bitable_card_value() -> Value {
+        json!({
+            "action_id": ACTION_ID,
+            "user_id": "ou_card_value",
+            "record_id": "rec_card_value",
+            "table_id": "tbl_card_value",
+            "fields": {"Status": "Done"},
+            "action_type": "card_value",
+        })
+    }
+
+    fn assert_bitable_forward(recorder: &Mutex<RecordedBitableForward>, path: &str, body: &Value) {
         let recorded = recorder.lock().unwrap();
-        assert_eq!(recorded.path, "/api/bitable/reject");
-        assert_eq!(recorded.body["action_type"], "update");
-        assert_eq!(recorded.body["record_id"], "rec_2");
+        assert_eq!(recorded.path, path);
+        assert_eq!(recorded.internal_key, INTERNAL_KEY);
+        assert_eq!(&recorded.body, body);
     }
 
     #[derive(Default)]
@@ -268,6 +297,10 @@ mod tests {
             .route("/api/bitable/confirm", post(record_bitable_forward))
             .route("/api/bitable/create", post(record_bitable_forward))
             .route("/api/bitable/reject", post(record_bitable_forward))
+            .route(
+                "/redirect/api/bitable/confirm",
+                post(|| async { Redirect::temporary("/api/bitable/confirm") }),
+            )
             .with_state(recorder);
 
         tokio::spawn(async move {

@@ -2066,172 +2066,239 @@ mod tests {
         assert_eq!(calls.list, vec![("PENDING".to_string(), 2, 5)]);
     }
 
-    #[tokio::test]
-    async fn feishu_card_action_confirm_bitable_update_forwards_to_chat_agent() {
-        let bitable = Arc::new(RecordingBitableForwarder::default());
-        let app = router_with_components(
-            GatewayConfig::from_lookup(|key| match key {
-                "GATEWAY_FEISHU_VERIFY_SIGNATURE" => Some("false".to_string()),
-                _ => None,
-            }),
-            Arc::new(InMemoryStateStore::new()),
-            GatewayComponents {
-                bitable_forwarder: bitable.clone(),
-                ..GatewayComponents::default()
-            },
-        );
-        let body = serde_json::json!({
-            "header": {
-                "event_id": "evt_bitable_confirm_1",
-                "event_type": "card.action.trigger"
-            },
-            "event": {
-                "operator": {"open_id": "ou_bitable_operator"},
-                "action": {
-                    "value": {
-                        "action": "confirm_bitable_update",
-                        "record_id": "rec_abc123",
-                        "table_id": "tbl_1",
-                        "fields": {"状态": "已完成"}
-                    }
-                }
-            }
-        });
-
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/api/feishu/webhook")
-                    .header("content-type", "application/json")
-                    .body(Body::from(body.to_string()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        let json: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(json["card"]["data"]["header"]["template"], "green");
-        assert_eq!(
-            json["card"]["data"]["header"]["title"]["content"],
-            "表格更新完成"
-        );
-        let calls = bitable.confirm_updates.lock().unwrap();
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].0, "ou_bitable_operator");
-        assert_eq!(calls[0].1["record_id"], "rec_abc123");
-        assert_eq!(calls[0].1["fields"]["状态"], "已完成");
-    }
+    const BITABLE_ENCRYPT_KEY: &str = "fixture-encrypt-key";
+    const BITABLE_OPERATOR: &str = "ou_bitable_operator";
+    const BITABLE_WRONG_OPERATOR: &str = "ou_other_operator";
+    const BITABLE_ACTION_ID: &str = "0ceb5272-6afc-47b6-9b71-bcc9f2d03806";
+    const BITABLE_ACTIONS: [&str; 4] = [
+        "confirm_bitable_update",
+        "confirm_bitable_create",
+        "reject_bitable_update",
+        "reject_bitable_create",
+    ];
 
     #[tokio::test]
-    async fn feishu_card_action_confirm_bitable_update_deduplicates_repeat_click() {
+    async fn feishu_bitable_signed_decisions_forward_reference_and_operator() {
         let bitable = Arc::new(RecordingBitableForwarder::default());
-        let app = router_with_components(
-            GatewayConfig::from_lookup(|key| match key {
-                "GATEWAY_FEISHU_VERIFY_SIGNATURE" => Some("false".to_string()),
-                _ => None,
-            }),
-            Arc::new(InMemoryStateStore::new()),
-            GatewayComponents {
-                bitable_forwarder: bitable.clone(),
-                ..GatewayComponents::default()
-            },
-        );
-        let body = serde_json::json!({
-            "header": {
-                "event_id": "evt_bitable_confirm_repeat",
-                "event_type": "card.action.trigger"
-            },
-            "event": {
-                "operator": {"open_id": "ou_bitable_operator"},
-                "action": {
-                    "value": {
-                        "action": "confirm_bitable_update",
-                        "record_id": "rec_repeat",
-                        "table_id": "tbl_1",
-                        "fields": {"状态": "已完成"}
-                    }
-                }
-            }
-        });
+        let app = bitable_router(bitable.clone(), true);
 
-        for _ in 0..2 {
-            let response = app
-                .clone()
-                .oneshot(
-                    Request::builder()
-                        .method(Method::POST)
-                        .uri("/api/feishu/webhook")
-                        .header("content-type", "application/json")
-                        .body(Body::from(body.to_string()))
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-
-            assert_eq!(response.status(), StatusCode::OK);
-            let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-            let json: Value = serde_json::from_slice(&body).unwrap();
-            if bitable.confirm_updates.lock().unwrap().len() == 1
-                && json["card"]["data"]["header"]["title"]["content"] == "已处理"
-            {
-                assert_eq!(json["card"]["data"]["header"]["template"], "green");
+        for (action, template) in BITABLE_ACTIONS
+            .into_iter()
+            .zip(["green", "green", "grey", "grey"])
+        {
+            let mut callback = bitable_callback(action, BITABLE_OPERATOR);
+            if action == "reject_bitable_create" {
+                callback = serde_json::json!({
+                    "type": "card_action",
+                    "open_id": BITABLE_OPERATOR,
+                    "action": callback["event"]["action"],
+                });
             }
+
+            let (status, response) = bitable_response(&app, callback, true).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(bitable_card(&response)["header"]["template"], template);
         }
 
-        let calls = bitable.confirm_updates.lock().unwrap();
-        assert_eq!(calls.len(), 1);
+        let calls = bitable.calls.lock().unwrap();
+        assert_eq!(calls.len(), BITABLE_ACTIONS.len());
+        for (call, action) in calls.iter().zip(BITABLE_ACTIONS) {
+            assert_eq!(call.0, action);
+            assert_eq!(call.1, BITABLE_OPERATOR);
+            assert_eq!(call.2, BITABLE_ACTION_ID);
+        }
     }
 
     #[tokio::test]
-    async fn feishu_card_action_reject_bitable_create_forwards_cancel() {
+    async fn feishu_bitable_confirm_update_deduplicates_repeat_click() {
         let bitable = Arc::new(RecordingBitableForwarder::default());
-        let app = router_with_components(
+        let app = bitable_router(bitable.clone(), true);
+        let callback = bitable_callback("confirm_bitable_update", BITABLE_OPERATOR);
+
+        for title in ["表格更新完成", "已处理"] {
+            let (status, response) = bitable_response(&app, callback.clone(), true).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(bitable_card(&response)["header"]["title"]["content"], title);
+        }
+
+        assert_eq!(bitable.calls.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn feishu_bitable_wrong_operator_does_not_consume_owner_click() {
+        let bitable = Arc::new(RecordingBitableForwarder::default());
+        let app = bitable_router(bitable.clone(), true);
+
+        for (operator, template, title) in [
+            (BITABLE_WRONG_OPERATOR, "red", "操作失败"),
+            (BITABLE_OPERATOR, "green", "表格更新完成"),
+        ] {
+            let callback = bitable_callback("confirm_bitable_update", operator);
+            let (status, response) = bitable_response(&app, callback, true).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(bitable_card(&response)["header"]["template"], template);
+            assert_eq!(bitable_card(&response)["header"]["title"]["content"], title);
+        }
+
+        let calls = bitable.calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].1, BITABLE_WRONG_OPERATOR);
+        assert_eq!(calls[1].1, BITABLE_OPERATOR);
+    }
+
+    #[tokio::test]
+    async fn feishu_bitable_decisions_require_an_operator_and_reference() {
+        let bitable = Arc::new(RecordingBitableForwarder::default());
+        let app = bitable_router(bitable.clone(), true);
+
+        for action in BITABLE_ACTIONS {
+            let mut missing_operator = bitable_callback(action, BITABLE_OPERATOR);
+            missing_operator["event"]["operator"] =
+                serde_json::json!({"user_id": BITABLE_OPERATOR});
+
+            let mut missing_reference = bitable_callback(action, BITABLE_OPERATOR);
+            missing_reference["event"]["action"]["value"]
+                .as_object_mut()
+                .unwrap()
+                .remove("action_id");
+
+            let mut invalid_reference = bitable_callback(action, BITABLE_OPERATOR);
+            invalid_reference["event"]["action"]["value"]["action_id"] = serde_json::json!({});
+            let mut blank_reference = bitable_callback(action, BITABLE_OPERATOR);
+            blank_reference["event"]["action"]["value"]["action_id"] = serde_json::json!(" ");
+
+            for callback in [
+                missing_operator,
+                bitable_callback(action, " "),
+                missing_reference,
+                invalid_reference,
+                blank_reference,
+            ] {
+                bitable_response(&app, callback, true).await;
+                assert!(bitable.calls.lock().unwrap().is_empty(), "{action}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn feishu_bitable_disabled_signature_verification_blocks_decisions() {
+        let bitable = Arc::new(RecordingBitableForwarder::default());
+        let app = bitable_router(bitable.clone(), false);
+
+        for action in BITABLE_ACTIONS {
+            for sign in [false, true] {
+                let callback = bitable_callback(action, BITABLE_OPERATOR);
+                bitable_response(&app, callback, sign).await;
+                assert!(bitable.calls.lock().unwrap().is_empty(), "{action}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn feishu_bitable_unsigned_decision_fails_signature_verification() {
+        let bitable = Arc::new(RecordingBitableForwarder::default());
+        let app = bitable_router(bitable.clone(), true);
+        let callback = bitable_callback("confirm_bitable_update", BITABLE_OPERATOR);
+
+        let (status, _) = bitable_response(&app, callback, false).await;
+
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert!(bitable.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn feishu_bitable_failed_reject_returns_error_card() {
+        let bitable = Arc::new(RecordingBitableForwarder {
+            fail_reject: true,
+            ..RecordingBitableForwarder::default()
+        });
+        let app = bitable_router(bitable.clone(), true);
+
+        for action in ["reject_bitable_create", "reject_bitable_update"] {
+            let callback = bitable_callback(action, BITABLE_OPERATOR);
+            let (status, response) = bitable_response(&app, callback, true).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(bitable_card(&response)["header"]["template"], "red");
+        }
+
+        assert_eq!(bitable.calls.lock().unwrap().len(), 2);
+    }
+
+    fn bitable_router(
+        bitable: Arc<RecordingBitableForwarder>,
+        verify_signature: bool,
+    ) -> axum::Router {
+        router_with_components(
             GatewayConfig::from_lookup(|key| match key {
-                "GATEWAY_FEISHU_VERIFY_SIGNATURE" => Some("false".to_string()),
+                "GATEWAY_FEISHU_ENCRYPT_KEY" => Some(BITABLE_ENCRYPT_KEY.to_string()),
+                "GATEWAY_FEISHU_VERIFY_SIGNATURE" => Some(verify_signature.to_string()),
                 _ => None,
             }),
             Arc::new(InMemoryStateStore::new()),
             GatewayComponents {
-                bitable_forwarder: bitable.clone(),
+                bitable_forwarder: bitable,
                 ..GatewayComponents::default()
             },
-        );
-        let body = serde_json::json!({
-            "type": "card_action",
-            "open_id": "ou_bitable_rejector",
-            "action": {
-                "value": {
-                    "action": "reject_bitable_create",
-                    "table_id": "tbl_2",
-                    "fields": {"标题": "Task"}
+        )
+    }
+
+    fn bitable_callback(action: &str, operator: &str) -> Value {
+        serde_json::json!({
+            "header": {
+                "event_id": test_nonce(),
+                "event_type": "card.action.trigger"
+            },
+            "event": {
+                "operator": {"open_id": operator},
+                "action": {
+                    "value": {
+                        "action": action,
+                        "action_id": BITABLE_ACTION_ID,
+                        "user_id": "ou_card_value",
+                        "record_id": "rec_card_value",
+                        "table_id": "tbl_card_value",
+                        "fields": {"Status": "Done"}
+                    }
                 }
             }
-        });
+        })
+    }
 
+    async fn bitable_response(
+        app: &axum::Router,
+        callback: Value,
+        sign: bool,
+    ) -> (StatusCode, Value) {
+        let body = callback.to_string();
+        let mut request = Request::builder()
+            .method(Method::POST)
+            .uri("/api/feishu/webhook")
+            .header("content-type", "application/json");
+        if sign {
+            let timestamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+                .to_string();
+            let nonce = test_nonce();
+            let signature = signature_for(&timestamp, &nonce, BITABLE_ENCRYPT_KEY, body.as_bytes());
+            request = request
+                .header("x-lark-request-timestamp", timestamp)
+                .header("x-lark-request-nonce", nonce)
+                .header("x-lark-signature", signature);
+        }
         let response = app
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/api/feishu/webhook")
-                    .header("content-type", "application/json")
-                    .body(Body::from(body.to_string()))
-                    .unwrap(),
-            )
+            .clone()
+            .oneshot(request.body(Body::from(body)).unwrap())
             .await
             .unwrap();
-
-        assert_eq!(response.status(), StatusCode::OK);
+        let status = response.status();
         let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        let json: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(json["header"]["template"], "grey");
-        let calls = bitable.rejects.lock().unwrap();
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].0, "ou_bitable_rejector");
-        assert_eq!(calls[0].1, "create");
-        assert_eq!(calls[0].2["fields"]["标题"], "Task");
+        (status, serde_json::from_slice(&body).unwrap())
+    }
+
+    fn bitable_card(response: &Value) -> &Value {
+        response.pointer("/card/data").unwrap_or(response)
     }
 
     #[tokio::test]
@@ -2888,9 +2955,18 @@ mod tests {
 
     #[derive(Default)]
     struct RecordingBitableForwarder {
-        confirm_updates: Mutex<Vec<(String, Value)>>,
-        creates: Mutex<Vec<(String, Value)>>,
-        rejects: Mutex<Vec<(String, String, Value)>>,
+        calls: Mutex<Vec<(String, String, Value)>>,
+        fail_reject: bool,
+    }
+
+    impl RecordingBitableForwarder {
+        fn record(&self, action: &str, value: &Value, operator: &str) {
+            self.calls.lock().unwrap().push((
+                action.to_string(),
+                operator.to_string(),
+                value["action_id"].clone(),
+            ));
+        }
     }
 
     #[async_trait::async_trait]
@@ -2900,18 +2976,15 @@ mod tests {
             value: &Value,
             operator: &str,
         ) -> Result<Card, BitableError> {
-            self.confirm_updates
-                .lock()
-                .unwrap()
-                .push((operator.to_string(), value.clone()));
+            self.record("confirm_bitable_update", value, operator);
+            if operator == BITABLE_WRONG_OPERATOR {
+                return Err(BitableError::Status(403));
+            }
             Ok(test_card("表格更新完成", "green"))
         }
 
         async fn create_record(&self, value: &Value, operator: &str) -> Result<Card, BitableError> {
-            self.creates
-                .lock()
-                .unwrap()
-                .push((operator.to_string(), value.clone()));
+            self.record("confirm_bitable_create", value, operator);
             Ok(test_card("表格创建完成", "green"))
         }
 
@@ -2921,11 +2994,10 @@ mod tests {
             operator: &str,
             action_type: &str,
         ) -> Result<Card, BitableError> {
-            self.rejects.lock().unwrap().push((
-                operator.to_string(),
-                action_type.to_string(),
-                value.clone(),
-            ));
+            self.record(&format!("reject_bitable_{action_type}"), value, operator);
+            if self.fail_reject {
+                return Err(BitableError::Status(503));
+            }
             Ok(test_card("已取消", "grey"))
         }
     }
