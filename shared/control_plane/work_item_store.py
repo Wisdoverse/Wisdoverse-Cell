@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -45,6 +47,19 @@ class SqlAlchemyControlPlaneWorkItemStore(ControlPlaneWorkItemStore):
     async def get_work_item(self, work_item_id: WorkItemId) -> WorkItem | None:
         row = await self._get_work_item_row(work_item_id)
         return work_item_record(row) if row is not None else None
+
+    async def get_work_item_statuses(
+        self, company_id: CompanyId, work_item_ids: Sequence[WorkItemId]
+    ) -> dict[WorkItemId, str]:
+        if not work_item_ids:
+            return {}
+        result = await self._session.execute(
+            select(WorkItemTable.work_item_id, WorkItemTable.status).where(
+                WorkItemTable.company_id == company_id,
+                WorkItemTable.work_item_id.in_(tuple(dict.fromkeys(work_item_ids))),
+            )
+        )
+        return {WorkItemId(work_item_id): status for work_item_id, status in result.tuples()}
 
     async def change_work_item_status(
         self,

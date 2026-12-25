@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from shared.core.identifiers import CompanyId, WorkItemId
 from shared.schemas.event import EventTypes
 
 from .domain_event_audit import (
@@ -81,10 +82,12 @@ async def create_work_item_with_audit(
         if goal is None or goal.company_id != work_item.company_id:
             raise WorkItemGoalNotFoundError(work_item.goal_id)
 
-    for dependency_id in work_item.dependencies:
-        dependency = await store.get_work_item(dependency_id)
-        if dependency is None or dependency.company_id != work_item.company_id:
-            raise WorkItemDependencyNotFoundError(dependency_id)
+    if work_item.dependencies:
+        dependency_ids = [WorkItemId(dependency_id) for dependency_id in work_item.dependencies]
+        statuses = await store.get_work_item_statuses(CompanyId(work_item.company_id), dependency_ids)
+        for dependency_id in dependency_ids:
+            if dependency_id not in statuses:
+                raise WorkItemDependencyNotFoundError(dependency_id)
 
     created = await store.create_work_item(work_item)
     await store.append_audit_event(

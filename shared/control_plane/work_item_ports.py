@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Protocol
 
 from shared.core.identifiers import CompanyId, WorkItemId
@@ -34,6 +35,11 @@ class ControlPlaneWorkItemStore(Protocol):
 
     async def get_work_item(self, work_item_id: WorkItemId) -> WorkItem | None:
         """Return one work item by typed identifier."""
+
+    async def get_work_item_statuses(
+        self, company_id: CompanyId, work_item_ids: Sequence[WorkItemId]
+    ) -> dict[WorkItemId, str]:
+        """Return current statuses for the requested work items in one company."""
 
     async def change_work_item_status(
         self,

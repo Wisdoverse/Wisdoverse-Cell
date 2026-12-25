@@ -12,6 +12,7 @@ from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.expression import ScalarSelect
 
+from shared.core.identifiers import CompanyId, WorkItemId
 from shared.schemas.event import EventTypes
 
 from .approval_store import SqlAlchemyControlPlaneApprovalStore
@@ -48,7 +49,14 @@ from .domain_records import agent_role_record, work_item_record
 from .execution_control_use_cases import validate_execution_control
 from .execution_models import ExecutionLeaseTable, ExecutionReservationTable
 from .execution_ports import ExecutionTicket
-from .models import ApprovalCategory, ApprovalRequest, ApprovalStatus, AuditEvent, BudgetUsage
+from .models import (
+    ApprovalCategory,
+    ApprovalRequest,
+    ApprovalStatus,
+    AuditEvent,
+    BudgetUsage,
+    WorkItemStatus,
+)
 from .tables import (
     AgentRoleTable,
     AgentRunTable,
@@ -58,6 +66,7 @@ from .tables import (
     CompanyContextTable,
     WorkItemTable,
 )
+from .work_item_store import SqlAlchemyControlPlaneWorkItemStore
 
 
 def _utc(value: datetime) -> datetime:
@@ -311,15 +320,17 @@ class SqlAlchemyExecutionGovernanceStore:
             raise ExecutionDenied("work_item_closed")
         if work and (work.metadata_json or {}).get("native_delivery_run_id"):
             raise ExecutionDenied("work_item_bound_to_native_delivery")
-        if work:
-            for dependency_id in work.dependencies or []:
-                dependency = await self._session.get(WorkItemTable, dependency_id)
-                if (
-                    dependency is None
-                    or dependency.company_id != work.company_id
-                    or dependency.status != "completed"
-                ):
-                    raise ExecutionDenied("work_item_dependency_not_accepted", 403)
+        if work and work.dependencies:
+            dependency_ids = [WorkItemId(dependency_id) for dependency_id in work.dependencies]
+            work_items = SqlAlchemyControlPlaneWorkItemStore(self._session)
+            statuses = await work_items.get_work_item_statuses(
+                CompanyId(work.company_id), dependency_ids
+            )
+            if any(
+                statuses.get(dependency_id) != WorkItemStatus.COMPLETED
+                for dependency_id in dependency_ids
+            ):
+                raise ExecutionDenied("work_item_dependency_not_accepted", 403)
         # Approval binds the reviewed configuration and concrete input, not a label.
         requires_approval = (
             bool(work and work.approval_required)
