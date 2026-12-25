@@ -69,6 +69,43 @@ def _eligible_policy(**overrides) -> EvaluationPolicy:
     return EvaluationPolicy(**values)
 
 
+@pytest.mark.parametrize("violation", [False, True])
+def test_policy_denial_cannot_be_an_accepted_outcome(violation: bool) -> None:
+    with pytest.raises(ValidationError):
+        _result(
+            result_id="contradiction", config_revision="v1",
+            accepted=True, policy_denied=True, policy_violation=violation,
+        )
+
+
+def test_expected_policy_denials_count_cost_and_interventions_without_acceptance() -> None:
+    cases = (EvalCase(case_id="denied", case_revision="1", expects_policy_denial=True),)
+
+    def denied_batch(revision):
+        return _batch(
+            evaluation_id=f"eval-{revision}",
+            config_revision=revision,
+            cases=cases,
+            results=(_result(
+                result_id=f"denial-{revision}", config_revision=revision, case_id="denied",
+                accepted=False, policy_denied=True, cost=2.0, latency_ms=300,
+                human_interventions=1,
+            ),),
+        )
+
+    comparison = compare_evaluations(denied_batch("v1"), denied_batch("v2"), _eligible_policy())
+    assert not comparison.eligible
+    assert "candidate_has_no_accepted_outcomes" in comparison.reasons
+    for arm in (comparison.baseline, comparison.candidate):
+        assert arm.sample_count == arm.policy_denial_count == 1
+        assert arm.accepted_count == arm.policy_violation_count == 0
+        assert arm.accepted_outcome_rate == 0
+        assert arm.cost_per_accepted_outcome_usd is None
+        assert arm.total_attempt_cost_usd == 2.0
+        assert arm.total_human_interventions == 1
+        assert arm.mean_latency_ms == 300
+
+
 def test_unreported_policy_case_blocks_comparison_even_when_samples_meet_minimum() -> None:
     cases = (
         EvalCase(case_id="case-1", case_revision="1"),

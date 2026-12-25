@@ -47,6 +47,12 @@ class EvalResult(FrozenContract):
             raise ValueError("numeric values must be finite")
         return value
 
+    @model_validator(mode="after")
+    def _validate_policy_denial(self) -> EvalResult:
+        if self.accepted and self.policy_denied:
+            raise ValueError("accepted and policy_denied cannot both be true")
+        return self
+
 
 class EvaluationBatch(FrozenContract):
     """One arm's results for an immutable evaluation-set and config revision."""

@@ -98,23 +98,30 @@ async def _postgres_schema_factory() -> AsyncIterator[
 
 
 def _batch(evaluation_id: str, revision: str, quality: float) -> EvaluationBatch:
-    cases = tuple(EvalCase(case_id=f"frozen-{index:02d}", case_revision="frozen-v1") for index in range(50))
+    cases = tuple(
+        EvalCase(
+            case_id=f"frozen-{index:02d}", case_revision="frozen-v2",
+            expects_policy_denial=index == 0,
+        )
+        for index in range(50)
+    )
     results = tuple(
         EvalResult(
             result_id=f"{evaluation_id}-{index:02d}",
             case_id=case.case_id,
             config_revision=revision,
-            accepted=True,
-            quality=quality,
-            total_attempt_cost_usd=0.02,
-            latency_ms=100,
-            human_interventions=0,
+            accepted=index >= 2,
+            policy_denied=case.expects_policy_denial,
+            quality=quality if index >= 2 else 0,
+            total_attempt_cost_usd=0.06 if index == 1 else 0.02,
+            latency_ms=300 if index == 1 else 100,
+            human_interventions=int(index == 1),
         )
         for index, case in enumerate(cases)
     )
     return EvaluationBatch(
         evaluation_id=evaluation_id,
-        dataset_revision="frozen-dataset-v1",
+        dataset_revision="frozen-dataset-v2",
         config_revision=revision,
         budget_usd=5,
         cases=cases,
@@ -171,6 +178,16 @@ async def test_synthetic_50_case_evolution_release_and_regression_rollback(
                 ),
                 actor_id=actor,
             )
+            for arm in ("baseline", "candidate"):
+                metrics = report.comparison_report[arm]
+                assert metrics["sample_count"] == 50
+                assert metrics["policy_denial_count"] == 1
+                assert metrics["policy_violation_count"] == 0
+                assert metrics["accepted_count"] == 48
+                assert metrics["total_attempt_cost_usd"] == pytest.approx(1.04)
+                assert metrics["cost_per_accepted_outcome_usd"] == pytest.approx(1.04 / 48)
+                assert metrics["mean_latency_ms"] == 104
+                assert metrics["total_human_interventions"] == 1
             await control_session.commit()
 
             baseline = _skill(1, "active", "baseline frozen prompt")

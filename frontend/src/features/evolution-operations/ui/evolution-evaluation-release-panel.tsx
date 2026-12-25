@@ -51,6 +51,7 @@ function validateEvaluation(value: unknown): value is EvaluationInput {
         typeof result.latency_ms !== "number" || typeof result.human_interventions !== "number" ||
         (result.policy_denied !== undefined && typeof result.policy_denied !== "boolean") ||
         (result.policy_violation !== undefined && typeof result.policy_violation !== "boolean") ||
+        (result.accepted && result.policy_denied === true) ||
         resultIds.has(result.result_id) || resultCases.has(result.case_id) || !caseIds.has(result.case_id) ||
         result.config_revision !== row.config_revision) return false;
       resultIds.add(result.result_id);

@@ -343,6 +343,11 @@ remain separately reviewed experiments with their own boundary/release gates.
    roll back. Verify restoration of the prior version and durable audit state
    under an injected regression and an interrupted experiment.
 
+The [synthetic release test](../../tests/integration/test_evolution_loop_acceptance.py) compares 50 paired cases.
+Each arm includes 48 accepted outcomes, one required denial and one failed case.
+The [release checks](../../tests/control_plane/test_evolution_deployments.py) reject contradictory stored evidence before a live change.
+They retain receiver reconciliation and rollback. Live quality and cost measurements remain open.
+
 Simple work may use a smaller model when it passes the task's quality and
 policy gate; ambiguous, failed or sensitive work escalates through an explicit
 policy. This supports Cell's goal that improved model capability strengthens
