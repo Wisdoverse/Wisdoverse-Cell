@@ -39,8 +39,12 @@ def redis_pipeline():
         json.dumps({**REVIEWED, "table_id": ""}),
         json.dumps({**REVIEWED, "record_id": ""}),
         json.dumps({**REVIEWED, "fields": {}}),
+        json.dumps({**REVIEWED, "fields": {"Status": None}}),
     ],
-    ids=["invalid-json", "legacy", "blank-owner", "blank-table", "blank-record", "empty-fields"],
+    ids=[
+        "invalid-json", "legacy", "blank-owner", "blank-table", "blank-record",
+        "empty-fields", "null-only-fields",
+    ],
 )
 async def test_invalid_stored_proposal_cannot_be_claimed(redis_pipeline, raw):
     store, pipeline = redis_pipeline

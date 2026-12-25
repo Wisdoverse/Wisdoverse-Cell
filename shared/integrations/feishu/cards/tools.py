@@ -126,7 +126,8 @@ class FeishuToolCardRenderer:
         return (
             CardBuilder()
             .set_header("✅ 表格已更新", template="green")
-            .add_markdown(f"**记录 ID**: `{record_id}`\n\n**已修改内容**:\n{field_lines}")
+            .add_markdown(f"**记录 ID**: `{record_id}`")
+            .add_plain_text(f"已修改内容：\n{field_lines}")
             .add_note("修改已生效")
             .build()
         )
@@ -148,7 +149,8 @@ class FeishuToolCardRenderer:
         return (
             CardBuilder()
             .set_header("✅ 任务已创建", template="green")
-            .add_markdown(f"**记录 ID**: `{record_id}`\n\n**任务内容**:\n{field_lines}")
+            .add_markdown(f"**记录 ID**: `{record_id}`")
+            .add_plain_text(f"任务内容：\n{field_lines}")
             .add_note("已写入飞书表格")
             .build()
         )

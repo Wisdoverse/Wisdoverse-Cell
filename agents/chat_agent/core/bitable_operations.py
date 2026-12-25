@@ -1,10 +1,11 @@
 """Application use cases for confirmed Bitable card operations."""
 from __future__ import annotations
 
+import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from typing import Any, Protocol
+from unicodedata import category
 
 from shared.core import BitableTablePort
 
@@ -81,34 +82,14 @@ class BitableDenialTrackerPort(Protocol):
         """Record that a user rejected a proposed action."""
 
 
-def _format_field_value(v):
-    """Format a bitable field value for human-readable card display."""
-    if v is None:
-        return ""
-    # List of dicts → extract names/text
-    if isinstance(v, list) and v and all(isinstance(item, dict) for item in v):
-        names = []
-        for item in v:
-            name = item.get("name") or item.get("text") or item.get("id", "")
-            if name:
-                names.append(str(name))
-        return "、".join(names) if names else str(v)
-    # Timestamp in ms (10+ digits, reasonable date range)
-    if isinstance(v, (int, float)) and 1_000_000_000_000 < v < 3_000_000_000_000:
-        try:
-            dt = datetime.fromtimestamp(v / 1000, tz=UTC)
-            return dt.strftime("%Y-%m-%d")
-        except (ValueError, OSError):
-            pass
-    return str(v)
-
-
-def _format_fields_display(fields: dict) -> str:
-    """Format fields dict into readable markdown lines for card display."""
-    return "\n".join(
-        f"- {k}: {_format_field_value(v)}"
-        for k, v in fields.items()
-        if v is not None
+def _format_fields_display(fields: dict[str, Any]) -> str:
+    """Render the reviewed values as JSON in the card's plain-text element."""
+    rendered = json.dumps(fields, ensure_ascii=False, sort_keys=True, indent=2)
+    return "".join(
+        json.dumps(char)[1:-1]
+        if char != "\n" and category(char) in {"Cc", "Cf", "Cs", "Zl", "Zp"}
+        else char
+        for char in rendered
     )
 
 
@@ -229,6 +210,8 @@ class BitableOperationUseCase:
         table_id = pending.table_id
         try:
             sanitized = sanitize_fields(fields, table_id)
+            if not sanitized:
+                return BitableOperationResult(card=renderer.build_bitable_operation_unavailable())
             sanitized = await self.resolve_duplex_links(
                 sanitized,
                 table_id,
@@ -236,7 +219,7 @@ class BitableOperationUseCase:
                 config=config,
             )
             await bitable.update_record(record_id, sanitized, table_id=table_id)
-            field_lines = _format_fields_display(fields)
+            field_lines = _format_fields_display(sanitized)
             return BitableOperationResult(
                 card=renderer.build_bitable_update_success(
                     record_id=record_id,
@@ -284,6 +267,8 @@ class BitableOperationUseCase:
         table_id = pending.table_id
         try:
             sanitized = sanitize_fields(fields, table_id)
+            if not sanitized:
+                return BitableOperationResult(card=renderer.build_bitable_operation_unavailable())
             sanitized = await self.resolve_duplex_links(
                 sanitized,
                 table_id,
@@ -291,7 +276,7 @@ class BitableOperationUseCase:
                 config=config,
             )
             record_id = await bitable.create_record(sanitized, table_id=table_id)
-            field_lines = _format_fields_display(fields)
+            field_lines = _format_fields_display(sanitized)
             return BitableOperationResult(
                 card=renderer.build_bitable_create_success(
                     record_id=record_id,

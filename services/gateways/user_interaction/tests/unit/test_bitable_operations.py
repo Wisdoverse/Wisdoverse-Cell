@@ -1,3 +1,4 @@
+import json
 from unittest.mock import AsyncMock
 
 import pytest
@@ -7,6 +8,7 @@ from agents.chat_agent.core.bitable_operations import (
     BitableCreateCommand,
     BitableOperationUseCase,
     BitableRejectCommand,
+    _format_fields_display,
     sanitize_fields,
 )
 from agents.chat_agent.core.config import ChatAgentCoreConfig
@@ -18,6 +20,17 @@ def test_sanitize_fields_flattens_duplex_record_ids() -> None:
     fields = {"DRI (负责人)": [{"record_ids": ["rec_a"]}, {"record_ids": ["rec_b"]}]}
 
     assert sanitize_fields(fields)["DRI (负责人)"] == ["rec_a", "rec_b"]
+
+
+def test_bitable_field_display_escapes_control_characters() -> None:
+    fields = {"任务\nPriority": ["Alice\u202e", "Done\u2028Next", False, 0, "0"]}
+
+    display = _format_fields_display(fields)
+
+    assert json.loads(display) == fields
+    assert "任务" in display
+    assert r"\u202e" in display
+    assert r"\u2028" in display
 
 
 @pytest.mark.asyncio

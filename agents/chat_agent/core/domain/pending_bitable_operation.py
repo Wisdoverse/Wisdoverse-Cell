@@ -20,8 +20,10 @@ class PendingBitableOperation(BaseModel):
     record_id: NonBlank | None = None
 
     @model_validator(mode="after")
-    def validate_record(self) -> "PendingBitableOperation":
-        """Require a record only for updates."""
+    def validate_review(self) -> "PendingBitableOperation":
+        """Require reviewed fields and a record only for updates."""
+        if all(value is None for value in self.fields.values()):
+            raise ValueError("A proposal requires an effective field")
         if self.operation == "update" and self.record_id is None:
             raise ValueError("An update requires a record ID")
         if self.operation == "create" and "record_id" in self.model_fields_set:
