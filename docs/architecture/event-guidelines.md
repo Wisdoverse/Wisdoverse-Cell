@@ -73,8 +73,9 @@ Rules:
 1. The producing runtime owns the event in the Event Catalog row.
 2. The producing runtime writes the event to its own `*_event_outbox`
    inside the same transaction as the state change that justifies it.
-3. The runtime plugin `OutboxDispatcherPlugin` publishes from outbox to
-   the EventBus. Producers never publish directly.
+3. After commit, the runtime can publish the staged event immediately.
+   Its `OutboxDispatcherPlugin` retries pending events. Both paths use the same event ID.
+   Only a pending row can record a publish result. Keep the first committed publication receipt.
 4. New events must be added to:
    (a) `shared/schemas/event_payloads.py` (Pydantic model);
    (b) `docs/guides/event-catalog.md` (row);
@@ -160,6 +161,8 @@ catalog.
 
 1. Outbox writes record `status`, `retry_count`, `attempts`, `last_error`,
    `created_at`, `published_at`.
+   The `attempts` field counts committed results while the row was pending.
+   A broker can accept more messages than this count shows.
 2. Failed publish attempts log a classified reason. The dispatcher's
    health check reports total / published / failed counts.
 3. DLQ entries are observable through the operator dashboard. Operators

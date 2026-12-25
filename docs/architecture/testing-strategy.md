@@ -227,6 +227,13 @@ A tick resolves the method from `runtime.agent` before dispatch. The
 lifecycle test adds the method through a replacement agent after the first
 tick. Caching the original agent would prevent recovery.
 
+The [PostgreSQL receipt tests](../../tests/integration/test_outbox_delivery.py) check both late-result orders across 12 outbox implementations.
+They compare all stored fields and pending IDs after rollback, retry and publication.
+Two Channel transactions also compete on one pending event after loading the original attempt count.
+The [HTTP confirmation case](../../tests/integration/test_requirement_delivery_handoff.py) delays a failed publication until a second dispatcher publishes through Redis.
+It checks the response, persisted receipt, Redis stream entry and next dispatch.
+Run `make test-roadmap` with isolated PostgreSQL and Redis services.
+
 ### PJM decomposition replay and retry
 
 The architecture check verifies the dependency on the PJM domain policy.

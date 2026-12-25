@@ -67,7 +67,7 @@ item does not apply, write "n/a" with a one-line reason.
 - [ ] New events have a Pydantic payload model in
       `shared/schemas/event_payloads.py`.
 - [ ] New events have a row in `docs/guides/event-catalog.md`.
-- [ ] Producers write through the outbox; no direct EventBus publish.
+- [ ] Producers stage events in their outbox before publishing. Late results preserve the first committed publication.
 - [ ] Consumers are idempotent; idempotency key documented.
 - [ ] `schema_version` is bumped on backward-incompatible payload
       change.

@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
-
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from shared.infra.outbox import outbox_failure_update, outbox_publish_update
 from shared.schemas.event import Event
 
 from .event_outbox_ports import ControlPlaneEventOutboxStore
@@ -53,27 +52,12 @@ class SqlAlchemyControlPlaneEventOutboxStore(ControlPlaneEventOutboxStore):
 
     async def mark_published(self, event_id: str) -> None:
         """Mark an outbox row as published."""
-        await self._session.execute(
-            update(ControlPlaneEventOutboxTable)
-            .where(ControlPlaneEventOutboxTable.event_id == event_id)
-            .values(
-                status="published",
-                attempts=ControlPlaneEventOutboxTable.attempts + 1,
-                published_at=datetime.now(UTC),
-                last_error=None,
-            )
-        )
+        await self._session.execute(outbox_publish_update(ControlPlaneEventOutboxTable, event_id))
 
     async def mark_failed(self, event_id: str, error: str) -> None:
         """Record a publish failure without removing the pending event."""
         await self._session.execute(
-            update(ControlPlaneEventOutboxTable)
-            .where(ControlPlaneEventOutboxTable.event_id == event_id)
-            .values(
-                status="pending",
-                attempts=ControlPlaneEventOutboxTable.attempts + 1,
-                last_error=error[:1000],
-            )
+            outbox_failure_update(ControlPlaneEventOutboxTable, event_id, error)
         )
 
 
