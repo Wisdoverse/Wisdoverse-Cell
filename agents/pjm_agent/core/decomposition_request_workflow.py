@@ -6,6 +6,8 @@ from collections.abc import Callable
 from typing import Protocol
 
 from shared.control_plane import ApprovalCategory, ApprovalGateService, ApprovalRequiredError
+from shared.control_plane.context import get_current_run_context
+from shared.control_plane.models import ApprovalRequest, ApprovalStatus
 from shared.core import FeishuMessengerPort, request_error
 from shared.core.identifiers import OpenProjectProjectId, WorkPackageId
 from shared.observability.privacy import hash_identifier
@@ -16,10 +18,12 @@ from ..models.schemas import DecomposePayload, TaskCheckResult, WBSResult
 from .card_ports import PJMCardRendererPort
 from .config import PJMCoreConfig
 from .decompose import DecomposeError
-from .decomposition_ports import PJMDecompositionStore
+from .decomposition_ports import DecompositionSnapshot, PJMDecompositionStore
 from .domain.decomposition_policy import DecompositionWorkflowPolicy
-from .domain.lifecycle.decomposition_lifecycle import FAILED
+from .domain.decomposition_proposal import bind_legacy_proposal
+from .domain.lifecycle.decomposition_lifecycle import FAILED, PENDING
 from .domain.native_delivery import wbs_approval_resources
+from .legacy_decomposition_approval import legacy_approval_matches
 
 logger = get_logger("pjm_agent.decomposition_request_workflow")
 
@@ -71,6 +75,7 @@ class DecompositionRequestWorkflow:
         approval_gate: ApprovalGateService,
         create_event_fn: Callable[..., Event],
         config: PJMCoreConfig,
+        write_target: str,
         messenger: FeishuMessengerPort | None = None,
         card_renderer: PJMCardRendererPort | None = None,
     ) -> None:
@@ -80,6 +85,7 @@ class DecompositionRequestWorkflow:
         self._approval_gate = approval_gate
         self._create_event = create_event_fn
         self._config = config
+        self._write_target = write_target
         self._messenger = messenger
         self._card_renderer = card_renderer
         self._workflow_policy = DecompositionWorkflowPolicy()
@@ -116,20 +122,24 @@ class DecompositionRequestWorkflow:
         logger.info(
             "decompose_start",
             wp_id=wp_id,
-            subject=subject,
-            wp_type=wp_type,
             trace_id=trace_id,
         )
 
         async with self._decomposition_store.transaction() as decomposition:
-            existing = await decomposition.get_by_wp_id(wp_id)
+            existing = await decomposition.get_by_wp_id(wp_id, for_update=True)
             intake_decision = self._workflow_policy.intake_decision(
                 existing.status if existing else None
             )
-            existing_context = (getattr(existing, "decompose_result", None) or {}).get(
-                "delivery_context", {}
+            existing_result = (existing.decompose_result or {}) if existing else {}
+            existing_context = (
+                existing_result.get("delivery_context", {}) if isinstance(existing_result, dict) else None
             )
-            if existing_context.get("native_intake") or intake_decision.should_skip:
+            if (
+                not isinstance(existing_context, dict)
+                or existing_context.get("native_intake")
+                or "openproject_write" in existing_result
+                or intake_decision.should_skip
+            ):
                 logger.info(
                     "decompose_skip_duplicate",
                     wp_id=wp_id,
@@ -139,18 +149,6 @@ class DecompositionRequestWorkflow:
             if existing and intake_decision.should_replace_existing:
                 await decomposition.delete_by_wp_id(wp_id)
                 await decomposition.commit()
-
-        if wp_type == "Task":
-            return await self._handle_task_check(
-                wp_id=wp_id,
-                project_id=project_id,
-                subject=subject,
-                description=description,
-                project_name=project_name,
-                assignee=assignee,
-                assignee_id=assignee_id,
-                trace_id=trace_id,
-            )
 
         delivery_context = {}
         if payload.requirement_id is not None:
@@ -166,6 +164,19 @@ class DecompositionRequestWorkflow:
         if payload.native_intake is not None:
             delivery_context["native_intake"] = payload.native_intake.model_dump()
 
+        if wp_type == "Task":
+            return await self._handle_task_check(
+                wp_id=wp_id,
+                project_id=project_id,
+                subject=subject,
+                description=description,
+                project_name=project_name,
+                assignee=assignee,
+                assignee_id=assignee_id,
+                trace_id=trace_id,
+                delivery_context=delivery_context,
+            )
+
         try:
             result = await self._decompose.decompose(
                 wp_id=wp_id,
@@ -179,11 +190,10 @@ class DecompositionRequestWorkflow:
             return await self._handle_decompose_failure(
                 wp_id=wp_id,
                 project_id=project_id,
-                subject=subject,
                 assignee_id=assignee_id,
                 trace_id=trace_id,
                 error=exc,
-                delivery_context=delivery_context if payload.native_intake else None,
+                delivery_context=delivery_context,
             )
 
         result_dict = result.model_dump()
@@ -195,6 +205,7 @@ class DecompositionRequestWorkflow:
             subject=subject,
             result_dict=result_dict,
             trace_id=trace_id,
+            assignee_id=assignee_id,
         )
         if payload.native_intake is not None and not approval_id:
             raise ApprovalRequiredError("native_intake_requires_control_plane_approval")
@@ -249,12 +260,42 @@ class DecompositionRequestWorkflow:
         subject: str,
         result_dict: dict,
         trace_id: str | None,
+        assignee_id: int | None = None,
+        previous_approval: ApprovalRequest | None = None,
     ) -> str | None:
+        scope = self._native_approval_scope(result_dict)
+        requires_approval = self._approval_gate.enforced
+        if scope:
+            result_dict["native_write_target"] = self._write_target
+            resources = wbs_approval_resources(project_id, wp_id, result_dict)
+        else:
+            requires_approval = bool(self._approval_gate.enabled or requires_approval)
+            context = result_dict.get("delivery_context", {})
+            run_context = get_current_run_context()
+            if run_context and run_context.company_id != self._config.company_id:
+                raise ApprovalRequiredError("decomposition_approval_company_mismatch")
+            trace_id = trace_id or (run_context.trace_id if run_context else None)
+            lineage = previous_approval or run_context
+            bind_legacy_proposal(
+                result_dict,
+                company_id=self._config.company_id,
+                project_id=project_id,
+                wp_id=wp_id,
+                assignee_id=assignee_id,
+                trace_id=trace_id,
+                requires_approval=requires_approval,
+                write_target=self._write_target,
+                run_id=lineage.run_id if lineage else None,
+                goal_id=context.get("goal_id") or (lineage.goal_id if lineage else None),
+                work_item_id=context.get("work_item_id") or (lineage.work_item_id if lineage else None),
+            )
+            resources = result_dict["proposal_resources"]
+            scope = {"company_id": self._config.company_id, **result_dict["proposal_lineage"]}
         try:
             approval = await self._approval_gate.request_approval(
                 category=ApprovalCategory.CUSTOMER,
                 proposed_action=f"Write approved decomposition for OP WP#{wp_id}",
-                reason=subject,
+                reason=subject or f"Review the decomposition for OP WP#{wp_id}.",
                 risk=(
                     "Creates or refines OpenProject work packages from an AI-generated "
                     "decomposition."
@@ -263,29 +304,158 @@ class DecompositionRequestWorkflow:
                     "Reject the decomposition before OP write; after write, revert created "
                     "OpenProject work packages manually."
                 ),
-                affected_resources=(
-                    wbs_approval_resources(project_id, wp_id, result_dict)
-                    if self._native_approval_scope(result_dict)
-                    else [f"openproject:project:{project_id}", f"openproject:wp:{wp_id}"]
-                ),
+                affected_resources=resources,
                 trace_id=trace_id,
-                **self._native_approval_scope(result_dict),
+                **scope,
             )
         except Exception as exc:
             logger.error(
                 "decompose_approval_request_failed",
                 wp_id=wp_id,
-                error=str(exc),
                 error_type=type(exc).__name__,
+                trace_id=trace_id,
             )
-            if self._approval_gate.enforced:
+            if requires_approval:
                 raise
             return None
 
         if approval is None:
+            if requires_approval:
+                raise ApprovalRequiredError("control_plane_approval_required")
             return None
         result_dict["approval_requested_at"] = approval.created_at.isoformat()
         return approval.approval_id
+
+    async def refresh_legacy_proposal(self, snapshot: DecompositionSnapshot) -> dict:
+        """Issue a fresh review for an old pending plan with its original lineage."""
+        result = snapshot.decompose_result
+        approval_id = result.get("control_plane_approval_id")
+        context = result.get("delivery_context", {})
+        unavailable = request_error(
+            "Review the previous approval before refreshing this proposal.",
+            "historical_approval_unavailable",
+            wp_id=snapshot.wp_id,
+        )
+        if not isinstance(context, dict) or context.get("company_id") not in (
+            None, self._config.company_id,
+        ):
+            return unavailable
+        if approval_id is not None:
+            if not isinstance(approval_id, str) or not approval_id.strip():
+                return unavailable
+            old_approval = await self._read_historical_approval(snapshot, approval_id)
+            if old_approval is None:
+                return unavailable
+        elif context.get("company_id") == self._config.company_id:
+            old_approval = None
+        else:
+            return unavailable
+
+        trace_id = context.get("trace_id") or (old_approval.trace_id if old_approval else None)
+        refreshed = {
+            key: value
+            for key, value in result.items()
+            if key not in {"control_plane_approval_id", "approval_requested_at"}
+        }
+        if old_approval:
+            refreshed["previous_approval_id"] = old_approval.approval_id
+        subject = refreshed.get("summary") or f"WP#{snapshot.wp_id}"
+        try:
+            new_approval_id = await self.request_decomposition_approval(
+                wp_id=snapshot.wp_id,
+                project_id=snapshot.project_id,
+                subject=subject,
+                result_dict=refreshed,
+                trace_id=trace_id,
+                assignee_id=snapshot.assignee_id,
+                previous_approval=old_approval,
+            )
+        except Exception:
+            return request_error(
+                "A new approval could not be requested. Retry the proposal refresh.",
+                "control_plane_approval_unavailable",
+                wp_id=snapshot.wp_id,
+            )
+        if new_approval_id:
+            refreshed["control_plane_approval_id"] = new_approval_id
+
+        changed = request_error(
+            "The proposal changed. Read the current decomposition before retrying.",
+            "decomposition_proposal_changed",
+            wp_id=snapshot.wp_id,
+        )
+        if old_approval and (
+            await self._read_historical_approval(snapshot, approval_id) != old_approval
+        ):
+            return changed
+        try:
+            async with self._decomposition_store.transaction() as decomposition:
+                current = await decomposition.get_by_wp_id(snapshot.wp_id, for_update=True)
+                if current is None or DecompositionSnapshot.from_record(current) != snapshot:
+                    return changed
+                if not await decomposition.update_status(
+                    snapshot.wp_id, PENDING, decompose_result=refreshed
+                ):
+                    return changed
+                await decomposition.commit()
+        except Exception as exc:
+            logger.warning("decomposition_refresh_commit_unconfirmed", error_type=type(exc).__name__)
+            return request_error(
+                "The refreshed proposal could not be confirmed. Read the current decomposition.",
+                "decomposition_decision_unconfirmed",
+                wp_id=snapshot.wp_id,
+            )
+
+        if refreshed.get("type") == "task_refinement":
+            await self._send_task_refinement_approval_card(
+                wp_id=snapshot.wp_id,
+                subject=subject,
+                reason=refreshed.get("reason", ""),
+                subtasks=refreshed.get("subtasks", []),
+                proposal_id=refreshed["proposal_id"],
+            )
+        else:
+            await self._send_decomposition_approval_card(
+                wp_id=snapshot.wp_id,
+                subject=subject,
+                result_dict=refreshed,
+            )
+        return {"status": "pending", "wp_id": snapshot.wp_id, "proposal_id": refreshed["proposal_id"]}
+
+    async def _read_historical_approval(
+        self, snapshot: DecompositionSnapshot, approval_id: str
+    ) -> ApprovalRequest | None:
+        try:
+            approval = await self._approval_gate.get_sensitive_action_approval(approval_id)
+        except Exception as exc:
+            logger.warning("historical_approval_read_failed", error_type=type(exc).__name__)
+            return None
+        if not approval or not legacy_approval_matches(
+            approval,
+            snapshot,
+            self._config.company_id,
+            [f"openproject:project:{snapshot.project_id}", f"openproject:wp:{snapshot.wp_id}"],
+        ):
+            return None
+        context = snapshot.decompose_result.get("delivery_context", {})
+        if any(
+            actual is not None and expected is not None and actual != expected
+            for actual, expected in (
+                (approval.trace_id, context.get("trace_id")),
+                (approval.goal_id, context.get("goal_id")),
+                (approval.work_item_id, context.get("work_item_id")),
+            )
+        ):
+            return None
+        if approval.status in {ApprovalStatus.APPROVED, ApprovalStatus.REJECTED} and (
+            not approval.resolved_by or not approval.resolved_by.strip() or not approval.resolved_at
+        ):
+            return None
+        if approval.status == ApprovalStatus.PENDING and (
+            approval.resolved_by or approval.resolved_at
+        ):
+            return None
+        return approval
 
     @staticmethod
     def _native_approval_scope(result_dict: dict) -> dict:
@@ -310,6 +480,7 @@ class DecompositionRequestWorkflow:
         assignee: str,
         assignee_id: int | None,
         trace_id: str | None,
+        delivery_context: dict,
     ) -> list[Event]:
         try:
             check_result = await self._decompose.check_task_detail(
@@ -320,22 +491,20 @@ class DecompositionRequestWorkflow:
                 assignee=assignee,
             )
         except DecomposeError as exc:
-            logger.error("task_check_failed", wp_id=wp_id, error=str(exc), trace_id=trace_id)
-            try:
-                async with self._decomposition_store.transaction() as decomposition:
-                    await decomposition.create(
-                        wp_id=wp_id,
-                        project_id=project_id,
-                        decompose_result=request_error(
-                            str(exc),
-                            "pm.task_detail_check_failed",
-                        ),
-                        assignee_id=assignee_id,
-                    )
-                    await decomposition.update_status(wp_id, FAILED)
-                    await decomposition.commit()
-            except Exception:
-                pass
+            logger.error(
+                "task_check_failed", wp_id=wp_id, error_type=type(exc).__name__, trace_id=trace_id
+            )
+            await self._save_decomposition_failure(
+                wp_id=wp_id,
+                project_id=project_id,
+                assignee_id=assignee_id,
+                trace_id=trace_id,
+                result=request_error(
+                    "Task detail could not be checked. Check the decomposition service.",
+                    "pm.task_detail_check_failed",
+                ),
+                delivery_context=delivery_context,
+            )
             return []
 
         if check_result.detailed:
@@ -354,6 +523,7 @@ class DecompositionRequestWorkflow:
             assignee_id=assignee_id,
             trace_id=trace_id,
             check_result=check_result,
+            delivery_context=delivery_context,
         )
 
     async def _record_task_refinement(
@@ -365,19 +535,24 @@ class DecompositionRequestWorkflow:
         assignee_id: int | None,
         trace_id: str | None,
         check_result: TaskCheckResult,
+        delivery_context: dict,
     ) -> list[Event]:
         subtasks = [task.model_dump() for task in check_result.subtasks]
         result_dict = {
             "type": "task_refinement",
+            "summary": subject,
             "reason": check_result.reason,
             "subtasks": subtasks,
         }
+        if delivery_context:
+            result_dict["delivery_context"] = delivery_context
         approval_id = await self.request_decomposition_approval(
             wp_id=wp_id,
             project_id=project_id,
             subject=subject,
             result_dict=result_dict,
             trace_id=trace_id,
+            assignee_id=assignee_id,
         )
         if approval_id:
             result_dict["control_plane_approval_id"] = approval_id
@@ -391,7 +566,8 @@ class DecompositionRequestWorkflow:
                 )
                 await decomposition.commit()
         except Exception as exc:
-            logger.error("task_check_save_failed", wp_id=wp_id, error=str(exc))
+            logger.error("task_check_save_failed", wp_id=wp_id, error_type=type(exc).__name__)
+            raise
 
         subtask_count = len(check_result.subtasks)
         logger.info(
@@ -405,6 +581,7 @@ class DecompositionRequestWorkflow:
             subject=subject,
             reason=check_result.reason,
             subtasks=subtasks,
+            proposal_id=result_dict["proposal_id"],
         )
         return [
             self._create_event(
@@ -424,15 +601,57 @@ class DecompositionRequestWorkflow:
         *,
         wp_id: WorkPackageId,
         project_id: OpenProjectProjectId,
-        subject: str,
         assignee_id: int | None,
         trace_id: str | None,
         error: DecomposeError,
-        delivery_context: dict | None = None,
+        delivery_context: dict,
     ) -> list[Event]:
-        logger.error("decompose_failed", wp_id=wp_id, error=str(error), trace_id=trace_id)
-        result = request_error(str(error), "pm.decomposition_failed")
-        if delivery_context is not None:
+        logger.error(
+            "decompose_failed", wp_id=wp_id, error_type=type(error).__name__, trace_id=trace_id
+        )
+        message = "Decomposition could not generate a plan. Check the decomposition service."
+        saved = await self._save_decomposition_failure(
+            wp_id=wp_id,
+            project_id=project_id,
+            assignee_id=assignee_id,
+            trace_id=trace_id,
+            result=request_error(message, "pm.decomposition_failed"),
+            delivery_context=delivery_context,
+        )
+        try:
+            await self._push.send_decompose_failure(
+                wp_id=wp_id,
+                subject="",
+                error_message=message,
+            )
+        except Exception as push_exc:
+            logger.warning(
+                "decompose_failure_notify_failed",
+                wp_id=wp_id,
+                error_type=type(push_exc).__name__,
+                trace_id=trace_id,
+            )
+        if not saved:
+            return []
+        return [
+            self._create_event(
+                EventTypes.PM_DECOMPOSE_COMPLETED,
+                {"wp_id": wp_id, "status": FAILED, "user_story_count": 0, "task_count": 0},
+                trace_id=trace_id,
+            )
+        ]
+
+    async def _save_decomposition_failure(
+        self,
+        *,
+        wp_id: WorkPackageId,
+        project_id: OpenProjectProjectId,
+        assignee_id: int | None,
+        trace_id: str | None,
+        result: dict,
+        delivery_context: dict,
+    ) -> bool:
+        if delivery_context:
             result["delivery_context"] = delivery_context
         try:
             async with self._decomposition_store.transaction() as decomposition:
@@ -442,29 +661,18 @@ class DecompositionRequestWorkflow:
                     decompose_result=result,
                     assignee_id=assignee_id,
                 )
-                await decomposition.update_status(wp_id, FAILED)
+                if not await decomposition.update_status(wp_id, FAILED):
+                    raise RuntimeError("decomposition_failure_status_not_saved")
                 await decomposition.commit()
-        except Exception:
-            logger.error("decompose_failed_save_error", wp_id=wp_id)
-        try:
-            await self._push.send_decompose_failure(
+        except Exception as exc:
+            logger.error(
+                "decompose_failed_save_error",
                 wp_id=wp_id,
-                subject=subject,
-                error_message=str(error),
-            )
-        except Exception as push_exc:
-            logger.warning(
-                "decompose_failure_notify_failed",
-                wp_id=wp_id,
-                error=str(push_exc),
-            )
-        return [
-            self._create_event(
-                EventTypes.PM_DECOMPOSE_COMPLETED,
-                {"wp_id": wp_id, "status": "rejected", "user_story_count": 0, "task_count": 0},
+                error_type=type(exc).__name__,
                 trace_id=trace_id,
             )
-        ]
+            return False
+        return True
 
     async def _send_decomposition_approval_card(
         self,
@@ -491,7 +699,7 @@ class DecompositionRequestWorkflow:
                     )
                     logger.info("decompose_card_sent", wp_id=wp_id)
         except Exception as exc:
-            logger.error("decompose_card_send_failed", wp_id=wp_id, error=str(exc))
+            logger.error("decompose_card_send_failed", wp_id=wp_id, error_type=type(exc).__name__)
 
     async def _send_task_refinement_approval_card(
         self,
@@ -500,6 +708,7 @@ class DecompositionRequestWorkflow:
         subject: str,
         reason: str,
         subtasks: list[dict],
+        proposal_id: str,
     ) -> None:
         try:
             decompose_notify_id = self._config.decompose_notification_chat_id
@@ -512,6 +721,7 @@ class DecompositionRequestWorkflow:
                         subject=subject,
                         reason=reason,
                         subtasks=subtasks,
+                        proposal_id=proposal_id,
                     )
                     await self._messenger.send_card(
                         receive_id=decompose_notify_id,
@@ -520,7 +730,7 @@ class DecompositionRequestWorkflow:
                     )
                     logger.info("task_refinement_card_sent", wp_id=wp_id)
         except Exception as exc:
-            logger.error("task_refinement_card_send_failed", wp_id=wp_id, error=str(exc))
+            logger.error("task_refinement_card_send_failed", wp_id=wp_id, error_type=type(exc).__name__)
 
     def _receive_id_type(self, receive_id: str) -> str:
         return "open_id" if receive_id.startswith("ou_") else "chat_id"

@@ -429,26 +429,44 @@ Primary prefix: `/api/v1`.
 | `GET` | `/api/v1/pm/alerts` | List current alerts |
 | `POST` | `/api/v1/pm/report/daily` | Trigger daily report generation |
 | `POST` | `/api/v1/pm/report/weekly` | Trigger weekly report generation |
-| `POST` | `/api/v1/pm/decompose/{wp_id}/retry` | Retry decomposition |
+| `POST` | `/api/v1/pm/decompose/{wp_id}/retry` | Requeue a pre-write failure or rejection, renew an eligible old review, or reconcile an approved write |
 | `GET` | `/api/v1/pm/decompose/{wp_id}` | Read decomposition status |
-| `POST` | `/api/v1/pm/decompose/{wp_id}/approve` | Approve decomposition; body should include `operator` for approval evidence |
-| `POST` | `/api/v1/pm/decompose/{wp_id}/reject` | Reject decomposition; body should include `operator` and may include `reason` |
+| `POST` | `/api/v1/pm/decompose/{wp_id}/approve` | Approve the reviewed proposal with `operator` and `proposal_id` |
+| `POST` | `/api/v1/pm/decompose/{wp_id}/reject` | Reject the proposal with `operator` and `proposal_id`. An optional `reason` records the rationale. |
 
 Decomposition status responses use these workflow states:
 
 | Status | Meaning |
 |--------|---------|
 | `pending` | Decomposition is waiting for human approval before OpenProject writes |
-| `writing` | Approved decomposition is currently being written to OpenProject |
-| `approved` | OpenProject write succeeded |
+| `writing` | PJM has approval and resolves the remaining OpenProject writes |
+| `approved` | PJM confirmed the children and committed the Dev handoff |
 | `rejected` | Human rejected the proposed decomposition |
 | `failed` | Decomposition generation failed before approval |
-| `write_failed` | Decomposition was approved, but the OpenProject write failed |
+| `write_failed` | PJM cannot verify an approved write or its parent |
 
-`POST /api/v1/pm/decompose/{wp_id}/retry` is allowed only for `failed`,
-`rejected`, and `write_failed` records. Event replay of
-`sync.task-needs-decompose` skips `pending`, `writing`, `approved`, and
-`write_failed` records to avoid duplicate OpenProject side effects.
+### Review a PJM proposal
+
+These decisions apply to non-native work. Native delivery requires the separate Control Plane release.
+Use the authenticated service route. Read the current plan with `GET /api/v1/pm/decompose/{wp_id}`.
+Send the exact `decompose_result.proposal_id` with the human operator ID after review.
+Each new review has a different ID, even when the work package and plan text match.
+The server rejects a missing or stale ID on a pending proposal with HTTP 403.
+
+An HTTP 200 response can contain `success=false`.
+Check `success`, `action` and `wp_id` before reporting completion.
+The counts include only confirmed stories and tasks.
+Read the saved status after a timeout or an uncertain result.
+
+| State before `POST /api/v1/pm/decompose/{wp_id}/retry` | Result |
+|---|---|
+| `failed` or `rejected` before writing | `retrying` queues a new decomposition. |
+| Old `pending` without a proposal ID | With verifiable ownership, PJM issues a fresh proposal for review. No write occurs. |
+| `writing` or `write_failed` with saved progress | PJM rechecks the approval and receipts. Only a complete handoff returns `success=true`. |
+| Old write without progress, current pending review, or completed work | PJM refuses to replace the plan. |
+
+Replay of `sync.task-needs-decompose` preserves pending reviews, outstanding writes and approved records.
+Follow the [recovery procedure](../runbooks/product-governance.md#recover-an-approved-pjm-write) before any manual repair.
 
 ## Chat Agent and User Interaction Gateway API
 
@@ -587,7 +605,12 @@ calls. Do not import another deployable agent's Python module directly.
 from shared.infra.agent_client import PMAgentClient
 
 client = PMAgentClient()
-result = await client.approve_decomposition(wp_id=42, operator="alice")
+
+async def submit_review(wp_id: int, operator: str, reviewed_proposal_id: str) -> bool:
+    result = await client.approve_decomposition(
+        wp_id=wp_id, operator=operator, proposal_id=reviewed_proposal_id
+    )
+    return result is not None and result.get("success") is True
 ```
 
 For asynchronous collaboration, publish an EventBus event and include `trace_id`

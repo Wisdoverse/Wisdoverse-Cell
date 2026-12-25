@@ -1,7 +1,7 @@
 """PJM outbox unit tests."""
 
 from datetime import UTC, datetime
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -126,10 +126,19 @@ async def test_publish_pending_pjm_events_marks_success():
 
 
 @pytest.mark.asyncio
-async def test_publish_pending_pjm_events_marks_failure_and_continues():
+@pytest.mark.parametrize(
+    ("publish_failure", "error_code"),
+    [
+        (RuntimeError("broker-response-marker"), "pjm_event_publish_failed"),
+        (False, "pjm_event_publish_rejected"),
+    ],
+)
+async def test_publish_pending_pjm_events_records_safe_failure_and_continues(
+    publish_failure, error_code
+):
     db = _db_manager_with_session()
     bus = MagicMock()
-    bus.publish = AsyncMock(side_effect=[RuntimeError("broker down"), True])
+    bus.publish = AsyncMock(side_effect=[publish_failure, True])
     orchestrator = DecompositionOrchestrator(
         db_manager=db,
         op_writer=MagicMock(),
@@ -139,20 +148,22 @@ async def test_publish_pending_pjm_events_marks_failure_and_continues():
         event_publisher=bus,
         outbox_store=_outbox_store(),
     )
-    orchestrator._mark_pjm_event_published = AsyncMock()
-    orchestrator._mark_pjm_event_failed = AsyncMock()
-
-    failed_row = _outbox_row(event_id="evt_failed")
+    failed_row = _outbox_row(event_id="evt_failed", trace_id="trace-failed")
     ok_row = _outbox_row(event_id="evt_ok")
     outbox_store = _outbox_store()
     outbox_store.list_pending = AsyncMock(return_value=[failed_row, ok_row])
     orchestrator._outbox_store = outbox_store
 
-    result = await orchestrator.publish_pending_pjm_events(limit=2)
+    with patch("agents.pjm_agent.core.decomposition_orchestrator.logger") as logger:
+        result = await orchestrator.publish_pending_pjm_events(limit=2)
 
     assert bus.publish.await_count == 2
-    orchestrator._mark_pjm_event_failed.assert_awaited_once()
-    orchestrator._mark_pjm_event_published.assert_awaited_once()
+    outbox_store.mark_failed.assert_awaited_once_with("evt_failed", error_code)
+    outbox_store.mark_published.assert_awaited_once_with("evt_ok")
+    logger.error.assert_called_once()
+    assert logger.error.call_args.kwargs["trace_id"] == "trace-failed"
+    assert logger.error.call_args.kwargs["error_code"] == error_code
+    assert "broker-response-marker" not in repr(logger.mock_calls)
     assert result == {"total": 2, "published": 1, "failed": 1}
 
 

@@ -6,11 +6,13 @@ MockIngestResult, make_card_action.
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 
 from agents.requirement_manager.integrations.feishu.bot import BotHandler
 from agents.requirement_manager.integrations.feishu.card import CardHandler
 from agents.requirement_manager.integrations.feishu.event import EventHandler
+from shared.infra.agent_client import PMAgentClient
 
 from .conftest import MockIngestResult, MockPRDResult, make_card_action, make_feishu_event
 
@@ -166,48 +168,110 @@ class TestCardHandler:
         assert result["toast"]["content"] == "操作失败，请稍后重试"
 
     @pytest.mark.asyncio
-    async def test_handle_action__approve_decomposition_error_is_sanitized(
-        self, mock_feishu_client, mock_requirement_agent
+    @pytest.mark.parametrize("decision", ["approve", "reject"])
+    @pytest.mark.parametrize("proposal", [{"proposal_id": "Proposal-Mixed_Case"}, {"proposal_id": ""}, {}])
+    async def test_decomposition_decision_forwards_proposal_and_operator(
+        self, handler, decision, proposal
     ):
-        pm_client = MagicMock()
-        pm_client.approve_decomposition = AsyncMock(
-            side_effect=RuntimeError("Traceback: database password leaked")
-        )
-        handler = CardHandler(mock_feishu_client, mock_requirement_agent, pm_client=pm_client)
-
+        handler.pm_client = PMAgentClient("http://pjm-agent")
         data = make_card_action(
-            action_type="approve_decomposition",
+            action_type=f"{decision}_decomposition",
             req_id="",
-            extra={"wp_id": 123},
+            extra={"wp_id": "123", "reject_reason": "Old reason", **proposal},
         )
-        result = await handler.handle_action(data)
+        data["action"]["form_value"] = {"reject_reason": "Review reason"}
+        if not proposal:
+            data["open_id"] = data.pop("operator")["open_id"]
+        response = httpx.Response(
+            200,
+            json={"success": True, "wp_id": 123, "action": decision, "task_count": 1},
+            request=httpx.Request("POST", "http://pjm-agent"),
+        )
 
-        assert result["toast"]["type"] == "error"
-        assert result["toast"]["content"] == "审批请求失败，请稍后重试"
-        assert "Traceback" not in result["toast"]["content"]
-        assert "database password" not in result["toast"]["content"]
+        with patch("httpx.AsyncClient.post", return_value=response) as post:
+            result = await handler.handle_action(data)
+
+        post.assert_awaited_once()
+        expected_body = {"operator": "ou_operator_001", **proposal}
+        if decision == "reject":
+            expected_body["reason"] = "Review reason"
+        assert post.await_args.args == (f"http://pjm-agent/api/v1/pm/decompose/123/{decision}",)
+        assert post.await_args.kwargs["json"] == expected_body
+        assert result["toast"]["type"] == "success"
+        handler.client.get_user_info.assert_not_called()
+        card = str(result["card"])
+        expected_message = (
+            "已写入 OpenProject" if decision == "approve" else "此拆解方案已被拒绝，可重新触发拆解"
+        )
+        assert expected_message in card
+        assert "WP #123" in card
+        assert "TestUser" not in card
+        assert "Review reason" not in card
 
     @pytest.mark.asyncio
-    async def test_handle_action__reject_decomposition_error_is_sanitized(
-        self, mock_feishu_client, mock_requirement_agent
+    @pytest.mark.parametrize("decision", ["approve", "reject"])
+    @pytest.mark.parametrize(
+        "response",
+        [
+            {"wp_id": 123},
+            {"success": False, "wp_id": 123},
+            {"success": True, "wp_id": 456},
+            {"success": True, "wp_id": 123, "action": "retry"},
+            [],
+        ],
+    )
+    async def test_decomposition_decision_does_not_confirm_uncertain_result(
+        self, handler, decision, response
     ):
-        pm_client = MagicMock()
-        pm_client.reject_decomposition = AsyncMock(
-            side_effect=RuntimeError("Traceback: database password leaked")
-        )
-        handler = CardHandler(mock_feishu_client, mock_requirement_agent, pm_client=pm_client)
+        handler.pm_client = MagicMock()
+        if isinstance(response, dict):
+            response = {"action": decision, "message": "database password", **response}
+        setattr(handler.pm_client, f"{decision}_decomposition", AsyncMock(return_value=response))
 
-        data = make_card_action(
-            action_type="reject_decomposition",
-            req_id="",
-            extra={"wp_id": 123},
-        )
-        result = await handler.handle_action(data)
+        result = await handler.handle_action(make_card_action(
+            action_type=f"{decision}_decomposition", req_id="", extra={"wp_id": 123}
+        ))
+
+        assert result == {
+            "toast": {"type": "error", "content": "无法确认拆解操作结果，请检查 PJM 和 OpenProject。"}
+        }
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("operator", "proposal_id"),
+        [("", "Proposal-Mixed_Case"), ("ou_operator_001", 17)],
+    )
+    async def test_decomposition_decision_requires_valid_callback(self, handler, operator, proposal_id):
+        handler.pm_client = MagicMock()
+        handler.pm_client.approve_decomposition = AsyncMock()
+
+        result = await handler.handle_action(make_card_action(
+            action_type="approve_decomposition", req_id="", operator_open_id=operator,
+            extra={"wp_id": 123, "proposal_id": proposal_id},
+        ))
 
         assert result["toast"]["type"] == "error"
-        assert result["toast"]["content"] == "拒绝请求失败，请稍后重试"
-        assert "Traceback" not in result["toast"]["content"]
-        assert "database password" not in result["toast"]["content"]
+        handler.pm_client.approve_decomposition.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("decision", ["approve", "reject"])
+    async def test_decomposition_decision_error_is_sanitized(self, handler, decision):
+        handler.pm_client = MagicMock()
+        setattr(
+            handler.pm_client,
+            f"{decision}_decomposition",
+            AsyncMock(side_effect=RuntimeError("Traceback: database password leaked")),
+        )
+
+        with patch("agents.requirement_manager.integrations.feishu.card.logger") as logger:
+            result = await handler.handle_action(make_card_action(
+                action_type=f"{decision}_decomposition", req_id="", extra={"wp_id": 123}
+            ))
+
+        assert result == {
+            "toast": {"type": "error", "content": "无法确认拆解操作结果，请检查 PJM 和 OpenProject。"}
+        }
+        assert "database password" not in str(logger.mock_calls)
 
     # ── missing req_id ──
 

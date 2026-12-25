@@ -52,6 +52,7 @@ class DecomposeStatusResponse(BaseModel):
 
 class DecomposeActionRequest(BaseModel):
     operator: str = ""
+    proposal_id: str | None = None
     reason: str = ""
 
 

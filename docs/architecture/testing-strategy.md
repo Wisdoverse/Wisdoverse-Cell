@@ -235,12 +235,17 @@ Retry checks status and native handoff lineage before and after the
 OpenProject read. Both denial paths preserve the row and stage no event.
 [PJM workflow tests](../../agents/pjm_agent/tests/test_decomposition_approval.py)
 
-The PostgreSQL acceptance case makes two legacy retries wait on the same row.
+The PostgreSQL acceptance case makes two retries of a pre-write failure wait on the same row.
 Both read OpenProject before the second transaction tries to lock the row.
 That transaction rechecks the policy, deletes the row, and stages one requeue.
 The losing retry sees the row is gone and stages nothing. The native
 uncertain-write case verifies that replay and retry preserve provider IDs and
 issue no additional creates. [PostgreSQL delivery tests](../../tests/integration/test_requirement_delivery_handoff.py)
+
+For non-native work, the same suite drives the authenticated PJM routes with a single database connection.
+It checks plan identity, competing human decisions, type availability, lost acknowledgements and recovery after a local commit fails.
+The [writer tests](../../agents/pjm_agent/tests/unit/test_openproject_write_workflow.py) exercise the confirmed prefix, outstanding marker and final outbox commit.
+The [OpenProject evidence](../evidence/pjm-approved-writes.md) identifies the conditions required for safe recovery.
 
 ---
 

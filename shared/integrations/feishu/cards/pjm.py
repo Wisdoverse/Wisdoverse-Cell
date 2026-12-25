@@ -200,10 +200,13 @@ class FeishuPJMCardRenderer:
         subject: str,
         reason: str,
         subtasks: list[dict[str, Any]],
+        *,
+        proposal_id: str | None = None,
     ) -> dict[str, Any]:
         return build_task_refinement_approval_card(
             wp_id=wp_id,
             subject=subject,
             reason=reason,
             subtasks=subtasks,
+            proposal_id=proposal_id,
         )

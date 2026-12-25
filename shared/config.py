@@ -11,6 +11,11 @@ from typing import Literal, Optional
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from shared.core.openproject_records import (
+    DEFAULT_OPENPROJECT_TASK_TYPE_ID,
+    DEFAULT_OPENPROJECT_USER_STORY_TYPE_ID,
+)
+
 
 class Settings(BaseSettings):
     """
@@ -268,6 +273,8 @@ class Settings(BaseSettings):
     # ============ OpenProject Configuration ============
     openproject_url: str = ""
     openproject_api_key: SecretStr = SecretStr("")
+    openproject_user_story_type_id: int = Field(default=DEFAULT_OPENPROJECT_USER_STORY_TYPE_ID, gt=0)
+    openproject_task_type_id: int = Field(default=DEFAULT_OPENPROJECT_TASK_TYPE_ID, gt=0)
 
     # ============ PM System Configuration ============
     feishu_bitable_app_token: str = ""

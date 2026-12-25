@@ -9,8 +9,11 @@ from shared.core import request_error
 from shared.core.identifiers import OpenProjectProjectId, WorkPackageId
 from shared.schemas.event import Event, EventTypes
 
-from .decomposition_ports import PJMDecompositionRecord, PJMDecompositionStore
+from .decomposition_approval_workflow import DecompositionApprovalWorkflow
+from .decomposition_ports import DecompositionSnapshot, PJMDecompositionStore
+from .decomposition_request_workflow import DecompositionRequestWorkflow
 from .domain.decomposition_policy import DecompositionRetryDecision, DecompositionWorkflowPolicy
+from .domain.lifecycle.decomposition_lifecycle import PENDING, WRITE_FAILED, WRITING
 
 
 class PJMOpenProjectReadPort(Protocol):
@@ -42,9 +45,13 @@ class DecompositionRecoveryWorkflow:
         *,
         decomposition_store: PJMDecompositionStore | None,
         op_client: PJMOpenProjectReadPort | None,
+        approval_workflow: DecompositionApprovalWorkflow,
+        request_workflow: DecompositionRequestWorkflow,
     ) -> None:
         self._decomposition_store = decomposition_store
         self._op = op_client
+        self._approval_workflow = approval_workflow
+        self._request_workflow = request_workflow
         self._workflow_policy = DecompositionWorkflowPolicy()
 
     def _require_decomposition_store(self) -> PJMDecompositionStore:
@@ -53,16 +60,35 @@ class DecompositionRecoveryWorkflow:
         return self._decomposition_store
 
     async def retry_decompose(self, wp_id: WorkPackageId | None) -> DecompositionRecoveryResult:
-        """Retry a failed/rejected decomposition by re-fetching WP data from OP."""
+        """Retry a pre-write failure, renew a review, or continue an attempted write."""
         if not wp_id:
             return DecompositionRecoveryResult(request_error("wp_id is required", "wp_id_required"))
         async with self._require_decomposition_store().transaction() as decomposition:
             record = await decomposition.get_by_wp_id(wp_id)
-            retry_decision = self._retry_decision(record)
-            if not retry_decision.allowed:
-                return self._retry_blocked_result(retry_decision)
-            project_id: OpenProjectProjectId = record.project_id
-            assignee_id = record.assignee_id
+            snapshot = DecompositionSnapshot.from_record(record) if record is not None else None
+        if snapshot is None:
+            return self._retry_blocked_result(self._workflow_policy.retry_decision(None))
+        result = snapshot.decompose_result
+        context = result.get("delivery_context", {}) if isinstance(result, dict) else None
+        if not isinstance(context, dict):
+            return self._retry_blocked_result(self._retry_decision(snapshot))
+        if context.get("native_intake"):
+            return self._retry_blocked_result(self._retry_decision(snapshot))
+        if snapshot.status in {WRITING, WRITE_FAILED}:
+            resumed = await self._approval_workflow.resume_legacy_write(snapshot)
+            return DecompositionRecoveryResult(
+                resumed.response,
+                tuple(StagedRecoveryEvent(event.event, event.wp_id) for event in resumed.staged_events),
+            )
+        if snapshot.status == PENDING and "proposal_id" not in result and "openproject_write" not in result:
+            return DecompositionRecoveryResult(
+                await self._request_workflow.refresh_legacy_proposal(snapshot)
+            )
+        retry_decision = self._retry_decision(snapshot)
+        if not retry_decision.allowed:
+            return self._retry_blocked_result(retry_decision)
+        project_id: OpenProjectProjectId = snapshot.project_id
+        assignee_id = snapshot.assignee_id
 
         try:
             if self._op is None:
@@ -81,10 +107,10 @@ class DecompositionRecoveryWorkflow:
             wp_type = wp.get("_links", {}).get("type", {}).get("title", "Feature")
             project_name = wp.get("_links", {}).get("project", {}).get("title", "")
             assignee_name = wp.get("_links", {}).get("assignee", {}).get("title", "")
-        except Exception as exc:
+        except Exception:
             return DecompositionRecoveryResult(
                 request_error(
-                    f"failed to fetch WP from OP: {exc}",
+                    "OpenProject work package could not be read.",
                     "openproject_work_package_fetch_failed",
                     wp_id=wp_id,
                 )
@@ -102,15 +128,29 @@ class DecompositionRecoveryWorkflow:
                 "project_name": project_name,
                 "assignee": assignee_name,
                 "assignee_id": assignee_id,
+                **{
+                    key: context[key]
+                    for key in ("company_id", "requirement_id", "requirement_hash", "goal_id", "work_item_id")
+                    if key in context
+                },
             },
+            trace_id=result.get("proposal_trace_id") or context.get("trace_id"),
         )
         async with self._require_decomposition_store().transaction() as decomposition:
             # Serialize the second decision, delete, and requeue for the same row.
             record = await decomposition.get_by_wp_id(wp_id, for_update=True)
-            retry_decision = self._retry_decision(record)
+            current = DecompositionSnapshot.from_record(record) if record is not None else None
+            retry_decision = self._retry_decision(current)
             if not retry_decision.allowed:
                 return self._retry_blocked_result(retry_decision)
-            await decomposition.delete_by_wp_id(wp_id)
+            if current != snapshot or not await decomposition.delete_by_wp_id(wp_id):
+                return DecompositionRecoveryResult(
+                    request_error(
+                        "The decomposition changed. Read the current record before retrying.",
+                        "decomposition_proposal_changed",
+                        wp_id=wp_id,
+                    )
+                )
             await decomposition.stage_event(event)
             await decomposition.commit()
 
@@ -128,7 +168,8 @@ class DecompositionRecoveryWorkflow:
             if not record:
                 return {}
             result = record.decompose_result
-            if result and result.get("delivery_context", {}).get("native_intake"):
+            context = result.get("delivery_context", {}) if isinstance(result, dict) else None
+            if isinstance(context, dict) and context.get("native_intake"):
                 result = {
                     key: value
                     for key, value in result.items()
@@ -145,13 +186,28 @@ class DecompositionRecoveryWorkflow:
                 "approved_by": record.approved_by,
             }
 
-    def _retry_decision(self, record: PJMDecompositionRecord | None) -> DecompositionRetryDecision:
-        context = (getattr(record, "decompose_result", None) or {}).get("delivery_context", {})
+    def _retry_decision(self, record: DecompositionSnapshot | None) -> DecompositionRetryDecision:
+        result = record.decompose_result if record else {}
+        context = result.get("delivery_context", {}) if isinstance(result, dict) else None
+        if not isinstance(context, dict):
+            return DecompositionRetryDecision(
+                allowed=False,
+                error_message="Review the saved decomposition before retrying.",
+                error_code="decomposition_proposal_invalid",
+                status=record.status,
+            )
         if record and context.get("native_intake"):
             return DecompositionRetryDecision(
                 allowed=False,
                 error_message="Review the native handoff and reconcile OpenProject before changing its WBS.",
                 error_code="native_intake_reconciliation_required",
+                status=record.status,
+            )
+        if record and "openproject_write" in record.decompose_result:
+            return DecompositionRetryDecision(
+                allowed=False,
+                error_message="Review the saved OpenProject write before retrying.",
+                error_code="openproject_reconciliation_required",
                 status=record.status,
             )
         return self._workflow_policy.retry_decision(record.status if record else None)

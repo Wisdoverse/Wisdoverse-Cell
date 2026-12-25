@@ -1,0 +1,66 @@
+# PJM approval and recovery
+
+On 2026-12-25, the M2 checks followed an approved plan through OpenProject to the Dev handoff.
+The parent work package was already present. The scenarios used synthetic plans and reviewers.
+The [operator procedure](../runbooks/product-governance.md#recover-an-approved-pjm-write) covers upgrade and recovery.
+
+## Reproduced failures
+
+The starting revision was [71b11c2](https://github.com/Wisdoverse/Wisdoverse-Cell/commit/71b11c28e8fd25a206fd73fc329e631242767cc7).
+The authenticated PJM route used PostgreSQL, Redis and an HTTP provider fixture.
+
+| Input | Observation before the change | Required result |
+|---|---|---|
+| OpenProject returned task ID `3115` | Dev received `20001`. | Use the confirmed task ID. |
+| The provider refused the task with HTTP 422 | The route reported success and released a task. | Report incomplete work and withhold the Dev event. |
+| The provider committed the task and returned HTTP 503 | The writer submitted the task twice. | Read the matching receipt before continuing. |
+| The database pool allowed one connection | Approval returned HTTP 500 before any create. | Release the PJM connection before approval or provider calls. |
+
+## Local OpenProject
+
+The disposable instance ran OpenProject 18.0.3 on loopback.
+Its projects used type `6` for User story and type `1` for Task.
+A request for an unavailable type returned HTTP 201 and created a Task with type `1`.
+The receipt check detected the substitution. The subsequent type check prevented that request.
+The [work package API](https://www.openproject.org/docs/api/endpoints/work-packages/) supplied child links and the raw description.
+
+The test used the PJM router, one PostgreSQL connection, a Control Plane approval, Redis and the real provider client.
+For each lost acknowledgement, the client discarded the second successful create response.
+A new PJM agent and HTTP client then reused the database and provider.
+The test checked the project collection, the PJM record, the committed event ID and the Redis queue.
+
+| Plan | Provider child IDs | Dev task IDs | Result |
+|---|---|---|---|
+| Unavailable types | None | None | No child request or pending marker |
+| One story and one task | 48, 49 | 49 | Approved |
+| Same shape with lost acknowledgement | 51, 52 | 52 | Incomplete, then approved after recovery |
+| Two direct tasks | 54, 55 | 54, 55 | Approved |
+| Two direct tasks with lost acknowledgement | 57, 58 | 57, 58 | Incomplete, then approved after recovery |
+
+Each successful case committed one Dev event. A stale proposal ID returned HTTP 403 before any child request.
+The local run did not use a live Feishu tenant, paid inference, a production project or a business reviewer.
+The [browser scenarios](../../frontend/e2e/native-requirement-intake-real-api.spec.ts) use separate loopback providers.
+
+## Why recovery preserves the approved prefix
+
+Assume one authoritative PostgreSQL row per parent and one provider effect per accepted POST.
+Assume stable provider IDs, complete reads and no external edits to the markers or child links during reconciliation.
+
+1. A human decision for the current plan commits an empty list of confirmed IDs and no marker.
+2. With no marker, one locked update can reserve the next position. Only the successful caller may issue that POST.
+3. Other callers see the marker or a later position. They can look up the marked child but cannot submit that position again.
+4. A verified receipt appends one distinct ID and clears the marker in the same transaction. A stale save cannot replace a longer prefix.
+5. Induction over the ordered plan gives at most one PJM create request per position. Task positions select their parent from the confirmed prefix.
+6. Only a complete prefix permits the final transaction. The state, completion event and Dev event commit together. The terminal state blocks another release.
+
+The proof concerns logical events. A broker can deliver the same event more than once.
+A crash after reservation but before transmission can leave a marker with no provider result.
+An accepted request with an invisible result can leave the same evidence.
+Repeating the create in the second case can produce two children, so recovery waits for evidence in both cases.
+An externally copied marker or an incomplete collection can defeat identification. Operators must retain the original audit evidence.
+
+The [writer property](../../agents/pjm_agent/tests/unit/test_openproject_write_workflow.py) covers all 36 acknowledgement-loss subsets for two direct tasks and a five-position work breakdown.
+The second plan repeats task titles across two stories.
+The [database and HTTP cases](../../tests/integration/test_requirement_delivery_handoff.py) exercise races, missing types, uncertain writes, rollback and lost commit acknowledgements.
+Run `make test-roadmap` with isolated `TEST_DATABASE_URL` and `TEST_REDIS_URL` services.
+Run `python -m pytest -q agents/pjm_agent/tests` for writer and approval checks.

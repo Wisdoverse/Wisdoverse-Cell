@@ -45,6 +45,10 @@ The December [recurring-work evidence](../evidence/roadmap-engineering-baseline-
 adds authenticated polling replicas, review across restarts and operator
 reconciliation after a real API process exits. Target staging remains open.
 
+The [PJM handoff](../overview/roadmap.md#pjm-approval-and-recovery) now separates approval, provider I/O and local commits.
+Its recovery checks run without a cross-runtime database lock.
+Target acceptance requires the deployed project, Feishu callbacks and operator procedures.
+
 | Stage | Current status | Evidence and remaining work |
 |-------|----------------|-----------------------------|
 | 0. Architecture docs and standards | Implemented | Foundation docs, index and review checklists |

@@ -368,14 +368,14 @@ include the decomposed task list. `pm.prd-ready` is consumed by the coordinator
 when an upstream PRD generation boundary has already produced the product
 document.
 
-`pm.decompose-completed` reports the current decomposition state for a work
-package. Event payload `status` values are `pending`, `approved`, `rejected`,
-and `write_failed`. The PJM repository also uses `writing` as an internal
-persisted status while writing approved decomposition output to OpenProject.
-Replayed `sync.task-needs-decompose` events must not delete or rerun records in
-`pending`, `writing`, `approved`, or `write_failed`; operators retry failed
-write attempts explicitly through the PJM retry API, which republishes
-`sync.task-needs-decompose` after deleting the stale record.
+`pm.decompose-completed` reports the current state of a decomposition.
+The `status` field can be `pending`, `approved`, `rejected`, `failed` or `write_failed`.
+A Feature generation failure emits `failed` with zero counts after PJM saves the failure.
+Only a human decision can produce `rejected`. A Task detail check failure records the error without a completion event.
+PJM stores `writing` internally while it writes approved work to OpenProject.
+Replay of `sync.task-needs-decompose` preserves `pending`, `writing`, `approved` and `write_failed` records.
+Only a pre-write failure or rejection permits a new decomposition request.
+The [PJM retry API](api-reference.md#review-a-pjm-proposal) resumes a saved non-native write without another decomposition request.
 
 The native Requirement Manager handoff adds an optional `native_intake`
 object to `sync.task-needs-decompose` with `control_plane_run_id` and
@@ -397,6 +397,11 @@ and the current reserved parent. Repeating the event preserves the same
 child intent. A Dev completion notification alone cannot produce a parent
 artifact. The Control Plane reads the released roster and current Dev QA
 receipts before settling the delivery.
+
+For a non-native approval, PJM emits `pm.tasks-ready-for-dev` only after it verifies every OpenProject child.
+Each task carries its provider ID. The event retains the original trace and any requirement context.
+The marker and the progress record stay with PJM. An unresolved create can yield a completion with `status=write_failed` and no Dev event.
+Recovery can later produce one successful completion and one logical Dev event. Broker redelivery can repeat that event ID.
 
 PJM decomposition API actions that mutate local decomposition state stage their
 cross-boundary events in `pjm_agent_event_outbox` in the same local transaction

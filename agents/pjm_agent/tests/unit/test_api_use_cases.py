@@ -94,7 +94,7 @@ async def test_approve_decomposition_maps_action_response() -> None:
     }
 
     result = await PMApiUseCase(agent).approve_decomposition(
-        PMDecompositionActionCommand(wp_id=123, operator="human:pm")
+        PMDecompositionActionCommand(wp_id=123, operator="human:pm", proposal_id="proposal-1")
     )
 
     assert result == {
@@ -109,7 +109,21 @@ async def test_approve_decomposition_maps_action_response() -> None:
     agent.approve_decomposition.assert_awaited_once_with(
         123,
         approved_by="human:pm",
+        proposal_id="proposal-1",
     )
+
+
+@pytest.mark.asyncio
+async def test_approve_decomposition_reports_incomplete_write() -> None:
+    agent = AsyncMock()
+    agent.approve_decomposition.return_value = {"success": False, "story_count": 1}
+
+    result = await PMApiUseCase(agent).approve_decomposition(
+        PMDecompositionActionCommand(wp_id=123, operator="human:pm")
+    )
+
+    assert result["success"] is False
+    assert result["story_count"] == 1
 
 
 @pytest.mark.asyncio
@@ -144,6 +158,7 @@ async def test_reject_decomposition_maps_action_response() -> None:
             wp_id=123,
             operator="human:pm",
             reason="not ready",
+            proposal_id="proposal-1",
         )
     )
 
@@ -158,6 +173,7 @@ async def test_reject_decomposition_maps_action_response() -> None:
         123,
         rejected_by="human:pm",
         reason="not ready",
+        proposal_id="proposal-1",
     )
 
 

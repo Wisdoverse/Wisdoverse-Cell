@@ -44,6 +44,10 @@ PJM/Dev/QA delivery acceptance remain open. R0 staging/cloud acceptance also
 remains open. See the [native executor
 runbook](../runbooks/native-executor.md).
 
+PJM records non-native OpenProject progress in its existing decomposition row.
+The [upgrade procedure](../runbooks/product-governance.md#recover-an-approved-pjm-write) covers old approvals, queued Dev messages and old writers.
+Before cutover, include this row and the PJM outbox in the same recovery point.
+
 **Implemented** means the capability is represented in the repository.
 **Accepted** requires dated verification for the target revision and environment.
 Code closure, a configured CI job, or a checklist alone does not establish

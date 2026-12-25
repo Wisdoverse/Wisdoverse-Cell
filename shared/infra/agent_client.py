@@ -152,13 +152,17 @@ class PMAgentClient:
         wp_id: int,
         operator: str,
         *,
+        proposal_id: str | None = None,
         trace_id: str | None = None,
     ) -> dict | None:
         """Approve a work-package decomposition. Returns None on 404."""
+        body = {"operator": operator}
+        if proposal_id is not None:
+            body["proposal_id"] = proposal_id
         try:
             return await self._client.post(
                 f"/api/v1/pm/decompose/{wp_id}/approve",
-                json={"operator": operator},
+                json=body,
                 trace_id=trace_id,
             )
         except httpx.HTTPStatusError as exc:
@@ -173,13 +177,17 @@ class PMAgentClient:
         operator: str,
         reason: str = "",
         *,
+        proposal_id: str | None = None,
         trace_id: str | None = None,
     ) -> dict | None:
         """Reject a work-package decomposition. Returns None on 404."""
+        body = {"operator": operator, "reason": reason}
+        if proposal_id is not None:
+            body["proposal_id"] = proposal_id
         try:
             return await self._client.post(
                 f"/api/v1/pm/decompose/{wp_id}/reject",
-                json={"operator": operator, "reason": reason},
+                json=body,
                 trace_id=trace_id,
             )
         except httpx.HTTPStatusError as exc:

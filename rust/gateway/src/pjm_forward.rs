@@ -4,11 +4,8 @@ use std::{error::Error, fmt, time::Duration};
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 pub struct PjmDecompositionResult {
-    #[serde(default)]
     pub success: bool,
-    #[serde(default)]
     pub wp_id: i64,
-    #[serde(default)]
     pub action: String,
     #[serde(default)]
     pub message: String,
@@ -27,6 +24,8 @@ pub trait PjmActionForwarder: Send + Sync {
         wp_id: i64,
         action: &str,
         operator: &str,
+        proposal_id: Option<&str>,
+        reason: Option<&str>,
     ) -> Result<PjmDecompositionResult, PjmForwardError>;
 }
 
@@ -40,6 +39,8 @@ impl PjmActionForwarder for NoopPjmActionForwarder {
         _wp_id: i64,
         _action: &str,
         _operator: &str,
+        _proposal_id: Option<&str>,
+        _reason: Option<&str>,
     ) -> Result<PjmDecompositionResult, PjmForwardError> {
         Err(PjmForwardError::NotConfigured)
     }
@@ -80,6 +81,8 @@ impl PjmActionForwarder for HttpPjmActionForwarder {
         wp_id: i64,
         action: &str,
         operator: &str,
+        proposal_id: Option<&str>,
+        reason: Option<&str>,
     ) -> Result<PjmDecompositionResult, PjmForwardError> {
         let mut request = self
             .http
@@ -88,7 +91,11 @@ impl PjmActionForwarder for HttpPjmActionForwarder {
                 self.base_url, wp_id, action
             ))
             .header("content-type", "application/json")
-            .json(&DecompositionActionRequest { operator });
+            .json(&DecompositionActionRequest {
+                operator,
+                proposal_id,
+                reason,
+            });
 
         if !self.internal_key.is_empty() {
             request = request.header("x-internal-key", self.internal_key.as_str());
@@ -109,12 +116,6 @@ pub enum PjmForwardError {
     NotConfigured,
     Http(reqwest::Error),
     Status(u16),
-}
-
-impl PjmForwardError {
-    pub fn is_timeout(&self) -> bool {
-        matches!(self, Self::Http(err) if err.is_timeout())
-    }
 }
 
 impl fmt::Display for PjmForwardError {
@@ -138,6 +139,10 @@ impl From<reqwest::Error> for PjmForwardError {
 #[derive(Debug, Serialize)]
 struct DecompositionActionRequest<'a> {
     operator: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    proposal_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'a str>,
 }
 
 #[cfg(test)]
@@ -152,22 +157,60 @@ mod tests {
     use tokio::net::TcpListener;
 
     #[tokio::test]
-    async fn forwards_decomposition_action_to_pjm_api_with_internal_key() {
+    async fn forwards_decomposition_decisions_to_pjm_api_with_internal_key() {
         let recorder = Arc::new(Mutex::new(RecordedPjmForward::default()));
         let addr = spawn_pjm_recorder(recorder.clone()).await;
         let forwarder = HttpPjmActionForwarder::new(addr.to_string(), "secret-key");
+        for (decision, proposal_id, reason, expected_body) in [
+            (
+                "approve",
+                Some("Proposal-Mixed_Case"),
+                None,
+                json!({"operator": "ou_operator", "proposal_id": "Proposal-Mixed_Case"}),
+            ),
+            (
+                "reject",
+                Some("Proposal-Mixed_Case"),
+                Some("Review reason"),
+                json!({
+                    "operator": "ou_operator",
+                    "proposal_id": "Proposal-Mixed_Case",
+                    "reason": "Review reason",
+                }),
+            ),
+            ("approve", None, None, json!({"operator": "ou_operator"})),
+            (
+                "reject",
+                Some(""),
+                None,
+                json!({"operator": "ou_operator", "proposal_id": ""}),
+            ),
+        ] {
+            let result = forwarder
+                .forward_decomposition_action(42, decision, "ou_operator", proposal_id, reason)
+                .await
+                .expect("forward decomposition decision");
+
+            assert_eq!(result.action, decision);
+            assert_eq!(result.wp_id, 42);
+            let recorded = recorder.lock().unwrap();
+            assert_eq!(recorded.path, format!("/api/v1/pm/decompose/42/{decision}"));
+            assert_eq!(recorded.internal_key, "secret-key");
+            assert_eq!(recorded.body, expected_body);
+        }
+    }
+
+    #[tokio::test]
+    async fn rejects_incomplete_pjm_success_response() {
+        let recorder = Arc::new(Mutex::new(RecordedPjmForward::default()));
+        let addr = spawn_pjm_recorder(recorder).await;
+        let forwarder = HttpPjmActionForwarder::new(addr.to_string(), "secret-key");
 
         let result = forwarder
-            .forward_decomposition_action(42, "approve", "ou_operator")
-            .await
-            .expect("forward decomposition action");
+            .forward_decomposition_action(43, "approve", "ou_operator", None, None)
+            .await;
 
-        assert_eq!(result.action, "approve");
-        assert_eq!(result.wp_id, 42);
-        let recorded = recorder.lock().unwrap();
-        assert_eq!(recorded.path, "/api/v1/pm/decompose/42/approve");
-        assert_eq!(recorded.internal_key, "secret-key");
-        assert_eq!(recorded.body["operator"], "ou_operator");
+        assert!(result.is_err());
     }
 
     #[derive(Default)]
@@ -181,7 +224,14 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let app = Router::new()
-            .route("/api/v1/pm/decompose/42/approve", post(record_pjm_forward))
+            .route(
+                "/api/v1/pm/decompose/42/{decision}",
+                post(record_pjm_forward),
+            )
+            .route(
+                "/api/v1/pm/decompose/43/approve",
+                post(|| async { Json(json!({"success": true})) }),
+            )
             .with_state(recorder);
 
         tokio::spawn(async move {
@@ -209,7 +259,7 @@ mod tests {
         Json(json!({
             "success": true,
             "wp_id": 42,
-            "action": "approve",
+            "action": uri.path().rsplit('/').next().unwrap(),
             "message": "Written to OP",
             "subject": "Split feature",
             "story_count": 1,

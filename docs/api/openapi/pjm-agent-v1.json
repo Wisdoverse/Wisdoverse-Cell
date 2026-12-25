@@ -66,6 +66,17 @@
             "title": "Operator",
             "type": "string"
           },
+          "proposal_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proposal Id"
+          },
           "reason": {
             "default": "",
             "title": "Reason",
@@ -1192,7 +1203,7 @@
     },
     "/api/v1/pm/decompose/{wp_id}/retry": {
       "post": {
-        "description": "Retry a failed decomposition.",
+        "description": "Retry a decomposition or resume its OpenProject writes.",
         "operationId": "retry_decomposition_api_v1_pm_decompose__wp_id__retry_post",
         "parameters": [
           {

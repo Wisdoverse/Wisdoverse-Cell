@@ -137,7 +137,11 @@ class PMAgent(BaseAgent):
 
         self._push = PushService(feishu_client, config=self._core_config)
         self._decompose = DecomposeService(llm_gateway, config=self._core_config)
-        self._op_writer = OPWriterService(op_client)
+        self._op_writer = OPWriterService(
+            op_client,
+            user_story_type_id=app_settings.openproject_user_story_type_id,
+            task_type_id=app_settings.openproject_task_type_id,
+        )
         self._report = ReportService(
             op_client,
             bitable_service,
@@ -214,15 +218,21 @@ class PMAgent(BaseAgent):
     ) -> dict | None:
         return await self._application.release_native_delivery(wp_id, release)
 
-    async def approve_decomposition(self, wp_id: int, approved_by: str) -> dict | None:
-        """Delegate to DecompositionOrchestrator."""
-        return await self._application.approve_decomposition(wp_id, approved_by)
-
-    async def reject_decomposition(
-        self, wp_id: int, rejected_by: str, reason: str = ""
+    async def approve_decomposition(
+        self, wp_id: int, approved_by: str, *, proposal_id: str | None = None
     ) -> dict | None:
         """Delegate to DecompositionOrchestrator."""
-        return await self._application.reject_decomposition(wp_id, rejected_by, reason=reason)
+        return await self._application.approve_decomposition(
+            wp_id, approved_by, proposal_id=proposal_id
+        )
+
+    async def reject_decomposition(
+        self, wp_id: int, rejected_by: str, reason: str = "", *, proposal_id: str | None = None
+    ) -> dict | None:
+        """Delegate to DecompositionOrchestrator."""
+        return await self._application.reject_decomposition(
+            wp_id, rejected_by, reason=reason, proposal_id=proposal_id
+        )
 
 
 agent = PMAgent()

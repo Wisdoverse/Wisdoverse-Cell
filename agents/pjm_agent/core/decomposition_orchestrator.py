@@ -5,6 +5,7 @@ from shared.core import (
     EventPublisher,
     FeishuMessengerPort,
     OpenProjectWorkPackagePort,
+    request_error,
 )
 from shared.core.identifiers import WorkPackageId
 from shared.observability.outbox import record_outbox_pending_age
@@ -20,6 +21,7 @@ from .decomposition_recovery_workflow import DecompositionRecoveryWorkflow
 from .decomposition_request_workflow import DecompositionRequestWorkflow
 from .domain.native_delivery import NativeDeliveryRelease, NativeDeliveryScope
 from .op_writer import OPWriterService
+from .openproject_write_workflow import OpenProjectWriteWorkflow
 from .outbox_ports import PJMEventOutboxStore
 from .push_service import PushService
 
@@ -75,6 +77,13 @@ class DecompositionOrchestrator:
             op_writer=self._op_writer,
             push_service=self._push,
             create_event_fn=self._create_event,
+            write_workflow=OpenProjectWriteWorkflow(
+                decomposition_store=self._require_decomposition_store(),
+                op_writer=self._op_writer,
+                create_event_fn=self._create_event,
+            ),
+            company_id=self._config.company_id,
+            write_target=self._op_writer.write_target,
         )
 
     def _request_workflow(self) -> DecompositionRequestWorkflow:
@@ -85,14 +94,17 @@ class DecompositionOrchestrator:
             approval_gate=self._approval_gate,
             create_event_fn=self._create_event,
             config=self._config,
+            write_target=self._op_writer.write_target,
             messenger=self._messenger,
             card_renderer=self._card_renderer,
         )
 
     def _recovery_workflow(self) -> DecompositionRecoveryWorkflow:
         return DecompositionRecoveryWorkflow(
-            decomposition_store=self._decomposition_store,
+            decomposition_store=self._require_decomposition_store(),
             op_client=self._op,
+            approval_workflow=self._approval_workflow(),
+            request_workflow=self._request_workflow(),
         )
 
     async def publish_pending_pjm_events(self, limit: int = 100) -> dict[str, int]:
@@ -108,15 +120,9 @@ class DecompositionOrchestrator:
         published = 0
         failed = 0
         for row in rows:
-            event = self._event_from_outbox(row)
-            try:
-                ok = await self._event_publisher.publish(event)
-                if not ok:
-                    raise RuntimeError("pjm_event_publish_rejected")
-                await self._mark_pjm_event_published(event)
+            if await self._publish_staged_pjm_event(self._event_from_outbox(row)):
                 published += 1
-            except Exception as exc:
-                await self._mark_pjm_event_failed(event, exc)
+            else:
                 failed += 1
 
         logger.info(
@@ -146,28 +152,37 @@ class DecompositionOrchestrator:
         event: Event,
         *,
         wp_id: int | None = None,
-    ) -> None:
+    ) -> bool:
         """Publish an event already persisted in the PJM outbox."""
+        error_type = None
         try:
             ok = await self._event_publisher.publish(event)
-            if not ok:
-                raise RuntimeError("pjm_event_publish_rejected")
-            await self._mark_pjm_event_published(event)
-            logger.info(
-                "pjm_event_published",
-                event_id=event.event_id,
-                event_type=event.event_type,
-                wp_id=wp_id,
-            )
         except Exception as exc:
-            await self._mark_pjm_event_failed(event, exc)
-            logger.error(
-                "pjm_event_publish_failed",
-                event_id=event.event_id,
-                event_type=event.event_type,
-                wp_id=wp_id,
-                error=str(exc),
-            )
+            error_code = "pjm_event_publish_failed"
+            error_type = type(exc).__name__
+        else:
+            if ok:
+                await self._mark_pjm_event_published(event)
+                logger.info(
+                    "pjm_event_published",
+                    event_id=event.event_id,
+                    event_type=event.event_type,
+                    wp_id=wp_id,
+                )
+                return True
+            error_code = "pjm_event_publish_rejected"
+
+        await self._mark_pjm_event_failed(event, error_code)
+        logger.error(
+            "pjm_event_publish_failed",
+            event_id=event.event_id,
+            event_type=event.event_type,
+            wp_id=wp_id,
+            trace_id=event.metadata.trace_id,
+            error_code=error_code,
+            error_type=error_type,
+        )
+        return False
 
     async def _mark_pjm_event_published(self, event: Event) -> None:
         """Best-effort mark for a successfully published outbox event."""
@@ -178,20 +193,22 @@ class DecompositionOrchestrator:
                 "pjm_outbox_mark_published_failed",
                 event_id=event.event_id,
                 event_type=event.event_type,
-                error=str(exc),
+                trace_id=event.metadata.trace_id,
+                error_type=type(exc).__name__,
             )
 
-    async def _mark_pjm_event_failed(self, event: Event, error: Exception) -> None:
+    async def _mark_pjm_event_failed(self, event: Event, error_code: str) -> None:
         """Best-effort failure recording for an outbox event publish attempt."""
         try:
-            await self._require_outbox_store().mark_failed(event.event_id, str(error))
+            await self._require_outbox_store().mark_failed(event.event_id, error_code)
         except Exception as exc:
             logger.warning(
                 "pjm_outbox_mark_failed_failed",
                 event_id=event.event_id,
                 event_type=event.event_type,
-                publish_error=str(error),
-                error=str(exc),
+                trace_id=event.metadata.trace_id,
+                publish_error=error_code,
+                error_type=type(exc).__name__,
             )
 
     async def handle_decompose(self, event: Event) -> list[Event]:
@@ -214,11 +231,14 @@ class DecompositionOrchestrator:
             await self._publish_staged_pjm_event(staged_event.event, wp_id=staged_event.wp_id)
         return result.response
 
-    async def approve_decomposition(self, wp_id: int, approved_by: str) -> dict | None:
+    async def approve_decomposition(
+        self, wp_id: int, approved_by: str, *, proposal_id: str | None = None
+    ) -> dict | None:
         work_package_id = WorkPackageId(wp_id)
         result = await self._approval_workflow().approve_decomposition(
             work_package_id,
             approved_by,
+            proposal_id=proposal_id,
         )
         for staged_event in result.staged_events:
             await self._publish_staged_pjm_event(staged_event.event, wp_id=staged_event.wp_id)
@@ -226,6 +246,8 @@ class DecompositionOrchestrator:
 
     async def retry_decompose(self, wp_id: int) -> dict:
         work_package_id = WorkPackageId(wp_id) if wp_id else None
+        if work_package_id is None:
+            return request_error("wp_id is required", "wp_id_required")
         result = await self._recovery_workflow().retry_decompose(work_package_id)
         for staged_event in result.staged_events:
             await self._publish_staged_pjm_event(staged_event.event, wp_id=staged_event.wp_id)
@@ -233,16 +255,19 @@ class DecompositionOrchestrator:
 
     async def get_decompose(self, wp_id: int | None) -> dict:
         work_package_id = WorkPackageId(wp_id) if wp_id else None
+        if work_package_id is None:
+            return {}
         return await self._recovery_workflow().get_decompose(work_package_id)
 
     async def reject_decomposition(
-        self, wp_id: int, rejected_by: str, reason: str = ""
+        self, wp_id: int, rejected_by: str, reason: str = "", *, proposal_id: str | None = None
     ) -> dict | None:
         work_package_id = WorkPackageId(wp_id)
         result = await self._approval_workflow().reject_decomposition(
             work_package_id,
             rejected_by,
             reason,
+            proposal_id=proposal_id,
         )
         for staged_event in result.staged_events:
             await self._publish_staged_pjm_event(staged_event.event, wp_id=staged_event.wp_id)

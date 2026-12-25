@@ -31,5 +31,7 @@ class PJMCardRendererPort(Protocol):
         subject: str,
         reason: str,
         subtasks: list[dict[str, Any]],
+        *,
+        proposal_id: str | None = None,
     ) -> dict[str, Any]:
         """Build a task-refinement approval card."""

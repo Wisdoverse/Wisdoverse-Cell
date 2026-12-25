@@ -199,3 +199,22 @@ async def test_batch_checks_for_children_across_all_pages(openproject_client, mo
     bus.publish.assert_awaited_once()
     event = bus.publish.await_args.args[0]
     assert event.payload["wp_id"] == 101
+
+
+async def test_project_types_are_scoped_to_the_project(openproject_client):
+    def respond(request):
+        assert request.method == "GET"
+        assert request.url.path == "/api/v3/projects/31/types"
+        return httpx.Response(200, json={"_embedded": {"elements": [{"id": 1}, {"id": 6}]}})
+
+    assert await openproject_client(respond).get_project_type_ids(31) == {1, 6}
+
+
+@pytest.mark.parametrize("elements", [None, [{}], [{"id": True}], [{"id": -1}], [{"id": "6"}]])
+async def test_project_types_reject_malformed_elements(openproject_client, elements):
+    client = openproject_client(
+        lambda request: httpx.Response(200, json={"_embedded": {"elements": elements}})
+    )
+
+    with pytest.raises(ValueError, match="openproject_project_types_invalid"):
+        await client.get_project_type_ids(31)

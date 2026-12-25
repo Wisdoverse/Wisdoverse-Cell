@@ -1,6 +1,10 @@
 """Unit tests for PJM core configuration values."""
 
+import pytest
+from pydantic import ValidationError
+
 from agents.pjm_agent.core.config import PJMCoreConfig
+from shared.config import Settings
 
 
 def test_pjm_core_config_prefers_decompose_notification_open_id() -> None:
@@ -31,3 +35,22 @@ def test_pjm_core_config_parses_decompose_project_ids() -> None:
     config = PJMCoreConfig.from_values(decompose_project_ids="1, 2, , 3")
 
     assert config.decompose_project_ids == ("1", "2", "3")
+
+
+def test_openproject_type_ids_use_environment(monkeypatch) -> None:
+    monkeypatch.setenv("OPENPROJECT_USER_STORY_TYPE_ID", "6")
+    monkeypatch.setenv("OPENPROJECT_TASK_TYPE_ID", "1")
+
+    settings = Settings(_env_file=None)
+
+    assert settings.openproject_user_story_type_id == 6
+    assert settings.openproject_task_type_id == 1
+
+
+@pytest.mark.parametrize("name", ["OPENPROJECT_USER_STORY_TYPE_ID", "OPENPROJECT_TASK_TYPE_ID"])
+@pytest.mark.parametrize("value", ["0", "-1", "1.5", "true"])
+def test_openproject_type_ids_require_positive_integers(monkeypatch, name, value) -> None:
+    monkeypatch.setenv(name, value)
+
+    with pytest.raises(ValidationError, match=name.lower()):
+        Settings(_env_file=None)

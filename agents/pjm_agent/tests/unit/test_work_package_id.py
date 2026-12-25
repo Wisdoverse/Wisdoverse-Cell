@@ -91,8 +91,9 @@ def test_pjm_approval_workflow_uses_work_package_id_boundary() -> None:
         get_type_hints(DecompositionApprovalWorkflow.reject_decomposition)["wp_id"] is WorkPackageId
     )
     assert get_type_hints(PJMOpenProjectWriterPort.write_wbs)["project_id"] is OpenProjectProjectId
+    assert get_type_hints(PJMOpenProjectWriterPort.write_wbs)["parent_wp_id"] is WorkPackageId
     assert (
-        get_type_hints(PJMOpenProjectWriterPort.write_task_subtasks)["project_id"]
+        get_type_hints(DecompositionRequestWorkflow._handle_task_check)["project_id"]
         is OpenProjectProjectId
     )
     assert staged_wp_id_args == {WorkPackageId, type(None)}
