@@ -748,7 +748,7 @@ The gap to 74,331 lines is 81,560. The archive counter includes this table.
 | Revision | Implementation | Tests | Documentation | Lock files | Generated | Other |
 |---|---:|---:|---:|---:|---:|---:|
 | PJM release checks (`b34c468`) | 156,046 | 131,738 | 38,835 | 19,133 | 337 | 15,348 |
-| Outbox update | 155,891 | 132,014 | 38,912 | 19,133 | 337 | 15,351 |
+| Outbox update | 155,891 | 132,014 | 38,913 | 19,133 | 337 | 15,351 |
 
 On 2026-12-25, the [confirmation case](../../tests/integration/test_requirement_delivery_handoff.py) returned HTTP 200 on `89d4ad6`.
 A second dispatcher had published the event through Redis. A delayed failure reopened the PostgreSQL row.

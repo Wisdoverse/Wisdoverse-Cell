@@ -34,6 +34,7 @@ actions only when the event intentionally requests work, such as `sync.trigger`.
 `shared.schemas.event.event_from_outbox_row` rebuilds the immutable event
 envelope from its stored ID, timestamp, schema version, payload, and retry
 metadata. Each runtime owns its publication and acknowledgment behavior.
+Each outbox preserves its first committed publication receipt. Consumers must tolerate duplicate deliveries with the same event ID.
 
 The native executor is a synchronous HTTP request/receipt boundary, not an
 EventBus protocol. Its addition defines no new bus events. Requirement Manager now has a default-off reviewed mapping to existing
