@@ -33,7 +33,7 @@ AUTH = {
 class RunAlignment:
     first_executor: asyncio.Event
     executors: asyncio.Barrier
-    finalizers: asyncio.Barrier
+    before_settlement: asyncio.Barrier
 
 
 async def main(args):
@@ -126,16 +126,18 @@ async def main(args):
             alignment.first_executor.set()
             async with asyncio.timeout(15):
                 await alignment.executors.wait()
-        return await execute_adapter(runner, *args, **kwargs)
+        output = await execute_adapter(runner, *args, **kwargs)
+        if alignment is not None:
+            # Wait before any settlement can lock the company.
+            async with asyncio.timeout(15):
+                await alignment.before_settlement.wait()
+        return output
 
-    async def align_run_finalization(*args, **kwargs):
+    async def observe_run_finalization(*args, **kwargs):
         alignment = current_alignment.get()
         if alignment is not None and kwargs["status"] == "blocked":
-            # Settlement and evidence writes already hold company FK locks.
             scope = current.get()
             scope["held_at_finalizer"] = scope["held"]
-            async with asyncio.timeout(15):
-                await alignment.finalizers.wait()
         return await update_status(*args, **kwargs)
 
     async def execute(client, index, *, alignment=None, wait_for_leader=False):
@@ -289,7 +291,7 @@ async def main(args):
         if args.align_run_finalization:
             patches.enter_context(patch.object(ControlPlaneAgentRunner, "_execute_adapter", align_executor))
             patches.enter_context(patch.object(
-                work_item_execution_use_cases, "update_work_item_status_with_audit", align_run_finalization
+                work_item_execution_use_cases, "update_work_item_status_with_audit", observe_run_finalization
             ))
         listener.bind(("127.0.0.1", 0))
         server = uvicorn.Server(uvicorn.Config(app, access_log=False, log_level="error"))

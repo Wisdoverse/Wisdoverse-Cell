@@ -12,7 +12,7 @@ import pytest
 @pytest.mark.requires_infra
 @pytest.mark.parametrize(
     ("pool", "concurrency", "samples", "extra_args"),
-    [(1, 1, 1, ()), (4, 4, 5, ("--align-run-finalization",))],
+    [(1, 1, 1, ()), (2, 2, 2, ()), (4, 4, 5, ("--align-run-finalization",))],
 )
 def test_postgres_control_plane_commands_finish_with_one_connection_per_request(
     pool, concurrency, samples, extra_args,
@@ -35,6 +35,7 @@ def test_postgres_control_plane_commands_finish_with_one_connection_per_request(
     assert len(result["attempts"]) == samples
     assert result["warmup_failures"] == []
     assert result["pool_peak"] <= concurrency
+    align_runs = "--align-run-finalization" in extra_args and concurrency > 1
     for index, attempt in enumerate(result["attempts"]):
         assert "failure" not in attempt, attempt
         for name in ("reassign", "artifact", "accept", "close"):
@@ -43,7 +44,7 @@ def test_postgres_control_plane_commands_finish_with_one_connection_per_request(
         assert attempt["operations"]["close"]["statements"] <= 11
         assert all(operation["peak"] == 1 for operation in attempt["operations"].values())
         run = attempt["operations"]["run"]
-        assert run["aligned"] == (concurrency > 1 and index < concurrency)
+        assert run["aligned"] == (align_runs and index < samples - samples % concurrency)
         if run["aligned"]:
             assert run["held_at_executor"] == 0
             assert run["held_at_finalizer"] == 1

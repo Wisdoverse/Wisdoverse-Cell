@@ -59,8 +59,16 @@ from shared.control_plane.models import (
 from shared.control_plane.operator_auth import OperatorPrincipal, _current_operator
 from shared.control_plane.scheduler import ControlPlaneHeartbeatScheduler
 from shared.control_plane.store_factory import ControlPlaneStores
-from shared.control_plane.tables import AgentRunTable, ApprovalRequestTable, control_plane_metadata
+from shared.control_plane.tables import (
+    AgentRunTable,
+    ApprovalRequestTable,
+    BudgetPolicyTable,
+    CompanyContextTable,
+    control_plane_metadata,
+)
+from shared.control_plane.work_item_execution_use_cases import run_work_item_with_agent
 from shared.core.identifiers import AgentRoleId, AgentRunId, BudgetPolicyId, CompanyId
+from shared.schemas.event import EventTypes
 
 
 @pytest_asyncio.fixture
@@ -999,6 +1007,138 @@ async def test_postgres_claims_serialize_same_resource_in_generated_schema() -> 
         async with root_engine.begin() as connection:
             await connection.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
         await root_engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recover", [False, True], ids=["settlement", "operator-recovery"])
+async def test_postgres_company_lock_precedes_execution_settlement(
+    monkeypatch: pytest.MonkeyPatch, recover: bool,
+) -> None:
+    company_id = CompanyId("cmp_settlement_order")
+    actor_id = "human:operator"
+    idempotency_key = "report-settlement"
+    execution_id = execution_identifier(company_id, idempotency_key)
+    async with _postgres_schema_factory("test_settlement_order") as factory:
+        async with factory() as first, factory() as second:
+            stores = ControlPlaneStores(first)
+            agent, _ = await _seed_agent(
+                first,
+                company_id=company_id,
+                agent_id="report-runner",
+                command=[sys.executable, "-c", "pass"],
+                ceiling=0.3,
+            )
+            work = await stores.work_items.create_work_item(
+                WorkItem(
+                    company_id=company_id, title="Operating report",
+                    status=WorkItemStatus.READY, owner_agent_id=agent.agent_id,
+                )
+            )
+            policy = await stores.budgets.create_budget_policy(
+                BudgetPolicy(
+                    company_id=company_id, scope=BudgetScope.COMPANY,
+                    period=BudgetPeriod.TOTAL, limit_usd=1,
+                )
+            )
+            await first.commit()
+
+            dispatched = asyncio.get_running_loop().create_future()
+            release_adapter = asyncio.Event()
+            effects = []
+            worker = ControlPlaneStores(second)
+
+            async def execute_report(_runner, _agent, *, run_id, **_kwargs):
+                effects.append(run_id)
+                pid = await second.scalar(text("SELECT pg_backend_pid()"))
+                dispatched.set_result((run_id, pid))
+                await release_adapter.wait()
+                return {"summary": "Report generated", "cost_usd": "0.10"}
+
+            monkeypatch.setattr(ControlPlaneAgentRunner, "_execute_adapter", execute_report)
+            finishing = asyncio.create_task(
+                run_work_item_with_agent(
+                    worker.work_items, worker.agent_operations,
+                    company_id=company_id, work_item_id=work.work_item_id,
+                    actor_id=actor_id, idempotency_key=idempotency_key,
+                )
+            )
+            try:
+                run_id, second_pid = await asyncio.wait_for(dispatched, timeout=10)
+                if recover:
+                    finishing.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await finishing
+                    await second.rollback()
+                    lease = await first.get(ExecutionLeaseTable, execution_id)
+                    assert lease is not None
+                    lease.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+                    await first.commit()
+                    second_pid = await second.scalar(text("SELECT pg_backend_pid()"))
+
+                first_pid = await first.scalar(text("SELECT pg_backend_pid()"))
+                await first.get(CompanyContextTable, company_id, with_for_update={"key_share": True})
+                # A claim holds this lock. It also blocks the budget usage foreign key check.
+                await first.get(BudgetPolicyTable, policy.budget_id, with_for_update=True)
+                if recover:
+                    finishing = asyncio.create_task(
+                        worker.executions.recover(
+                            run_id=run_id, company_id=company_id,
+                            reason="Operator verified the external effect.", actor_id=actor_id,
+                        )
+                    )
+                else:
+                    release_adapter.set()
+
+                await _wait_for_transaction_lock(first, first_pid, second_pid)
+                lease_state = await first.scalar(
+                    select(ExecutionLeaseTable.state)
+                    .where(ExecutionLeaseTable.execution_id == execution_id)
+                    .with_for_update(skip_locked=True)
+                )
+                reservation_state = await first.scalar(
+                    select(ExecutionReservationTable.state)
+                    .where(ExecutionReservationTable.execution_id == execution_id)
+                    .with_for_update(skip_locked=True)
+                )
+                await first.commit()
+                await asyncio.wait_for(finishing, timeout=10)
+                await second.commit()
+            finally:
+                if not finishing.done():
+                    finishing.cancel()
+                    await asyncio.gather(finishing, return_exceptions=True)
+
+        async with factory() as reader:
+            stores = ControlPlaneStores(reader)
+            run, = await stores.agent_runs.list_agent_runs(company_id=company_id)
+            expected_status = "failed" if recover else "succeeded"
+            expected_work_status = WorkItemStatus.FAILED if recover else WorkItemStatus.BLOCKED
+            assert run.run_id == run_id
+            assert run.status == expected_status
+            assert effects == [run_id]
+            assert len(await stores.artifacts.list_artifacts(company_id=company_id, run_id=run_id)) == 1
+            usage, = await stores.budgets.list_budget_usage(company_id=company_id)
+            assert usage.run_id == run_id
+            assert usage.cost_usd == pytest.approx(0.3 if recover else 0.1)
+            assert usage.metadata["charged_ceiling"] is recover
+            persisted_work = await stores.work_items.get_work_item(work.work_item_id)
+            assert persisted_work is not None
+            assert persisted_work.status == expected_work_status
+            events = await stores.audit_events.list_audit_events(company_id=company_id)
+            actions = [event.action for event in events if event.run_id == run_id]
+            assert actions.count(EventTypes.AGENT_RUN_STARTED) == 1
+            terminal_action = EventTypes.AGENT_RUN_FAILED if recover else EventTypes.AGENT_RUN_SUCCEEDED
+            assert actions.count(terminal_action) == 1
+            assert [
+                event.detail.get("status")
+                for event in events
+                if event.action == EventTypes.WORK_ITEM_UPDATED
+                and event.work_item_id == work.work_item_id
+            ].count(expected_work_status) == 1
+
+    assert (lease_state, reservation_state) == ("running", "reserved"), (
+        "Settlement must wait for the company lock before locking the lease and reservation."
+    )
 
 
 @pytest.mark.asyncio
