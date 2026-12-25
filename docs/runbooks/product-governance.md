@@ -123,15 +123,21 @@ The marker links a receipt to a plan position. It grants no permissions.
 
 ### Upgrade the approval path
 
-1. Pause approval callbacks, PJM writers, outbox delivery and Dev consumers.
+1. Pause all Dev consumers, Coordinator dispatch, approval callbacks, PJM writers and outbox delivery.
 2. Drain requests in flight before changing versions.
-3. Check pending `pm.tasks-ready-for-dev` messages in PostgreSQL and Redis against OpenProject.
-4. Hold any message whose task IDs lack provider evidence. Earlier releases could derive IDs from the parent.
-5. Upgrade all PJM replicas. Old replicas ignore the proposal ID.
-6. Configure both Feishu callback handlers as described below.
-7. Upgrade both handlers before resuming reviews.
-8. Verify the configured OpenProject destination and the project's work package types.
-9. Resume only verified deliveries. Keep the audit record under the deployment owner's access controls.
+3. Inspect pending `pm.tasks-ready-for-dev` events in both outboxes and the configured broker.
+4. Hold Coordinator releases and any PJM release without matching approval and OpenProject receipts.
+5. Match every queued child to its parent, approved title and provider ID.
+6. Upgrade every Dev consumer before resuming delivery.
+7. Upgrade Coordinator and PJM replicas. Old PJM replicas ignore the proposal ID.
+8. Configure both Feishu callback handlers as described below.
+9. Upgrade both handlers before resuming reviews.
+10. Verify the configured OpenProject destination and the project's work package types.
+11. Resume only verified deliveries. Keep the audit record under the deployment owner's access controls.
+
+Earlier PJM versions could derive IDs from the parent. A plausible ID and a PJM source label cannot prove provider ownership.
+Include unacknowledged Redis Streams or JetStream deliveries in the review. Restrict publish access to trusted services.
+An unsupported native plan requires reconciliation. Never shorten an approved title or substitute a different ID during replay.
 
 The PJM service requires `PM_API_KEY` and `INTERNAL_SERVICE_KEY` in production.
 Provide both secrets to Requirement Manager and the Rust gateway through the deployment secret store.
@@ -185,6 +191,7 @@ Keep unresolved work on hold if the provider cannot establish the outcome.
 
 Before rollback, drain all writers and reconcile outstanding approvals, writes and queued events.
 Keep decision traffic paused while any old replica can process a new proposal.
+Keep Dev consumers paused if a rollback restores the old release checks.
 
 ## Review and accept work
 

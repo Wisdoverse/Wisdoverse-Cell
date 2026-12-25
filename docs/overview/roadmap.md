@@ -301,6 +301,9 @@ Both Feishu handlers pass the proposal ID and the reviewer ID to PJM.
 PJM saves one marker before each request and verifies the provider's child IDs.
 An interrupted write resumes the same approval. An uncertain create requires a unique matching receipt.
 Only a complete set of children permits a Dev event.
+PJM owns this release. The Coordinator can observe progress and request QA.
+Dev checks the publisher, version and complete batch before planning work.
+The [broker replay cases](../../tests/integration/test_dev_qa_delivery.py) cover an old Coordinator release, malformed children and a valid PJM retry.
 
 The [delivery tests](../../tests/integration/test_requirement_delivery_handoff.py) cover competing decisions, failed writes and restart with a fresh PJM agent.
 The [local OpenProject results](../evidence/pjm-approved-writes.md) separate real API observations from injected failures.

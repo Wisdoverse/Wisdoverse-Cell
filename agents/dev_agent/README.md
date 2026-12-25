@@ -55,7 +55,7 @@ Per [`module-boundaries.md`](../../docs/architecture/module-boundaries.md) §2.4
 
 | Event | Direction | Description |
 |-------|-----------|-------------|
-| `pm.tasks-ready-for-dev` | Subscribe | Decomposition output handed to Dev |
+| `pm.tasks-ready-for-dev` | Subscribe | Dev checks the complete PJM batch before planning approved OpenProject tasks. |
 | `qa.acceptance-completed` | Subscribe | QA verdict for a Dev-produced MR |
 | `dev.task-failed` | Publish | Task transitioned to `failed` |
 | `mr.created` | Publish | GitLab MR created for a Task |

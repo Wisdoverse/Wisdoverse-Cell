@@ -71,7 +71,7 @@ execution and accepted business delivery remain separate verification.
 | `pm.decomposition-failed` | project management | Event observers | Decomposition failed |
 | `pm.approval-timeout` | project management | Event observers | Decomposition approval timed out |
 | `pm.prd-ready` | requirement manager or external PRD workflow | coordinator | PRD is ready for downstream decomposition planning |
-| `pm.tasks-ready-for-dev` | project management or coordinator | dev agent | Decomposed tasks are ready for development |
+| `pm.tasks-ready-for-dev` | PJM agent | Dev agent | PJM releases approved OpenProject tasks. |
 | `chat.pm-query` | chat agent | project management | User asked a PM-related question |
 | `chat.pm-response` | project management | chat agent | PM query answer produced |
 | `coordinator.command` | chat agent or control-plane API | coordinator | User or operator intent requires orchestration |
@@ -363,10 +363,16 @@ report-delivery command boundary after report generation and chat push complete.
 `pm.decomposition-failed` and `pm.approval-timeout` are failure-evidence events;
 both should keep the workflow trace when one is available so the Coordinator and
 operator surfaces can connect the failure to the original work.
-`pm.tasks-ready-for-dev` is a command-style handoff to the dev agent and must
-include the decomposed task list. `pm.prd-ready` is consumed by the coordinator
-when an upstream PRD generation boundary has already produced the product
-document.
+The Coordinator observes `pm.prd-ready` when the product document is available.
+Only PJM releases development work through `pm.tasks-ready-for-dev`.
+Dev requires `source_agent=pjm-agent` and `schema_version=1.0`.
+The source field identifies the declared publisher. Broker access controls must restrict who can publish.
+
+The batch contains 1 to 100 tasks. The parent and all children have distinct positive 32-bit signed OpenProject IDs.
+Each task needs a nonblank title of at most 200 characters. Descriptions can contain up to 5,000 characters.
+Dev rejects a malformed batch before planning any task.
+Native markers require the native authority checks, including the hash of each original task.
+The [upgrade procedure](../runbooks/product-governance.md#upgrade-the-approval-path) covers messages retained across versions.
 
 `pm.decompose-completed` reports the current state of a decomposition.
 The `status` field can be `pending`, `approved`, `rejected`, `failed` or `write_failed`.
@@ -438,12 +444,10 @@ Example `pm.decomposition-failed` payload:
 Coordinator events are orchestration contracts, not direct package imports.
 `coordinator.command` enters the coordinator boundary, `coordinator.dispatch`
 routes work to a target runtime boundary, and `coordinator.response` returns a
-compact response to the requesting gateway. Targeted coordinator decisions may
-also emit the concrete downstream command event directly, such as
-`pm.tasks-ready-for-dev` for the dev agent or `qa.run-requested` for the QA
-agent. Coordinator-produced dispatch and handoff events are staged in
-`coordinator_event_outbox` before EventBus delivery; the runtime dispatcher
-retries pending rows if the immediate publish attempt fails. Runtime agents can
+compact response to the requesting gateway. The Coordinator can request QA through `qa.run-requested`.
+It discards decisions targeting Dev before recording or publishing them.
+It stages accepted commands in `coordinator_event_outbox` before EventBus delivery.
+The runtime dispatcher retries pending rows if the immediate publish attempt fails. Runtime agents can
 report back through `task.notification` when a dispatched task finishes or
 fails, and `task.progress` during long-running work.
 
@@ -618,7 +622,7 @@ Per-event domain idempotency keys (target contract):
 | `sync.task-needs-decompose` | `wp_id` | PJM skips already-active decomposition records; RM handoff additionally persists one immutable mapping per requirement and company/project/wp |
 | `pm.decompose-completed` | `wp_id` | Aggregate `Decomposition.transition_to(...)` rejects illegal moves |
 | `pm.decomposition-failed` | `wp_id` | Same |
-| `pm.tasks-ready-for-dev` | `task_id` per task | Dev agent skips if task row exists |
+| `pm.tasks-ready-for-dev` | Child OpenProject ID (`tasks[].id`) | Dev creates one task per child. A native replay must also match the stored binding and input. |
 | `dev.workflow-created` | `task_id` | QA skips if acceptance run already exists for the task |
 | `dev.task-completed` | `task_id` | Aggregate `Task.transition_to(COMPLETED)` rejects illegal moves |
 | `dev.task-failed` | `task_id` | Aggregate `Task.transition_to(FAILED)` rejects illegal moves |
@@ -660,7 +664,7 @@ See [`docs/architecture/event-guidelines.md`](../architecture/event-guidelines.m
 | PJM agent | `pm.*`, `chat.pm-response`, retry `sync.task-needs-decompose` | `sync.completed`, `sync.task-needs-decompose`, `analysis.risk-detected`, `chat.pm-query`, `coordinator.dispatch` |
 | chat agent | `chat.pm-query`, `coordinator.command`, `sync.trigger` via `chat_agent_event_outbox` | `chat.pm-response`, `coordinator.response` |
 | user interaction gateway | inbound webhook/chat transport events during ADR-0010 compatibility cutover | chat-agent rendered-message events after the read/write cutover |
-| coordinator | `coordinator.response`, `coordinator.dispatch`, `pm.tasks-ready-for-dev`, `qa.run-requested` via `coordinator_event_outbox` | `coordinator.command`, `task.notification`, `task.progress`, `pm.prd-ready`, `pm.decompose-completed`, `pm.decomposition-failed`, `analysis.risk-detected` |
+| coordinator | `coordinator.response`, `coordinator.dispatch`, `qa.run-requested` via `coordinator_event_outbox` | `coordinator.command`, `task.notification`, `task.progress`, `pm.prd-ready`, `pm.decompose-completed`, `pm.decomposition-failed`, `analysis.risk-detected` |
 | channel gateway | `channel.message.inbound`, `channel.message.delivered`, `channel.message.edited`, `channel.message.deleted`, `channel.reaction.added`, `channel.reaction.removed`, `channel.read.receipt`, `channel.typing.started`, `channel.adapter.status` via `channel_gateway_event_outbox` | `channel.message.outbound`, adapter-specific platform callbacks |
 | QA agent | `qa.acceptance-completed`, `qa.gate-failed` | `code.committed`, `qa.run-requested` |
 | Dev agent | `dev.workflow-created`, `dev.mr-created`, `dev.task-completed`, `dev.task-failed`, `qa.run-requested` via `dev_agent_event_outbox` | `pm.tasks-ready-for-dev`, `qa.acceptance-completed` |
@@ -699,7 +703,7 @@ attempt fails.
 
 | Event type | Producer | Consumer | Purpose |
 |------------|----------|----------|---------|
-| `pm.tasks-ready-for-dev` | PJM agent or coordinator | Dev agent | Development tasks are ready for execution |
+| `pm.tasks-ready-for-dev` | PJM agent | Dev agent | PJM releases approved OpenProject tasks. |
 | `dev.workflow-created` | Dev agent | Event observers | AgentForge workflow was created |
 | `dev.mr-created` | Dev agent | Event observers | Merge request was created |
 | `dev.task-completed` | Dev agent | Event observers | Development task completed after QA |
