@@ -156,12 +156,6 @@ class RequirementExtractor:
             context=context,
         )
 
-        logger.info(
-            "extraction_started",
-            content_length=len(content),
-            source=source
-        )
-
         try:
             response = await self._llm.complete(
                 prompt=prompt,

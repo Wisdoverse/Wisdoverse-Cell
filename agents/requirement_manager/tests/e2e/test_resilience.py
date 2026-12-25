@@ -258,6 +258,16 @@ async def test_rejects_oversized_meeting_metadata_before_provider(
     before = await _ingest_ids(test_db)
     response = await error_client.post(path, json={**payload, field: "x" * (limit + 1)})
     assert response.status_code == 422
+    attribute = {"topic": "title", "meeting_id": "source_id"}.get(field, field)
+    result = await dependencies.get_agent().handle_request(
+        {
+            "action": "ingest",
+            "content": "Review export notes.",
+            "source": "feishu",
+            attribute: "x" * (limit + 1),
+        }
+    )
+    assert result == {"status": "error", "error": "invalid_meeting_metadata"}
     complete.assert_not_awaited()
     assert await _ingest_ids(test_db) == before
 

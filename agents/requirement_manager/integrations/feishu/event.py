@@ -49,16 +49,16 @@ class EventHandler:
         handler = self._handlers.get(event_type)
 
         if not handler:
-            logger.warning("unhandled_feishu_event", event_type=event_type)
+            logger.warning("unhandled_feishu_event")
             return {"code": 0}
 
         try:
             return await handler(data)
-        except Exception as e:
+        except Exception as exc:
             logger.error(
                 "feishu_event_handler_error",
                 event_type=event_type,
-                error=str(e)
+                error_type=type(exc).__name__,
             )
             return {"code": 0}  # Return success to avoid retry
 
@@ -73,22 +73,14 @@ class EventHandler:
         """
         meeting = FeishuMeetingEndedEvent.from_payload(data)
 
-        logger.info(
-            "meeting_ended_event",
-            meeting_id=meeting.meeting_id,
-            topic=meeting.topic,
-            has_summary=meeting.has_summary,
-        )
-
         if not meeting.has_summary:
-            logger.info("meeting_no_summary", meeting_id=meeting.meeting_id)
+            logger.info("meeting_no_summary")
             return {"code": 0}
 
         result = await self.agent.ingest_meeting(**meeting.ingest_kwargs())
 
         logger.info(
             "meeting_extraction_complete",
-            meeting_id=meeting.meeting_id,
             requirements=result.requirements_extracted,
             questions=result.questions_generated,
         )
@@ -106,8 +98,8 @@ class EventHandler:
                     card=card,
                 )
                 logger.info("meeting_card_sent", chat_hash=hash_identifier(meeting.chat_id))
-            except Exception as e:
-                logger.error("meeting_card_send_error", error=str(e))
+            except Exception as exc:
+                logger.error("meeting_card_send_error", error_type=type(exc).__name__)
 
         return {"code": 0}
 

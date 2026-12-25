@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
-from .domain.meeting_source import NATIVE_EXECUTOR_SOURCE
+from .domain.meeting_source import NATIVE_EXECUTOR_SOURCE, InvalidMeetingMetadataError
 from .extractor import RequirementExtractionError
 from .unit_of_work_ports import RequirementUnitOfWork, RequirementUnitOfWorkFactory
 
@@ -77,7 +77,7 @@ class RequirementManagerRequestUseCase:
                     source_id=source_id,
                 )
                 await uow.commit()
-        except RequirementExtractionError as exc:
+        except (InvalidMeetingMetadataError, RequirementExtractionError) as exc:
             return {"status": "error", "error": str(exc)}
 
         await self._agent.publish_ingest_side_effects(result)

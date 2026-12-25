@@ -123,13 +123,6 @@ class RequirementMeetingIngestWorkflow:
             source_metadata.meeting_draft(raw_content=content)
         )
 
-        logger.info(
-            "meeting_created",
-            meeting_id=meeting.id,
-            source=source_metadata.source,
-            content_length=len(content),
-        )
-
         extraction_plan = self._extraction_materializer.materialize(
             extraction=extraction,
             meeting_id=MeetingId(meeting.id),
@@ -202,7 +195,7 @@ class RequirementMeetingIngestWorkflow:
                 "vector_store_batch_add_failed",
                 meeting_id=str(publication.meeting_id),
                 count=publication.count,
-                error=str(exc),
+                error_type=type(exc).__name__,
             )
 
 

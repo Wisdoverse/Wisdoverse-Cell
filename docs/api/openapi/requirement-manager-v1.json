@@ -920,6 +920,7 @@
           "meeting_id": {
             "anyOf": [
               {
+                "maxLength": 64,
                 "type": "string"
               },
               {
@@ -960,6 +961,7 @@
           "topic": {
             "anyOf": [
               {
+                "maxLength": 256,
                 "type": "string"
               },
               {
@@ -1796,12 +1798,14 @@
           "source": {
             "default": "upload",
             "description": "Source: upload/wechat",
+            "maxLength": 32,
             "title": "Source",
             "type": "string"
           },
           "title": {
             "anyOf": [
               {
+                "maxLength": 256,
                 "type": "string"
               },
               {

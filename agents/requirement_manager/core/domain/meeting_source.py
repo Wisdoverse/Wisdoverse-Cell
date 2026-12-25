@@ -9,6 +9,16 @@ from typing import Any
 
 NATIVE_EXECUTOR_SOURCE = "native_executor"
 FEISHU_MEETING_SOURCES = ("feishu", "feishu_meeting")
+MEETING_SOURCE_MAX_LENGTH = 32
+MEETING_SOURCE_ID_MAX_LENGTH = 64
+MEETING_TITLE_MAX_LENGTH = 256
+
+
+class InvalidMeetingMetadataError(ValueError):
+    """Report source metadata that exceeds a meeting field limit."""
+
+    def __init__(self) -> None:
+        super().__init__("invalid_meeting_metadata")
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,6 +56,14 @@ class MeetingSourceMetadata:
     meeting_date: datetime | None = None
     participants: tuple[str, ...] = ()
     context: str | None = None
+
+    def __post_init__(self) -> None:
+        if (
+            len(self.source) > MEETING_SOURCE_MAX_LENGTH
+            or len(self.source_id or "") > MEETING_SOURCE_ID_MAX_LENGTH
+            or len(self.title or "") > MEETING_TITLE_MAX_LENGTH
+        ):
+            raise InvalidMeetingMetadataError()
 
     @classmethod
     def from_values(
@@ -114,4 +132,4 @@ def _optional_str(value: Any | None) -> str | None:
     return str(value)
 
 
-__all__ = ["MeetingPersistenceDraft", "MeetingSourceMetadata"]
+__all__ = ["InvalidMeetingMetadataError", "MeetingPersistenceDraft", "MeetingSourceMetadata"]
