@@ -18,6 +18,13 @@ _DEFAULT_SYSTEM_PROMPT = (
 )
 
 
+class RequirementExtractionError(RuntimeError):
+    """Report a requirement extraction failure before ingestion writes."""
+
+    def __init__(self) -> None:
+        super().__init__("requirement_extraction_failed")
+
+
 class ExtractedRequirement(BaseModel):
     """Extracted requirement structure."""
     title: str
@@ -156,7 +163,6 @@ class RequirementExtractor:
         )
 
         try:
-            # Call the LLM.
             response = await self._llm.complete(
                 prompt=prompt,
                 agent_id="requirement-manager",
@@ -168,58 +174,46 @@ class RequirementExtractor:
                 ),
             )
 
-            # Parse the JSON response.
             result = self._parse_response(response)
+        except Exception:
+            logger.error("extraction_failed")
+            raise RequirementExtractionError() from None
 
-            logger.info(
-                "extraction_completed",
-                requirements_count=len(result.requirements),
-                decisions_count=len(result.decisions),
-                questions_count=len(result.open_questions)
-            )
-
-            return result
-
-        except Exception as e:
-            logger.error("extraction_failed", error=str(e))
-            raise
+        logger.info(
+            "extraction_completed",
+            requirements_count=len(result.requirements),
+            decisions_count=len(result.decisions),
+            questions_count=len(result.open_questions),
+        )
+        return result
 
     def _parse_response(self, response: str) -> ExtractionResult:
         """Parse the LLM response."""
-        try:
-            parsed = LLMExtractionResponse.from_text(response)
+        parsed = LLMExtractionResponse.from_text(response)
 
-            return ExtractionResult(
-                requirements=[
-                    ExtractedRequirement(
-                        title=requirement.title,
-                        description=requirement.description,
-                        category=requirement.category,
-                        priority=requirement.priority,
-                        source_quote=requirement.source_quote,
-                    )
-                    for requirement in parsed.requirements
-                ],
-                decisions=[
-                    ExtractedDecision(
-                        content=decision.content,
-                        decided_by=decision.decided_by,
-                    )
-                    for decision in parsed.decisions
-                ],
-                open_questions=[
-                    ExtractedQuestion(
-                        question=question.question,
-                        context=question.context,
-                    )
-                    for question in parsed.open_questions
-                ],
-            )
-
-        except ValueError as e:
-            logger.error(
-                "json_parse_failed",
-                error=str(e),
-                response_length=len(response or ""),
-            )
-            return ExtractionResult()
+        return ExtractionResult(
+            requirements=[
+                ExtractedRequirement(
+                    title=requirement.title,
+                    description=requirement.description,
+                    category=requirement.category,
+                    priority=requirement.priority,
+                    source_quote=requirement.source_quote,
+                )
+                for requirement in parsed.requirements
+            ],
+            decisions=[
+                ExtractedDecision(
+                    content=decision.content,
+                    decided_by=decision.decided_by,
+                )
+                for decision in parsed.decisions
+            ],
+            open_questions=[
+                ExtractedQuestion(
+                    question=question.question,
+                    context=question.context,
+                )
+                for question in parsed.open_questions
+            ],
+        )

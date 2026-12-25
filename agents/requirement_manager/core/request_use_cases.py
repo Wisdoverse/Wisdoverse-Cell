@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from typing import Any, Protocol
 
 from .domain.meeting_source import NATIVE_EXECUTOR_SOURCE
+from .extractor import RequirementExtractionError
 from .unit_of_work_ports import RequirementUnitOfWork, RequirementUnitOfWorkFactory
 
 
@@ -62,18 +63,22 @@ class RequirementManagerRequestUseCase:
             source, source_id = NATIVE_EXECUTOR_SOURCE, executor["run_id"]
         elif source == NATIVE_EXECUTOR_SOURCE:
             return {"status": "error", "error": "native_executor_source_reserved"}
-        async with self._uow_factory() as uow:
-            result = await self._agent.ingest_meeting_with_uow(
-                content=content,
-                source=source,
-                uow=uow,
-                title=self._optional_str(request.get("title")),
-                meeting_date=meeting_date,
-                participants=self._string_list(request.get("participants")),
-                context=self._optional_str(request.get("context")),
-                source_id=source_id,
-            )
-            await uow.commit()
+
+        try:
+            async with self._uow_factory() as uow:
+                result = await self._agent.ingest_meeting_with_uow(
+                    content=content,
+                    source=source,
+                    uow=uow,
+                    title=self._optional_str(request.get("title")),
+                    meeting_date=meeting_date,
+                    participants=self._string_list(request.get("participants")),
+                    context=self._optional_str(request.get("context")),
+                    source_id=source_id,
+                )
+                await uow.commit()
+        except RequirementExtractionError as exc:
+            return {"status": "error", "error": str(exc)}
 
         await self._agent.publish_ingest_side_effects(result)
 

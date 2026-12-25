@@ -8,6 +8,7 @@ from shared.observability.privacy import hash_identifier
 from shared.schemas.event import Event, EventTypes
 from shared.utils.logger import get_logger
 
+from .extractor import RequirementExtractionError
 from .unit_of_work_ports import RequirementUnitOfWork, RequirementUnitOfWorkFactory
 
 logger = get_logger("requirement-manager.event_use_cases")
@@ -199,6 +200,8 @@ class RequirementManagerEventUseCase:
                 requirements_count=result.requirements_extracted,
                 questions_count=result.questions_generated,
             )
+        except RequirementExtractionError:
+            raise
         except Exception as exc:
             logger.error(
                 "meeting_processing_failed",

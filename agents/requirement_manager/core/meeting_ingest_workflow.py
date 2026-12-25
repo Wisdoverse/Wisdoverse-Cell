@@ -98,6 +98,14 @@ class RequirementMeetingIngestWorkflow:
             participants=participants,
             context=context,
         )
+        extraction = await self._extractor.extract(
+            content=content,
+            source=source_metadata.source,
+            meeting_date=source_metadata.meeting_date_iso(),
+            participants=source_metadata.participants_for_extraction(),
+            context=source_metadata.context,
+        )
+
         meeting = await uow.meetings.create(
             source_metadata.meeting_draft(raw_content=content)
         )
@@ -107,14 +115,6 @@ class RequirementMeetingIngestWorkflow:
             meeting_id=meeting.id,
             source=source_metadata.source,
             content_length=len(content),
-        )
-
-        extraction = await self._extractor.extract(
-            content=content,
-            source=source_metadata.source,
-            meeting_date=source_metadata.meeting_date_iso(),
-            participants=source_metadata.participants_for_extraction(),
-            context=source_metadata.context,
         )
 
         extraction_plan = self._extraction_materializer.materialize(
