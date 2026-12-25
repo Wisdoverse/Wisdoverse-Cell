@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
 
+from .meeting_ingest_workflow import IngestResult
 from .unit_of_work_ports import RequirementUnitOfWork, RequirementUnitOfWorkFactory
 
 
@@ -17,11 +18,12 @@ class IngestUseCaseResult:
     deduplicated: bool = False
 
     @classmethod
-    def from_agent_result(cls, result: object) -> "IngestUseCaseResult":
+    def from_agent_result(cls, result: IngestResult) -> "IngestUseCaseResult":
         return cls(
             meeting_id=result.meeting_id,
             requirements_extracted=result.requirements_extracted,
             questions_generated=result.questions_generated,
+            deduplicated=result.deduplicated,
         )
 
 
@@ -37,10 +39,10 @@ class MeetingIngestAgent(Protocol):
         participants: list[str] | None = None,
         context: str | None = None,
         source_id: str | None = None,
-    ) -> object:
+    ) -> IngestResult:
         """Ingest a meeting and extract requirements."""
 
-    async def publish_ingest_side_effects(self, result: object) -> None:
+    async def publish_ingest_side_effects(self, result: IngestResult) -> None:
         """Publish post-commit side effects for a completed ingestion."""
 
 
@@ -91,16 +93,6 @@ class IngestUseCase:
         meeting_time: str | None = None,
     ) -> IngestUseCaseResult:
         async with self._uow_factory() as uow:
-            if meeting_id:
-                existing = await uow.meetings.get_by_source_id("feishu", meeting_id)
-                if existing:
-                    return IngestUseCaseResult(
-                        meeting_id=existing.id,
-                        requirements_extracted=0,
-                        questions_generated=0,
-                        deduplicated=True,
-                    )
-
             result = await self._agent.ingest_meeting_with_uow(
                 content=summary,
                 source="feishu",
@@ -110,6 +102,8 @@ class IngestUseCase:
                 participants=participants,
                 source_id=meeting_id,
             )
+            if result.deduplicated:
+                return IngestUseCaseResult.from_agent_result(result)
             await uow.commit()
 
         await self._agent.publish_ingest_side_effects(result)

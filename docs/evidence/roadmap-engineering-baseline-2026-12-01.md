@@ -191,7 +191,10 @@ The migration job requires all six PostgreSQL PJM cases before the round trip.
 
 ## Performance target
 
-The repository has pytest-benchmark cases and k6 profiles, but the benchmark module can skip when `pytest-benchmark` is absent (`agents/requirement_manager/tests/benchmarks/test_benchmarks.py:26-34`). Its `PERFORMANCE_THRESHOLDS` table at lines 307-318 has no other reference. The k6 profiles are declared in `Makefile:307-318`; load tests are outside the default regression gate (`docs/architecture/testing-strategy.md:196-203`). No production p50/p95 baseline is recorded.
+The original pytest benchmarks allowed skips and left their reference means unenforced.
+The [intake follow-up](requirement-intake-recovery.md#http-measurements) records nine validated operations and their reference means.
+The [testing strategy](../architecture/testing-strategy.md#6-performance-and-load-tests) keeps k6 load testing separate.
+No production p50 or p95 baseline is recorded.
 
 Use the real operator workflow in `frontend/e2e/control-plane-real-api.spec.ts` as the harness anchor. Use a fixed mix of success, timeout and replay, approval denial, budget denial, and unauthorized or cross-company requests. Record each case, its expected outcome, and the sample count. Keep inputs, case mix, failure injection, fixture reset, host limits, concurrency, and database version identical. Keep the provider or deterministic response setup identical. Report live-provider latency separately when the comparison uses deterministic responses.
 
@@ -739,6 +742,14 @@ Six baseline attempts started a process without recording a charge. The revised 
 The [recovery cases](control-plane-command-connections.md#late-responses-after-recovery) also cover late responses and rollback after a failed settlement.
 The archive counter measured 156,018 implementation lines, up 31 from `e2377f1`.
 The gap to 74,331 lines is 81,687. The 100× end-to-end target remains open.
+
+## Requirement intake and recovery
+
+The [intake follow-up](requirement-intake-recovery.md) replaces the 13 disabled resilience scenarios with active checks at their owning boundaries.
+It also restores the skipped benchmark and records the limits of the Feishu replay guarantee.
+The earlier suite counts describe the source tested at the time.
+The archive counter measured 155,946 implementation lines, up 55 from `69e85f4`.
+The gap to 74,331 lines is 81,615.
 
 ## Outbox publication and replay
 

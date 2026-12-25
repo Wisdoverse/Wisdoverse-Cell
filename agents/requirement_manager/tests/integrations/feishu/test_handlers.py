@@ -787,6 +787,11 @@ class TestEventHandler:
                 }
             }
         }
-        result = await handler.dispatch("vc.meeting.meeting_ended_v1", data)
+        with patch("agents.requirement_manager.integrations.feishu.event.logger") as logger:
+            result = await handler.dispatch("vc.meeting.meeting_ended_v1", data)
 
         assert result == {"code": 0}
+        logged = str(logger.mock_calls)
+        assert "mtg_err" not in logged
+        assert "Crash meeting" not in logged
+        assert "extraction failed" not in logged

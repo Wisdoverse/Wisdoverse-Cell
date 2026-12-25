@@ -8,6 +8,24 @@ from datetime import datetime
 from typing import Any
 
 NATIVE_EXECUTOR_SOURCE = "native_executor"
+FEISHU_MEETING_SOURCES = ("feishu", "feishu_meeting")
+MEETING_SOURCE_MAX_LENGTH = 32
+MEETING_SOURCE_ID_MAX_LENGTH = 64
+MEETING_TITLE_MAX_LENGTH = 256
+
+
+class InvalidMeetingMetadataError(ValueError):
+    """Report invalid source metadata without exposing the original content."""
+
+    def __init__(self) -> None:
+        super().__init__("invalid_meeting_metadata")
+
+
+def validate_meeting_text(text: str) -> str:
+    """Reject null characters in inbound meeting text."""
+    if "\x00" in text:
+        raise InvalidMeetingMetadataError()
+    return text
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,6 +64,17 @@ class MeetingSourceMetadata:
     participants: tuple[str, ...] = ()
     context: str | None = None
 
+    def __post_init__(self) -> None:
+        if (
+            len(self.source) > MEETING_SOURCE_MAX_LENGTH
+            or len(self.source_id or "") > MEETING_SOURCE_ID_MAX_LENGTH
+            or len(self.title or "") > MEETING_TITLE_MAX_LENGTH
+        ):
+            raise InvalidMeetingMetadataError()
+        for text in (self.source, self.source_id, self.title, self.context, *self.participants):
+            if text is not None:
+                validate_meeting_text(text)
+
     @classmethod
     def from_values(
         cls,
@@ -70,6 +99,13 @@ class MeetingSourceMetadata:
     def participants_list(self) -> list[str]:
         """Return a mutable list copy for persistence boundaries."""
         return list(self.participants)
+
+    @property
+    def feishu_meeting_id(self) -> str | None:
+        """Return the external ID for a Feishu meeting with a nonblank ID."""
+        if self.source in FEISHU_MEETING_SOURCES and self.source_id and self.source_id.strip():
+            return self.source_id
+        return None
 
     def participants_for_extraction(self) -> list[str] | None:
         """Return extractor-ready participants while preserving the no-data signal."""
@@ -106,4 +142,9 @@ def _optional_str(value: Any | None) -> str | None:
     return str(value)
 
 
-__all__ = ["MeetingPersistenceDraft", "MeetingSourceMetadata"]
+__all__ = [
+    "InvalidMeetingMetadataError",
+    "MeetingPersistenceDraft",
+    "MeetingSourceMetadata",
+    "validate_meeting_text",
+]

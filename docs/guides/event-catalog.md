@@ -266,6 +266,13 @@ internals. `meeting.uploaded` can also be invoked through the authenticated
 `POST /agent/request` boundary with `{"action": "ingest", ...}` when a
 deployed caller needs synchronous ingestion.
 
+For Feishu retries, send the original nonblank `source_id` and use `feishu` or `feishu_meeting`.
+The consumer passes the source ID and context to the same workflow as direct requests.
+The `native_executor` source is reserved for executor submissions.
+Invalid metadata and unusable extraction results raise a safe error for dead-letter handling.
+The original event can contain private content.
+Follow the [intake recovery procedure](../runbooks/product-governance.md#recover-requirement-intake) before replay.
+
 Example `meeting.uploaded` payload:
 
 ```json

@@ -88,6 +88,10 @@ make dev      # uvicorn --reload on the requirement manager agent
 pytest agents/requirement_manager/tests/ -v
 ```
 
+The [intake recovery checks](../../docs/evidence/requirement-intake-recovery.md)
+cover malformed extraction, concurrent Feishu retries and delayed publication.
+Use isolated PostgreSQL and Redis instances for these checks.
+
 ## Architecture
 
 Layered per `architecture-principles.md`:

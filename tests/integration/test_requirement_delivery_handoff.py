@@ -53,7 +53,11 @@ from agents.requirement_manager.core.delivery_handoff import DeliveryHandoffUseC
 from agents.requirement_manager.core.domain.delivery_handoff import (
     ConfirmedRequirementSnapshot,
 )
-from agents.requirement_manager.core.extractor import ExtractedRequirement, ExtractionResult
+from agents.requirement_manager.core.extractor import (
+    ExtractedRequirement,
+    ExtractionResult,
+    RequirementExtractor,
+)
 from agents.requirement_manager.db.database import DatabaseManager as RequirementDatabase
 from agents.requirement_manager.db.delivery_handoff import (
     RequirementDeliveryHandoffTable,
@@ -61,7 +65,7 @@ from agents.requirement_manager.db.delivery_handoff import (
 )
 from agents.requirement_manager.db.executor_ledger import executor_table
 from agents.requirement_manager.models import Base as RequirementBase
-from agents.requirement_manager.models import Requirement, RequirementEventOutbox
+from agents.requirement_manager.models import Meeting, Requirement, RequirementEventOutbox
 from agents.requirement_manager.service.agent import RequirementManagerAgent
 from shared.api import ApiErrorCode
 from shared.app import create_agent_app
@@ -1931,6 +1935,61 @@ async def test_postgres_late_confirmation_publish_failure_preserves_redis_delive
         stream = bus._get_stream_key(EventTypes.REQUIREMENT_CONFIRMED)
         ((_, fields),) = await bus._redis.xrange(stream)
         assert Event.model_validate_json(fields["data"]) == event_from_outbox_row(row)
+
+
+async def test_native_requirement_extraction_failure_replays_failed_receipt(monkeypatch):
+    company_id = "cmp_native_delivery"
+    run_id = "run_native_extraction_failure"
+    gateway = Mock(complete=AsyncMock(return_value="not JSON"))
+    extractor = RequirementExtractor(
+        llm=gateway,
+        system_prompt_resolver=AsyncMock(return_value="Extract requirements from meeting notes."),
+    )
+    async with _database() as (sessions, _), _delivery_bus() as bus:
+        app, _, _, headers = await _native_requirement_app(
+            monkeypatch, sessions, bus, company_id=company_id, requirement_extractor=extractor,
+        )
+        headers.update({"X-Executor-Contract": "1.0", "Idempotency-Key": run_id})
+        command = {
+            "schema_version": "1.0",
+            "company_id": company_id,
+            "run_id": run_id,
+            "agent_id": "requirement-manager",
+            "action": "wakeup",
+            "input": {"action": "ingest", "content": "Export approved rows."},
+            "max_cost_usd": 0.0,
+        }
+        path = "/api/v1/executor/requests"
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://native.test", headers=headers,
+        ) as client:
+            first = await client.post(path, json=command)
+            receipt = await client.get(f"{path}/{run_id}", params={"company_id": company_id})
+            replay = await client.post(path, json=command)
+
+        gateway.complete.assert_awaited_once()
+        assert first.status_code == 200, first.text
+        response = first.json()
+        assert response["status"] == "failed"
+        assert response["output"]["native_result"] == {
+            "status": "error",
+            "error": "requirement_extraction_failed",
+        }
+        assert receipt.status_code == 200, receipt.text
+        assert receipt.json() == {
+            "schema_version": "1.0",
+            "runtime_id": "requirement-manager",
+            "company_id": company_id,
+            "run_id": run_id,
+            "state": "failed",
+            "response": response,
+        }
+        assert replay.status_code == 200, replay.text
+        assert replay.content == first.content
+        async with sessions() as session:
+            assert await session.scalar(select(Meeting).limit(1)) is None
+            assert await session.scalar(select(Requirement).limit(1)) is None
+            assert await session.scalar(select(RequirementEventOutbox).limit(1)) is None
 
 
 async def _seed_native_work(

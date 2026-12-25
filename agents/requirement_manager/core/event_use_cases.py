@@ -6,8 +6,11 @@ from typing import Protocol
 
 from shared.observability.privacy import hash_identifier
 from shared.schemas.event import Event, EventTypes
+from shared.schemas.event_payloads import MeetingUploadedPayload
 from shared.utils.logger import get_logger
 
+from .domain.meeting_source import NATIVE_EXECUTOR_SOURCE, InvalidMeetingMetadataError
+from .extractor import RequirementExtractionError
 from .unit_of_work_ports import RequirementUnitOfWork, RequirementUnitOfWorkFactory
 
 logger = get_logger("requirement-manager.event_use_cases")
@@ -32,6 +35,8 @@ class RequirementEventIngestAgent(Protocol):
         title: str | None = None,
         meeting_date: datetime | None = None,
         participants: list[str] | None = None,
+        context: str | None = None,
+        source_id: str | None = None,
     ) -> object:
         """Ingest meeting content through the requirement runtime boundary."""
 
@@ -85,7 +90,7 @@ class RequirementManagerEventUseCase:
                 "event_handler_failed",
                 event_type=event.event_type,
                 event_id=event.event_id,
-                error=str(exc),
+                error_type=type(exc).__name__,
             )
             raise
 
@@ -160,34 +165,36 @@ class RequirementManagerEventUseCase:
         return []
 
     async def _handle_meeting_uploaded(self, event: Event) -> list[Event]:
-        payload = event.payload
-        content = payload.get("content")
-        source = payload.get("source", "event")
-        title = payload.get("title")
-        meeting_date = payload.get("meeting_date")
-        participants = payload.get("participants", [])
-
-        if not content:
+        if not event.payload.get("content"):
             logger.warning("meeting_uploaded_missing_content", event_id=event.event_id)
             return []
+
+        try:
+            meeting = MeetingUploadedPayload.model_validate(event.payload)
+        except ValueError:
+            raise InvalidMeetingMetadataError() from None
+        if meeting.source == NATIVE_EXECUTOR_SOURCE:
+            raise InvalidMeetingMetadataError()
 
         logger.info(
             "meeting_uploaded_received",
             event_id=event.event_id,
-            title_hash=hash_identifier(title),
-            title_length=len(str(title or "")),
-            content_length=len(content),
+            title_hash=hash_identifier(meeting.title),
+            title_length=len(meeting.title or ""),
+            content_length=len(meeting.content),
         )
 
         try:
             async with self._uow_factory() as uow:
                 result = await self._agent.ingest_meeting_with_uow(
-                    content=content,
-                    source=source,
+                    content=meeting.content,
+                    source=meeting.source,
                     uow=uow,
-                    title=title,
-                    meeting_date=_parse_optional_datetime(meeting_date),
-                    participants=participants,
+                    title=meeting.title,
+                    meeting_date=_parse_optional_datetime(meeting.meeting_date),
+                    participants=meeting.participants,
+                    context=meeting.context,
+                    source_id=meeting.source_id,
                 )
                 await uow.commit()
 
@@ -199,11 +206,13 @@ class RequirementManagerEventUseCase:
                 requirements_count=result.requirements_extracted,
                 questions_count=result.questions_generated,
             )
+        except (InvalidMeetingMetadataError, RequirementExtractionError):
+            raise
         except Exception as exc:
             logger.error(
                 "meeting_processing_failed",
                 event_id=event.event_id,
-                error=str(exc),
+                error_type=type(exc).__name__,
             )
 
         return []

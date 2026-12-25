@@ -125,10 +125,7 @@ class RequirementManagerAgent(BaseAgent):
             llm=llm_gateway,
             system_prompt_resolver=resolve_agent_system_prompt,
         )
-        self._ingest_workflow = RequirementMeetingIngestWorkflow(
-            extractor=self._extractor,
-            vector_index=self._vector_store,
-        )
+        self._ingest_workflow = RequirementMeetingIngestWorkflow(extractor=self._extractor)
         self._mutation_workflow = RequirementMutationWorkflow()
         self._messenger = messenger
         self._card_renderer = card_renderer
@@ -141,6 +138,7 @@ class RequirementManagerAgent(BaseAgent):
             event_publisher=self._outbox_delivery,
         )
         self._ingest_side_effects = RequirementIngestSideEffectUseCase(
+            vector_index=self._vector_store,
             event_publisher=self._outbox_delivery,
             notifier=notification_service,
             notification_channel=NotificationChannel.FEISHU,

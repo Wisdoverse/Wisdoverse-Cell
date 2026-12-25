@@ -1192,7 +1192,7 @@ def test_requirement_agent_event_dispatch_delegates_to_application_use_case() ->
     assert "class RequirementManagerEventUseCase" in use_case_source
     assert "EventTypes.MEETING_UPLOADED" in use_case_source
     assert "coordinator_dispatch_received" in use_case_source
-    assert "hash_identifier(title)" in use_case_source
+    assert "hash_identifier(meeting.title)" in use_case_source
     assert "await self._agent.ingest_meeting_with_uow(" in use_case_source
     assert "RequirementUnitOfWorkFactory" in use_case_source
     assert "async with self._uow_factory() as uow" in use_case_source
@@ -1222,7 +1222,7 @@ def test_requirement_ingest_uses_explicit_unit_of_work_boundary() -> None:
     assert "class RequirementOutboxWriter(Protocol)" in port_source
     assert "class IngestResult" in workflow_source
     assert "class RequirementExtractorPort(Protocol)" in workflow_source
-    assert "class RequirementVectorIndexPort(Protocol)" in workflow_source
+    assert "RequirementVectorIndexPort" not in workflow_source
     assert "class RequirementMeetingIngestWorkflow" in workflow_source
     assert "source_metadata.meeting_draft(raw_content=content)" in workflow_source
     assert "requirement_drafts = list(extraction_plan.requirements)" in workflow_source
@@ -1233,7 +1233,7 @@ def test_requirement_ingest_uses_explicit_unit_of_work_boundary() -> None:
     assert "OpenQuestion(" not in workflow_source
     assert "create_requirements_extracted_event" in workflow_source
     assert "await uow.outbox.stage(extracted_event)" in workflow_source
-    assert "await self._vector_index.add_requirements_batch" in workflow_source
+    assert "add_requirements_batch" not in workflow_source
     assert "class SqlAlchemyRequirementUnitOfWork" in adapter_source
     assert "SqlAlchemyRequirementMeetingStore(session)" in adapter_source
     assert "SqlAlchemyRequirementStore(session)" in adapter_source
@@ -1308,6 +1308,9 @@ def test_requirement_ingest_side_effects_use_application_boundaries() -> None:
     assert "class RequirementIngestNotifierPort(Protocol)" in use_case_source
     assert "class RequirementIngestEventPublisherPort(Protocol)" in use_case_source
     assert "class RequirementIngestSideEffectUseCase" in use_case_source
+    assert "class RequirementVectorIndexPort(Protocol)" in use_case_source
+    assert "await self._vector_index.add_requirements_batch" in use_case_source
+    assert "publication.search_index_documents()" in use_case_source
     assert "class RequirementSessionExtractionCardUseCase" in use_case_source
     assert "await self._event_publisher.publish_staged_event" in use_case_source
     assert "await self._notifier.send" in use_case_source
@@ -1910,7 +1913,7 @@ def test_requirement_extraction_materialization_rules_live_in_domain_service() -
     assert "Requirement(" in requirement_store_source
     assert "requirement.requirement_kwargs()" in requirement_store_source
     assert "publication = self._publication_policy.build(" in workflow_source
-    assert "publication.search_index_documents()" in workflow_source
+    assert "publication.search_index_documents()" not in workflow_source
     assert "payload=publication.event_payload()" in workflow_source
     assert "extraction_plan.materialize_open_questions(" in workflow_source
     assert "OpenQuestion(**question.open_question_kwargs())" not in workflow_source

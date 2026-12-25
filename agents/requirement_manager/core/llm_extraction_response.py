@@ -48,14 +48,20 @@ class LLMExtractionResponse:
         """Parse a raw LLM response into local Requirement vocabulary."""
         cleaned = _strip_markdown_json_fence(response)
         data = json.loads(cleaned)
-        if not isinstance(data, Mapping):
-            return cls.empty()
+        rows = data.get("requirements") if isinstance(data, Mapping) else None
+        if not isinstance(rows, list):
+            raise ValueError("Expected a requirements list")
+
+        requirements: list[LLMExtractedRequirement] = []
+        for requirement in _mapping_items(rows):
+            title = requirement.get("title")
+            if isinstance(title, str) and title.strip() and len(title) <= 256 and "\x00" not in title:
+                requirements.append(_requirement_from_mapping(requirement, title=title))
+        if rows and not requirements:
+            raise ValueError("Expected at least one usable requirement")
 
         return cls(
-            requirements=tuple(
-                _requirement_from_mapping(requirement)
-                for requirement in _mapping_items(data.get("requirements"))
-            ),
+            requirements=tuple(requirements),
             decisions=tuple(
                 _decision_from_mapping(decision)
                 for decision in _mapping_items(data.get("decisions"))
@@ -65,11 +71,6 @@ class LLMExtractionResponse:
                 for question in _mapping_items(data.get("open_questions"))
             ),
         )
-
-    @classmethod
-    def empty(cls) -> "LLMExtractionResponse":
-        """Return an empty translated response."""
-        return cls(requirements=(), decisions=(), open_questions=())
 
 
 def _strip_markdown_json_fence(response: str) -> str:
@@ -91,13 +92,18 @@ def _mapping_items(value: Any) -> tuple[Mapping[str, Any], ...]:
 
 def _requirement_from_mapping(
     requirement: Mapping[str, Any],
+    *,
+    title: str,
 ) -> LLMExtractedRequirement:
+    description = _text(requirement.get("description"))
+    source_quote = _optional_text(requirement.get("source_quote"))
+    _validate_storable_text(description, source_quote)
     return LLMExtractedRequirement(
-        title=_text(requirement.get("title")),
-        description=_text(requirement.get("description")),
+        title=title,
+        description=description,
         category=_normalize_category(_text(requirement.get("category"), default="功能")),
         priority=_normalize_priority(_text(requirement.get("priority"), default="medium")),
-        source_quote=_optional_text(requirement.get("source_quote")),
+        source_quote=source_quote,
     )
 
 
@@ -109,10 +115,15 @@ def _decision_from_mapping(decision: Mapping[str, Any]) -> LLMExtractedDecision:
 
 
 def _question_from_mapping(question: Mapping[str, Any]) -> LLMExtractedQuestion:
-    return LLMExtractedQuestion(
-        question=_text(question.get("question")),
-        context=_optional_text(question.get("context")),
-    )
+    text = _text(question.get("question"))
+    context = _optional_text(question.get("context"))
+    _validate_storable_text(text, context)
+    return LLMExtractedQuestion(question=text, context=context)
+
+
+def _validate_storable_text(*values: str | None) -> None:
+    if any(value is not None and "\x00" in value for value in values):
+        raise ValueError("Extracted text contains a null character")
 
 
 def _normalize_category(category: str) -> str:

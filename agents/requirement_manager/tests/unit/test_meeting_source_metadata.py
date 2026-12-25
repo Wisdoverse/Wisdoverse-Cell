@@ -11,6 +11,14 @@ from agents.requirement_manager.core.domain.meeting_source import (
 )
 
 
+@pytest.mark.parametrize(("field", "limit"), [("source", 32), ("source_id", 64), ("title", 256)])
+def test_meeting_metadata_respects_storage_limits(field: str, limit: int) -> None:
+    values = {"source": "feishu", field: "a" * limit}
+    assert getattr(MeetingSourceMetadata.from_values(**values), field) == values[field]
+    with pytest.raises(ValueError, match="^invalid_meeting_metadata$"):
+        MeetingSourceMetadata.from_values(**{**values, field: "a" * (limit + 1)})
+
+
 def test_meeting_source_metadata_normalizes_inbound_values() -> None:
     meeting_date = datetime(2026, 5, 23, 9, 30, tzinfo=UTC)
 

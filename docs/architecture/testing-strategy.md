@@ -274,18 +274,15 @@ Line coverage is not the gate; transition and contract coverage are.
 
 ## 5. CI Gates
 
-The CI workflow runs:
+The [CI workflow](../../.github/workflows/ci.yml) runs Ruff, type checks, dependency checks,
+`make test-public`, `make test-roadmap` and selected broker tests.
+The migration job requires PostgreSQL acceptance and a clean Alembic round trip.
+The workflow also checks the gateway, agent image, frontend and browser flows.
+CodeQL runs separately.
 
-1. `ruff check agents/ shared/ services/` (lint, errors only).
-2. `pytest tests/ agents/*/tests/` (full regression).
-3. Architecture-boundary tests (subset of (2); blocks merge on its own).
-4. Per-agent OpenAPI snapshot diff.
-5. Alembic up/down on a clean DB (the migration tests above).
-6. Rust gateway tests (out of scope here).
-7. Frontend lint/tests/audit (out of scope here).
-8. CodeQL (security; out of scope here).
-
-A green run requires every gate green.
+Run `make test-python-full` for the wider Python regression suite.
+Check the OpenAPI snapshot diff when a public HTTP contract changes.
+Keep deployment checks, real-provider tests and business acceptance separate.
 
 ---
 
@@ -296,6 +293,9 @@ A green run requires every gate green.
 - Per-route P95/P99 SLOs are tracked in the observability dashboard
   (see [`observability-guidelines.md`](./observability-guidelines.md)).
 - Load tests are not part of the default regression gate.
+- The [intake benchmarks](../evidence/requirement-intake-recovery.md#http-measurements)
+  also run as correctness checks with timing disabled in the PostgreSQL job.
+  The job rejects missing or skipped cases.
 
 ---
 

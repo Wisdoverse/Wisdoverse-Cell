@@ -43,8 +43,7 @@ async def upload_content(
     logger.info(
         "meeting_uploaded",
         meeting_id=result.meeting_id,
-        source=request.source,
-        requirements_count=result.requirements_extracted
+        requirements_count=result.requirements_extracted,
     )
 
     return IngestResponse(
@@ -72,19 +71,11 @@ async def feishu_webhook(
         meeting_time=request.meeting_time,
     )
 
-    if result.deduplicated:
-        logger.info("meeting_already_exists", meeting_id=request.meeting_id)
-        return IngestResponse(
-            meeting_id=result.meeting_id,
-            requirements_extracted=result.requirements_extracted,
-            questions_generated=result.questions_generated,
-        )
-
     logger.info(
         "feishu_meeting_received",
         meeting_id=result.meeting_id,
-        feishu_meeting_id=request.meeting_id,
-        requirements_count=result.requirements_extracted
+        requirements_count=result.requirements_extracted,
+        deduplicated=result.deduplicated,
     )
 
     return IngestResponse(

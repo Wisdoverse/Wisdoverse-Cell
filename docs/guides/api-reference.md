@@ -421,6 +421,23 @@ Primary prefix: `/api/v1`.
 | `GET` | `/admin/circuit-breaker` | LLM circuit breaker state |
 | `POST` | `/admin/circuit-breaker/reset` | Reset LLM circuit breaker |
 
+### Meeting intake outcomes
+
+The upload source accepts 32 characters. The Feishu meeting ID accepts 64.
+Both the upload title and the Feishu topic accept 256.
+Longer fields return HTTP 422 before extraction.
+The same check rejects embedded null characters in submitted text, source identifiers and participant names.
+
+An explicit empty requirements list can produce HTTP 200 with zero requirements.
+An unavailable extractor or unusable response returns HTTP 500 with code `internal.error`.
+The synchronous `/agent/request` ingest action returns `status: error` with
+`requirement_extraction_failed` or `invalid_meeting_metadata` for these failures.
+
+Repeat a Feishu submission with its original nonblank meeting ID.
+The response identifies the stored meeting and reports zero new requirements and questions.
+General uploads have no replay key.
+See [intake recovery](../runbooks/product-governance.md#recover-requirement-intake) before retrying an ambiguous response.
+
 ## Project Management Capability API
 
 | Method | Path | Purpose |

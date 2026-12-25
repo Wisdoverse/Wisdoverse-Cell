@@ -1,37 +1,15 @@
+"""Measure successful Requirement Manager HTTP operations.
+
+Use the E2E infrastructure and mock the LLM and vector index writes.
 """
-Performance Benchmark Tests
-
-Measures and tracks performance of critical operations.
-Uses pytest-benchmark for statistical analysis.
-
-Run with:
-    pytest agents/requirement_manager/tests/benchmarks -v --benchmark-autosave
-    pytest agents/requirement_manager/tests/benchmarks -v --benchmark-compare
-
-Performance targets:
-    - Health check: < 10ms
-    - Requirements list: < 100ms
-    - Requirement detail: < 50ms
-    - Semantic search: < 200ms
-"""
-import sys
-from pathlib import Path
-
-_project_root = Path(__file__).parent.parent.parent.parent.parent
-if str(_project_root) not in sys.path:
-    sys.path.insert(0, str(_project_root))
 
 import asyncio
+from itertools import count
 
 import pytest
 
-# Skip if pytest-benchmark is not installed
 pytest.importorskip("pytest_benchmark")
-
-pytestmark = [
-    pytest.mark.benchmark,
-    pytest.mark.asyncio,
-]
+pytestmark = [pytest.mark.benchmark, pytest.mark.usefixtures("isolated_vector_index")]
 
 # Expose the client, its isolation fixtures, and benchmark inputs in this module.
 from agents.requirement_manager.tests.e2e import conftest as http_fixtures
@@ -42,284 +20,195 @@ test_event_bus = http_fixtures.test_event_bus
 mock_llm = http_fixtures.mock_llm
 sample_meeting_content = http_fixtures.sample_meeting_content
 _isolate_module_pools = http_fixtures._isolate_module_pools
+isolated_vector_index = http_fixtures.isolated_vector_index
+
+REQUIREMENTS_PATH = "/api/v1/requirements"
+REVIEWER = "benchmark-reviewer"
+READ_ROUNDS = 20  # Keep requests below the per-client rate limit.
+WRITE_ROUNDS = 5
 
 
 def run_async(coro):
-    """Helper to run async code in benchmark - returns result directly"""
+    """Run on the same event loop as the async fixtures."""
     return asyncio.get_event_loop().run_until_complete(coro)
 
 
+async def request_json(client, method, path, **kwargs):
+    response = await client.request(method, path, follow_redirects=False, **kwargs)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+async def upload_meeting(client, content, title):
+    result = await request_json(
+        client, "POST", "/api/v1/ingest/upload", json={"content": content, "title": title}
+    )
+    assert result["status"] == "ok"
+    assert result["meeting_id"].startswith("mtg_")
+    assert result["requirements_extracted"] > 0
+    assert result["questions_generated"] >= 0
+    return result
+
+
+async def list_requirements(client, *, page_size=20, status=None):
+    params = {"page": 1, "page_size": page_size}
+    if status is not None:
+        params["status"] = status
+    result = await request_json(client, "GET", REQUIREMENTS_PATH, params=params)
+    assert result["page"] == 1
+    assert result["page_size"] == page_size
+    assert len(result["items"]) == min(result["total"], page_size)
+    return result
+
+
+async def resolve_pending_requirements(client, meeting_counts):
+    items = (await list_requirements(client, page_size=100, status="pending"))["items"]
+    pending = []
+    for meeting_id, expected_count in meeting_counts.items():
+        matches = [item for item in items if meeting_id in item["source_meeting_ids"]]
+        assert len(matches) == expected_count, meeting_id
+        pending.extend(matches)
+    assert all(item["status"] == "pending" and item["id"].startswith("req_") for item in pending)
+    assert len({item["id"] for item in pending}) == len(pending)
+    return pending
+
+
+async def seed_pending_requirements(client, content, *, meetings=1):
+    meeting_counts = {}
+    for number in range(meetings):
+        title = f"Benchmark meeting {number}"
+        result = await upload_meeting(client, f"{title}\n{content}", title)
+        assert result["meeting_id"] not in meeting_counts
+        meeting_counts[result["meeting_id"]] = result["requirements_extracted"]
+    return await resolve_pending_requirements(client, meeting_counts)
+
+
+async def confirm_requirement(client, requirement_id):
+    result = await request_json(
+        client,
+        "PUT",
+        f"{REQUIREMENTS_PATH}/{requirement_id}/confirm",
+        json={"confirmed_by": REVIEWER},
+    )
+    assert result["id"] == requirement_id
+    assert result["status"] == "confirmed"
+    assert result["confirmed_by"] == REVIEWER
+
+
 class TestAPILatencyBenchmarks:
-    """API endpoint latency benchmarks"""
-
-    def _benchmark_get(self, client, benchmark, path: str):
-        """Helper to benchmark GET requests"""
-        async def make_request():
-            resp = await client.get(path)
-            assert resp.status_code == 200
-            return resp
-        return benchmark(lambda: run_async(make_request()))
-
     def test_health_check_latency(self, client, benchmark):
-        """
-        Benchmark: Health check endpoint
-        Target: < 10ms (P95)
-        """
-        result = self._benchmark_get(client, benchmark, "/health")
-        assert result.status_code == 200
+        async def check_health():
+            result = await request_json(client, "GET", "/health")
+            assert result["status"] == "alive"
+
+        benchmark.pedantic(lambda: run_async(check_health()), rounds=READ_ROUNDS)
 
     def test_api_info_latency(self, client, benchmark):
-        """
-        Benchmark: API info endpoint
-        Target: < 10ms (P95)
-        """
-        result = self._benchmark_get(client, benchmark, "/api")
-        assert result.status_code == 200
+        async def get_api_info():
+            result = await request_json(client, "GET", "/api/v1")
+            assert result["api_version"] == "v1"
+            assert REQUIREMENTS_PATH in result["endpoints"]["requirements"]
+
+        benchmark.pedantic(lambda: run_async(get_api_info()), rounds=READ_ROUNDS)
 
     def test_requirements_list_empty_latency(self, client, benchmark):
-        """
-        Benchmark: Requirements list (empty database)
-        Target: < 50ms (P95)
-        """
-        result = self._benchmark_get(client, benchmark, "/api/requirements")
-        assert result.status_code == 200
+        async def list_empty():
+            result = await list_requirements(client)
+            assert result["total"] == 0
+            assert result["items"] == []
+
+        benchmark.pedantic(lambda: run_async(list_empty()), rounds=READ_ROUNDS)
 
     def test_requirements_list_with_data_latency(
-        self,
-        client,
-        mock_llm,
-        sample_meeting_content,
-        benchmark,
+        self, client, mock_llm, sample_meeting_content, benchmark
     ):
-        """
-        Benchmark: Requirements list (with data)
-        Target: < 100ms (P95)
-        """
-        # Setup: Create some requirements
-        async def setup():
-            for i in range(10):
-                await client.post("/api/ingest/upload", json={
-                    "content": f"Benchmark meeting {i}: 需求内容 {i}",
-                    "source": "upload",
-                    "title": f"Benchmark {i}"
-                })
+        pending = run_async(seed_pending_requirements(client, sample_meeting_content, meetings=4))
+        expected_ids = {item["id"] for item in pending}
 
-        run_async(setup())
+        async def list_populated():
+            result = await list_requirements(client)
+            assert result["total"] == len(expected_ids)
+            assert {item["id"] for item in result["items"]} == expected_ids
 
-        async def list_requirements():
-            resp = await client.get("/api/requirements", params={
-                "page": 1,
-                "page_size": 20
-            })
-            assert resp.status_code == 200
-            return resp
+        benchmark.pedantic(lambda: run_async(list_populated()), rounds=READ_ROUNDS)
 
-        result = benchmark(lambda: run_async(list_requirements()))
-        assert result.status_code == 200
-
-    def test_requirement_detail_latency(
-        self,
-        client,
-        mock_llm,
-        sample_meeting_content,
-        benchmark,
-    ):
-        """
-        Benchmark: Single requirement detail
-        Target: < 50ms (P95)
-        """
-        # Setup: Create a requirement
-        async def setup():
-            resp = await client.post("/api/ingest/upload", json={
-                "content": sample_meeting_content,
-                "source": "upload",
-                "title": "Detail benchmark"
-            })
-            assert resp.status_code == 200
-
-            resp = await client.get("/api/requirements")
-            items = resp.json().get("items", [])
-            return items[0]["id"] if items else None
-
-        req_id = run_async(setup())
-        if not req_id:
-            pytest.skip("No requirement created")
+    def test_requirement_detail_latency(self, client, mock_llm, sample_meeting_content, benchmark):
+        expected = run_async(seed_pending_requirements(client, sample_meeting_content))[0]
 
         async def get_detail():
-            resp = await client.get(f"/api/requirements/{req_id}")
-            assert resp.status_code == 200
-            return resp
+            result = await request_json(client, "GET", f"{REQUIREMENTS_PATH}/{expected['id']}")
+            assert result["id"] == expected["id"]
+            assert result["title"] == expected["title"]
+            assert result["source_meeting_ids"] == expected["source_meeting_ids"]
+            assert result["status"] == "pending"
 
-        result = benchmark(lambda: run_async(get_detail()))
-        assert result.status_code == 200
+        benchmark.pedantic(lambda: run_async(get_detail()), rounds=READ_ROUNDS)
 
-    def test_requirements_filter_latency(
-        self,
-        client,
-        mock_llm,
-        benchmark,
-    ):
-        """
-        Benchmark: Filtered requirements query
-        Target: < 100ms (P95)
-        """
-        # Setup: Create mixed status requirements
-        async def setup():
-            for i in range(5):
-                resp = await client.post("/api/ingest/upload", json={
-                    "content": f"Filter benchmark {i}: 功能需求 {i}",
-                    "source": "upload",
-                    "title": f"Filter {i}"
-                })
-                if resp.status_code == 200:
-                    data = resp.json()
-                    req_ids = data.get("requirement_ids", [])
-                    if req_ids and i % 2 == 0:
-                        await client.put(f"/api/requirements/{req_ids[0]}/confirm", json={
-                            "confirmed_by": "benchmark"
-                        })
+    def test_requirements_filter_latency(self, client, mock_llm, sample_meeting_content, benchmark):
+        pending = run_async(seed_pending_requirements(client, sample_meeting_content))
+        confirmed, *remaining = pending
+        expected_ids = {item["id"] for item in remaining}
+        assert expected_ids
+        run_async(confirm_requirement(client, confirmed["id"]))
 
-        run_async(setup())
+        async def list_pending():
+            result = await list_requirements(client, status="pending")
+            assert result["total"] == len(expected_ids)
+            assert {item["id"] for item in result["items"]} == expected_ids
+            assert all(item["status"] == "pending" for item in result["items"])
 
-        async def filtered_query():
-            resp = await client.get("/api/requirements", params={
-                "status": "pending",
-                "page": 1,
-                "page_size": 10
-            })
-            assert resp.status_code == 200
-            return resp
-
-        result = benchmark(lambda: run_async(filtered_query()))
-        assert result.status_code == 200
+        benchmark.pedantic(lambda: run_async(list_pending()), rounds=READ_ROUNDS)
 
 
 class TestUploadBenchmarks:
-    """Upload operation benchmarks"""
+    def test_meeting_upload_latency(self, client, mock_llm, sample_meeting_content, benchmark):
+        numbers = count(1)
+        meeting_counts = {}
 
-    def test_meeting_upload_latency(
-        self,
-        client,
-        mock_llm,
-        sample_meeting_content,
-        benchmark,
-    ):
-        """
-        Benchmark: Meeting upload (with mock LLM)
-        Target: < 500ms (P95) - mock LLM, real DB
-        """
-        counter = [0]
+        def prepare_upload():
+            title = f"Upload benchmark {next(numbers)}"
+            return (f"{title}\n{sample_meeting_content}", title), {}
 
-        async def upload():
-            counter[0] += 1
-            resp = await client.post("/api/ingest/upload", json={
-                "content": f"Benchmark {counter[0]}: {sample_meeting_content[:200]}",
-                "source": "upload",
-                "title": f"Upload benchmark {counter[0]}"
-            })
-            return resp
+        def upload(content, title):
+            result = run_async(upload_meeting(client, content, title))
+            assert result["meeting_id"] not in meeting_counts
+            meeting_counts[result["meeting_id"]] = result["requirements_extracted"]
 
-        result = benchmark(lambda: run_async(upload()))
-        # May be 200 (success) or other status (depends on mock LLM)
-        assert result.status_code in [200, 500, 422]
+        benchmark.pedantic(upload, setup=prepare_upload, rounds=WRITE_ROUNDS)
+        run_async(resolve_pending_requirements(client, meeting_counts))
 
 
 class TestConfirmRejectBenchmarks:
-    """Requirement lifecycle operation benchmarks"""
+    def test_confirm_latency(self, client, mock_llm, sample_meeting_content, benchmark):
+        pending = run_async(seed_pending_requirements(client, sample_meeting_content, meetings=3))
+        assert len(pending) >= WRITE_ROUNDS
+        pending_ids = iter(item["id"] for item in pending)
 
-    def test_confirm_latency(
-        self,
-        client,
-        mock_llm,
-        sample_meeting_content,
-        benchmark,
-    ):
-        """
-        Benchmark: Requirement confirmation
-        Target: < 100ms (P95)
-        """
-        # Setup: Create requirements pool
-        req_ids = []
+        def prepare_confirmation():
+            return (next(pending_ids),), {}
 
-        async def setup():
-            for i in range(20):
-                resp = await client.post("/api/ingest/upload", json={
-                    "content": f"Confirm benchmark {i}: 需求 {i}",
-                    "source": "upload",
-                    "title": f"Confirm {i}"
-                })
-                if resp.status_code == 200:
-                    ids = resp.json().get("requirement_ids", [])
-                    req_ids.extend(ids)
-
-        run_async(setup())
-
-        if not req_ids:
-            pytest.skip("No requirements created")
-
-        idx = [0]
-
-        async def confirm():
-            if idx[0] >= len(req_ids):
-                idx[0] = 0  # Cycle through (some may already be confirmed)
-            req_id = req_ids[idx[0]]
-            idx[0] += 1
-            resp = await client.put(f"/api/requirements/{req_id}/confirm", json={
-                "confirmed_by": "benchmark"
-            })
-            return resp
-
-        benchmark(lambda: run_async(confirm()))
+        benchmark.pedantic(
+            lambda requirement_id: run_async(confirm_requirement(client, requirement_id)),
+            setup=prepare_confirmation,
+            rounds=WRITE_ROUNDS,
+        )
 
 
 class TestExportBenchmarks:
-    """Export operation benchmarks"""
-
-    def test_prd_export_latency(
-        self,
-        client,
-        mock_llm,
-        sample_meeting_content,
-        benchmark,
-    ):
-        """
-        Benchmark: PRD export
-        Target: < 500ms (P95)
-        """
-        # Setup: Create and confirm some requirements
-        async def setup():
-            for i in range(5):
-                resp = await client.post("/api/ingest/upload", json={
-                    "content": f"PRD benchmark {i}: 功能需求 {i}",
-                    "source": "upload",
-                    "title": f"PRD {i}"
-                })
-                if resp.status_code == 200:
-                    ids = resp.json().get("requirement_ids", [])
-                    for req_id in ids:
-                        await client.put(f"/api/requirements/{req_id}/confirm", json={
-                            "confirmed_by": "benchmark"
-                        })
-
-        run_async(setup())
+    def test_prd_export_latency(self, client, mock_llm, sample_meeting_content, benchmark):
+        pending = run_async(seed_pending_requirements(client, sample_meeting_content))
+        confirmed = pending[:-1]
+        assert confirmed
+        for item in confirmed:
+            run_async(confirm_requirement(client, item["id"]))
+        expected_prd = (http_fixtures.FIXTURES_DIR / "generate_prd.json").read_text().strip()
 
         async def export_prd():
-            resp = await client.get("/api/export/prd")
-            return resp
+            result = await request_json(
+                client, "GET", "/api/v1/export/prd", params={"status": "confirmed"}
+            )
+            assert result["requirements_count"] == len(confirmed)
+            assert result["format"] == "markdown"
+            assert result["content"] == expected_prd
 
-        result = benchmark(lambda: run_async(export_prd()))
-        assert result.status_code in [200, 404]  # 404 if no confirmed requirements
-
-
-# Performance thresholds for CI validation
-PERFORMANCE_THRESHOLDS = {
-    "test_health_check_latency": {"max_mean": 0.010},  # 10ms
-    "test_api_info_latency": {"max_mean": 0.010},  # 10ms
-    "test_requirements_list_empty_latency": {"max_mean": 0.050},  # 50ms
-    "test_requirements_list_with_data_latency": {"max_mean": 0.100},  # 100ms
-    "test_requirement_detail_latency": {"max_mean": 0.050},  # 50ms
-    "test_requirements_filter_latency": {"max_mean": 0.100},  # 100ms
-    "test_meeting_upload_latency": {"max_mean": 0.500},  # 500ms
-    "test_confirm_latency": {"max_mean": 0.100},  # 100ms
-    "test_prd_export_latency": {"max_mean": 0.500},  # 500ms
-}
+        benchmark.pedantic(lambda: run_async(export_prd()), rounds=READ_ROUNDS)
