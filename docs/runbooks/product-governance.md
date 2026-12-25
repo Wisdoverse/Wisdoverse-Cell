@@ -53,6 +53,19 @@ When the scheduler finds an expired heartbeat lease, it reports
 `execution_recovery_required` and the run ID. Use that run ID for operator
 reconciliation. Budget stays reserved until settlement.
 
+Before upgrading the [settlement lock order](../evidence/control-plane-command-connections.md#claim-and-settlement-order), pause new runs and recovery commands.
+Drain active requests on every API replica.
+Check failed Run requests against their run IDs, adapter receipts and budget reservations.
+A database deadlock can roll back settlement after the adapter finishes.
+Reconcile any outstanding effect before you close an expired execution.
+Do not repeat the external action to repair the ledger.
+Use an operator with `execution:recover` for the affected company.
+After reconciliation, send `POST /api/v1/control-plane/executions/{run_id}/recover` with `company_id`, a redacted `reason` and `effects_reconciled: true`.
+Recovery closes the run as failed and charges the reserved ceiling as an estimate.
+Verify the terminal audit and the charge for each applicable budget.
+Resume traffic after all replicas use the same lock order.
+Follow the same drain procedure before rollback.
+
 For rollout, stop the polling workers and let active calls settle. Apply the
 heartbeat review migration before starting upgraded API instances. Switch all
 scheduler traffic to those instances before restarting the workers. Compare

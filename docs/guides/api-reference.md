@@ -239,6 +239,7 @@ Mounted at `/api/v1/control-plane` when `CONTROL_PLANE_ENABLED=true`.
 | `GET` | `/budgets/policies/{budget_id}` | Read one budget policy |
 | `PATCH` | `/budgets/policies/{budget_id}` | Update budget limit, threshold, status, model allowlist, or metadata |
 | `GET` | `/budgets/usage` | List budget usage records |
+| `POST` | `/executions/{run_id}/recover` | Close an expired execution after [operator reconciliation](../runbooks/product-governance.md#execution-decisions-and-recovery). Requires `execution:recover` in the same company. |
 | `GET` | `/audit-events` | List append-only audit events |
 | `GET` | `/timeline` | Merge audit, approval, and budget evidence |
 | `GET` | `/companies/{company_id}/template` | Export a portable company template with secret scrubbing |

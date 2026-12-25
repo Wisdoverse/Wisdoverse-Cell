@@ -197,6 +197,11 @@ HTTP workers page opted-in active roles in a company. The [operator
 runbook](../runbooks/product-governance.md#execution-decisions-and-recovery)
 covers role policy changes, recovery, rollout and rollback.
 
+The [PostgreSQL settlement tests](../evidence/control-plane-command-connections.md#claim-and-settlement-order)
+hold a claim open during normal completion and operator recovery.
+Both paths wait for the company before locking the lease and reservation.
+Each test checks one recorded effect, one charge and one terminal audit event.
+
 - Atomically claim the selected work item/due execution; bound leases,
   concurrency, timeout, retry/backoff and abandoned-run reconciliation.
   Concurrent ticks, redelivery and worker restarts must not duplicate the

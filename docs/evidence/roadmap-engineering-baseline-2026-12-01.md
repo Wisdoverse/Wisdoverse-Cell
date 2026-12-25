@@ -731,3 +731,10 @@ The [PJM evidence](pjm-approved-writes.md) covers confirmed OpenProject IDs, los
 The archive counter measured 155,987 implementation lines after this change, up 1,352 from `71b11c2`.
 The gap to 74,331 lines is 81,656. The recovery work adds no table, worker or queue.
 The failure subsets cover two plan shapes. They do not prove all workflows or historical fixes.
+
+## Concurrent execution settlement on 2026-12-25
+
+The [command sample](control-plane-command-connections.md#concurrent-command-sample) verified 9 of 24 attempts on `e2377f1` and 24 of 24 with company-first settlement.
+Six baseline attempts started a process without recording a charge. The revised path recorded one charge per process.
+The archive counter measured 156,008 implementation lines, up 21 from `e2377f1`.
+The gap to 74,331 lines is 81,677. The 100× end-to-end target remains open.
