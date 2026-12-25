@@ -10,6 +10,7 @@ from shared.utils.logger import get_logger
 
 from ..models.schemas import TaskCheckResult, WBSResult
 from .config import PJMCoreConfig
+from .domain.openproject_write import OpenProjectWritePlan
 from .prompts import (
     DECOMPOSE_SYSTEM_PROMPT,
     TASK_CHECK_SYSTEM_PROMPT,
@@ -18,6 +19,12 @@ from .prompts import (
 )
 
 logger = get_logger("pjm_agent.decompose")
+
+
+def _parse_model_json(raw: str) -> object:
+    text = raw.strip()
+    match = re.search(r"```(?:json)?\s*([\s\S]*?)```", text)
+    return json.loads(match.group(1).strip() if match else text)
 
 
 class DecomposeError(Exception):
@@ -50,7 +57,6 @@ class DecomposeService:
             assignee=assignee,
         )
 
-        last_error: Exception | None = None
         for attempt in range(2):
             try:
                 raw = await self._llm.complete(
@@ -73,26 +79,21 @@ class DecomposeService:
                     tasks=sum(len(s.children) for s in result.subtasks),
                 )
                 return result
-            except Exception as e:
-                last_error = e
+            except Exception as exc:
                 logger.warning(
                     "decompose_attempt_failed",
                     wp_id=wp_id,
                     attempt=attempt + 1,
-                    error=str(e),
+                    error_type=type(exc).__name__,
                 )
 
-        raise DecomposeError(f"Decomposition failed for wp_id={wp_id}: {last_error}")
+        raise DecomposeError(f"Decomposition failed for wp_id={wp_id}")
 
     @staticmethod
     def _parse_response(raw: str) -> WBSResult:
-        text = raw.strip()
-        # Strip markdown code fences if present
-        match = re.search(r"```(?:json)?\s*([\s\S]*?)```", text)
-        if match:
-            text = match.group(1).strip()
-        data = json.loads(text)
-        return WBSResult.model_validate(data)
+        result = WBSResult.model_validate(_parse_model_json(raw))
+        OpenProjectWritePlan.from_result(result.model_dump())
+        return result
 
     async def check_task_detail(
         self,
@@ -109,7 +110,6 @@ class DecomposeService:
             assignee=assignee,
         )
 
-        last_error: Exception | None = None
         for attempt in range(2):
             try:
                 raw = await self._llm.complete(
@@ -132,22 +132,19 @@ class DecomposeService:
                     subtask_count=len(result.subtasks),
                 )
                 return result
-            except Exception as e:
-                last_error = e
+            except Exception as exc:
                 logger.warning(
                     "task_check_attempt_failed",
                     wp_id=wp_id,
                     attempt=attempt + 1,
-                    error=str(e),
+                    error_type=type(exc).__name__,
                 )
 
-        raise DecomposeError(f"Task check failed for wp_id={wp_id}: {last_error}")
+        raise DecomposeError(f"Task check failed for wp_id={wp_id}")
 
     @staticmethod
     def _parse_task_check_response(raw: str) -> TaskCheckResult:
-        text = raw.strip()
-        match = re.search(r"```(?:json)?\s*([\s\S]*?)```", text)
-        if match:
-            text = match.group(1).strip()
-        data = json.loads(text)
-        return TaskCheckResult.model_validate(data)
+        result = TaskCheckResult.model_validate(_parse_model_json(raw))
+        if not result.detailed:
+            OpenProjectWritePlan.from_result({"type": "task_refinement", **result.model_dump()})
+        return result

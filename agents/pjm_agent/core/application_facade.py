@@ -144,16 +144,21 @@ class PJMApplicationFacade:
     ) -> dict | None:
         return await self._require_decomposition().release_native_delivery(wp_id, release)
 
-    async def approve_decomposition(self, wp_id: int, approved_by: str) -> dict | None:
-        return await self._require_decomposition().approve_decomposition(wp_id, approved_by)
+    async def approve_decomposition(
+        self, wp_id: int, approved_by: str, *, proposal_id: str | None = None
+    ) -> dict | None:
+        return await self._require_decomposition().approve_decomposition(
+            wp_id, approved_by, proposal_id=proposal_id
+        )
 
     async def reject_decomposition(
-        self, wp_id: int, rejected_by: str, reason: str = ""
+        self, wp_id: int, rejected_by: str, reason: str = "", *, proposal_id: str | None = None
     ) -> dict | None:
         return await self._require_decomposition().reject_decomposition(
             wp_id,
             rejected_by,
             reason=reason,
+            proposal_id=proposal_id,
         )
 
     def _require_decomposition(self) -> Any:

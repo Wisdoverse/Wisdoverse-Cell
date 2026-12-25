@@ -126,18 +126,10 @@ Event(
 
 ### Inter-Agent Communication
 
-Agents MUST NOT directly import Python code from other independently deployed
-agents. Use explicit service boundaries:
-
-```python
-# Synchronous calls: AgentClient over HTTP REST
-from shared.infra.agent_client import PMAgentClient
-client = PMAgentClient()  # URL comes from settings
-result = await client.approve_decomposition(wp_id=42, operator="alice")
-
-# Asynchronous collaboration: EventBus over Redis Streams
-await event_bus.publish(Event(event_type="pm.decomposition_completed", ...))
-```
+Do not import Python code from another independently deployed agent.
+Use [typed HTTP clients](docs/guides/api-reference.md#agentclient-pattern) for synchronous calls.
+Pass the reviewed `proposal_id` and the human operator ID for PJM decisions.
+Use the [event catalog](docs/guides/event-catalog.md) for asynchronous contracts.
 
 See [ADR-0004](./docs/adr/0004-inter-agent-http-communication.md).
 

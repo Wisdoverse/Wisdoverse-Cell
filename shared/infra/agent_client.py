@@ -140,25 +140,37 @@ class AgentClient:
                 raise
 
 
+class _PJMHTTPClient(AgentClient):
+    def _headers(self, trace_id: str | None = None) -> dict[str, str]:
+        headers = super()._headers(trace_id)
+        if self.base_url == settings.pjm_agent_url.rstrip("/") and settings.pm_api_key:
+            headers["X-API-Key"] = settings.pm_api_key
+        return headers
+
+
 class PMAgentClient:
     """Typed client for pjm_agent's decomposition API."""
 
     def __init__(self, base_url: str | None = None) -> None:
         url = base_url or settings.pjm_agent_url
-        self._client = AgentClient(url)
+        self._client = _PJMHTTPClient(url)
 
     async def approve_decomposition(
         self,
         wp_id: int,
         operator: str,
         *,
+        proposal_id: str | None = None,
         trace_id: str | None = None,
     ) -> dict | None:
         """Approve a work-package decomposition. Returns None on 404."""
+        body = {"operator": operator}
+        if proposal_id is not None:
+            body["proposal_id"] = proposal_id
         try:
             return await self._client.post(
                 f"/api/v1/pm/decompose/{wp_id}/approve",
-                json={"operator": operator},
+                json=body,
                 trace_id=trace_id,
             )
         except httpx.HTTPStatusError as exc:
@@ -173,13 +185,17 @@ class PMAgentClient:
         operator: str,
         reason: str = "",
         *,
+        proposal_id: str | None = None,
         trace_id: str | None = None,
     ) -> dict | None:
         """Reject a work-package decomposition. Returns None on 404."""
+        body = {"operator": operator, "reason": reason}
+        if proposal_id is not None:
+            body["proposal_id"] = proposal_id
         try:
             return await self._client.post(
                 f"/api/v1/pm/decompose/{wp_id}/reject",
-                json={"operator": operator, "reason": reason},
+                json=body,
                 trace_id=trace_id,
             )
         except httpx.HTTPStatusError as exc:

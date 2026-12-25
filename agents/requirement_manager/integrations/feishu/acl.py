@@ -90,7 +90,8 @@ class FeishuCardAction:
     requirement_ids: tuple[str, ...]
     reason: str
     reject_reason: str
-    work_package_id: Any
+    work_package_id: int
+    proposal_id: Any = None
 
     @classmethod
     def from_payload(cls, payload: Mapping[str, Any]) -> "FeishuCardAction":
@@ -99,9 +100,13 @@ class FeishuCardAction:
         value = _mapping(action.get("value"))
         form_value = _mapping(action.get("form_value"))
         operator = _mapping(payload.get("operator"))
+        operator_id = operator.get("open_id", payload.get("open_id"))
+        wp_id = value.get("wp_id")
+        if isinstance(wp_id, str):
+            wp_id = _int(wp_id, default=0)
         return cls(
             action_type=_text(value.get("action")),
-            operator_id=_text(operator.get("open_id")),
+            operator_id=operator_id if isinstance(operator_id, str) else "",
             requirement_id=_text(value.get("req_id")),
             page=_int(value.get("page"), default=1),
             chat_id=_text(value.get("chat_id")),
@@ -109,7 +114,8 @@ class FeishuCardAction:
             reason=_text(form_value.get("reason")) or _text(value.get("reason")),
             reject_reason=_text(form_value.get("reject_reason"))
             or _text(value.get("reject_reason")),
-            work_package_id=value.get("wp_id"),
+            work_package_id=wp_id if type(wp_id) is int else 0,
+            proposal_id=value.get("proposal_id"),
         )
 
     @property
@@ -125,7 +131,7 @@ class FeishuCardAction:
     @property
     def has_work_package_id(self) -> bool:
         """Return whether this callback names a PJM work package."""
-        return bool(self.work_package_id)
+        return self.work_package_id > 0
 
     @property
     def requirement_rejection_reason(self) -> str:
@@ -140,7 +146,7 @@ class FeishuCardAction:
     @property
     def decomposition_rejection_reason(self) -> str:
         """Return the PJM decomposition rejection reason."""
-        return self.reject_reason
+        return self.reject_reason or self.reason
 
     def requirement_ids_list(self) -> list[str]:
         """Return a mutable ID list for application-service boundaries."""

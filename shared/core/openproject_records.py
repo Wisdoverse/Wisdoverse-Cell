@@ -22,6 +22,9 @@ from __future__ import annotations
 
 from typing import Any, TypedDict
 
+DEFAULT_OPENPROJECT_USER_STORY_TYPE_ID = 272
+DEFAULT_OPENPROJECT_TASK_TYPE_ID = 267
+
 
 class OpenProjectLinkRef(TypedDict, total=False):
     """One link entry inside an OpenProject `_links` object."""

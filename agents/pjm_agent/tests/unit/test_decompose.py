@@ -5,7 +5,7 @@ Tests for LLM response parsing and decomposition retry logic.
 """
 
 import json
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -172,10 +172,41 @@ class TestDecomposeRetry:
         assert llm_gateway.complete.await_count == 2
 
     @pytest.mark.asyncio
-    async def test_succeeds_on_second_attempt(self, service, llm_gateway):
-        """When first attempt fails but second succeeds, returns result."""
+    @pytest.mark.parametrize(
+        ("operation", "options", "error_prefix"),
+        [
+            ("decompose", {"wp_type": "Feature"}, "Decomposition failed"),
+            ("check_task_detail", {}, "Task check failed"),
+        ],
+    )
+    async def test_retry_exhaustion_excludes_provider_response(
+        self, service, llm_gateway, operation, options, error_prefix
+    ):
+        provider_body = "provider-response-marker"
+        llm_gateway.complete = AsyncMock(side_effect=RuntimeError(provider_body))
+
+        with (
+            patch("agents.pjm_agent.core.decompose.logger") as logger,
+            pytest.raises(DecomposeError, match=error_prefix) as error,
+        ):
+            await getattr(service, operation)(wp_id=1, subject="Test", description="", **options)
+
+        assert llm_gateway.complete.await_count == 2
+        assert logger.warning.call_count == 2
+        assert provider_body not in repr((str(error.value), logger.mock_calls))
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("invalid_output", ["json", "story_subject", "task_subject"])
+    async def test_succeeds_on_second_attempt(self, service, llm_gateway, invalid_output):
         valid_json = json.dumps(_valid_wbs_dict())
-        llm_gateway.complete = AsyncMock(side_effect=["bad json", valid_json])
+        invalid_wbs = _valid_wbs_dict()
+        story = invalid_wbs["subtasks"][0]
+        if invalid_output == "story_subject":
+            story["subject"] = " "
+        elif invalid_output == "task_subject":
+            story["children"][0]["subject"] = " "
+        bad_response = "bad json" if invalid_output == "json" else json.dumps(invalid_wbs)
+        llm_gateway.complete = AsyncMock(side_effect=[bad_response, valid_json])
 
         result = await service.decompose(
             wp_id=1,
@@ -186,6 +217,36 @@ class TestDecomposeRetry:
 
         assert isinstance(result, WBSResult)
         assert llm_gateway.complete.await_count == 2
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "subjects",
+        [[], [" "], ["Write adapter"] * 11],
+        ids=["empty", "blank_subject", "too_many_tasks"],
+    )
+    async def test_task_check_retries_invalid_refinement(self, service, llm_gateway, subjects):
+        invalid = {
+            "detailed": False,
+            "reason": "Needs refinement",
+            "subtasks": [{"subject": subject, "estimated_hours": 4} for subject in subjects],
+        }
+        valid = {**invalid, "subtasks": [{"subject": "Write adapter", "estimated_hours": 4}]}
+        llm_gateway.complete = AsyncMock(side_effect=[json.dumps(invalid), json.dumps(valid)])
+
+        result = await service.check_task_detail(wp_id=1, subject="Test", description="")
+
+        assert [subtask.subject for subtask in result.subtasks] == ["Write adapter"]
+        assert llm_gateway.complete.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_task_check_accepts_detailed_task_without_subtasks(self, service, llm_gateway):
+        llm_gateway.complete = AsyncMock(return_value='{"detailed": true, "reason": "Complete"}')
+
+        result = await service.check_task_detail(wp_id=1, subject="Test", description="")
+
+        assert result.detailed
+        assert result.subtasks == []
+        llm_gateway.complete.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_uses_injected_decompose_model(self, llm_gateway):

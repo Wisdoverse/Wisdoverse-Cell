@@ -1,6 +1,6 @@
 # Wisdoverse Cell Product Roadmap
 
-Last updated: 2026-12-01
+Last updated: 2026-12-25
 
 Status: Active product delivery plan. Milestones below are planned acceptance
 work; existing components are identified separately. Owners and release dates
@@ -109,8 +109,8 @@ Additional PostgreSQL acceptance sources are [company reuse](../../tests/integra
 (1 case), [L1 evolution](../../tests/integration/test_evolution_loop_acceptance.py)
 (1 loop with 50 fixed paired cases), [recurring work](../../tests/integration/test_recurring_work_acceptance.py)
 (2 cases), [physical retention](../../tests/integration/test_physical_retention.py)
-(7 cases), and [Requirement Manager delivery handoff](../../tests/integration/test_requirement_delivery_handoff.py)
-(3 cases, with Redis and loopback HTTP in the two native cases). The [real-browser operator case](../../frontend/e2e/control-plane-real-api.spec.ts)
+(7 cases), and [delivery handoff](../../tests/integration/test_requirement_delivery_handoff.py)
+with PostgreSQL, Redis and loopback HTTP for native and operator paths. The [real-browser operator case](../../frontend/e2e/control-plane-real-api.spec.ts)
 adds one synthetic full-stack create-to-close flow.
 
 ## Delivery Order
@@ -263,7 +263,7 @@ do not replace Cell's approvals, budgets or company object ownership. No
 framework adoption or new provider roster is required for M0.
 
 The [OpenProject sync acceptance](../../tests/integration/test_requirement_delivery_handoff.py)
-follows 101 synthetic work packages through the operator API and Bitable projection to a pending PJM approval.
+follows 101 synthetic work packages through the operator API, Bitable projection, PJM approval and Dev handoff.
 One task has a child on the second page. Only the unrelated feature requests decomposition.
 Repeating the sync preserves the mapped records and the pending decision.
 The same test injects a second-page failure and a rejected Bitable write.
@@ -286,9 +286,19 @@ The combined read misses ID 3. OpenProject offset pagination provides no snapsho
 
 The [operator API reference](../guides/api-reference.md#openproject-sync-results) describes the reported outcomes.
 The [recovery runbook](../runbooks/product-governance.md#recover-an-openproject-projection) explains how to inspect pending creates.
-The legacy PJM path still needs write and recovery qualification after approval.
-The native requirement handoff has separate approved-write coverage above.
-External writes require the configured governance checks, idempotency, and an accountable role.
+
+### PJM approval and recovery
+
+The operator reviews a specific plan before PJM can create children.
+Both Feishu handlers pass the proposal ID and the reviewer ID to PJM.
+PJM saves one marker before each request and verifies the provider's child IDs.
+An interrupted write resumes the same approval. An uncertain create requires a unique matching receipt.
+Only a complete set of children permits a Dev event.
+
+The [delivery tests](../../tests/integration/test_requirement_delivery_handoff.py) cover competing decisions, failed writes and restart with a fresh PJM agent.
+The [local OpenProject results](../evidence/pjm-approved-writes.md) separate real API observations from injected failures.
+See the [review contract](../guides/api-reference.md#review-a-pjm-proposal) and [upgrade procedure](../runbooks/product-governance.md#recover-an-approved-pjm-write).
+The target deployment still needs live Feishu, project permissions, operator recovery and business acceptance.
 
 ## M3 — Measured Self-Evolution
 

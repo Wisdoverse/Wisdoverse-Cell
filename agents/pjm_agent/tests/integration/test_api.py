@@ -267,7 +267,7 @@ async def test_get_decomposition_not_found_sets_error_code(test_app, mock_agent)
 
 @pytest.mark.asyncio
 async def test_approve_decomposition_forwards_operator(test_app, mock_agent):
-    """POST /api/v1/pm/decompose/{wp_id}/approve preserves the operator identity."""
+    """POST /api/v1/pm/decompose/{wp_id}/approve preserves the operator identity and proposal ID."""
     mock_agent.approve_decomposition.return_value = {
         "subject": "Split feature",
         "story_count": 1,
@@ -278,7 +278,7 @@ async def test_approve_decomposition_forwards_operator(test_app, mock_agent):
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         resp = await client.post(
             "/api/v1/pm/decompose/123/approve",
-            json={"operator": "alice"},
+            json={"operator": "alice", "proposal_id": "proposal-1"},
         )
 
     assert resp.status_code == 200
@@ -286,6 +286,7 @@ async def test_approve_decomposition_forwards_operator(test_app, mock_agent):
     mock_agent.approve_decomposition.assert_awaited_once_with(
         123,
         approved_by="alice",
+        proposal_id="proposal-1",
     )
 
 
@@ -307,6 +308,7 @@ async def test_approve_decomposition_unavailable_sets_error_code(test_app, mock_
     mock_agent.approve_decomposition.assert_awaited_once_with(
         123,
         approved_by="alice",
+        proposal_id=None,
     )
 
 
@@ -331,19 +333,20 @@ async def test_approve_decomposition_surfaces_approval_error(test_app, mock_agen
     mock_agent.approve_decomposition.assert_awaited_once_with(
         123,
         approved_by="",
+        proposal_id=None,
     )
 
 
 @pytest.mark.asyncio
 async def test_reject_decomposition_forwards_reason(test_app, mock_agent):
-    """POST /api/v1/pm/decompose/{wp_id}/reject preserves the rejection reason."""
+    """POST /api/v1/pm/decompose/{wp_id}/reject preserves the rejection reason and proposal ID."""
     mock_agent.reject_decomposition.return_value = {"subject": "Split feature"}
 
     transport = ASGITransport(app=test_app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         resp = await client.post(
             "/api/v1/pm/decompose/123/reject",
-            json={"operator": "alice", "reason": "not useful"},
+            json={"operator": "alice", "reason": "not useful", "proposal_id": "proposal-1"},
         )
 
     assert resp.status_code == 200
@@ -352,6 +355,7 @@ async def test_reject_decomposition_forwards_reason(test_app, mock_agent):
         123,
         rejected_by="alice",
         reason="not useful",
+        proposal_id="proposal-1",
     )
 
 
@@ -374,6 +378,7 @@ async def test_reject_decomposition_unavailable_sets_error_code(test_app, mock_a
         123,
         rejected_by="alice",
         reason="not useful",
+        proposal_id=None,
     )
 
 
@@ -399,4 +404,5 @@ async def test_reject_decomposition_surfaces_approval_error(test_app, mock_agent
         123,
         rejected_by="",
         reason="not useful",
+        proposal_id=None,
     )

@@ -220,6 +220,21 @@ class OpenProjectClient:
         response.raise_for_status()
         return response.json()
 
+    async def get_project_type_ids(self, project_id: int) -> frozenset[int]:
+        """Get the enabled work package types for one project."""
+        result = await self.get(f"/api/v3/projects/{project_id}/types")
+        embedded = result.get("_embedded") if isinstance(result, dict) else None
+        elements = embedded.get("elements") if isinstance(embedded, dict) else None
+        if not isinstance(elements, list):
+            raise ValueError("openproject_project_types_invalid")
+        type_ids = set()
+        for element in elements:
+            type_id = element.get("id") if isinstance(element, dict) else None
+            if type(type_id) is not int or type_id <= 0 or type_id in type_ids:
+                raise ValueError("openproject_project_types_invalid")
+            type_ids.add(type_id)
+        return frozenset(type_ids)
+
     async def get_project(self, project_id: int) -> dict:
         """Get project information."""
         return await self.get(f"/api/v3/projects/{project_id}")

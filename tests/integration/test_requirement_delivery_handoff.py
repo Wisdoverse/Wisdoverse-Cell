@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import socket
 from collections.abc import AsyncIterator
 from contextlib import aclosing, asynccontextmanager
@@ -28,14 +29,14 @@ from agents.pjm_agent.api import pm as pjm_api
 from agents.pjm_agent.core.config import PJMCoreConfig
 from agents.pjm_agent.core.decomposition_orchestrator import DecompositionOrchestrator
 from agents.pjm_agent.core.decomposition_recovery_workflow import DecompositionRecoveryWorkflow
-from agents.pjm_agent.core.domain.lifecycle.decomposition_lifecycle import WRITE_FAILED
+from agents.pjm_agent.core.domain.lifecycle.decomposition_lifecycle import FAILED, WRITE_FAILED
 from agents.pjm_agent.core.op_writer import OPWriterService
 from agents.pjm_agent.db.database import DatabaseManager as PJMDatabase
 from agents.pjm_agent.db.decomposition_store import SqlAlchemyPJMDecompositionStore
 from agents.pjm_agent.db.outbox_store import SqlAlchemyPJMEventOutboxStore
 from agents.pjm_agent.models.base import Base as PJMBase
 from agents.pjm_agent.models.pm import DecompositionRecord, PJMEventOutbox
-from agents.pjm_agent.models.schemas import WBSResult
+from agents.pjm_agent.models.schemas import TaskCheckResult, WBSResult
 from agents.pjm_agent.service.agent import PMAgent
 from agents.requirement_manager.adapters.delivery_context import HttpDeliveryContextVerifier
 from agents.requirement_manager.api import delivery_handoff as handoff_api
@@ -61,6 +62,7 @@ from agents.requirement_manager.db.executor_ledger import executor_table
 from agents.requirement_manager.models import Base as RequirementBase
 from agents.requirement_manager.models import Requirement, RequirementEventOutbox
 from agents.requirement_manager.service.agent import RequirementManagerAgent
+from shared.api import ApiErrorCode
 from shared.app import create_agent_app
 from shared.capabilities.sync.api import sync as sync_api
 from shared.capabilities.sync.db.database import DatabaseManager as SyncDatabase
@@ -76,6 +78,7 @@ from shared.control_plane.models import AgentRole, CompanyContext, Goal, WorkIte
 from shared.control_plane.store_factory import ControlPlaneStores
 from shared.control_plane.tables import ApprovalRequestTable, control_plane_metadata
 from shared.core.identifiers import OpenProjectProjectId, WorkPackageId
+from shared.infra.agent_client import PMAgentClient
 from shared.infra.event_bus import EventBus
 from shared.infra.native_executor_store import SqlAlchemyNativeExecutorLedger
 from shared.integrations.feishu import bitable as feishu_bitable
@@ -83,7 +86,7 @@ from shared.integrations.feishu.client import FeishuClient
 from shared.integrations.openproject.client import OpenProjectClient
 from shared.middleware import RateLimitMiddleware
 from shared.middleware.internal_auth import verify_internal_key
-from shared.schemas.event import EventTypes
+from shared.schemas.event import Event, EventTypes
 from shared.schemas.event_payloads import PMTasksReadyForDevPayload
 
 DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "")
@@ -633,6 +636,97 @@ async def _platform_sync_operator(monkeypatch, sessions, bus, provider_url):
         await sync.shutdown()
 
 
+def _openproject_types(ids):
+    elements = [{"_type": "Type", "id": type_id} for type_id in ids]
+    return {
+        "_type": "Collection",
+        "total": len(elements),
+        "count": len(elements),
+        "_embedded": {"elements": elements},
+    }
+
+
+class _OpenProjectDelivery:
+    def __init__(self, app, parent, *, uncertain_create=None, check_session=None, before_create=None):
+        self.packages = {parent["id"]: {"description": {"raw": None}, **parent}}
+        self.creates = []
+        self.type_ids = [272, 267]
+        self.reconciliation_pages = []
+        self.uncertain_create = uncertain_create
+        self.check_session = check_session
+        self.before_create = before_create
+        app.add_api_route("/api/v3/projects/71/types", self.read_types, methods=["GET"])
+        app.add_api_route("/api/v3/work_packages/{wp_id}", self.read_package, methods=["GET"])
+        app.add_api_route(
+            "/api/v3/projects/71/work_packages", self.read_collection, methods=["GET"]
+        )
+        app.add_api_route("/api/v3/projects/71/work_packages", self.create, methods=["POST"])
+
+    @staticmethod
+    def _verify_key(request):
+        assert request.headers["Authorization"] == "Basic YXBpa2V5OnN5bnRoZXRpYy1vcC1rZXk="
+
+    async def read_types(self, request: Request):
+        self._verify_key(request)
+        if self.check_session:
+            await self.check_session()
+        return _openproject_types(self.type_ids)
+
+    async def read_package(self, wp_id: int, request: Request):
+        self._verify_key(request)
+        if self.check_session:
+            await self.check_session()
+        if wp_id not in self.packages:
+            raise HTTPException(404)
+        return self.packages[wp_id]
+
+    async def read_collection(self, request: Request, pageSize: int, offset: int, filters: str):
+        self._verify_key(request)
+        if self.check_session:
+            await self.check_session()
+        assert pageSize == 100 and filters == "[]"
+        assert json.loads(request.query_params["sortBy"]) == [["id", "asc"]]
+        self.reconciliation_pages.append(offset)
+        elements = sorted(self.packages.values(), key=lambda item: item["id"])
+        start = (offset - 1) * pageSize
+        page = elements[start : start + pageSize]
+        links = {
+            "self": {"href": str(request.url)},
+        }
+        if start + pageSize < len(elements):
+            links["nextByOffset"] = {"href": str(request.url.include_query_params(offset=offset + 1))}
+        return {
+            "_type": "WorkPackageCollection",
+            "total": len(elements),
+            "pageSize": pageSize,
+            "offset": offset,
+            "count": len(page),
+            "_links": links,
+            "_embedded": {"elements": page},
+        }
+
+    async def create(self, request: Request):
+        self._verify_key(request)
+        body = await request.json()
+        self.creates.append(body)
+        marker = body["description"]["raw"]
+        assert isinstance(marker, str) and marker
+        assert marker not in [create["description"]["raw"] for create in self.creates[:-1]]
+        if self.before_create:
+            await self.before_create(body)
+        wp_id = [7712, 8814, 8832][len(self.creates) - 1]
+        package = {
+            "_type": "WorkPackage", "id": wp_id, **body,
+            "_links": {**body["_links"], "project": {"href": "/api/v3/projects/71"}},
+        }
+        uncertain = self.uncertain_create if len(self.creates) == 2 else None
+        if uncertain != "absent":
+            self.packages[wp_id] = package
+        if uncertain:
+            raise HTTPException(503, detail="Synthetic lost acknowledgement")
+        return JSONResponse(package, status_code=201)
+
+
 @pytest.mark.parametrize(
     ("fault", "status_code", "status", "log_status"),
     [
@@ -660,6 +754,7 @@ async def test_openproject_operator_sync_handoff(monkeypatch, fault, status_code
     rejection_code = fault if isinstance(fault, int) else None
     packages[101]["_links"]["parent"] = {"href": "/api/v3/work_packages/1"}
     provider = FastAPI()
+    delivery = _OpenProjectDelivery(provider, packages[2])
     pages = []
     records = {}
     op_writes = []
@@ -817,7 +912,7 @@ async def test_openproject_operator_sync_handoff(monkeypatch, fault, status_code
         assert result["errors"] == []
         assert log.error_message is None
         await _assert_pending_platform_handoff(
-            monkeypatch, client, sessions, bus, op, trigger, handoff.event_id
+            monkeypatch, client, sessions, bus, op, trigger, handoff.event_id, delivery,
         )
         assert op_writes == []
         assert pages == [1, 2, 1, 2]
@@ -850,6 +945,8 @@ async def test_openproject_operator_sync_recovers_create(monkeypatch, fault):
             "type": {"title": "Feature"},
         },
     }
+
+    delivery = _OpenProjectDelivery(provider, package)
 
     @provider.get("/api/v3/work_packages")
     async def read_page():
@@ -952,7 +1049,7 @@ async def test_openproject_operator_sync_recovers_create(monkeypatch, fault):
                 "total": 0, "items": [],
             }
             await _assert_pending_platform_handoff(
-                monkeypatch, client, sessions, bus, op, trigger, handoff.event_id, processed=1,
+                monkeypatch, client, sessions, bus, op, trigger, handoff.event_id, delivery, processed=1,
             )
             async with sessions() as session:
                 session.add(SyncMapping(op_work_package_id=100))
@@ -1031,13 +1128,13 @@ async def test_postgres_bitable_reservation_ownership_survives_downgrade_refusal
             }
 
 
-def _pjm_orchestrator(pjm, op, decompose, bus, company_id):
+def _pjm_orchestrator(pjm, op, decompose, bus, company_id, *, check_task=None):
     database = pjm._db_manager
     return DecompositionOrchestrator(
         db_manager=database,
         op_writer=OPWriterService(op),
         op_client=op,
-        decompose_service=Mock(decompose=decompose, check_task_detail=AsyncMock()),
+        decompose_service=Mock(decompose=decompose, check_task_detail=check_task or AsyncMock()),
         push_service=Mock(send_decompose_failure=AsyncMock()),
         create_event_fn=pjm.create_event,
         event_publisher=bus,
@@ -1054,8 +1151,86 @@ def _pjm_orchestrator(pjm, op, decompose, bus, company_id):
     )
 
 
+@asynccontextmanager
+async def _pjm_http(monkeypatch, pjm, *, control_plane_sessions=None):
+    monkeypatch.setattr(pjm_api, "get_agent", lambda: pjm)
+    if control_plane_sessions is None:
+        app = FastAPI()
+        app.include_router(pjm_api.router, dependencies=[Depends(verify_internal_key)])
+    else:
+        monkeypatch.setattr(RateLimitMiddleware, "_get_redis", AsyncMock(return_value=None))
+        app = create_agent_app(
+            pjm,
+            evolution_enabled=False,
+            harden_excluded=True,
+            routers=[(pjm_api.router, [Depends(verify_internal_key)])],
+        )
+        app.include_router(create_control_plane_router(
+            session_provider=_session_provider(control_plane_sessions),
+        ))
+    async with _listen(app) as pjm_url, AsyncClient(
+        base_url=pjm_url,
+        headers={
+            "X-Internal-Key": settings.internal_service_key,
+            "X-API-Key": settings.pm_api_key,
+        },
+        timeout=20,
+    ) as pm:
+        yield pm
+
+
+async def _pjm_proposal(pm, url):
+    pending = await pm.get(url)
+    assert pending.status_code == 200, pending.text
+    assert pending.json()["status"] == "pending"
+    proposal = pending.json()["decompose_result"]
+    assert re.fullmatch(r"[0-9a-f]{32}", proposal["proposal_id"])
+    return proposal
+
+
+async def _assert_legacy_dev(
+    sessions, bus, handoff, *, confirmed_ids, task_ids, operator="synthetic-reviewer",
+):
+    async with sessions() as session:
+        (record,) = await session.scalars(select(DecompositionRecord))
+        (approval,) = await session.scalars(select(ApprovalRequestTable))
+        (outbox,) = await session.scalars(select(PJMEventOutbox).where(
+            PJMEventOutbox.event_type == EventTypes.PM_TASKS_READY_FOR_DEV,
+        ))
+    assert record.status == approval.status == "approved"
+    assert record.approved_by == approval.resolved_by == operator
+    assert approval.trace_id == outbox.trace_id == handoff.metadata.trace_id
+    assert outbox.status == "published"
+    assert "native_delivery_claim" not in record.decompose_result
+    journal = record.decompose_result["openproject_write"]
+    assert journal["confirmed_ids"] == confirmed_ids
+    assert journal["pending_marker"] is None
+    assert journal["dev_event_id"] == outbox.event_id
+    payload = PMTasksReadyForDevPayload.model_validate(outbox.payload)
+    assert [task.id for task in payload.tasks] == task_ids
+    assert payload.wp_id == handoff.payload["wp_id"]
+    expected_context = {}
+    if "requirement_id" in handoff.payload:
+        expected_context = {
+            field: handoff.payload[field]
+            for field in ("company_id", "requirement_id", "requirement_hash", "goal_id", "work_item_id")
+        }
+        expected_context.update(
+            handoff_event_id=handoff.event_id, trace_id=handoff.metadata.trace_id,
+        )
+        assert (approval.goal_id, approval.work_item_id) == (
+            handoff.payload["goal_id"], handoff.payload["work_item_id"],
+        )
+    assert payload.delivery_context == record.decompose_result.get("delivery_context", {}) == expected_context
+    published = await _next_delivery_event(bus, EventTypes.PM_TASKS_READY_FOR_DEV, "dev-agent")
+    assert (published.event_id, published.payload, published.metadata.trace_id) == (
+        outbox.event_id, outbox.payload, outbox.trace_id,
+    )
+    assert await bus.get_queue_length(EventTypes.PM_TASKS_READY_FOR_DEV) == 1
+
+
 async def _assert_pending_platform_handoff(
-    monkeypatch, client, sessions, bus, op, trigger, event_id, *, processed=101,
+    monkeypatch, client, sessions, bus, op, trigger, event_id, delivery, *, processed=101,
 ):
     company_id = "cmp_platform_sync"
     async with sessions() as session:
@@ -1113,10 +1288,514 @@ async def _assert_pending_platform_handoff(
     assert approval.company_id == company_id
     assert approval.status == "pending"
     assert approval.source_agent_id == pjm.agent_id
-    assert approval.affected_resources == ["openproject:project:71", "openproject:wp:2"]
+    assert approval.affected_resources[:2] == ["openproject:project:71", "openproject:wp:2"]
+    assert re.fullmatch(r"pjm:wbs:sha256:[0-9a-f]{64}", approval.affected_resources[2])
+    assert record.decompose_result["proposal_resources"] == approval.affected_resources
     assert approval.resolved_by is None
     assert approval.trace_id == first_event.metadata.trace_id
+    assert delivery.creates == []
+    async with _pjm_http(monkeypatch, pjm) as pm:
+        url = "/api/v1/pm/decompose/2"
+        proposal = await _pjm_proposal(pm, url)
+        assert proposal == record.decompose_result
+        decision = {"operator": "synthetic-reviewer", "proposal_id": proposal["proposal_id"]}
+        denied = await pm.post(f"{url}/approve", json=decision, headers={"X-Internal-Key": ""})
+        assert denied.status_code == 401, denied.text
+        approved = await pm.post(f"{url}/approve", json=decision)
+        assert approved.status_code == 200 and approved.json()["success"] is True, approved.text
+        assert (approved.json()["story_count"], approved.json()["task_count"]) == (1, 1)
+        await _assert_legacy_dev(
+            sessions, bus, first_event, confirmed_ids=[7712, 8814], task_ids=[8814],
+        )
+    assert [create["_links"]["parent"]["href"] for create in delivery.creates] == [
+        "/api/v3/work_packages/2", "/api/v3/work_packages/7712",
+    ]
     await database.close()
+
+
+_PJM_COMPANY = "cmp_legacy_delivery"
+_PJM_REVIEW_URL = "/api/v1/pm/decompose/902"
+_PJM_REVIEWER = "synthetic-delivery-reviewer"
+_PJM_PARENT = {
+    "id": 902,
+    "subject": "Synthetic parent",
+    "_links": {"project": {"href": "/api/v3/projects/71"}},
+}
+
+
+@asynccontextmanager
+async def _legacy_pjm(monkeypatch, sessions, bus, provider_url, *, check_task=None):
+    monkeypatch.setattr(settings, "app_env", "test")
+    monkeypatch.setattr(settings, "internal_service_key", "synthetic-pjm-internal-key")
+    monkeypatch.setattr(settings, "pm_api_key", "synthetic-pjm-key")
+    monkeypatch.setattr(settings, "control_plane_company_id", _PJM_COMPANY)
+    database = PJMDatabase(DATABASE_URL)
+    monkeypatch.setattr(database, "async_session", sessions)
+    pjm = PMAgent(db=database, bus=bus)
+    op = OpenProjectClient(base_url=provider_url, api_key="synthetic-op-key")
+    decompose = AsyncMock(return_value=WBSResult.model_validate({
+        "summary": "Synthetic delivery",
+        "subtasks": [{
+            "subject": "Deliver the feature",
+            "estimated_days": 1,
+            "children": [
+                {"subject": "Implement the feature", "estimated_hours": 1},
+                {"subject": "Verify the feature", "estimated_hours": 2},
+            ],
+        }],
+    }))
+    pjm._decomposition_orchestrator = _pjm_orchestrator(
+        pjm, op, decompose, bus, _PJM_COMPANY, check_task=check_task,
+    )
+    try:
+        yield pjm, decompose
+    finally:
+        await op.close()
+        await database.close()
+
+
+async def _legacy_handoff(sessions, bus, pjm, *, wp_type="Feature"):
+    payload = {
+        "wp_id": 902,
+        "project_id": 71,
+        "subject": "Synthetic parent",
+        "wp_type": wp_type,
+        "assignee_id": 28,
+    }
+    source = "sync-module"
+    if wp_type == "Feature":
+        source = "requirement-manager"
+        payload.update(
+            company_id=_PJM_COMPANY,
+            requirement_id="req_synthetic",
+            requirement_hash="5" * 64,
+            goal_id="goal_synthetic",
+            work_item_id="wi_synthetic",
+        )
+    async with sessions.begin() as session:
+        stores = ControlPlaneStores(session)
+        await stores.companies.create_company(
+            CompanyContext(company_id=_PJM_COMPANY, name="Synthetic legacy delivery"),
+        )
+        if wp_type == "Feature":
+            await stores.goals.create_goal(Goal(
+                company_id=_PJM_COMPANY, goal_id=payload["goal_id"], title="Synthetic goal",
+            ))
+            await stores.work_items.create_work_item(WorkItem(
+                company_id=_PJM_COMPANY, goal_id=payload["goal_id"],
+                work_item_id=payload["work_item_id"], title="Synthetic work",
+            ))
+    sent = Event.create(
+        event_type=EventTypes.SYNC_TASK_NEEDS_DECOMPOSE,
+        source_agent=source,
+        payload=payload,
+        trace_id="tr_synthetic_pjm_delivery",
+    )
+    await bus.publish(sent)
+    received = await _next_delivery_event(bus, sent.event_type, pjm.agent_id)
+    assert received.event_id == sent.event_id
+    await pjm.handle_event(received)
+    return received
+
+
+async def _assert_no_legacy_dev(sessions, bus):
+    async with sessions() as session:
+        (record,) = await session.scalars(select(DecompositionRecord))
+        assert await session.scalar(select(PJMEventOutbox).where(
+            PJMEventOutbox.event_type == EventTypes.PM_TASKS_READY_FOR_DEV,
+        )) is None
+    assert await bus.get_queue_length(EventTypes.PM_TASKS_READY_FOR_DEV) == 0
+    return record
+
+
+@pytest.mark.parametrize("decision", ["approve", "reject", "control-plane-reject"])
+async def test_legacy_pjm_task_refinement_http_approval(monkeypatch, decision):
+    provider = FastAPI()
+    creating = asyncio.Event()
+    release_create = asyncio.Event()
+
+    async def before_create(_body):
+        creating.set()
+        await asyncio.wait_for(release_create.wait(), 10)
+
+    delivery = _OpenProjectDelivery(provider, _PJM_PARENT, before_create=before_create)
+    check_task = AsyncMock(return_value=TaskCheckResult(
+        detailed=False,
+        reason="Split this task into bounded changes.",
+        subtasks=[
+            {"subject": "Implement the change", "estimated_hours": 3},
+            {"subject": "Verify the change", "estimated_hours": 1},
+        ],
+    ))
+    async with (
+        _database(single_connection=True) as (sessions, _),
+        _delivery_bus() as bus,
+        _listen(provider) as endpoint,
+        _legacy_pjm(monkeypatch, sessions, bus, endpoint, check_task=check_task) as (pjm, decompose),
+        _pjm_http(monkeypatch, pjm, control_plane_sessions=sessions) as pm,
+    ):
+        handoff = await _legacy_handoff(sessions, bus, pjm, wp_type="Task")
+        proposal = await _pjm_proposal(pm, _PJM_REVIEW_URL)
+        assert proposal["type"] == "task_refinement"
+        assert [task["subject"] for task in proposal["subtasks"]] == [
+            "Implement the change", "Verify the change",
+        ]
+        for action in ("approve", "reject"):
+            for extra in ({}, {"proposal_id": "f" * 32}):
+                denied = await pm.post(
+                    f"{_PJM_REVIEW_URL}/{action}", json={"operator": _PJM_REVIEWER, **extra},
+                )
+                assert denied.status_code == 403, denied.text
+                assert denied.headers["X-Error-Code"] == "pm.decomposition_forbidden"
+        record = await _assert_no_legacy_dev(sessions, bus)
+        assert record.status == "pending" and delivery.creates == []
+        async with sessions() as session:
+            (approval,) = await session.scalars(select(ApprovalRequestTable))
+            assert approval.status == "pending"
+        command = {"operator": _PJM_REVIEWER, "proposal_id": proposal["proposal_id"]}
+        if decision == "control-plane-reject":
+            token = _operator_token(
+                monkeypatch, companies=[_PJM_COMPANY], scopes=["control-plane:read", "approval:resolve"],
+            )
+            rejected = await pm.post(
+                f"/api/v1/control-plane/approvals/{approval.approval_id}/reject",
+                headers={"X-Control-Plane-Operator-Token": token},
+                json={},
+            )
+            assert rejected.status_code == 200, rejected.text
+            denied = await pm.post(f"{_PJM_REVIEW_URL}/approve", json=command)
+            assert denied.status_code == 403, denied.text
+            assert denied.json()["detail"] == "The control-plane approval does not authorize this decision."
+            assert (await _assert_no_legacy_dev(sessions, bus)).status == "pending"
+
+        if decision == "approve":
+            for header, error_code in (
+                ("X-API-Key", ApiErrorCode.API_KEY_INVALID_OR_MISSING),
+                ("X-Internal-Key", ApiErrorCode.INTERNAL_AUTH_UNAUTHORIZED),
+            ):
+                request = pm.build_request("POST", f"{_PJM_REVIEW_URL}/approve", json=command)
+                del request.headers[header]
+                denied = await pm.send(request)
+                assert denied.status_code == 401, denied.text
+                assert denied.headers["X-Error-Code"] == error_code
+            assert (await _assert_no_legacy_dev(sessions, bus)).status == "pending"
+            assert delivery.creates == []
+
+            monkeypatch.setattr(settings, "pjm_agent_url", str(pm.base_url))
+            async with asyncio.TaskGroup() as requests:
+                in_flight = requests.create_task(PMAgentClient().approve_decomposition(
+                    _PJM_PARENT["id"], _PJM_REVIEWER, proposal_id=proposal["proposal_id"],
+                ))
+                try:
+                    await asyncio.wait_for(creating.wait(), 10)
+                    rejected = await pm.post(f"{_PJM_REVIEW_URL}/reject", json=command)
+                    assert rejected.status_code == 400, rejected.text
+                    assert (await _assert_no_legacy_dev(sessions, bus)).status == "writing"
+                finally:
+                    release_create.set()
+            approved = in_flight.result()
+            assert approved is not None and approved["success"] is True, approved
+            assert (approved["story_count"], approved["task_count"]) == (0, 2)
+            assert [request["_links"]["parent"]["href"] for request in delivery.creates] == [
+                "/api/v3/work_packages/902", "/api/v3/work_packages/902",
+            ]
+            assert all(
+                request["_links"]["assignee"]["href"] == "/api/v3/users/28"
+                for request in delivery.creates
+            )
+            await _assert_legacy_dev(
+                sessions, bus, handoff, confirmed_ids=[7712, 8814], task_ids=[7712, 8814],
+                operator=_PJM_REVIEWER,
+            )
+        else:
+            rejected = await pm.post(f"{_PJM_REVIEW_URL}/reject", json=command)
+            assert rejected.status_code == 200 and rejected.json()["success"] is True, rejected.text
+            assert (await _assert_no_legacy_dev(sessions, bus)).status == "rejected"
+            assert delivery.creates == []
+            async with sessions() as session:
+                (approval,) = await session.scalars(select(ApprovalRequestTable))
+                assert (approval.status, approval.resolved_by) == ("rejected", _PJM_REVIEWER)
+        decompose.assert_not_awaited()
+        check_task.assert_awaited_once()
+
+
+@pytest.mark.parametrize("fault", [
+    "post-503-accepted",
+    "post-503-absent",
+    "receipt-rollback",
+    "outbox-rollback",
+    "final-commit-ack-lost",
+    "unavailable-type",
+])
+async def test_postgres_legacy_pjm_openproject_recovery(monkeypatch, fault):
+    provider = FastAPI()
+    async with _database(single_connection=True) as (sessions, _), _delivery_bus() as bus:
+        async def check_session():
+            # A provider request must not hold the only PJM connection.
+            async with sessions() as session:
+                assert await session.scalar(text("SELECT 1")) == 1
+
+        async def check_marker(body):
+            async with sessions() as session:
+                (record,) = await session.scalars(select(DecompositionRecord))
+                assert record.status == "writing"
+                assert record.decompose_result["openproject_write"]["pending_marker"] == (
+                    body["description"]["raw"]
+                )
+
+        uncertain = fault.removeprefix("post-503-") if fault.startswith("post-503-") else None
+        delivery = _OpenProjectDelivery(
+            provider,
+            _PJM_PARENT,
+            uncertain_create=uncertain,
+            check_session=check_session,
+            before_create=check_marker,
+        )
+        if fault == "unavailable-type":
+            delivery.type_ids.remove(267)
+        receipt_constraint = (
+            "ALTER TABLE pjm_agent_decomposition_records "
+            "ADD CONSTRAINT synthetic_receipt_rollback CHECK ("
+            "jsonb_array_length(decompose_result->'openproject_write'->'confirmed_ids') <> 2)"
+        )
+        outbox_constraint = (
+            "ALTER TABLE pjm_agent_event_outbox ADD CONSTRAINT synthetic_dev_rollback "
+            "CHECK (event_type <> 'pm.tasks-ready-for-dev')"
+        )
+        if fault in {"receipt-rollback", "outbox-rollback"}:
+            async with sessions.begin() as session:
+                await session.execute(text(
+                    receipt_constraint if fault == "receipt-rollback" else outbox_constraint,
+                ))
+
+        lost_ack = False
+        if fault == "final-commit-ack-lost":
+            real_commit = AsyncSession.commit
+
+            async def fail_after_commit(session):
+                nonlocal lost_ack
+                loses_ack = not lost_ack and session.bind is sessions.kw["bind"] and (
+                    await session.scalar(select(PJMEventOutbox.event_id).where(
+                        PJMEventOutbox.event_type == EventTypes.PM_TASKS_READY_FOR_DEV,
+                    ))
+                ) is not None
+                await real_commit(session)
+                if loses_ack:
+                    lost_ack = True
+                    raise ConnectionError("Synthetic lost final commit acknowledgement")
+
+            monkeypatch.setattr(AsyncSession, "commit", fail_after_commit)
+
+        async with _listen(provider) as endpoint:
+            async with (
+                _legacy_pjm(monkeypatch, sessions, bus, endpoint) as (pjm, decompose),
+                _pjm_http(monkeypatch, pjm) as pm,
+            ):
+                handoff = await _legacy_handoff(sessions, bus, pjm)
+                proposal = await _pjm_proposal(pm, _PJM_REVIEW_URL)
+                command = {"operator": _PJM_REVIEWER, "proposal_id": proposal["proposal_id"]}
+                approved = await pm.post(f"{_PJM_REVIEW_URL}/approve", json=command)
+                assert approved.status_code == 200, approved.text
+                assert approved.json()["success"] is (fault == "final-commit-ack-lost"), approved.text
+                decompose.assert_awaited_once()
+
+            if fault == "final-commit-ack-lost":
+                assert lost_ack
+                async with sessions() as session:
+                    (record,) = await session.scalars(select(DecompositionRecord))
+                    (outbox,) = await session.scalars(select(PJMEventOutbox).where(
+                        PJMEventOutbox.event_type == EventTypes.PM_TASKS_READY_FOR_DEV,
+                    ))
+                    assert record.status == "approved"
+                    assert record.decompose_result["openproject_write"]["dev_event_id"] == outbox.event_id
+                    assert outbox.status == "pending"
+                    assert await bus.get_queue_length(EventTypes.PM_TASKS_READY_FOR_DEV) == 0
+            else:
+                record = await _assert_no_legacy_dev(sessions, bus)
+                assert record.status == (
+                    "write_failed" if uncertain or fault == "unavailable-type" else "writing"
+                )
+                journal = record.decompose_result["openproject_write"]
+                if fault == "unavailable-type":
+                    assert delivery.creates == [] and journal["confirmed_ids"] == []
+                    assert journal["pending_marker"] is None
+                    delivery.type_ids.append(267)
+                elif fault == "outbox-rollback":
+                    assert journal["confirmed_ids"] == [7712, 8814, 8832]
+                    assert journal["pending_marker"] is None
+                    assert journal["dev_event_id"] is None
+                else:
+                    assert len(delivery.creates) == 2
+                    assert journal["confirmed_ids"] == [7712]
+                    assert journal["pending_marker"] == delivery.creates[1]["description"]["raw"]
+
+            if fault in {"receipt-rollback", "outbox-rollback"}:
+                async with sessions.begin() as session:
+                    if fault == "receipt-rollback":
+                        await session.execute(text(
+                            "ALTER TABLE pjm_agent_decomposition_records "
+                            "DROP CONSTRAINT synthetic_receipt_rollback",
+                        ))
+                    else:
+                        await session.execute(text(
+                            "ALTER TABLE pjm_agent_event_outbox DROP CONSTRAINT synthetic_dev_rollback",
+                        ))
+
+            async with (
+                _legacy_pjm(monkeypatch, sessions, bus, endpoint) as (restarted, regenerated),
+                _pjm_http(monkeypatch, restarted) as pm,
+            ):
+                assert await restarted.handle_event(handoff) == []
+                assert (await pm.get(_PJM_REVIEW_URL)).json()["decompose_result"] == record.decompose_result
+                retry_url = f"{_PJM_REVIEW_URL}/retry"
+                if fault == "post-503-absent":
+                    for _ in range(2):
+                        blocked = await pm.post(retry_url)
+                        assert blocked.status_code == 200 and blocked.json()["success"] is False
+                    saved = await _assert_no_legacy_dev(sessions, bus)
+                    assert saved.decompose_result == record.decompose_result
+                    assert len(delivery.creates) == 2
+                    assert await bus.get_queue_length(handoff.event_type) == 1
+                    regenerated.assert_not_awaited()
+                    return
+
+                if fault == "post-503-accepted":
+                    receipt = delivery.packages[8814]
+                    # Require an exact, unique match, including its project and ancestry.
+                    delivery.packages[9201] = {**receipt, "id": 9201}
+                    ambiguous = await pm.post(retry_url)
+                    assert ambiguous.status_code == 200 and ambiguous.json()["success"] is False
+                    await _assert_no_legacy_dev(sessions, bus)
+                    del delivery.packages[9201]
+                    delivery.packages[8814] = {
+                        **receipt,
+                        "_links": {**receipt["_links"], "parent": {"href": "/api/v3/work_packages/902"}},
+                    }
+                    foreign = await pm.post(retry_url)
+                    assert foreign.status_code == 200 and foreign.json()["success"] is False
+                    await _assert_no_legacy_dev(sessions, bus)
+                    assert len(delivery.creates) == 2
+                    delivery.packages[8814] = receipt
+                    for wp_id in range(1000, 1100):
+                        delivery.packages[wp_id] = {
+                            **_PJM_PARENT, "id": wp_id, "description": {"raw": None},
+                        }
+
+                if fault == "final-commit-ack-lost":
+                    await restarted.publish_pending_pjm_events()
+                else:
+                    outcomes = await asyncio.gather(*(pm.post(retry_url) for _ in range(2)))
+                    assert all(response.status_code in {200, 400} for response in outcomes), [
+                        response.text for response in outcomes
+                    ]
+                    assert any(
+                        response.status_code == 200 and response.json()["success"] is True
+                        for response in outcomes
+                    ), [response.text for response in outcomes]
+                regenerated.assert_not_awaited()
+
+        assert [body["subject"] for body in delivery.creates] == [
+            "Deliver the feature", "Implement the feature", "Verify the feature",
+        ]
+        assert [body["_links"]["parent"]["href"] for body in delivery.creates] == [
+            "/api/v3/work_packages/902", "/api/v3/work_packages/7712", "/api/v3/work_packages/7712",
+        ]
+        if fault == "post-503-accepted":
+            assert 2 in delivery.reconciliation_pages
+        assert await bus.get_queue_length(handoff.event_type) == 1
+        await _assert_legacy_dev(
+            sessions, bus, handoff, confirmed_ids=[7712, 8814, 8832], task_ids=[8814, 8832],
+            operator=_PJM_REVIEWER,
+        )
+
+
+async def test_postgres_pjm_retry_preserves_sender_before_first_create(monkeypatch):
+    provider = FastAPI()
+    delivery = _OpenProjectDelivery(provider, _PJM_PARENT)
+    marker_saved = asyncio.Event()
+    release_sender = asyncio.Event()
+    transaction = SqlAlchemyPJMDecompositionStore.transaction
+    async with (
+        _database(single_connection=True) as (sessions, _),
+        _delivery_bus() as bus,
+        _listen(provider) as endpoint,
+        _legacy_pjm(monkeypatch, sessions, bus, endpoint) as (pjm, decompose),
+        _pjm_http(monkeypatch, pjm) as pm,
+    ):
+        @asynccontextmanager
+        async def pause_after_marker(store):
+            async with transaction(store) as active:
+                yield active
+            if marker_saved.is_set():
+                return
+            async with sessions() as session:
+                result = await session.scalar(select(DecompositionRecord.decompose_result))
+            if result.get("openproject_write", {}).get("pending_marker"):
+                marker_saved.set()
+                await asyncio.wait_for(release_sender.wait(), 25)
+
+        handoff = await _legacy_handoff(sessions, bus, pjm)
+        proposal = await _pjm_proposal(pm, _PJM_REVIEW_URL)
+        command = {"operator": _PJM_REVIEWER, "proposal_id": proposal["proposal_id"]}
+        completion_type = EventTypes.PM_DECOMPOSE_COMPLETED
+        completions_before_retry = await bus.get_queue_length(completion_type)
+        monkeypatch.setattr(SqlAlchemyPJMDecompositionStore, "transaction", pause_after_marker)
+        async with asyncio.TaskGroup() as requests:
+            in_flight = requests.create_task(pm.post(f"{_PJM_REVIEW_URL}/approve", json=command))
+            try:
+                await asyncio.wait_for(marker_saved.wait(), 10)
+                retry = await pm.post(f"{_PJM_REVIEW_URL}/retry")
+                record = await _assert_no_legacy_dev(sessions, bus)
+                creates_during_retry = list(delivery.creates)
+                completions_during_retry = await bus.get_queue_length(completion_type)
+            finally:
+                release_sender.set()
+
+        assert retry.status_code == 200 and retry.json()["success"] is False, retry.text
+        approved = in_flight.result()
+        assert approved.status_code == 200 and approved.json()["success"] is True, approved.text
+        assert record.status == "writing"
+        journal = record.decompose_result["openproject_write"]
+        assert journal["confirmed_ids"] == []
+        assert journal["pending_marker"] == delivery.creates[0]["description"]["raw"]
+        assert creates_during_retry == []
+        assert completions_during_retry == completions_before_retry
+        assert [body["subject"] for body in delivery.creates] == [
+            "Deliver the feature", "Implement the feature", "Verify the feature",
+        ]
+        decompose.assert_awaited_once()
+        await _assert_legacy_dev(
+            sessions, bus, handoff, confirmed_ids=[7712, 8814, 8832], task_ids=[8814, 8832],
+            operator=_PJM_REVIEWER,
+        )
+
+
+async def test_legacy_pjm_untagged_write_failure_requires_reconciliation(monkeypatch):
+    provider = FastAPI()
+    delivery = _OpenProjectDelivery(provider, _PJM_PARENT)
+    async with (
+        _database() as (sessions, _),
+        _delivery_bus() as bus,
+        _listen(provider) as endpoint,
+        _legacy_pjm(monkeypatch, sessions, bus, endpoint) as (pjm, decompose),
+        _pjm_http(monkeypatch, pjm) as pm,
+    ):
+        original = {"summary": "Unjournaled partial write", "subtasks": []}
+        async with sessions.begin() as session:
+            session.add(DecompositionRecord(
+                wp_id=902, project_id=71, status=WRITE_FAILED, decompose_result=original,
+            ))
+        retry = await pm.post(f"{_PJM_REVIEW_URL}/retry")
+        assert retry.status_code == 400, retry.text
+        assert retry.headers["X-Error-Code"] == "pm.decomposition_retry_failed"
+        assert (await pm.post(
+            f"{_PJM_REVIEW_URL}/reject", json={"operator": _PJM_REVIEWER},
+        )).status_code == 400
+        record = await _assert_no_legacy_dev(sessions, bus)
+        assert record.status == WRITE_FAILED and record.decompose_result == original
+        assert await bus.get_queue_length(EventTypes.SYNC_TASK_NEEDS_DECOMPOSE) == 0
+        assert delivery.creates == []
+        decompose.assert_not_awaited()
 
 
 async def _native_requirement_app(monkeypatch, sessions, bus, *, company_id, requirement_extractor=None):
@@ -1254,6 +1933,11 @@ async def test_native_requirement_run_reaches_only_approved_provider_children(
         def verify_provider_key(request):
             assert request.headers.get("Authorization") == "Basic YXBpa2V5OnN5bnRoZXRpYy1vcC1rZXk="
 
+        @provider.get("/api/v3/projects/71/types")
+        async def get_types(request: Request):
+            verify_provider_key(request)
+            return _openproject_types([272, 267])
+
         @provider.get("/api/v3/work_packages/902")
         async def get_parent(request: Request):
             verify_provider_key(request)
@@ -1267,7 +1951,12 @@ async def test_native_requirement_run_reaches_only_approved_provider_children(
             if partial and len(calls) == 3:
                 # The provider received the create but its outcome is uncertain.
                 raise HTTPException(503)
-            return {"id": [7712, 8814, 8832, 8850][len(calls) - 1]}
+            return JSONResponse({
+                "_type": "WorkPackage",
+                "id": [7712, 8814, 8832, 8850][len(calls) - 1],
+                **body,
+                "_links": {**body["_links"], "project": {"href": "/api/v3/projects/71"}},
+            }, status_code=201)
 
         async with _listen(app) as cell_url, _listen(provider) as provider_url:
             monkeypatch.setattr(settings, "delivery_context_base_url", cell_url)
@@ -1742,13 +2431,15 @@ async def test_postgres_competing_pjm_retries_stage_one_requeue(monkeypatch):
         wp_id = WorkPackageId(902)
         async with store.transaction() as decomposition:
             await decomposition.create(wp_id, OpenProjectProjectId(71), {})
-            await decomposition.update_status(wp_id, WRITE_FAILED)
+            await decomposition.update_status(wp_id, FAILED)
             await decomposition.commit()
 
         read_work_package = AsyncMock(return_value={"subject": "Synthetic retry"})
         workflow = DecompositionRecoveryWorkflow(
             decomposition_store=store,
             op_client=Mock(get_work_package=read_work_package),
+            approval_workflow=Mock(),
+            request_workflow=Mock(),
         )
         async with sessions() as locker, sessions() as observer:
             await locker.execute(select(DecompositionRecord).with_for_update())

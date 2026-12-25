@@ -26,6 +26,8 @@ class PMApiAgentPort(Protocol):
         self,
         wp_id: int,
         approved_by: str,
+        *,
+        proposal_id: str | None = None,
     ) -> dict[str, Any] | None:
         """Approve a pending decomposition."""
 
@@ -35,6 +37,7 @@ class PMApiAgentPort(Protocol):
         *,
         rejected_by: str,
         reason: str,
+        proposal_id: str | None = None,
     ) -> dict[str, Any] | None:
         """Reject a pending decomposition."""
 
@@ -78,6 +81,7 @@ class PMDecompositionActionCommand:
     wp_id: int
     operator: str
     reason: str = ""
+    proposal_id: str | None = None
 
 
 class PMApiUseCase:
@@ -141,17 +145,23 @@ class PMApiUseCase:
         result = await self._agent.approve_decomposition(
             command.wp_id,
             approved_by=command.operator,
+            proposal_id=command.proposal_id,
         )
         if result is None:
             raise PMApiDecompositionUnavailableError(str(command.wp_id))
         if result.get("error"):
             raise PMApiDecompositionForbiddenError(str(result["error"]))
-        if result.get("native_write", {}).get("requires_reconciliation"):
+        if result.get("success") is False:
+            message = (
+                "OpenProject writes are in progress. Check the decomposition status."
+                if result.get("status") == "writing"
+                else "OpenProject writes require reconciliation. Review the saved proposal."
+            )
             return {
                 "success": False,
                 "wp_id": command.wp_id,
                 "action": "approve",
-                "message": "OpenProject writes require reconciliation. Review the saved WBS.",
+                "message": message,
                 "subject": result.get("subject", ""),
                 "story_count": result.get("story_count", 0),
                 "task_count": result.get("task_count", 0),
@@ -177,6 +187,7 @@ class PMApiUseCase:
             command.wp_id,
             rejected_by=command.operator,
             reason=command.reason,
+            proposal_id=command.proposal_id,
         )
         if result is None:
             raise PMApiDecompositionUnavailableError(str(command.wp_id))

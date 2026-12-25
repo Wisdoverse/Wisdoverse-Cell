@@ -1,3 +1,4 @@
+use std::env;
 use std::net::SocketAddr;
 
 use std::sync::Arc;
@@ -135,9 +136,10 @@ fn build_pjm_forwarder(config: &GatewayConfig) -> Arc<dyn PjmActionForwarder> {
         return Arc::new(NoopPjmActionForwarder);
     }
 
-    Arc::new(HttpPjmActionForwarder::new(
+    Arc::new(HttpPjmActionForwarder::with_api_key(
         config.feishu_pjm_agent_addr.clone(),
         config.feishu_internal_service_key.clone(),
+        env::var("PM_API_KEY").unwrap_or_default(),
     ))
 }
 

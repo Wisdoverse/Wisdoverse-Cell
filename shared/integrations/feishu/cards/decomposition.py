@@ -36,29 +36,7 @@ def build_decomposition_approval_card(
     total_tasks = sum(len(st.get("children", [])) for st in subtasks)
     builder.add_markdown(f"**共 {total_stories} 个 User Story, {total_tasks} 个 Task**")
 
-    builder.add_action_buttons([
-        {
-            "tag": "button",
-            "text": {"tag": "plain_text", "content": "\u2713 批准写入 OP"},
-            "type": "primary",
-            "value": {"action": "approve_decomposition", "wp_id": wp_id},
-        },
-    ])
-
-    builder.add_input(
-        name="reject_reason",
-        placeholder="请输入拒绝原因（可选）",
-        max_length=200,
-    )
-
-    builder.add_action_buttons([
-        {
-            "tag": "button",
-            "text": {"tag": "plain_text", "content": "\u2717 拒绝"},
-            "type": "danger",
-            "value": {"action": "reject_decomposition", "wp_id": wp_id},
-        },
-    ])
+    _add_decision_buttons(builder, wp_id, wbs_result.get("proposal_id"))
 
     builder.add_note(f"AI 生成，仅供参考 · WP #{wp_id} · {datetime.now(UTC).strftime('%Y-%m-%d %H:%M')} UTC")
     return truncate_card_if_needed(builder.build())
@@ -67,14 +45,13 @@ def build_decomposition_approval_card(
 def build_decomposition_approved_card(
     wp_id: int,
     subject: str,
-    approved_by: str,
     story_count: int,
     task_count: int,
 ) -> dict:
     builder = CardBuilder()
     builder.set_header("\u2705 任务拆解已批准", template="green", subtitle=subject)
     builder.add_markdown(
-        f"**{approved_by}** 已批准写入 OpenProject\n"
+        "已写入 OpenProject\n"
         f"共 {story_count} 个 User Story, {task_count} 个 Task"
     )
     builder.add_note(f"AI 生成，仅供参考 · WP #{wp_id} · {datetime.now(UTC).strftime('%Y-%m-%d %H:%M')} UTC")
@@ -84,14 +61,10 @@ def build_decomposition_approved_card(
 def build_decomposition_rejected_card(
     wp_id: int,
     subject: str,
-    rejected_by: str,
-    reason: str = "",
 ) -> dict:
     builder = CardBuilder()
     builder.set_header("\u274c 任务拆解已拒绝", template="red", subtitle=subject)
-    builder.add_markdown(f"**{rejected_by}** 已拒绝此拆解方案")
-    if reason:
-        builder.add_markdown(f"**拒绝原因：** {reason}")
+    builder.add_markdown("此拆解方案已被拒绝，可重新触发拆解")
     builder.add_note(f"AI 生成，仅供参考 · WP #{wp_id} · {datetime.now(UTC).strftime('%Y-%m-%d %H:%M')} UTC")
     return truncate_card_if_needed(builder.build())
 
@@ -101,6 +74,8 @@ def build_task_refinement_approval_card(
     subject: str,
     reason: str,
     subtasks: list[dict],
+    *,
+    proposal_id: str | None = None,
 ) -> dict:
     builder = CardBuilder()
     builder.set_header("\U0001f50d 任务细化待审批", template="orange", subtitle=subject)
@@ -115,29 +90,16 @@ def build_task_refinement_approval_card(
     builder.add_divider()
     builder.add_markdown(f"**共 {len(subtasks)} 个子任务**")
 
-    builder.add_action_buttons([
-        {
-            "tag": "button",
-            "text": {"tag": "plain_text", "content": "\u2713 批准写入 OP"},
-            "type": "primary",
-            "value": {"action": "approve_decomposition", "wp_id": wp_id},
-        },
-    ])
-
-    builder.add_input(
-        name="reject_reason",
-        placeholder="请输入拒绝原因（可选）",
-        max_length=200,
-    )
-
-    builder.add_action_buttons([
-        {
-            "tag": "button",
-            "text": {"tag": "plain_text", "content": "\u2717 拒绝"},
-            "type": "danger",
-            "value": {"action": "reject_decomposition", "wp_id": wp_id},
-        },
-    ])
+    _add_decision_buttons(builder, wp_id, proposal_id)
 
     builder.add_note(f"AI 生成，仅供参考 · WP #{wp_id} · {datetime.now(UTC).strftime('%Y-%m-%d %H:%M')} UTC")
     return truncate_card_if_needed(builder.build())
+
+
+def _add_decision_buttons(builder: CardBuilder, wp_id: int, proposal_id: str | None) -> None:
+    target = {"wp_id": wp_id}
+    if proposal_id:
+        target["proposal_id"] = proposal_id
+    builder.add_button("✓ 批准写入 OP", {"action": "approve_decomposition", **target}, "primary")
+    builder.add_input(name="reject_reason", placeholder="请输入拒绝原因（可选）", max_length=200)
+    builder.add_button("✗ 拒绝", {"action": "reject_decomposition", **target}, "danger")

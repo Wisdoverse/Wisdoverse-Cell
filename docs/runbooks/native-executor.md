@@ -125,6 +125,12 @@ the complete terminal response for as long as that run ID can be retried.
 
 ## Review a native Requirement Manager intake
 
+Before upgrading PJM, check pending native approvals against the original OpenProject server.
+Older plans can lack a server binding. Their default type IDs, `272` and `267`, cannot identify the original server.
+Keep releases paused until the project owner verifies the destination and project.
+If either type ID changes, these plans require reconciliation.
+New reviews bind the server URL and both IDs. Previously released results remain readable after a configuration change.
+
 Deploy the updated PJM consumer before turning on native handoffs. Older PJM
 consumers interpret the shared decomposition event as legacy work. Enable
 `NATIVE_EXECUTOR_ENABLED` and `DELIVERY_HANDOFF_ENABLED` on the migrated

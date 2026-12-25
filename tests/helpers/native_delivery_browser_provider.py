@@ -47,6 +47,11 @@ def create_delivery_provider(push_branch: Callable[[int], None]) -> FastAPI:
         authorize(request, "Basic YXBpa2V5OnN5bnRoZXRpYy1vcC1rZXk=")
         return {"id": 902, "_links": {"project": {"href": "/api/v3/projects/71"}}}
 
+    @app.get("/api/v3/projects/71/types")
+    async def get_project_types(request: Request):
+        authorize(request, "Basic YXBpa2V5OnN5bnRoZXRpYy1vcC1rZXk=")
+        return {"_embedded": {"elements": [{"id": 272}, {"id": 267}]}}
+
     @app.post("/api/v3/projects/71/work_packages")
     async def create_child(request: Request):
         authorize(request, "Basic YXBpa2V5OnN5bnRoZXRpYy1vcC1rZXk=")
@@ -61,7 +66,11 @@ def create_delivery_provider(push_branch: Callable[[int], None]) -> FastAPI:
             raise HTTPException(422)
         wp_id = (7712, *CHILDREN)[index]
         written[wp_id] = body
-        return {"id": wp_id}
+        return {
+            "id": wp_id,
+            "subject": body["subject"],
+            "_links": {**body["_links"], "project": {"href": "/api/v3/projects/71"}},
+        }
 
     @app.post("/api/v1/workflows")
     async def create_workflow(request: Request):

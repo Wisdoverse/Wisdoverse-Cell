@@ -35,6 +35,8 @@ class SharedFeishuPJMCardRendererPort(Protocol):
         subject: str,
         reason: str,
         subtasks: list[dict[str, Any]],
+        *,
+        proposal_id: str | None = None,
     ) -> dict[str, Any]:
         """Build a task-refinement approval card in Feishu schema."""
 
@@ -80,6 +82,7 @@ class FeishuTaskRefinementApprovalCard:
     subject: str
     reason: str
     subtasks: tuple[Mapping[str, Any], ...]
+    proposal_id: str | None = None
 
     @classmethod
     def from_task_refinement(
@@ -89,6 +92,7 @@ class FeishuTaskRefinementApprovalCard:
         subject: str,
         reason: str,
         subtasks: list[dict[str, Any]],
+        proposal_id: str | None = None,
     ) -> "FeishuTaskRefinementApprovalCard":
         display_subject = (subject or f"WP#{wp_id}").strip()
         return cls(
@@ -96,6 +100,7 @@ class FeishuTaskRefinementApprovalCard:
             subject=display_subject,
             reason=reason,
             subtasks=tuple(deepcopy(task) for task in subtasks),
+            proposal_id=proposal_id,
         )
 
     def shared_renderer_kwargs(self) -> dict[str, Any]:
@@ -105,6 +110,7 @@ class FeishuTaskRefinementApprovalCard:
             "subject": self.subject,
             "reason": self.reason,
             "subtasks": [deepcopy(dict(task)) for task in self.subtasks],
+            **({"proposal_id": self.proposal_id} if self.proposal_id else {}),
         }
 
 
@@ -142,12 +148,15 @@ class PJMFeishuCardACL(PJMCardRendererPort):
         subject: str,
         reason: str,
         subtasks: list[dict[str, Any]],
+        *,
+        proposal_id: str | None = None,
     ) -> dict[str, Any]:
         card = FeishuTaskRefinementApprovalCard.from_task_refinement(
             wp_id=wp_id,
             subject=subject,
             reason=reason,
             subtasks=subtasks,
+            proposal_id=proposal_id,
         )
         return self._renderer.build_task_refinement_approval_card(**card.shared_renderer_kwargs())
 

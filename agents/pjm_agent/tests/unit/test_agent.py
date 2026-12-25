@@ -243,7 +243,7 @@ class TestHandleEvent:
         published = agent._decomposition_orchestrator.publish_event_via_outbox.await_args.args[0]
         assert published.event_type == EventTypes.PM_DECOMPOSITION_FAILED
         assert published.metadata.trace_id == "trace-decompose"
-        assert published.payload["requirement_title"] == "Login flow"
+        assert published.payload["requirement_title"] == "Unknown"
         agent._event_bus.publish.assert_not_awaited()
 
     @pytest.mark.asyncio

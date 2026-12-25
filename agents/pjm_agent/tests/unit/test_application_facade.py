@@ -184,15 +184,16 @@ async def test_pjm_application_facade_delegates_approval_actions() -> None:
 
     facade = _facade(decomposition=decomposition)
 
-    assert await facade.approve_decomposition(123, "human:pm") == {
+    assert await facade.approve_decomposition(123, "human:pm", proposal_id="proposal-1") == {
         "status": "approved"
     }
-    assert await facade.reject_decomposition(123, "human:pm", reason="split") == {
+    assert await facade.reject_decomposition(123, "human:pm", reason="split", proposal_id="proposal-1") == {
         "status": "rejected"
     }
-    decomposition.approve_decomposition.assert_awaited_once_with(123, "human:pm")
+    decomposition.approve_decomposition.assert_awaited_once_with(123, "human:pm", proposal_id="proposal-1")
     decomposition.reject_decomposition.assert_awaited_once_with(
         123,
         "human:pm",
         reason="split",
+        proposal_id="proposal-1",
     )

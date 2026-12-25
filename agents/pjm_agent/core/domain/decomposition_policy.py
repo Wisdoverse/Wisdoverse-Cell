@@ -6,20 +6,15 @@ from dataclasses import dataclass
 from typing import Literal
 
 from .lifecycle.decomposition_lifecycle import (
-    APPROVED,
     FAILED,
-    PENDING,
     REJECTED,
-    WRITE_FAILED,
-    WRITING,
     DecompositionStatus,
 )
 
 DecompositionIntakeAction = Literal["start", "skip", "replace"]
 
-_EXISTING_BLOCKING_STATUSES: frozenset[str] = frozenset({PENDING, WRITING, APPROVED, WRITE_FAILED})
-_RECOVERABLE_STATUSES: frozenset[str] = frozenset({FAILED, REJECTED, WRITE_FAILED})
-_RECOVERABLE_STATUS_LABEL = "failed/rejected/write_failed"
+_RECOVERABLE_STATUSES: frozenset[str] = frozenset({FAILED, REJECTED})
+_RECOVERABLE_STATUS_LABEL = "failed/rejected"
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,7 +48,7 @@ class DecompositionWorkflowPolicy:
 
     PJM keeps one meaningful decomposition per OpenProject work package. New
     intake skips active/write-in-progress records, replaces failed or rejected
-    records, and retry is allowed only from terminal failure states.
+    records, and requeue is allowed only before an OpenProject write.
     """
 
     def intake_decision(
@@ -62,7 +57,7 @@ class DecompositionWorkflowPolicy:
     ) -> DecompositionIntakeDecision:
         if existing_status is None:
             return DecompositionIntakeDecision("start")
-        if existing_status in _EXISTING_BLOCKING_STATUSES:
+        if existing_status not in _RECOVERABLE_STATUSES:
             return DecompositionIntakeDecision("skip", existing_status=existing_status)
         return DecompositionIntakeDecision("replace", existing_status=existing_status)
 

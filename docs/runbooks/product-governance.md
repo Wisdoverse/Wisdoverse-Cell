@@ -99,6 +99,78 @@ Stop old Sync writers before applying the migration.
 Reconcile historical uncertain writes that have no local mapping before enabling the new writer.
 Resolve outstanding create reservations before rolling back to an older writer.
 
+## Recover an approved PJM write
+
+This procedure covers OpenProject work outside the [native delivery flow](native-executor.md).
+The PJM record owns the approved plan, confirmed IDs and at most one outstanding create marker.
+PJM writes the marker to the child description. Anyone with access to the child can see it.
+The marker links a receipt to a plan position. It grants no permissions.
+
+### Upgrade the approval path
+
+1. Pause approval callbacks, PJM writers, outbox delivery and Dev consumers.
+2. Drain requests in flight before changing versions.
+3. Check pending `pm.tasks-ready-for-dev` messages in PostgreSQL and Redis against OpenProject.
+4. Hold any message whose task IDs lack provider evidence. Earlier releases could derive IDs from the parent.
+5. Upgrade all PJM replicas. Old replicas ignore the proposal ID.
+6. Configure both Feishu callback handlers as described below.
+7. Upgrade both handlers before resuming reviews.
+8. Verify the configured OpenProject destination and the project's work package types.
+9. Resume only verified deliveries. Keep the audit record under the deployment owner's access controls.
+
+The PJM service requires `PM_API_KEY` and `INTERNAL_SERVICE_KEY` in production.
+Provide both secrets to Requirement Manager and the Rust gateway through the deployment secret store.
+The gateway maps the internal key to `GATEWAY_FEISHU_INTERNAL_SERVICE_KEY`.
+Configure only trusted PJM destinations in `PJM_AGENT_URL` and `GATEWAY_FEISHU_PM_AGENT_ADDR`.
+Use a private network with encrypted transport. Keep both keys out of cards, browser code and logs.
+An HTTP 401 response from PJM requires checking both credentials before repeating the decision.
+
+For an old pending review, request `POST /api/v1/pm/decompose/{wp_id}/retry` once.
+PJM requires verifiable ownership before it can renew the proposal.
+Review the returned proposal before sending a decision. Discard old cards.
+If ownership is uncertain, route the case to the project owner.
+The renewed plan records the previous approval ID when one exists.
+Compare any outstanding Control Plane requests with the current PJM proposal after a concurrent retry.
+Only the approval linked to the saved proposal can authorize that write.
+Keep superseded requests in the audit history.
+
+Set `OPENPROJECT_USER_STORY_TYPE_ID` and `OPENPROJECT_TASK_TYPE_ID` before the first approval request.
+The defaults are `272` and `267`. Each ID must match the intended type on the configured server.
+Check the names and IDs with `GET /api/v3/projects/{project_id}/types`.
+PJM checks membership before each write attempt. It cannot infer the intended business meaning of a numeric ID.
+Task refinement requires only the Task type.
+
+An approval binds the server URL and both configured type IDs.
+Changing any of them blocks new writes under that approval.
+Restore the reviewed configuration before recovery.
+If the original configuration was wrong, keep the proposal on hold for the project owner.
+A server replacement at the same URL requires manual verification.
+
+### Inspect an interrupted write
+
+1. Read `GET /api/v1/pm/decompose/{wp_id}` through the authenticated service.
+2. Check the original decision, destination, project and parent against the reviewed proposal.
+3. Inspect `decompose_result.openproject_write`. Preserve the record during recovery.
+4. For `writing` or `write_failed` with saved progress, request `POST /api/v1/pm/decompose/{wp_id}/retry`.
+5. Read the status again. Confirm the Dev event ID and the task IDs before closing the incident.
+
+PJM verifies the confirmed children before it continues.
+For a pending marker, it checks the exact description, project, parent, type and subject.
+A missing or ambiguous match keeps the write unresolved. A timeout does not establish that the provider refused a create.
+If the sender is still active, an unsuccessful lookup leaves its reservation and `writing` state intact.
+Check the state again after the sender finishes.
+
+If recovery stops, pause all writers for that work package.
+Ask the OpenProject owner to check the original requests and all children, including closed work.
+Record any verified correction and the reviewer in the deployment audit.
+Retry only after the owner can establish one matching receipt.
+Do not clear the marker, delete the proposal or replay a create to test the outcome.
+Old `writing` and `write_failed` records without receipts require manual reconciliation.
+Keep unresolved work on hold if the provider cannot establish the outcome.
+
+Before rollback, drain all writers and reconcile outstanding approvals, writes and queued events.
+Keep decision traffic paused while any old replica can process a new proposal.
+
 ## Review and accept work
 
 The first-success CLI currently demonstrates a synthetic report through a real

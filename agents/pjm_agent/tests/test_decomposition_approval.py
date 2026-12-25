@@ -3,7 +3,7 @@
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
@@ -19,16 +19,25 @@ from agents.pjm_agent.core.decomposition_orchestrator import (
 from agents.pjm_agent.core.decomposition_request_workflow import (
     DecompositionRequestWorkflow,
 )
+from agents.pjm_agent.core.domain.decomposition_proposal import (
+    bind_legacy_proposal,
+    legacy_proposal_resources,
+)
 from agents.pjm_agent.core.domain.native_delivery import (
     NativeDeliveryConflict,
     NativeDeliveryRelease,
     NativeDeliveryScope,
     wbs_approval_resources,
 )
-from agents.pjm_agent.models.schemas import WBSResult
+from agents.pjm_agent.core.push_service import PushService
+from agents.pjm_agent.models.schemas import TaskCheckResult, WBSResult
 from shared.api import ApiErrorCode
+from shared.control_plane import ApprovalGateService
 from shared.control_plane.models import ApprovalCategory, ApprovalRequest, ApprovalStatus
 from shared.schemas.event import Event, EventTypes
+
+COMPANY_ID = "cmp_pjm_delivery"
+WRITE_TARGET = "a" * 64
 
 
 @pytest.mark.asyncio
@@ -47,7 +56,8 @@ async def test_decomposition_approval_request_returns_control_plane_id():
         push_service=MagicMock(),
         approval_gate=approval_gate,
         create_event_fn=MagicMock(),
-        config=MagicMock(),
+        config=PJMCoreConfig(company_id=COMPANY_ID),
+        write_target=WRITE_TARGET,
     )
     result_dict = {"summary": "Split feature"}
 
@@ -62,6 +72,11 @@ async def test_decomposition_approval_request_returns_control_plane_id():
     assert approval_id == "appr_pjm_1"
     assert result_dict["approval_requested_at"] == "2026-05-01T00:00:00+00:00"
     approval_gate.request_approval.assert_awaited_once()
+    request = approval_gate.request_approval.await_args.kwargs
+    assert request["affected_resources"] == result_dict["proposal_resources"]
+    assert request["company_id"] == COMPANY_ID
+    assert request["trace_id"] == result_dict["proposal_trace_id"] == "trace-pjm"
+    assert len(result_dict["proposal_id"]) == 32
 
 
 @pytest.mark.asyncio
@@ -76,7 +91,7 @@ async def test_decomposition_router_forwards_operator_identity():
 
     result = await api.approve_decomposition(
         123,
-        api.ApproveRequest(operator="human:pm"),
+        api.ApproveRequest(operator="human:pm", proposal_id="proposal-1"),
         pm_api=PMApiUseCase(agent),
     )
 
@@ -84,6 +99,7 @@ async def test_decomposition_router_forwards_operator_identity():
     agent.approve_decomposition.assert_awaited_once_with(
         123,
         approved_by="human:pm",
+        proposal_id="proposal-1",
     )
 
 
@@ -110,7 +126,7 @@ async def test_decomposition_router_surfaces_approval_errors():
         exc_info.value.headers["X-Error-Code"]
         == ApiErrorCode.PM_DECOMPOSITION_FORBIDDEN.value
     )
-    agent.approve_decomposition.assert_awaited_once_with(123, approved_by="")
+    agent.approve_decomposition.assert_awaited_once_with(123, approved_by="", proposal_id=None)
 
 
 def _db_manager_with_session():
@@ -140,9 +156,11 @@ class _TransactionContext:
         self._transaction = transaction
 
     async def __aenter__(self):
+        self._transaction.active = True
         return self._transaction
 
     async def __aexit__(self, exc_type, exc, tb):
+        self._transaction.active = False
         return False
 
 
@@ -170,6 +188,8 @@ class _MutableDecompositionTransaction:
         if self.fail_create:
             raise RuntimeError("synthetic decomposition persistence failure")
         self.record = SimpleNamespace(
+            id=1,
+            approved_by=None,
             wp_id=wp_id,
             project_id=project_id,
             decompose_result=decompose_result,
@@ -178,8 +198,10 @@ class _MutableDecompositionTransaction:
         )
         return self.record
 
-    async def update_status(self, _wp_id, status, approved_by=None):
+    async def update_status(self, _wp_id, status, approved_by=None, *, decompose_result=None):
         self.record.status = status
+        if decompose_result is not None:
+            self.record.decompose_result = decompose_result
         if approved_by is not None:
             self.record.approved_by = approved_by
         return True
@@ -204,7 +226,7 @@ def _mutable_decomposition_store(transaction):
     return store
 
 
-def _delivery_event(*, company_id="cmp_pjm_delivery", trace_id="trace-rm-pjm"):
+def _delivery_event(*, company_id="cmp_pjm_delivery", trace_id="trace-rm-pjm", native_intake=None):
     return Event.create(
         event_type=EventTypes.SYNC_TASK_NEEDS_DECOMPOSE,
         source_agent="requirement-manager",
@@ -220,27 +242,26 @@ def _delivery_event(*, company_id="cmp_pjm_delivery", trace_id="trace-rm-pjm"):
             "description": "Preserve the reviewed requirement context.",
             "wp_type": "Feature",
             "project_name": "Synthetic project",
+            **({"native_intake": native_intake} if native_intake else {}),
         },
         trace_id=trace_id,
     )
 
 
-def _request_workflow(*, store, decompose_service, create_event_fn, messenger=None):
+def _request_workflow(*, store, decompose_service, create_event_fn, messenger=None, gate=None):
     card_renderer = MagicMock()
     card_renderer.build_decomposition_approval_card.return_value = {"card": "synthetic"}
     return DecompositionRequestWorkflow(
         decomposition_store=store,
         decompose_service=decompose_service,
         push_service=MagicMock(),
-        approval_gate=SimpleNamespace(
-            enforced=True,
-            request_approval=AsyncMock(return_value=None),
-        ),
+        approval_gate=gate or _disabled_gate(),
         create_event_fn=create_event_fn,
         config=PJMCoreConfig.from_values(
             company_id="cmp_pjm_delivery",
             decompose_notify_open_id="ou_synthetic_reviewer",
         ),
+        write_target=WRITE_TARGET,
         messenger=messenger,
         card_renderer=card_renderer,
     ), card_renderer
@@ -268,79 +289,72 @@ def _create_event(event_type, payload, trace_id=None):
     )
 
 
-@pytest.mark.asyncio
-async def test_approve_decomposition_requires_operator_for_control_plane_approval():
-    approval_gate = MagicMock()
-    approval_gate.approve_for_sensitive_action = AsyncMock()
-    orchestrator = DecompositionOrchestrator(
-        db_manager=_db_manager_with_session(),
+def _disabled_gate():
+    return ApprovalGateService(source_agent_id="pjm-agent", enabled=False, enforced=False)
+
+
+def _approval_workflow(transaction, *, gate=None, writer=None, write_target=WRITE_TARGET):
+    return DecompositionApprovalWorkflow(
+        decomposition_store=_mutable_decomposition_store(transaction),
+        approval_gate=gate or _disabled_gate(),
         op_writer=MagicMock(),
-        decompose_service=MagicMock(),
         push_service=MagicMock(),
-        create_event_fn=MagicMock(),
-        event_publisher=MagicMock(),
-        approval_gate=approval_gate,
-        outbox_store=_outbox_store(),
+        create_event_fn=_create_event,
+        write_workflow=writer or SimpleNamespace(run=AsyncMock()),
+        company_id=COMPANY_ID,
+        write_target=write_target,
     )
-    repo = MagicMock()
-    repo.get_by_wp_id = AsyncMock(
-        return_value=SimpleNamespace(
-            status="pending",
-            decompose_result={"control_plane_approval_id": "appr_pjm_1"},
-        )
+
+
+async def _bound_proposal(transaction, *, gated=False, plan=None):
+    if plan is None:
+        plan = _wbs_result().model_dump()
+    bind_legacy_proposal(
+        plan,
+        company_id=COMPANY_ID,
+        project_id=654,
+        wp_id=321,
+        assignee_id=789,
+        write_target=WRITE_TARGET,
+        trace_id="trace-pjm",
+        requires_approval=gated,
+        run_id=None,
+        goal_id="goal_1",
+        work_item_id="work_1",
     )
-    orchestrator._decomposition_store = _decomposition_store(repo)
-
-    result = await orchestrator.approve_decomposition(123, approved_by="")
-
-    assert result == {
-        "error": "approved_by required for control-plane approval",
-        "error_code": "control_plane_approval_resolver_required",
-        "wp_id": 123,
-        "control_plane_approval_id": "appr_pjm_1",
-    }
-    approval_gate.approve_for_sensitive_action.assert_not_awaited()
+    if gated:
+        plan["control_plane_approval_id"] = "appr_pjm_1"
+    await transaction.create(wp_id=321, project_id=654, assignee_id=789, decompose_result=plan)
+    return plan
 
 
 @pytest.mark.asyncio
-async def test_reject_decomposition_requires_operator_for_control_plane_rejection():
-    approval_gate = MagicMock()
-    approval_gate.reject_for_sensitive_action = AsyncMock()
-    orchestrator = DecompositionOrchestrator(
-        db_manager=_db_manager_with_session(),
-        op_writer=MagicMock(),
-        decompose_service=MagicMock(),
-        push_service=MagicMock(),
-        create_event_fn=MagicMock(),
-        event_publisher=MagicMock(),
-        approval_gate=approval_gate,
-        outbox_store=_outbox_store(),
+@pytest.mark.parametrize("operation", ["approve_decomposition", "reject_decomposition"])
+@pytest.mark.parametrize(
+    ("operator", "stale", "expected"),
+    [
+        (" ", False, "decomposition_operator_required"),
+        ("human:pm", True, "decomposition_proposal_mismatch"),
+    ],
+)
+async def test_decision_requires_operator_and_current_proposal(operation, operator, stale, expected):
+    transaction = _MutableDecompositionTransaction()
+    plan = await _bound_proposal(transaction)
+    approval = _approval_workflow(transaction)
+    decision = getattr(approval, operation)
+
+    result = await decision(321, operator, proposal_id="stale" if stale else plan["proposal_id"])
+
+    assert result.response["error_code"] == expected
+    assert transaction.record.status == "pending"
+    approval._write_workflow.run.assert_not_awaited()
+
+
+def _decomposition_record(status, *, native=False, record_id=1):
+    record = SimpleNamespace(
+        id=record_id, wp_id=123, status=status, project_id=456,
+        assignee_id=789, approved_by=None, decompose_result={},
     )
-    repo = MagicMock()
-    repo.get_by_wp_id = AsyncMock(
-        return_value=SimpleNamespace(
-            status="pending",
-            decompose_result={
-                "summary": "Split feature",
-                "control_plane_approval_id": "appr_pjm_1",
-            },
-        )
-    )
-    orchestrator._decomposition_store = _decomposition_store(repo)
-
-    result = await orchestrator.reject_decomposition(123, rejected_by="")
-
-    assert result == {
-        "error": "rejected_by required for control-plane rejection",
-        "error_code": "control_plane_rejection_resolver_required",
-        "wp_id": 123,
-        "control_plane_approval_id": "appr_pjm_1",
-    }
-    approval_gate.reject_for_sensitive_action.assert_not_awaited()
-
-
-def _decomposition_record(status, *, native=False):
-    record = SimpleNamespace(status=status, project_id=456, assignee_id=789)
     if native:
         record.decompose_result = {
             "delivery_context": {
@@ -403,30 +417,53 @@ async def test_handle_decompose_preserves_records_that_block_replay(status, nati
 
 
 @pytest.mark.asyncio
-async def test_handle_decompose_failure_persists_error_code():
+@pytest.mark.parametrize("save_outcome", ["committed", "update_failed", "commit_failed"])
+@pytest.mark.parametrize(
+    ("wp_type", "error_code", "message"),
+    [
+        (
+            "Feature",
+            "pm.decomposition_failed",
+            "Decomposition could not generate a plan. Check the decomposition service.",
+        ),
+        (
+            "Task",
+            "pm.task_detail_check_failed",
+            "Task detail could not be checked. Check the decomposition service.",
+        ),
+    ],
+)
+async def test_handle_decompose_failure_keeps_safe_evidence(
+    wp_type, error_code, message, save_outcome
+):
+    private_input = "customer@example.test"
+    provider_body = "provider-body-marker"
     decompose_service = MagicMock()
-    decompose_service.decompose = AsyncMock(side_effect=DecomposeError("LLM failed"))
-    push_service = MagicMock()
-    push_service.send_decompose_failure = AsyncMock()
+    decompose_service.decompose = AsyncMock(side_effect=DecomposeError(provider_body))
+    decompose_service.check_task_detail = AsyncMock(side_effect=DecomposeError(provider_body))
+    messenger = MagicMock(send_message=AsyncMock(side_effect=RuntimeError(provider_body)))
+    push_service = PushService(
+        messenger, config=PJMCoreConfig(decompose_notify_open_id="oc_test")
+    )
+    create_event = MagicMock(side_effect=_create_event)
+    event_publisher = MagicMock()
+    outbox_store = _outbox_store()
     orchestrator = DecompositionOrchestrator(
         db_manager=_db_manager_with_session(),
         op_writer=MagicMock(),
         decompose_service=decompose_service,
         push_service=push_service,
-        create_event_fn=lambda event_type, payload, trace_id=None: Event.create(
-            event_type=event_type,
-            source_agent="pjm-agent",
-            payload=payload,
-            trace_id=trace_id,
-        ),
-        event_publisher=MagicMock(),
-        outbox_store=_outbox_store(),
+        create_event_fn=create_event,
+        event_publisher=event_publisher,
+        outbox_store=outbox_store,
     )
     repo = MagicMock()
     repo.get_by_wp_id = AsyncMock(return_value=None)
     repo.create = AsyncMock()
-    repo.update_status = AsyncMock()
+    repo.update_status = AsyncMock(return_value=save_outcome != "update_failed")
     orchestrator._decomposition_store = _decomposition_store(repo)
+    if save_outcome == "commit_failed":
+        repo.commit.side_effect = RuntimeError(provider_body)
 
     event = Event.create(
         event_type=EventTypes.SYNC_TASK_NEEDS_DECOMPOSE,
@@ -434,21 +471,60 @@ async def test_handle_decompose_failure_persists_error_code():
         payload={
             "wp_id": 123,
             "project_id": 456,
-            "subject": "Split feature",
-            "wp_type": "Feature",
+            "subject": private_input,
+            "wp_type": wp_type,
         },
         trace_id="trace_decompose",
     )
 
-    result = await orchestrator.handle_decompose(event)
+    with (
+        patch("agents.pjm_agent.core.decomposition_request_workflow.logger") as workflow_logger,
+        patch("agents.pjm_agent.core.push_service.logger") as push_logger,
+    ):
+        result = await orchestrator.handle_decompose(event)
 
-    assert result[0].event_type == EventTypes.PM_DECOMPOSE_COMPLETED
-    assert result[0].payload["status"] == "rejected"
-    assert repo.create.await_args.kwargs["decompose_result"] == {
-        "error": "LLM failed",
-        "error_code": "pm.decomposition_failed",
-    }
+    evidence = repo.create.await_args.kwargs["decompose_result"]
+    assert evidence == {"error": message, "error_code": error_code}
     repo.update_status.assert_awaited_once_with(123, "failed")
+    if save_outcome == "update_failed":
+        repo.commit.assert_not_awaited()
+    else:
+        repo.commit.assert_awaited_once()
+    assert workflow_logger.error.call_count == (1 if save_outcome == "committed" else 2)
+    assert all(
+        call.kwargs["trace_id"] == "trace_decompose"
+        for call in workflow_logger.error.call_args_list
+    )
+    repo.stage_event.assert_not_awaited()
+    outbox_store.add.assert_not_awaited()
+    event_publisher.publish.assert_not_called()
+    if wp_type == "Feature" and save_outcome == "committed":
+        (completion,) = result
+        assert completion.event_type == EventTypes.PM_DECOMPOSE_COMPLETED
+        assert completion.metadata.trace_id == "trace_decompose"
+        assert completion.payload == {
+            "wp_id": 123,
+            "status": "failed",
+            "user_story_count": 0,
+            "task_count": 0,
+        }
+    else:
+        assert result == []
+        create_event.assert_not_called()
+    if wp_type == "Feature":
+        messenger.send_message.assert_awaited_once()
+        content = messenger.send_message.await_args.kwargs["content"]
+        assert message in content
+        assert "#123" in content
+        push_logger.error.assert_called_once()
+    else:
+        messenger.send_message.assert_not_awaited()
+
+    outputs = repr(
+        (evidence, result, messenger.mock_calls, workflow_logger.mock_calls, push_logger.mock_calls)
+    )
+    assert private_input not in outputs
+    assert provider_body not in outputs
 
 
 @pytest.mark.asyncio
@@ -504,29 +580,30 @@ async def test_delivery_context_and_trace_survive_persistence_and_approved_dev_h
     messenger.send_card.assert_awaited_once()
     card_renderer.build_decomposition_approval_card.assert_called_once()
 
-    approval_gate = MagicMock()
-    approval_gate.approve_for_sensitive_action = AsyncMock()
-    op_writer = MagicMock()
-    op_writer.write_wbs = AsyncMock(return_value={"created": True})
-    approval = DecompositionApprovalWorkflow(
-        decomposition_store=store,
-        approval_gate=approval_gate,
-        op_writer=op_writer,
-        push_service=MagicMock(),
-        create_event_fn=_create_event,
-    )
+    async def run(**kwargs):
+        assert not transaction.active
+        assert transaction.completed
+        assert transaction.record.status == "writing"
+        assert kwargs["wbs_result"] == transaction.record.decompose_result
+        assert kwargs["wbs_result"]["delivery_context"] == persisted_context
+        assert kwargs["wbs_result"]["proposal_trace_id"] == "trace-rm-pjm"
+        assert kwargs["wbs_result"]["openproject_write"] == {
+            "confirmed_ids": [], "pending_marker": None,
+        }
+        assert kwargs["record_id"] == transaction.record.id
+        assert kwargs["approved_by"] == "human:pm"
+        return {"success": True}, ()
 
-    approved = await approval.approve_decomposition(321, approved_by="human:pm")
+    writer = SimpleNamespace(run=AsyncMock(side_effect=run))
+    approval = _approval_workflow(transaction, writer=writer)
+    proposal_id = transaction.record.decompose_result["proposal_id"]
+    assert card_renderer.build_decomposition_approval_card.call_args.kwargs["wbs_result"][
+        "proposal_id"
+    ] == proposal_id
+    approved = await approval.approve_decomposition(321, "human:pm", proposal_id=proposal_id)
 
-    dev_event = next(
-        staged.event
-        for staged in approved.staged_events
-        if staged.event.event_type == EventTypes.PM_TASKS_READY_FOR_DEV
-    )
-    assert dev_event.metadata.trace_id == "trace-rm-pjm"
-    assert dev_event.payload["delivery_context"] == persisted_context
-    assert dev_event.payload["tasks"][0]["title"] == "Add endpoint"
-    assert op_writer.write_wbs.await_count == 1
+    assert approved.response["success"]
+    writer.run.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -554,7 +631,7 @@ async def test_delivery_persistence_failure_prevents_approval_card_and_success_e
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status", ["failed", "rejected", "write_failed"])
+@pytest.mark.parametrize("status", ["failed", "rejected"])
 async def test_retry_decompose_requeues_legacy_recoverable_records(status):
     op_client = MagicMock()
     op_client.get_work_package = AsyncMock(
@@ -611,6 +688,7 @@ async def test_retry_decompose_requeues_legacy_recoverable_records(status):
     [
         ("pending", False),
         ("writing", False),
+        ("write_failed", False),
         ("approved", False),
         ("failed", True),
         ("rejected", True),
@@ -619,7 +697,9 @@ async def test_retry_decompose_requeues_legacy_recoverable_records(status):
 )
 async def test_retry_decompose_checks_status_and_lineage_twice(status, native, after_provider_read):
     record = _decomposition_record(status, native=native)
-    snapshots = [_decomposition_record("write_failed"), record] if after_provider_read else [record]
+    if status == "pending":
+        record.decompose_result["proposal_id"] = "current"
+    snapshots = [_decomposition_record("failed"), record] if after_provider_read else [record]
     repo = MagicMock(
         get_by_wp_id=AsyncMock(side_effect=snapshots), delete_by_wp_id=AsyncMock()
     )
@@ -638,9 +718,12 @@ async def test_retry_decompose_checks_status_and_lineage_twice(status, native, a
 
     result = await orchestrator.retry_decompose(123)
 
-    expected = (
-        "native_intake_reconciliation_required" if native else "pm.decomposition_retry_not_allowed"
-    )
+    if native:
+        expected = "native_intake_reconciliation_required"
+    elif status in {"writing", "write_failed"} and not after_provider_read:
+        expected = "openproject_reconciliation_required"
+    else:
+        expected = "pm.decomposition_retry_not_allowed"
     assert result["error_code"] == expected
     assert result["status"] == status
     assert fetch.await_count == int(after_provider_read)
@@ -693,65 +776,36 @@ async def test_retry_decompose_missing_record_error_code():
 
 
 @pytest.mark.asyncio
-async def test_approve_decomposition_stages_events_before_publish():
-    event_publisher = MagicMock()
-    event_publisher.publish = AsyncMock()
-    op_writer = MagicMock()
-    op_writer.write_wbs = AsyncMock(return_value={"created": True})
+async def test_approve_decomposition_publishes_only_committed_worker_events(monkeypatch):
+    transaction = _MutableDecompositionTransaction()
+    plan = await _bound_proposal(transaction)
+    event = _create_event(
+        EventTypes.PM_DECOMPOSE_COMPLETED,
+        {"wp_id": 321, "status": "approved", "user_story_count": 1, "task_count": 1},
+    )
+    outcome = {"success": True, "subject": "Split feature", "story_count": 1, "task_count": 1}
+    approval = _approval_workflow(
+        transaction, writer=SimpleNamespace(run=AsyncMock(return_value=(outcome, (event,))))
+    )
+    event_publisher = MagicMock(publish=AsyncMock(return_value=True))
     outbox_store = _outbox_store()
     orchestrator = DecompositionOrchestrator(
-        db_manager=_db_manager_with_session(),
-        op_writer=op_writer,
+        db_manager=MagicMock(),
+        op_writer=MagicMock(),
         decompose_service=MagicMock(),
         push_service=MagicMock(),
-        create_event_fn=lambda event_type, payload, trace_id=None: Event.create(
-            event_type=event_type,
-            source_agent="pjm-agent",
-            payload=payload,
-            trace_id=trace_id,
-        ),
+        create_event_fn=_create_event,
         event_publisher=event_publisher,
         outbox_store=outbox_store,
     )
-    orchestrator._mark_pjm_event_published = AsyncMock()
-    orchestrator._mark_pjm_event_failed = AsyncMock()
+    monkeypatch.setattr(orchestrator, "_approval_workflow", lambda: approval)
 
-    repo = MagicMock()
-    repo.get_by_wp_id = AsyncMock(
-        return_value=SimpleNamespace(
-            status="pending",
-            decompose_result={
-                "summary": "Split feature",
-                "subtasks": [
-                    {
-                        "subject": "Story 1",
-                        "children": [{"subject": "Task 1", "estimated_hours": 5}],
-                    }
-                ],
-            },
-            project_id=456,
-            assignee_id=789,
-        )
-    )
-    repo.update_status = AsyncMock(return_value=True)
-    orchestrator._decomposition_store = _decomposition_store(repo)
+    result = await orchestrator.approve_decomposition(321, "human:pm", proposal_id=plan["proposal_id"])
 
-    result = await orchestrator.approve_decomposition(123, approved_by="human:pm")
-
-    assert result == {"subject": "Split feature", "story_count": 1, "task_count": 1}
-    repo.update_status.assert_any_await(123, "writing", approved_by="human:pm")
-    repo.update_status.assert_any_await(123, "approved")
-    assert repo.stage_event.await_count == 2
-    staged_events = [call.args[0] for call in repo.stage_event.await_args_list]
-    assert [event.event_type for event in staged_events] == [
-        EventTypes.PM_DECOMPOSE_COMPLETED,
-        EventTypes.PM_TASKS_READY_FOR_DEV,
-    ]
-    assert event_publisher.publish.await_count == 2
-    published_events = [call.args[0] for call in event_publisher.publish.await_args_list]
-    assert published_events == staged_events
-    assert orchestrator._mark_pjm_event_published.await_count == 2
-    orchestrator._mark_pjm_event_failed.assert_not_awaited()
+    assert result == outcome
+    event_publisher.publish.assert_awaited_once_with(event)
+    outbox_store.mark_published.assert_awaited_once_with(event.event_id)
+    outbox_store.mark_failed.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -765,9 +819,15 @@ async def test_approve_decomposition_stages_events_before_publish():
         ("rejected", "rejected"),
         ("legacy_pending", "reconciliation_required"),
         ("legacy_approved", "reconciliation_required"),
+        ("legacy_released", "released"),
+        ("unbound_default_types", "ready_for_release"),
+        ("bound_configured_types", "ready_for_release"),
+        ("unbound_configured_types", "reconciliation_required"),
+        ("changed_write_target", "reconciliation_required"),
+        ("tampered_write_target", "reconciliation_required"),
     ],
 )
-async def test_native_release_rejects_non_authorizing_approval_and_old_rows(
+async def test_native_release_requires_matching_approval_and_preserves_old_rows(
     scenario, expected_status,
 ):
     transaction = _MutableDecompositionTransaction()
@@ -780,7 +840,7 @@ async def test_native_release_rejects_non_authorizing_approval_and_old_rows(
             "requirement_id": "req_native",
             "requirement_hash": "1" * 64,
             "trace_id": "trace_native",
-            "handoff_event_id": "evt_native",
+            "handoff_event_id": "evt_" + "0" * 26,
             "native_intake": {
                 "control_plane_run_id": "run_intake",
                 "native_request_hash": "2" * 64,
@@ -788,6 +848,21 @@ async def test_native_release_rejects_non_authorizing_approval_and_old_rows(
         },
         "control_plane_approval_id": "appr_native",
     }
+    if scenario == "changed_write_target":
+        result["native_write_target"] = "b" * 64
+    if scenario == "bound_configured_types":
+        result["native_write_target"] = WRITE_TARGET
+    if scenario == "legacy_released":
+        claim = {"delivery_run_id": "run_delivery", "wbs_approval_id": "appr_native"}
+        result["native_delivery_claim"] = claim
+        result["native_delivery_release"] = {
+            "event_id": "evt_" + "1" * 26,
+            "payload": {
+                "wp_id": 321,
+                "delivery_context": {**result["delivery_context"], "project_id": 654, **claim},
+                "tasks": [{"id": 801}],
+            },
+        }
     await transaction.create(wp_id=321, project_id=654, decompose_result=result)
     approval = ApprovalRequest(
         approval_id="appr_native",
@@ -816,7 +891,9 @@ async def test_native_release_rejects_non_authorizing_approval_and_old_rows(
         result["subtasks"][0]["children"][0]["subject"] = "Unreviewed change"
     if scenario == "legacy_pending":
         approval.affected_resources.pop()
-    if scenario == "legacy_approved":
+    if scenario == "tampered_write_target":
+        result["native_write_target"] = WRITE_TARGET
+    if scenario in {"legacy_approved", "legacy_released"}:
         transaction.record.status = "approved"
         result["native_write"] = {
             "story_ids": [504],
@@ -826,17 +903,44 @@ async def test_native_release_rejects_non_authorizing_approval_and_old_rows(
     workflow = DecompositionApprovalWorkflow(
         decomposition_store=_mutable_decomposition_store(transaction),
         approval_gate=MagicMock(get_sensitive_action_approval=AsyncMock(return_value=approval)),
-        op_writer=MagicMock(write_wbs=AsyncMock()),
+        op_writer=MagicMock(
+            write_wbs=AsyncMock(
+                return_value={
+                    "stories_created": 1,
+                    "tasks_created": 1,
+                    "story_ids": [504],
+                    "written_tasks": [{"id": 801, "title": "Add endpoint"}],
+                }
+            ),
+            uses_default_types=scenario not in {
+                "legacy_released", "unbound_configured_types", "bound_configured_types",
+            },
+        ),
         push_service=MagicMock(),
         create_event_fn=_create_event,
+        write_workflow=MagicMock(),
+        company_id=COMPANY_ID,
+        write_target=WRITE_TARGET,
     )
     scope = NativeDeliveryScope("cmp_native", "goal_native", "work_native", "run_intake")
     status = await workflow.get_native_delivery(321, scope)
     assert status["status"] == expected_status
-    assert status["child_wp_ids"] == []
-    assert status["dev_handoff_event_id"] is None
+    assert status["child_wp_ids"] == ([801] if scenario == "legacy_released" else [])
+    assert status["dev_handoff_event_id"] == (
+        "evt_" + "1" * 26 if scenario == "legacy_released" else None
+    )
     release = NativeDeliveryRelease(scope, "run_delivery", "appr_native")
-    if scenario == "legacy_approved":
+    if expected_status == "ready_for_release":
+        outcome = await workflow.approve_decomposition(321, "", release=release)
+        assert outcome.response["status"] == "released"
+        assert outcome.response["child_wp_ids"] == [801]
+        workflow._op_writer.write_wbs.assert_awaited_once()
+        assert [event.event_type for event in transaction.staged_events] == [
+            EventTypes.PM_DECOMPOSE_COMPLETED,
+            EventTypes.PM_TASKS_READY_FOR_DEV,
+        ]
+        return
+    if scenario in {"legacy_approved", "legacy_released"}:
         outcome = await workflow.approve_decomposition(321, "", release=release)
         assert outcome.response == status
     else:
@@ -844,3 +948,376 @@ async def test_native_release_rejects_non_authorizing_approval_and_old_rows(
             await workflow.approve_decomposition(321, "", release=release)
     workflow._op_writer.write_wbs.assert_not_awaited()
     assert not transaction.staged_events
+
+
+def _recorded_legacy_approval(plan, **updates):
+    values = {
+        "approval_id": "appr_pjm_1",
+        "company_id": COMPANY_ID,
+        "category": ApprovalCategory.CUSTOMER,
+        "requested_by": "agent:pjm-agent",
+        "source_agent_id": "pjm-agent",
+        "proposed_action": "Write approved decomposition for OP WP#321",
+        "reason": "Review the proposed decomposition",
+        "risk": "Creates work packages",
+        "rollback_note": "Remove the created work packages",
+        "affected_resources": plan["proposal_resources"],
+        "trace_id": plan["proposal_trace_id"],
+        **plan["proposal_lineage"],
+        **updates,
+    }
+    return ApprovalRequest(**values)
+
+
+@pytest.mark.asyncio
+async def test_invalid_saved_proposal_blocks_approval_and_allows_rejection():
+    transaction = _MutableDecompositionTransaction()
+    plan = await _bound_proposal(
+        transaction, gated=True,
+        plan={"type": "task_refinement", "summary": "Refine export", "subtasks": []},
+    )
+    read_approval = AsyncMock(return_value=_recorded_legacy_approval(plan))
+
+    async def reject(_approval_id, *, resolved_by):
+        read_approval.return_value = read_approval.return_value.model_copy(update={
+            "status": ApprovalStatus.REJECTED,
+            "resolved_by": resolved_by,
+            "resolved_at": datetime.now(UTC),
+        })
+
+    gate = MagicMock(
+        get_sensitive_action_approval=read_approval,
+        approve_for_sensitive_action=AsyncMock(),
+        reject_for_sensitive_action=AsyncMock(side_effect=reject),
+    )
+    writer = SimpleNamespace(run=AsyncMock())
+    workflow = _approval_workflow(transaction, gate=gate, writer=writer)
+
+    approval = await workflow.approve_decomposition(
+        321, "human:reviewer", proposal_id=plan["proposal_id"]
+    )
+
+    gate.approve_for_sensitive_action.assert_not_awaited()
+    read_approval.assert_not_awaited()
+    assert approval.response["error_code"] == "decomposition_proposal_invalid"
+    assert transaction.record.status == "pending"
+    assert not transaction.completed
+    assert not transaction.staged_events
+
+    rejection = await workflow.reject_decomposition(
+        321, "human:reviewer", proposal_id=plan["proposal_id"]
+    )
+
+    assert rejection.response == {"subject": "Refine export"}
+    assert transaction.record.status == "rejected"
+    assert transaction.completed
+    assert [event.payload["status"] for event in transaction.staged_events] == ["rejected"]
+    gate.reject_for_sensitive_action.assert_awaited_once_with("appr_pjm_1", resolved_by="human:reviewer")
+    writer.run.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_approval_reads_the_committed_actor_after_lost_resolution_ack():
+    transaction = _MutableDecompositionTransaction()
+    plan = await _bound_proposal(transaction, gated=True)
+    pending = _recorded_legacy_approval(plan)
+    approved = pending.model_copy(update={
+        "status": ApprovalStatus.APPROVED,
+        "resolved_by": "human:recorded",
+        "resolved_at": datetime.now(UTC),
+    })
+    reads = iter((pending, approved, approved))
+
+    async def read(_approval_id):
+        assert not transaction.active
+        return next(reads)
+
+    async def resolve(_approval_id, *, resolved_by):
+        assert not transaction.active
+        assert resolved_by == "human:requested"
+        raise RuntimeError("lost commit acknowledgement")
+
+    gate = MagicMock(
+        get_sensitive_action_approval=AsyncMock(side_effect=read),
+        approve_for_sensitive_action=AsyncMock(side_effect=resolve),
+    )
+
+    async def run(**kwargs):
+        assert not transaction.active
+        assert transaction.completed
+        assert transaction.record.approved_by == kwargs["approved_by"] == "human:recorded"
+        assert transaction.record.status == "writing"
+        return {"success": False, "status": "writing"}, ()
+
+    writer = SimpleNamespace(run=AsyncMock(side_effect=run))
+    workflow = _approval_workflow(transaction, gate=gate, writer=writer)
+    result = await workflow.approve_decomposition(
+        321, "human:requested", proposal_id=plan["proposal_id"]
+    )
+
+    assert result.response == {"success": False, "status": "writing"}
+    assert gate.get_sensitive_action_approval.await_count == 2
+
+    from agents.pjm_agent.core.decomposition_ports import DecompositionSnapshot
+
+    resumed = await workflow.resume_legacy_write(DecompositionSnapshot.from_record(transaction.record))
+
+    assert resumed.response == result.response
+    assert gate.get_sensitive_action_approval.await_count == 3
+    gate.approve_for_sensitive_action.assert_awaited_once()
+    assert writer.run.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("operator", "expected_reason"),
+    [("human:recorded", "Split scope first"), ("human:requested", "")],
+)
+async def test_rejection_reason_requires_the_recorded_actor(operator, expected_reason):
+    transaction = _MutableDecompositionTransaction()
+    plan = await _bound_proposal(transaction, gated=True)
+    recorded = _recorded_legacy_approval(
+        plan,
+        status=ApprovalStatus.REJECTED,
+        resolved_by="human:recorded",
+        resolved_at=datetime.now(UTC),
+    )
+    gate = MagicMock(
+        get_sensitive_action_approval=AsyncMock(return_value=recorded),
+        reject_for_sensitive_action=AsyncMock(),
+    )
+    workflow = _approval_workflow(transaction, gate=gate)
+
+    result = await workflow.reject_decomposition(
+        321, operator, reason="  Split scope first  ", proposal_id=plan["proposal_id"]
+    )
+
+    assert result.response == {"subject": plan["summary"]}
+    assert transaction.record.status == "rejected"
+    assert transaction.record.approved_by == recorded.resolved_by
+    assert transaction.completed
+    (event,) = transaction.staged_events
+    assert event.event_type == EventTypes.PM_DECOMPOSE_COMPLETED
+    assert event.payload["reason"] == expected_reason
+    gate.reject_for_sensitive_action.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", [
+    "company", "resources", "trace", "expired", "rejected", "missing_id", "unreadable",
+    "changed_plan", "changed_target", "changed_assignee", "malformed_context", "enforced_after_intake",
+])
+async def test_approval_denies_mismatched_review_evidence(scenario):
+    transaction = _MutableDecompositionTransaction()
+    plan = await _bound_proposal(transaction, gated=scenario != "enforced_after_intake")
+    approval = _recorded_legacy_approval(plan)
+    read = AsyncMock(return_value=approval)
+    gate = MagicMock(
+        enforced=scenario == "enforced_after_intake",
+        get_sensitive_action_approval=read,
+        approve_for_sensitive_action=AsyncMock(),
+    )
+    write_target = WRITE_TARGET
+    if scenario == "company":
+        approval.company_id = "cmp_unrelated"
+    elif scenario == "resources":
+        approval.affected_resources = approval.affected_resources[:2]
+    elif scenario == "trace":
+        approval.trace_id = "unrelated-trace"
+    elif scenario == "expired":
+        approval.expires_at = datetime.now(UTC) - timedelta(minutes=1)
+    elif scenario == "rejected":
+        approval.status = ApprovalStatus.REJECTED
+        approval.resolved_by = "human:reviewer"
+        approval.resolved_at = datetime.now(UTC)
+    elif scenario == "missing_id":
+        plan.pop("control_plane_approval_id")
+    elif scenario == "unreadable":
+        read.side_effect = RuntimeError("approval lookup failed")
+    elif scenario == "changed_plan":
+        plan["subtasks"][0]["children"][0]["subject"] = "Unreviewed substitution"
+    elif scenario == "changed_target":
+        write_target = "b" * 64
+    elif scenario == "changed_assignee":
+        transaction.record.assignee_id = 888
+    elif scenario == "malformed_context":
+        plan["delivery_context"] = ["unexpected value"]
+
+    workflow = _approval_workflow(transaction, gate=gate, write_target=write_target)
+    result = await workflow.approve_decomposition(321, "human:reviewer", proposal_id=plan["proposal_id"])
+
+    assert result.response["error_code"] in {
+        "control_plane_approval_required", "decomposition_proposal_invalid",
+    }
+    assert transaction.record.status == "pending"
+    assert not transaction.staged_events
+    read_count = 0 if scenario in {
+        "missing_id", "changed_plan", "changed_target", "changed_assignee",
+        "malformed_context", "enforced_after_intake",
+    } else 1
+    assert read.await_count == read_count
+    gate.approve_for_sensitive_action.assert_not_awaited()
+    workflow._write_workflow.run.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["approve_decomposition", "reject_decomposition"])
+async def test_unpersisted_decision_creates_no_effects(operation):
+    transaction = _MutableDecompositionTransaction()
+    plan = await _bound_proposal(transaction)
+    transaction.update_status = AsyncMock(return_value=False)
+    workflow = _approval_workflow(transaction)
+
+    result = await getattr(workflow, operation)(
+        321, "human:reviewer", proposal_id=plan["proposal_id"]
+    )
+
+    assert result.response["error_code"] == "decomposition_proposal_changed"
+    assert not transaction.staged_events
+    assert not transaction.completed
+    workflow._write_workflow.run.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_task_refinement_persists_its_trace_and_proposal_before_card():
+    transaction = _MutableDecompositionTransaction()
+    store = _mutable_decomposition_store(transaction)
+    decompose_service = SimpleNamespace(
+        check_task_detail=AsyncMock(return_value=TaskCheckResult(
+            detailed=False, reason="Needs steps",
+            subtasks=[{"subject": "Draft the review", "estimated_hours": 3}],
+        )),
+    )
+
+    async def send_card(**_kwargs):
+        assert not transaction.active
+        assert transaction.completed
+        assert transaction.record.decompose_result["proposal_id"]
+
+    messenger = SimpleNamespace(send_card=AsyncMock(side_effect=send_card))
+    workflow, renderer = _request_workflow(
+        store=store, create_event_fn=_create_event, decompose_service=decompose_service,
+        messenger=messenger,
+    )
+    feature_event = _delivery_event()
+    task_event = Event.create(
+        event_type=feature_event.event_type,
+        source_agent=feature_event.source_agent,
+        payload={**feature_event.payload, "wp_type": "Task"},
+        trace_id=feature_event.metadata.trace_id,
+    )
+    events = await workflow.handle_decompose(task_event)
+
+    plan = transaction.record.decompose_result
+    assert plan["type"] == "task_refinement"
+    assert plan["proposal_trace_id"] == events[0].metadata.trace_id == task_event.metadata.trace_id
+    assert plan["delivery_context"]["requirement_id"] == task_event.payload["requirement_id"]
+    assert renderer.build_task_refinement_approval_card.call_args.kwargs[
+        "proposal_id"
+    ] == plan["proposal_id"]
+    messenger.send_card.assert_awaited_once()
+
+    transaction.record = None
+    transaction.fail_create = True
+    messenger.send_card.reset_mock()
+    with pytest.raises(RuntimeError, match="synthetic decomposition persistence failure"):
+        await workflow.handle_decompose(task_event)
+    messenger.send_card.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_historical_pending_review_retains_plan_and_cannot_reuse_old_approval():
+    transaction = _MutableDecompositionTransaction()
+    old = _wbs_result().model_dump()
+    old["delivery_context"] = {
+        "company_id": COMPANY_ID,
+        "goal_id": "goal_old",
+        "work_item_id": "work_old",
+        "trace_id": "trace_old",
+        "requirement_id": "req_old",
+        "requirement_hash": "1" * 64,
+        "handoff_event_id": "evt_old",
+    }
+    old["control_plane_approval_id"] = "appr_pjm_1"
+    await transaction.create(wp_id=321, project_id=654, assignee_id=789, decompose_result=old)
+    previous = _recorded_legacy_approval(
+        {"proposal_resources": [], "proposal_trace_id": "trace_old", "proposal_lineage": {}},
+        affected_resources=["openproject:project:654", "openproject:wp:321"],
+        status=ApprovalStatus.APPROVED, resolved_by="human:previous",
+        resolved_at=datetime.now(UTC),
+    )
+
+    async def read(approval_id):
+        assert not transaction.active
+        assert approval_id == previous.approval_id
+        return previous
+
+    async def request(**kwargs):
+        assert not transaction.active
+        assert kwargs["goal_id"] == "goal_old"
+        assert kwargs["work_item_id"] == "work_old"
+        assert kwargs["trace_id"] == "trace_old"
+        return previous.model_copy(update={"approval_id": "appr_fresh"})
+
+    gate = MagicMock(
+        enabled=True, enforced=True,
+        get_sensitive_action_approval=AsyncMock(side_effect=read),
+        request_approval=AsyncMock(side_effect=request),
+    )
+    store = _mutable_decomposition_store(transaction)
+    approval = _approval_workflow(transaction, gate=gate)
+    workflow, _renderer = _request_workflow(
+        store=store, create_event_fn=_create_event, decompose_service=MagicMock(), gate=gate,
+    )
+    from agents.pjm_agent.core.decomposition_recovery_workflow import DecompositionRecoveryWorkflow
+
+    recovery = DecompositionRecoveryWorkflow(
+        decomposition_store=store, op_client=None,
+        approval_workflow=approval, request_workflow=workflow,
+    )
+    old_decision = await approval.approve_decomposition(321, "human:previous")
+    assert old_decision.response["error_code"] == "decomposition_proposal_mismatch"
+
+    result = await recovery.retry_decompose(321)
+
+    current = transaction.record.decompose_result
+    assert result.response == {"status": "pending", "wp_id": 321, "proposal_id": current["proposal_id"]}
+    assert current["subtasks"] == old["subtasks"]
+    assert current["delivery_context"] == old["delivery_context"]
+    assert current["control_plane_approval_id"] == "appr_fresh"
+    assert current["previous_approval_id"] == previous.approval_id
+    resources = gate.request_approval.await_args.kwargs["affected_resources"]
+    assert resources == current["proposal_resources"] == legacy_proposal_resources(654, 321, current)
+    without_previous = {key: value for key, value in current.items() if key != "previous_approval_id"}
+    assert resources != legacy_proposal_resources(654, 321, without_previous)
+    assert transaction.record.approved_by is None
+    assert not transaction.staged_events
+    assert gate.get_sensitive_action_approval.await_count == 2
+    gate.request_approval.assert_awaited_once()
+    approval._write_workflow.run.assert_not_awaited()
+
+
+async def test_native_decomposition_persists_target_in_the_approval_hash():
+    transaction = _MutableDecompositionTransaction()
+    gate = MagicMock(enforced=True)
+    gate.request_approval = AsyncMock(
+        return_value=SimpleNamespace(approval_id="appr_native", created_at=datetime.now(UTC))
+    )
+    workflow, _ = _request_workflow(
+        store=_mutable_decomposition_store(transaction),
+        decompose_service=MagicMock(decompose=AsyncMock(return_value=_wbs_result())),
+        create_event_fn=_create_event,
+        gate=gate,
+    )
+    event = _delivery_event(
+        native_intake={"control_plane_run_id": "run_intake", "native_request_hash": "2" * 64}
+    )
+
+    await workflow.handle_decompose(event)
+
+    saved = transaction.record.decompose_result
+    assert saved["native_write_target"] == WRITE_TARGET
+    resources = gate.request_approval.await_args.kwargs["affected_resources"]
+    assert resources == wbs_approval_resources(654, 321, saved)
+    tampered = {**saved, "native_write_target": "b" * 64}
+    assert resources != wbs_approval_resources(654, 321, tampered)

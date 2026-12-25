@@ -38,15 +38,16 @@ Cross-link to the company-wide vocabulary:
 - New decomposition intake skips records in `pending`, `writing`, `approved`,
   or `write_failed` because those states already have an active approval/write
   outcome.
-- New decomposition intake replaces failed, rejected, or otherwise stale
-  records before creating a fresh pending decomposition.
-- Retry is allowed only from `failed`, `rejected`, or `write_failed`; other
-  states must not be retried because they may duplicate an active approval or
-  OpenProject write.
+- Only a pre-write failure or rejection permits a new decomposition.
+- Each non-native review names one `proposal_id`. The review binds the plan, owner, destination and source context.
+- PJM saves each create marker before it sends the request to OpenProject.
+- Recovery checks the saved receipts and the original approval. It never repeats an uncertain create.
+- PJM commits `approved`, the completion event and the Dev event together. Dev receives the confirmed OpenProject task IDs.
 
-These cross-record rules live in
-`core/domain/decomposition_policy.py::DecompositionWorkflowPolicy`; request and
-recovery workflows only apply the policy inside their transaction boundaries.
+See the [recovery procedure](../../docs/runbooks/product-governance.md#recover-an-approved-pjm-write) for old records and uncertain results.
+
+`DecompositionWorkflowPolicy` controls intake and requeue.
+`OpenProjectWritePlan` orders the approved work. `OpenProjectWriteProgress` records the confirmed IDs and the outstanding marker.
 
 ## Context-Map Relationships
 
@@ -54,7 +55,7 @@ Per [`module-boundaries.md`](../../docs/architecture/module-boundaries.md) §2.3
 
 - **Upstream**: Customer/Supplier to Requirement Manager (consumes `requirement.*`) and Coordinator (consumes `decomposition.request`).
 - **Downstream**: Customer/Supplier to Dev Agent, QA Agent, and Sync capability (emits `decomposition.*` events).
-- **ACL** to OpenProject via the Sync capability.
+- **ACL** to OpenProject through the PJM writer. Sync owns the Bitable projection.
 - **Conformist** to Control Plane on AgentRun / AuditEvent Published Language.
 
 ## Events

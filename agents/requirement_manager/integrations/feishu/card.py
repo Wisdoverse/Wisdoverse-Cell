@@ -35,8 +35,8 @@ class CardHandler:
     - {"action": "list_reject_requirement", "req_id": "xxx", "page": 1, "chat_id": "xxx"}
     - {"action": "list_prev_page", "page": 1, "chat_id": "xxx"}
     - {"action": "list_next_page", "page": 2, "chat_id": "xxx"}
-    - {"action": "approve_decomposition", "wp_id": 123}
-    - {"action": "reject_decomposition", "wp_id": 123}
+    - {"action": "approve_decomposition", "wp_id": 123, "proposal_id": "6a52e2181e43414494c651653a0e44ae"}
+    - {"action": "reject_decomposition", "wp_id": 123, "proposal_id": "6a52e2181e43414494c651653a0e44ae"}
     """
 
     def __init__(self, feishu_client, agent, pm_client=None):
@@ -91,18 +91,15 @@ class CardHandler:
                 return await self._handle_batch_reject(action)
 
             # Decomposition approval actions
-            elif action.action_type == "approve_decomposition":
-                return await self._handle_approve_decomposition(action)
-
-            elif action.action_type == "reject_decomposition":
-                return await self._handle_reject_decomposition(action)
+            elif action.action_type in ("approve_decomposition", "reject_decomposition"):
+                return await self._handle_decomposition(action)
 
             else:
                 logger.warning("unknown_card_action", action=action.action_type)
                 return FeishuCardActionResponse.info("未知操作").to_payload()
 
-        except Exception as e:
-            logger.error("card_action_error", action=action.action_type, error=str(e))
+        except Exception as exc:
+            logger.error("card_action_error", action=action.action_type, error_type=type(exc).__name__)
             return FeishuCardActionResponse.error("操作失败，请稍后重试").to_payload()
 
     async def _get_user_name(self, open_id: str) -> str:
@@ -412,80 +409,66 @@ class CardHandler:
             card=card,
         ).to_payload()
 
-    async def _handle_approve_decomposition(self, action: FeishuCardAction) -> dict:
+    async def _handle_decomposition(self, action: FeishuCardAction) -> dict:
         if not action.has_work_package_id:
             return FeishuCardActionResponse.error("缺少工作包 ID").to_payload()
+        if not action.operator_id.strip():
+            return FeishuCardActionResponse.error("缺少操作人标识").to_payload()
+        if action.proposal_id is not None and not isinstance(action.proposal_id, str):
+            return FeishuCardActionResponse.error("拆解方案标识无效").to_payload()
         if not self.pm_client:
             return FeishuCardActionResponse.error("PJM Agent 未配置").to_payload()
 
-        user_name = await self._get_user_name(action.operator_id)
+        wp_id = action.work_package_id
+        approved = action.action_type == "approve_decomposition"
+        decision = "approve" if approved else "reject"
+        uncertain = "无法确认拆解操作结果，请检查 PJM 和 OpenProject。"
         try:
-            result = await self.pm_client.approve_decomposition(
-                wp_id=action.work_package_id, operator=user_name
-            )
-        except Exception as e:
+            if approved:
+                result = await self.pm_client.approve_decomposition(
+                    wp_id=wp_id, operator=action.operator_id, proposal_id=action.proposal_id
+                )
+            else:
+                result = await self.pm_client.reject_decomposition(
+                    wp_id=wp_id, operator=action.operator_id,
+                    reason=action.decomposition_rejection_reason, proposal_id=action.proposal_id,
+                )
+        except Exception as exc:
             logger.error(
-                "approve_decomposition_request_failed",
-                wp_id=action.work_package_id,
-                error=str(e),
+                "decomposition_decision_request_failed",
+                wp_id=wp_id,
+                decision=decision,
+                error_type=type(exc).__name__,
             )
-            return FeishuCardActionResponse.error("审批请求失败，请稍后重试").to_payload()
+            return FeishuCardActionResponse.error(uncertain).to_payload()
 
-        if not result:
-            return FeishuCardActionResponse.error("审批失败：记录不存在").to_payload()
+        if (
+            not isinstance(result, dict)
+            or result.get("success") is not True
+            or type(result.get("wp_id")) is not int
+            or result["wp_id"] != wp_id
+            or result.get("action") != decision
+        ):
+            return FeishuCardActionResponse.error(uncertain).to_payload()
 
-        card = build_decomposition_approved_card(
-            wp_id=action.work_package_id,
-            subject=result.get("subject", ""),
-            approved_by=user_name,
-            story_count=result.get("story_count", 0),
-            task_count=result.get("task_count", 0),
-        )
+        if approved:
+            card = build_decomposition_approved_card(
+                wp_id=wp_id,
+                subject=result.get("subject", ""),
+                story_count=result.get("story_count", 0),
+                task_count=result.get("task_count", 0),
+            )
+            message = "拆解已批准并写入 OpenProject"
+        else:
+            card = build_decomposition_rejected_card(
+                wp_id=wp_id,
+                subject=result.get("subject", ""),
+            )
+            message = "已拒绝拆解方案"
         logger.info(
-            "decomposition_approved_via_card",
-            wp_id=action.work_package_id,
+            "decomposition_decision_completed_via_card",
+            wp_id=wp_id,
+            decision=decision,
             operator_hash=hash_identifier(action.operator_id),
         )
-        return FeishuCardActionResponse.success(
-            "拆解已批准，正在写入 OP",
-            card=card,
-        ).to_payload()
-
-    async def _handle_reject_decomposition(self, action: FeishuCardAction) -> dict:
-        if not action.has_work_package_id:
-            return FeishuCardActionResponse.error("缺少工作包 ID").to_payload()
-        if not self.pm_client:
-            return FeishuCardActionResponse.error("PJM Agent 未配置").to_payload()
-
-        reason = action.decomposition_rejection_reason
-
-        user_name = await self._get_user_name(action.operator_id)
-        try:
-            result = await self.pm_client.reject_decomposition(
-                wp_id=action.work_package_id, operator=user_name, reason=reason
-            )
-        except Exception as e:
-            logger.error(
-                "reject_decomposition_request_failed",
-                wp_id=action.work_package_id,
-                error=str(e),
-            )
-            return FeishuCardActionResponse.error("拒绝请求失败，请稍后重试").to_payload()
-
-        if not result:
-            return FeishuCardActionResponse.error("操作失败：记录不存在").to_payload()
-
-        card = build_decomposition_rejected_card(
-            wp_id=action.work_package_id,
-            subject=result.get("subject", ""),
-            rejected_by=user_name,
-            reason=reason,
-        )
-        logger.info(
-            "decomposition_rejected_via_card",
-            wp_id=action.work_package_id,
-            operator_hash=hash_identifier(action.operator_id),
-            reason_hash=hash_identifier(reason),
-            reason_length=len(reason),
-        )
-        return FeishuCardActionResponse.success("已拒绝拆解方案", card=card).to_payload()
+        return FeishuCardActionResponse.success(message, card=card).to_payload()

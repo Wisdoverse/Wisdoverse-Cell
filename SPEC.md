@@ -479,6 +479,13 @@ PJM retains the additive context through approval, and Dev persists trace contex
 in its own workflow log for QA and final task events. Queuing is not acceptance
 of the delivered business outcome.
 
+For non-native work, PJM binds each review to one proposal and OpenProject destination.
+Approval and rejection require the current proposal ID and the human operator ID.
+PJM MUST save a marker before each create request. Recovery MUST NOT repeat a create with an uncertain result.
+PJM MUST verify the original approval and all child identities before it releases the work.
+The final PJM state and the Dev event MUST commit together.
+Only OpenProject task IDs may enter `pm.tasks-ready-for-dev` on this path.
+
 `POST /api/v1/control-plane/retention` requires company-scoped `audit:retention`.
 The default is `dry_run=true`; application requires
 `CONTROL_PLANE_RETENTION_ENABLED=true` and an immutable, at most 48-character

@@ -24,6 +24,9 @@ See [Product Model](overview/product-model.md) for the control-plane vocabulary,
 [Public Project Landscape](overview/public-project-landscape.md) for the
 source-pinned research behind the priorities.
 
+For PJM writes, see the [approval contract](guides/api-reference.md#review-a-pjm-proposal),
+[recovery procedure](runbooks/product-governance.md#recover-an-approved-pjm-write) and [OpenProject evidence](evidence/pjm-approved-writes.md).
+
 ---
 
 ## Architecture

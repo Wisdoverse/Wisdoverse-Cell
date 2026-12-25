@@ -672,6 +672,8 @@ handoff or live integration pilot. See the [API contract](../guides/api-referenc
 Any enabled deployment must include its receipt ledger in backup and cutover
 scope; Dev S4.1's earlier three-table proof does not cover this added state.
 
+- PJM owns the [approved OpenProject writes](../overview/roadmap.md#pjm-approval-and-recovery).
+  It commits the final decomposition and Dev event together. Sync owns the Bitable projection.
 - Control Plane HTTP handlers are per-surface routers with store/UoW
   boundaries, domain lifecycle rules and architecture tests.
 - Analysis report/milestone reads use projections; Identity has a single

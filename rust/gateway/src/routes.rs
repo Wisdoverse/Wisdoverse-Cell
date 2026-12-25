@@ -152,6 +152,8 @@ struct FeishuLegacyCardAction {
 struct FeishuCardActionDetail {
     #[serde(default)]
     value: Value,
+    #[serde(default)]
+    form_value: Value,
 }
 
 #[derive(Debug)]
@@ -160,6 +162,7 @@ struct FeishuCardActionContext {
     requirement_id: String,
     operator_id: String,
     action_value: Value,
+    form_value: Value,
 }
 
 #[derive(Debug, Deserialize)]
@@ -522,7 +525,7 @@ async fn handle_feishu_card_action_trigger(state: &AppState, event: &Value) -> R
         return Json(json!({ "code": 0 })).into_response();
     };
 
-    let action_context = feishu_card_action_context(event.operator.open_id, event.action.value);
+    let action_context = feishu_card_action_context(event.operator.open_id, event.action);
     let Some(card) = dispatch_feishu_card_action(state, &action_context).await else {
         return Json(json!({ "code": 0 })).into_response();
     };
@@ -541,7 +544,7 @@ async fn handle_feishu_legacy_card_action(state: &AppState, body: &[u8]) -> Resp
         return Json(json!({ "code": 0 })).into_response();
     };
 
-    let action_context = feishu_card_action_context(action.open_id, action.action.value);
+    let action_context = feishu_card_action_context(action.open_id, action.action);
     let Some(card) = dispatch_feishu_card_action(state, &action_context).await else {
         return Json(json!({ "code": 0 })).into_response();
     };
@@ -549,7 +552,14 @@ async fn handle_feishu_legacy_card_action(state: &AppState, body: &[u8]) -> Resp
     Json(card).into_response()
 }
 
-fn feishu_card_action_context(operator_id: String, action_value: Value) -> FeishuCardActionContext {
+fn feishu_card_action_context(
+    operator_id: String,
+    action: FeishuCardActionDetail,
+) -> FeishuCardActionContext {
+    let FeishuCardActionDetail {
+        value: action_value,
+        form_value,
+    } = action;
     let action_type = action_value
         .get("action")
         .and_then(Value::as_str)
@@ -566,6 +576,7 @@ fn feishu_card_action_context(operator_id: String, action_value: Value) -> Feish
         requirement_id,
         operator_id,
         action_value,
+        form_value,
     }
 }
 
@@ -726,28 +737,57 @@ async fn dispatch_feishu_card_action(
         }
         "approve_decomposition" | "reject_decomposition" => {
             let wp_id = parse_i64_action_value(action_context.action_value.get("wp_id"))?;
-            let action = if action_context.action_type == "approve_decomposition" {
-                "approve"
+            if action_context.operator_id.trim().is_empty() {
+                return Some(build_decomposition_error_card("缺少操作人标识"));
+            }
+            let proposal_id = match action_context.action_value.get("proposal_id") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(proposal_id)) => Some(proposal_id.as_str()),
+                Some(_) => return Some(build_decomposition_error_card("拆解方案标识无效")),
+            };
+            let (action, reason) = if action_context.action_type == "approve_decomposition" {
+                ("approve", None)
             } else {
-                "reject"
+                let reason = [
+                    action_context.form_value.get("reject_reason"),
+                    action_context.action_value.get("reject_reason"),
+                    action_context.form_value.get("reason"),
+                    action_context.action_value.get("reason"),
+                ]
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .find(|reason| !reason.is_empty());
+                ("reject", reason)
             };
             let card = match state
                 .pjm_forwarder
-                .forward_decomposition_action(wp_id, action, &action_context.operator_id)
+                .forward_decomposition_action(
+                    wp_id,
+                    action,
+                    &action_context.operator_id,
+                    proposal_id,
+                    reason,
+                )
                 .await
             {
-                Ok(result) => build_decomposition_action_result_card(
-                    action,
-                    wp_id,
-                    &result.subject,
-                    result.story_count,
-                    result.task_count,
-                ),
+                Ok(result)
+                    if result.success && result.wp_id == wp_id && result.action == action =>
+                {
+                    build_decomposition_action_result_card(
+                        action,
+                        wp_id,
+                        &result.subject,
+                        result.story_count,
+                        result.task_count,
+                    )
+                }
                 Err(PjmForwardError::NotConfigured) => {
                     build_decomposition_error_card("PJM Agent 服务未配置")
                 }
-                Err(err) if err.is_timeout() => build_decomposition_processing_card(),
-                Err(err) => build_decomposition_error_card(&err.to_string()),
+                Ok(_) | Err(_) => build_decomposition_error_card(
+                    "无法确认拆解操作结果，请检查 PJM 和 OpenProject。",
+                ),
             };
             Some(card)
         }
@@ -2197,18 +2237,73 @@ mod tests {
     #[tokio::test]
     async fn feishu_card_action_approve_decomposition_forwards_to_pjm() {
         let pjm = Arc::new(RecordingPjmForwarder::default());
-        let app = router_with_components(
-            GatewayConfig::from_lookup(|key| match key {
-                "GATEWAY_FEISHU_VERIFY_SIGNATURE" => Some("false".to_string()),
-                _ => None,
-            }),
-            Arc::new(InMemoryStateStore::new()),
-            GatewayComponents {
-                pjm_forwarder: pjm.clone(),
-                ..GatewayComponents::default()
-            },
+        let json = feishu_pjm_decision_response(pjm.clone(), feishu_pjm_approval_payload()).await;
+        assert_eq!(json["card"]["data"]["header"]["template"], "green");
+        assert_eq!(
+            json["card"]["data"]["header"]["title"]["content"],
+            "任务拆解已批准"
         );
+        assert_eq!(
+            pjm.calls.lock().unwrap().as_slice(),
+            &[serde_json::json!({
+                "wp_id": 42, "action": "approve", "operator": "ou_pjm_operator",
+                "proposal_id": "Proposal-Mixed_Case", "reason": null
+            })]
+        );
+    }
+
+    #[tokio::test]
+    async fn feishu_legacy_card_rejection_forwards_review_reason_without_proposal_id() {
+        let pjm = Arc::new(RecordingPjmForwarder::default());
         let body = serde_json::json!({
+            "type": "card_action",
+            "open_id": "ou_pjm_operator",
+            "action": {
+                "value": {
+                    "action": "reject_decomposition",
+                    "wp_id": "42",
+                    "reject_reason": "Old reason"
+                },
+                "form_value": {"reject_reason": "Review reason"}
+            }
+        });
+
+        let json = feishu_pjm_decision_response(pjm.clone(), body).await;
+
+        assert_eq!(json["header"]["title"]["content"], "任务拆解已拒绝");
+        assert_eq!(
+            pjm.calls.lock().unwrap().as_slice(),
+            &[serde_json::json!({
+                "wp_id": 42, "action": "reject", "operator": "ou_pjm_operator",
+                "proposal_id": null, "reason": "Review reason"
+            })]
+        );
+    }
+
+    #[tokio::test]
+    async fn feishu_card_action_does_not_confirm_uncertain_pjm_result() {
+        for result in [
+            serde_json::json!({"success": false, "wp_id": 42, "action": "approve"}),
+            serde_json::json!({"success": true, "wp_id": 43, "action": "approve"}),
+            serde_json::json!({"success": true, "wp_id": 42, "action": "reject"}),
+        ] {
+            let pjm = Arc::new(RecordingPjmForwarder {
+                result: Some(serde_json::from_value(result).unwrap()),
+                ..RecordingPjmForwarder::default()
+            });
+
+            let json = feishu_pjm_decision_response(pjm, feishu_pjm_approval_payload()).await;
+
+            assert_eq!(
+                json["card"]["data"]["header"]["title"]["content"],
+                "操作失败"
+            );
+            assert!(json.to_string().contains("请检查 PJM 和 OpenProject"));
+        }
+    }
+
+    fn feishu_pjm_approval_payload() -> Value {
+        serde_json::json!({
             "header": {
                 "event_id": "evt_pjm_approve_1",
                 "event_type": "card.action.trigger"
@@ -2218,11 +2313,26 @@ mod tests {
                 "action": {
                     "value": {
                         "action": "approve_decomposition",
-                        "wp_id": 42
+                        "wp_id": 42,
+                        "proposal_id": "Proposal-Mixed_Case"
                     }
                 }
             }
-        });
+        })
+    }
+
+    async fn feishu_pjm_decision_response(pjm: Arc<RecordingPjmForwarder>, body: Value) -> Value {
+        let app = router_with_components(
+            GatewayConfig::from_lookup(|key| match key {
+                "GATEWAY_FEISHU_VERIFY_SIGNATURE" => Some("false".to_string()),
+                _ => None,
+            }),
+            Arc::new(InMemoryStateStore::new()),
+            GatewayComponents {
+                pjm_forwarder: pjm,
+                ..GatewayComponents::default()
+            },
+        );
 
         let response = app
             .oneshot(
@@ -2238,17 +2348,7 @@ mod tests {
 
         assert_eq!(response.status(), StatusCode::OK);
         let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        let json: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(json["card"]["data"]["header"]["template"], "green");
-        assert_eq!(
-            json["card"]["data"]["header"]["title"]["content"],
-            "任务拆解已批准"
-        );
-        let calls = pjm.calls.lock().unwrap();
-        assert_eq!(
-            calls.as_slice(),
-            &[(42, "approve".to_string(), "ou_pjm_operator".to_string())]
-        );
+        serde_json::from_slice(&body).unwrap()
     }
 
     #[tokio::test]
@@ -2843,7 +2943,8 @@ mod tests {
 
     #[derive(Default)]
     struct RecordingPjmForwarder {
-        calls: Mutex<Vec<(i64, String, String)>>,
+        calls: Mutex<Vec<Value>>,
+        result: Option<PjmDecompositionResult>,
     }
 
     #[async_trait::async_trait]
@@ -2853,20 +2954,28 @@ mod tests {
             wp_id: i64,
             action: &str,
             operator: &str,
+            proposal_id: Option<&str>,
+            reason: Option<&str>,
         ) -> Result<PjmDecompositionResult, PjmForwardError> {
-            self.calls
-                .lock()
-                .unwrap()
-                .push((wp_id, action.to_string(), operator.to_string()));
-            Ok(PjmDecompositionResult {
-                success: true,
-                wp_id,
-                action: action.to_string(),
-                message: "Written to OP".to_string(),
-                subject: "Split feature".to_string(),
-                story_count: 1,
-                task_count: 3,
-            })
+            self.calls.lock().unwrap().push(serde_json::json!({
+                "wp_id": wp_id,
+                "action": action,
+                "operator": operator,
+                "proposal_id": proposal_id,
+                "reason": reason,
+            }));
+            Ok(self
+                .result
+                .clone()
+                .unwrap_or_else(|| PjmDecompositionResult {
+                    success: true,
+                    wp_id,
+                    action: action.to_string(),
+                    message: "Written to OP".to_string(),
+                    subject: "Split feature".to_string(),
+                    story_count: 1,
+                    task_count: 3,
+                }))
         }
     }
 

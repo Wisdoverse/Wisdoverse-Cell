@@ -1,6 +1,8 @@
 """Ports for PJM decomposition persistence."""
 
 from contextlib import AbstractAsyncContextManager
+from copy import deepcopy
+from dataclasses import dataclass
 from typing import Any, Protocol
 
 from shared.core.identifiers import OpenProjectProjectId, WorkPackageId
@@ -21,6 +23,31 @@ class PJMDecompositionRecord(Protocol):
     created_at: Any
     updated_at: Any
     approved_by: str | None
+
+
+@dataclass(frozen=True)
+class DecompositionSnapshot:
+    """Detached values for operations that cross a transaction boundary."""
+
+    id: int
+    wp_id: WorkPackageId
+    project_id: OpenProjectProjectId
+    status: DecompositionStatus
+    assignee_id: int | None
+    approved_by: str | None
+    decompose_result: dict[str, Any]
+
+    @classmethod
+    def from_record(cls, record: PJMDecompositionRecord) -> "DecompositionSnapshot":
+        return cls(
+            id=record.id,
+            wp_id=record.wp_id,
+            project_id=record.project_id,
+            status=record.status,
+            assignee_id=record.assignee_id,
+            approved_by=record.approved_by,
+            decompose_result=deepcopy(record.decompose_result or {}),
+        )
 
 
 class PJMDecompositionTransaction(Protocol):

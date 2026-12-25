@@ -31,8 +31,10 @@ class PushService:
             )
             logger.info("push_sent", chat_hash=hash_identifier(chat_id))
             return True
-        except Exception as e:
-            logger.error("push_failed", chat_hash=hash_identifier(chat_id), error=str(e))
+        except Exception as exc:
+            logger.error(
+                "push_failed", chat_hash=hash_identifier(chat_id), error_type=type(exc).__name__
+            )
             return False
 
     async def push_risks(self, risks: list[dict]) -> bool:

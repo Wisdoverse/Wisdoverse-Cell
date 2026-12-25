@@ -213,13 +213,15 @@ class PJMEventUseCase:
             return await self._decomposition.handle_decompose(event)
         except Exception as exc:
             trace_id = _trace_id(event)
-            logger.error("decomposition_failed", error=str(exc), trace_id=trace_id)
+            logger.error(
+                "decomposition_failed", error_type=type(exc).__name__, trace_id=trace_id
+            )
             failure_event = self._event_factory.create_event(
                 EventTypes.PM_DECOMPOSITION_FAILED,
                 {
-                    "error": str(exc),
+                    "error": "Decomposition did not finish. Check the work package and its approval.",
                     "trace_id": trace_id,
-                    "requirement_title": event.payload.get("title", "Unknown"),
+                    "requirement_title": "Unknown",
                 },
                 trace_id=trace_id,
             )
@@ -228,7 +230,7 @@ class PJMEventUseCase:
             except Exception as publish_error:
                 logger.error(
                     "decomposition_failed_notify_failed",
-                    error=str(publish_error),
+                    error_type=type(publish_error).__name__,
                     trace_id=trace_id,
                 )
             return []

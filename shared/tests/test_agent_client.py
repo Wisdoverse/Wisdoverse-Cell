@@ -1,10 +1,14 @@
 """Tests for inter-agent HTTP client."""
 
+import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
 from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
 
+from shared.config import settings
 from shared.infra.agent_client import (
     AgentClient,
     AgentClientErrorCategory,
@@ -16,6 +20,39 @@ from shared.infra.agent_client import (
 @pytest.fixture
 def pm_client():
     return PMAgentClient(base_url="http://test-pm:8012")
+
+
+@pytest.fixture
+def pjm_http(monkeypatch):
+    monkeypatch.setattr(settings, "pm_api_key", "test-pjm-api-key")
+    monkeypatch.setattr(settings, "internal_service_key", "test-pjm-internal-key")
+    requests = []
+    responses = {}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            requests.append((self.path, httpx.Headers(self.headers.items()), body))
+            self.send_response(responses.get(self.path, 200))
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Location", f"http://localhost:{self.server.server_port}/redirected")
+            self.end_headers()
+            self.wfile.write(b'{"ok": true}')
+
+        def log_message(self, *_):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+        url = f"http://127.0.0.1:{server.server_port}"
+        monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+        monkeypatch.setattr(settings, "pjm_agent_url", f"{url}/")
+        try:
+            yield url, requests, responses
+        finally:
+            server.shutdown()
+            thread.join(timeout=2)
 
 
 class TestAgentClient:
@@ -158,16 +195,67 @@ class TestAgentClient:
 
 class TestPMAgentClient:
     @pytest.mark.asyncio
-    async def test_approve_success(self, pm_client):
-        mock_resp = httpx.Response(
-            200,
-            json={"status": "approved", "wp_id": 42, "subject": "Feature X", "story_count": 3, "task_count": 8},
-            request=httpx.Request("POST", "http://test"),
-        )
-        with patch("httpx.AsyncClient.post", new_callable=AsyncMock, return_value=mock_resp):
-            result = await pm_client.approve_decomposition(wp_id=42, operator="user1")
-        assert result["status"] == "approved"
-        assert result["wp_id"] == 42
+    @pytest.mark.parametrize(
+        ("action", "body"),
+        [
+            ("approve", {"operator": "user1", "proposal_id": "proposal-42"}),
+            ("reject", {"operator": "user1", "proposal_id": "proposal-42", "reason": "Revise"}),
+            ("retry", None),
+        ],
+    )
+    async def test_decisions_send_both_keys_and_trace(self, pjm_http, action, body):
+        url, requests, _ = pjm_http
+        client = PMAgentClient() if action == "approve" else PMAgentClient(f"{url}///")
+        decision = getattr(client, f"{action}_decomposition")
+
+        result = await decision(42, **(body or {}), trace_id="trace-pjm-decision")
+
+        assert result == {"ok": True}
+        [(path, headers, raw_body)] = requests
+        assert path == f"/api/v1/pm/decompose/42/{action}"
+        assert headers["X-API-Key"] == settings.pm_api_key
+        assert headers["X-Internal-Key"] == settings.internal_service_key
+        assert headers["X-Trace-ID"] == "trace-pjm-decision"
+        assert (json.loads(raw_body) if raw_body else None) == body
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("caller", ["override", "generic", "dev"])
+    async def test_only_configured_pjm_client_sends_api_key(self, pjm_http, monkeypatch, caller):
+        url, requests, _ = pjm_http
+        trace_id = "trace-pjm-boundary"
+        if caller == "generic":
+            await AgentClient(url).post("/api/v1/pm/decompose/42/retry", trace_id=trace_id)
+        else:
+            if caller == "override":
+                monkeypatch.setattr(settings, "pjm_agent_url", "http://pjm-agent.example:8012")
+            else:
+                monkeypatch.setattr(settings, "pm_api_key", "")
+            await PMAgentClient(url).retry_decomposition(42, trace_id=trace_id)
+
+        [(_, headers, _)] = requests
+        assert "X-API-Key" not in headers
+        assert headers["X-Internal-Key"] == settings.internal_service_key
+        assert headers["X-Trace-ID"] == trace_id
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", [307, 401, 403, 404])
+    async def test_decision_http_errors_keep_status_and_refuse_redirect(self, pjm_http, status):
+        _, requests, responses = pjm_http
+        path = "/api/v1/pm/decompose/42/retry"
+        responses[path] = status
+        client = PMAgentClient()
+
+        if status == 404:
+            assert await client.retry_decomposition(42) is None
+        else:
+            with pytest.raises(httpx.HTTPStatusError) as caught:
+                await client.retry_decomposition(42)
+            assert caught.value.response.status_code == status
+
+        [(request_path, headers, _)] = requests
+        assert request_path == path
+        assert headers["X-API-Key"] == settings.pm_api_key
+        assert headers["X-Internal-Key"] == settings.internal_service_key
 
     @pytest.mark.asyncio
     async def test_approve_not_found_returns_none(self, pm_client):
@@ -179,17 +267,6 @@ class TestPMAgentClient:
         with patch("httpx.AsyncClient.post", new_callable=AsyncMock, return_value=mock_resp):
             result = await pm_client.approve_decomposition(wp_id=999, operator="user1")
         assert result is None
-
-    @pytest.mark.asyncio
-    async def test_reject_success(self, pm_client):
-        mock_resp = httpx.Response(
-            200,
-            json={"status": "rejected", "wp_id": 42, "subject": "Feature X"},
-            request=httpx.Request("POST", "http://test"),
-        )
-        with patch("httpx.AsyncClient.post", new_callable=AsyncMock, return_value=mock_resp):
-            result = await pm_client.reject_decomposition(wp_id=42, operator="user1", reason="Not good")
-        assert result["status"] == "rejected"
 
     @pytest.mark.asyncio
     async def test_reject_not_found_returns_none(self, pm_client):
@@ -234,20 +311,3 @@ class TestPMAgentClient:
         with patch("httpx.AsyncClient.post", new_callable=AsyncMock, return_value=mock_resp):
             with pytest.raises(httpx.HTTPStatusError):
                 await pm_client.approve_decomposition(wp_id=42, operator="user1")
-
-    @pytest.mark.asyncio
-    async def test_approve_decomposition_passes_trace_id(self, pm_client):
-        pm_client._client.post = AsyncMock(return_value={"status": "approved"})
-
-        result = await pm_client.approve_decomposition(
-            wp_id=42,
-            operator="user1",
-            trace_id="trace-pm-approve",
-        )
-
-        assert result == {"status": "approved"}
-        pm_client._client.post.assert_awaited_once_with(
-            "/api/v1/pm/decompose/42/approve",
-            json={"operator": "user1"},
-            trace_id="trace-pm-approve",
-        )

@@ -34,11 +34,13 @@ router = APIRouter(prefix="/api/v1/pm/decompose", tags=["decomposition"])
 class ApproveRequest(BaseModel):
     model_config = ConfigDict(strict=False)
     operator: str = ""
+    proposal_id: str | None = None
 
 
 class RejectRequest(BaseModel):
     model_config = ConfigDict(strict=False)
     operator: str = ""
+    proposal_id: str | None = None
     reason: str = ""
 
 
@@ -87,6 +89,7 @@ async def approve_decomposition(
                 PMDecompositionActionCommand(
                     wp_id=wp_id,
                     operator=body.operator,
+                    proposal_id=body.proposal_id,
                 )
             )
         )
@@ -109,6 +112,7 @@ async def reject_decomposition(
                 PMDecompositionActionCommand(
                     wp_id=wp_id,
                     operator=body.operator,
+                    proposal_id=body.proposal_id,
                     reason=body.reason,
                 )
             )
@@ -124,7 +128,7 @@ async def retry_decomposition(
     wp_id: int,
     pm_api: PMApiUseCase = Depends(get_decomposition_api_use_case),
 ):
-    """Retry a failed decomposition."""
+    """Retry a decomposition or resume its OpenProject writes."""
     try:
         result = await pm_api.retry_decomposition(wp_id)
     except PMApiDecompositionRetryFailedError as exc:

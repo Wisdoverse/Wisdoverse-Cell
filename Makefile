@@ -44,9 +44,15 @@ PYTEST_PUBLIC_PATHS = \
 	tests/integration/test_runtime_error_contract.py \
 	agents/qa_agent/tests/unit/test_acceptance_runner.py \
 	agents/qa_agent/tests/unit/test_acceptance_execution_use_cases.py \
-	agents/pjm_agent/tests/test_decomposition_approval.py::test_handle_decompose_preserves_records_that_block_replay \
-	agents/pjm_agent/tests/test_decomposition_approval.py::test_retry_decompose_requeues_legacy_recoverable_records \
-	agents/pjm_agent/tests/test_decomposition_approval.py::test_retry_decompose_checks_status_and_lineage_twice \
+	agents/pjm_agent/tests/test_decomposition_approval.py \
+	agents/pjm_agent/tests/integration/test_api.py \
+	agents/pjm_agent/tests/unit/test_api_use_cases.py \
+	agents/pjm_agent/tests/unit/test_decompose.py \
+	agents/pjm_agent/tests/unit/test_decomposition_workflow_policy.py \
+	agents/pjm_agent/tests/unit/test_event_use_cases.py \
+	agents/pjm_agent/tests/unit/test_op_writer.py \
+	agents/pjm_agent/tests/unit/test_openproject_write_workflow.py \
+	agents/pjm_agent/tests/unit/test_outbox.py \
 	agents/dev_agent/tests/unit/test_result_collector.py \
 	agents/requirement_manager/tests/contracts/test_events.py::TestAgentEventContracts::test_update_publishes_valid_event \
 	services/orchestration/coordinator/tests/unit/test_agent_compat.py \
@@ -55,6 +61,7 @@ PYTEST_PUBLIC_PATHS = \
 	shared/integrations/wecom/tests \
 	shared/tests/integration/test_conversation_engine_integration.py::TestFullConversationLifecycle::test_microcompact_then_tool_calls \
 	shared/tests/test_event_payloads.py \
+	shared/tests/test_agent_client.py \
 	agents/requirement_manager/tests/test_grpc_servicer.py
 
 PYTEST_UNIT_PATHS = \

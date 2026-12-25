@@ -2,6 +2,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from sqlalchemy.exc import StatementError
 
 from agents.pjm_agent.core.event_use_cases import PJMEventUseCase
 from shared.schemas.event import Event, EventTypes
@@ -195,27 +196,46 @@ async def test_chat_query_failure_returns_sanitized_error_response() -> None:
 
 
 @pytest.mark.asyncio
-async def test_decompose_failure_publishes_failed_event_via_outbox() -> None:
+@pytest.mark.parametrize("private_value", ["customer@example.test", "opaque-sql-parameter"])
+async def test_decompose_failure_publishes_safe_evidence_via_outbox(private_value: str) -> None:
     decomposition = SimpleNamespace(
-        handle_decompose=AsyncMock(side_effect=RuntimeError("decompose unavailable")),
-        publish_event_via_outbox=AsyncMock(),
+        handle_decompose=AsyncMock(
+            side_effect=StatementError(
+                "Could not save approval",
+                "INSERT INTO approval VALUES (:reason)",
+                {"reason": private_value},
+                ValueError("Invalid column"),
+            )
+        ),
+        publish_event_via_outbox=AsyncMock(side_effect=RuntimeError(private_value)),
     )
 
-    result = await _use_case(decomposition=decomposition).handle(
-        Event.create(
-            event_type=EventTypes.SYNC_TASK_NEEDS_DECOMPOSE,
-            source_agent="sync-module",
-            payload={"title": "Login flow"},
-            trace_id="trace-decompose",
+    with patch("agents.pjm_agent.core.event_use_cases.logger") as logger:
+        result = await _use_case(decomposition=decomposition).handle(
+            Event.create(
+                event_type=EventTypes.SYNC_TASK_NEEDS_DECOMPOSE,
+                source_agent="sync-module",
+                payload={"title": private_value},
+                trace_id="trace-decompose",
+            )
         )
-    )
 
     assert result == []
+    decomposition.publish_event_via_outbox.assert_awaited_once()
     published = decomposition.publish_event_via_outbox.await_args.args[0]
     assert published.event_type == EventTypes.PM_DECOMPOSITION_FAILED
     assert published.source_agent == "pjm-agent"
     assert published.metadata.trace_id == "trace-decompose"
-    assert published.payload["requirement_title"] == "Login flow"
+    assert published.payload == {
+        "error": "Decomposition did not finish. Check the work package and its approval.",
+        "requirement_title": "Unknown",
+        "trace_id": "trace-decompose",
+    }
+    assert {call.args[0] for call in logger.error.call_args_list} == {
+        "decomposition_failed",
+        "decomposition_failed_notify_failed",
+    }
+    assert private_value not in repr(logger.mock_calls)
 
 
 @pytest.mark.asyncio
