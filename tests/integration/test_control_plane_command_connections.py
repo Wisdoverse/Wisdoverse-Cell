@@ -11,15 +11,22 @@ import pytest
 
 @pytest.mark.requires_infra
 @pytest.mark.parametrize(
-    ("pool", "concurrency", "samples", "extra_args"),
-    [(1, 1, 1, ()), (2, 2, 2, ()), (4, 4, 5, ("--align-run-finalization",))],
+    ("pool", "concurrency", "samples", "extra_args", "dependencies"),
+    [
+        (1, 1, 1, (), 0),
+        (2, 2, 2, (), 0),
+        (4, 4, 5, ("--align-run-finalization",), 0),
+        pytest.param(1, 1, 1, (), 100, id="100-dependencies"),
+    ],
 )
 def test_postgres_control_plane_commands_finish_with_one_connection_per_request(
-    pool, concurrency, samples, extra_args,
+    pool, concurrency, samples, extra_args, dependencies,
 ):
     if not os.environ.get("TEST_DATABASE_URL", "").startswith("postgresql+asyncpg://"):
         pytest.skip("Set TEST_DATABASE_URL to an isolated PostgreSQL fixture.")
 
+    if dependencies:
+        extra_args = (*extra_args, "--dependencies", str(dependencies))
     measured = subprocess.run(
         [
             sys.executable, "-m", "scripts.measure_control_plane_commands",
@@ -32,6 +39,7 @@ def test_postgres_control_plane_commands_finish_with_one_connection_per_request(
         check=True,
     )
     result = json.loads(measured.stdout)
+    assert result["dependencies"] == dependencies
     assert len(result["attempts"]) == samples
     assert result["warmup_failures"] == []
     assert result["pool_peak"] <= concurrency
@@ -44,6 +52,9 @@ def test_postgres_control_plane_commands_finish_with_one_connection_per_request(
         assert attempt["operations"]["close"]["statements"] <= 11
         assert all(operation["peak"] == 1 for operation in attempt["operations"].values())
         run = attempt["operations"]["run"]
+        if dependencies:
+            assert attempt["operations"]["create"]["statements"] <= 5
+            assert run["statements"] <= 47
         assert run["aligned"] == (align_runs and index < samples - samples % concurrency)
         if run["aligned"]:
             assert run["held_at_executor"] == 0
