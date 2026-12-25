@@ -278,6 +278,11 @@ verify accumulated costs and tokens when a competing writer commits or rolls bac
 The [command tests](../evidence/roadmap-engineering-baseline-2026-12-01.md#command-transactions-and-runtime-evidence-on-2026-12-26) verify work-item rollback and competing event-run finalizers.
 Only one finalizer can commit the terminal status and evidence for the same running event.
 
+The [work item replay checks](../../tests/control_plane/test_api.py) exercise a failed run followed by a successful retry.
+Replaying either key preserves the current work item, audit history, process effect count and charges.
+After human acceptance, changed review metadata causes an intent conflict.
+The [operator guide](../runbooks/product-governance.md#check-a-previous-work-item-execution) covers older records and missing proof IDs.
+
 - Atomically claim the selected work item/due execution; bound leases,
   concurrency, timeout, retry/backoff and abandoned-run reconciliation.
   Concurrent ticks, redelivery and worker restarts must not duplicate the
