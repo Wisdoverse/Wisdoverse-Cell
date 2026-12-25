@@ -1,5 +1,6 @@
 """Verify Requirement Manager fault handling through its HTTP and outbox boundaries."""
 
+import asyncio
 from unittest.mock import AsyncMock
 
 import pytest
@@ -12,6 +13,7 @@ from agents.requirement_manager.db.repository import (
     RequirementEventOutboxRepository,
     RequirementRepository,
 )
+from agents.requirement_manager.db.unit_of_work import SqlAlchemyRequirementUnitOfWork
 from agents.requirement_manager.models import (
     Meeting,
     OpenQuestion,
@@ -295,6 +297,102 @@ async def test_feishu_retries_invalid_extraction_then_deduplicates_success(
     assert complete.await_count == 2
     isolated_vector_index.assert_awaited_once()
     assert await _ingest_ids(test_db) == saved
+    assert not await get_published_events(EXTRACTED)
+
+
+@pytest.mark.parametrize(
+    ("source", "retry_source", "rollback"),
+    [
+        ("feishu", "feishu", False),
+        ("feishu_meeting", "feishu", False),
+        ("feishu", "feishu_meeting", False),
+        ("feishu_meeting", "feishu", True),
+    ],
+)
+async def test_feishu_waits_for_the_source_owner_before_extracting(
+    client, test_db, monkeypatch, source, retry_source, rollback
+):
+    complete = AsyncMock(return_value='{"requirements":[{"title":"Export notes"}]}')
+    monkeypatch.setattr(llm_gateway, "complete", complete)
+    agent = dependencies.get_agent()
+
+    async def ingest(session, channel, source_id):
+        return await agent.ingest_meeting_with_uow(
+            content="Export notes after review.",
+            source=channel,
+            source_id=source_id,
+            uow=SqlAlchemyRequirementUnitOfWork(session),
+        )
+
+    async with test_db.async_session() as first, test_db.async_session() as second:
+        waiting_pid = await second.scalar(text("SELECT pg_backend_pid()"))
+        original = await ingest(first, source, "Review-1")
+        async with asyncio.timeout(15), asyncio.TaskGroup() as tasks:
+            retry = tasks.create_task(ingest(second, retry_source, "Review-1"))
+            while not retry.done():
+                if await first.scalar(
+                    text("SELECT pg_backend_pid() = ANY(pg_blocking_pids(:pid))"),
+                    {"pid": waiting_pid},
+                ):
+                    break
+                await asyncio.sleep(0.01)
+            assert not retry.done()
+            complete.assert_awaited_once()
+            async with test_db.async_session() as other:
+                different = await ingest(other, source, "review-1")
+                assert different.meeting_id != original.meeting_id
+                await other.rollback()
+            if rollback:
+                await first.rollback()
+            else:
+                await first.commit()
+        await second.commit()
+
+    result = retry.result()
+    assert (result.meeting_id != original.meeting_id) is rollback
+    assert result.requirements_extracted == int(rollback)
+    assert len(result.staged_events) == int(rollback)
+    assert complete.await_count == 2 + int(rollback)
+    saved = await _ingest_ids(test_db)
+    assert saved["meetings"] == {result.meeting_id}
+    assert len(saved["requirements"]) == len(saved["requirement_event_outbox"]) == 1
+
+
+async def test_feishu_replay_preserves_historical_duplicates(
+    client, test_db, get_published_events, monkeypatch
+):
+    complete = AsyncMock()
+    monkeypatch.setattr(llm_gateway, "complete", complete)
+    async with test_db.session() as session:
+        for meeting_id, source in [
+            ("mtg_b", "feishu"),
+            ("mtg_a", "feishu_meeting"),
+            ("mtg_c", "feishu"),
+        ]:
+            session.add(
+                Meeting(
+                    id=meeting_id,
+                    source=source,
+                    source_id="legacy",
+                    raw_content="Prior record",
+                    processed=True,
+                    created_at=text("TIMESTAMPTZ '2026-01-01 10:00:00+00'"),
+                )
+            )
+    before = await _ingest_ids(test_db)
+    response = await client.post(
+        "/api/v1/ingest/feishu",
+        json={
+            "event_type": "meeting.summary",
+            "meeting_id": "legacy",
+            "summary": "Prior record",
+        },
+    )
+    assert response.status_code == 200
+    assert response.json()["meeting_id"] == "mtg_a"
+    assert response.json()["requirements_extracted"] == 0
+    assert await _ingest_ids(test_db) == before
+    complete.assert_not_awaited()
     assert not await get_published_events(EXTRACTED)
 
 
