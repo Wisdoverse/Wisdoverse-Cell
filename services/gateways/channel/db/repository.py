@@ -91,6 +91,9 @@ class ChannelGatewayEventOutboxRepository:
 
     async def _get_outbox_row(self, event_id: str) -> ChannelGatewayEventOutbox | None:
         result = await self.session.execute(
-            select(ChannelGatewayEventOutbox).where(ChannelGatewayEventOutbox.event_id == event_id)
+            select(ChannelGatewayEventOutbox)
+            .where(ChannelGatewayEventOutbox.event_id == event_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
         return result.scalar_one_or_none()

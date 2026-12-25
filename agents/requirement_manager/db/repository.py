@@ -20,6 +20,7 @@ from shared.core.identifiers import (
     OpenQuestionId,
     RequirementId,
 )
+from shared.infra.outbox import outbox_failure_update, outbox_publish_update
 from shared.observability.privacy import hash_identifier
 from shared.schemas.event import Event
 from shared.utils.logger import get_logger
@@ -457,28 +458,11 @@ class RequirementEventOutboxRepository:
 
     async def mark_published(self, event_id: str) -> None:
         """Mark an outbox row as published."""
-        await self.session.execute(
-            update(RequirementEventOutbox)
-            .where(RequirementEventOutbox.event_id == event_id)
-            .values(
-                status="published",
-                attempts=RequirementEventOutbox.attempts + 1,
-                published_at=datetime.now(UTC),
-                last_error=None,
-            )
-        )
+        await self.session.execute(outbox_publish_update(RequirementEventOutbox, event_id))
 
     async def mark_failed(self, event_id: str, error: str) -> None:
         """Record a publish failure without removing the pending event."""
-        await self.session.execute(
-            update(RequirementEventOutbox)
-            .where(RequirementEventOutbox.event_id == event_id)
-            .values(
-                status="pending",
-                attempts=RequirementEventOutbox.attempts + 1,
-                last_error=error[:1000],
-            )
-        )
+        await self.session.execute(outbox_failure_update(RequirementEventOutbox, event_id, error))
 
 
 class LLMUsageRepository:

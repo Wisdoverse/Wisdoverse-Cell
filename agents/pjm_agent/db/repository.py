@@ -5,10 +5,11 @@ import json
 from datetime import UTC, datetime, timedelta
 from typing import Any, Optional
 
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.core.identifiers import OpenProjectProjectId, WorkPackageId
+from shared.infra.outbox import outbox_failure_update, outbox_publish_update
 from shared.schemas.event import Event
 from shared.utils.logger import get_logger
 
@@ -201,25 +202,8 @@ class PJMEventOutboxRepository:
 
     async def mark_published(self, event_id: str) -> None:
         """Mark an outbox row as published."""
-        await self.session.execute(
-            update(PJMEventOutbox)
-            .where(PJMEventOutbox.event_id == event_id)
-            .values(
-                status="published",
-                attempts=PJMEventOutbox.attempts + 1,
-                published_at=datetime.now(UTC),
-                last_error=None,
-            )
-        )
+        await self.session.execute(outbox_publish_update(PJMEventOutbox, event_id))
 
     async def mark_failed(self, event_id: str, error: str) -> None:
         """Record a publish failure without removing the pending event."""
-        await self.session.execute(
-            update(PJMEventOutbox)
-            .where(PJMEventOutbox.event_id == event_id)
-            .values(
-                status="pending",
-                attempts=PJMEventOutbox.attempts + 1,
-                last_error=error[:1000],
-            )
-        )
+        await self.session.execute(outbox_failure_update(PJMEventOutbox, event_id, error))

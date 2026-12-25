@@ -176,6 +176,7 @@ files = [
     "shared/app/native_executor.py",
     "shared/app/native_executor_api.py",
     "shared/infra/native_executor_store.py",
+    "shared/infra/outbox.py",
     "shared/control_plane/domain/knowledge.py",
     "shared/control_plane/domain/outcome_acceptance.py",
     "shared/control_plane/evolution_deployment_gateway.py",
