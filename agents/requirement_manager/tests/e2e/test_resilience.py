@@ -268,6 +268,13 @@ async def test_rejects_oversized_meeting_metadata_before_provider(
         }
     )
     assert result == {"status": "error", "error": "invalid_meeting_metadata"}
+    event = Event.create(
+        event_type=EventTypes.MEETING_UPLOADED,
+        source_agent="feishu-adapter",
+        payload={"content": "Review", "source": "feishu", attribute: "x" * (limit + 1)},
+    )
+    with pytest.raises(ValueError, match="^invalid_meeting_metadata$"):
+        await dependencies.get_agent().handle_event(event)
     complete.assert_not_awaited()
     assert await _ingest_ids(test_db) == before
 
@@ -332,6 +339,16 @@ async def test_feishu_retries_invalid_extraction_then_deduplicates_success(
     assert duplicate.status_code == 200
     assert duplicate.json()["meeting_id"] == meeting_id
     assert duplicate.json()["requirements_extracted"] == 0
+    replay = Event.create(
+        event_type=EventTypes.MEETING_UPLOADED,
+        source_agent="feishu-adapter",
+        payload={
+            "source": "feishu",
+            "source_id": payload["meeting_id"],
+            "content": payload["summary"],
+        },
+    )
+    await dependencies.get_agent().handle_event(replay)
     assert complete.await_count == 2
     isolated_vector_index.assert_awaited_once()
     assert await _ingest_ids(test_db) == saved

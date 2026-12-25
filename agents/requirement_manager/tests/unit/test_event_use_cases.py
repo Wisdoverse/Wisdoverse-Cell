@@ -1,7 +1,7 @@
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -90,6 +90,8 @@ async def test_meeting_uploaded_ingests_content_with_unit_of_work() -> None:
         payload={
             "content": "Meeting summary",
             "source": "feishu",
+            "source_id": "review-17",
+            "context": "Delivery",
             "title": "Planning",
             "meeting_date": "2026-05-18T10:00:00Z",
             "participants": ["Alice"],
@@ -103,6 +105,8 @@ async def test_meeting_uploaded_ingests_content_with_unit_of_work() -> None:
     agent.ingest_meeting_with_uow.assert_awaited_once_with(
         content="Meeting summary",
         source="feishu",
+        source_id="review-17",
+        context="Delivery",
         uow=uow,
         title="Planning",
         meeting_date=datetime(2026, 5, 18, 10, 0, tzinfo=UTC),
@@ -139,6 +143,27 @@ async def test_meeting_uploaded_missing_content_does_not_open_session() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"source": "native_executor", "source_id": "run-17"},
+        {"source": "feishu", "source_id": 17},
+        {"context": {"private": "do-not-log"}},
+    ],
+)
+async def test_meeting_uploaded_rejects_reserved_or_malformed_metadata(fields: dict) -> None:
+    agent = AsyncMock()
+    event = Event.create(
+        event_type=EventTypes.MEETING_UPLOADED,
+        source_agent="feishu-adapter",
+        payload={"content": "Review", **fields},
+    )
+    with pytest.raises(ValueError, match="^invalid_meeting_metadata$"):
+        await _use_case(agent=agent).handle(event)
+    agent.ingest_meeting_with_uow.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_meeting_uploaded_ingest_error_is_swallowed_like_existing_contract() -> None:
     agent = AsyncMock()
     agent.ingest_meeting_with_uow = AsyncMock(side_effect=RuntimeError("extractor down"))
@@ -149,7 +174,9 @@ async def test_meeting_uploaded_ingest_error_is_swallowed_like_existing_contract
         payload={"content": "Meeting summary"},
     )
 
-    result = await _use_case(agent=agent).handle(event)
+    with patch("agents.requirement_manager.core.event_use_cases.logger") as logger:
+        result = await _use_case(agent=agent).handle(event)
+    assert "extractor down" not in str(logger.mock_calls)
 
     assert result == []
     agent.ingest_meeting_with_uow.assert_awaited_once()
