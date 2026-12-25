@@ -378,8 +378,9 @@ load-spike: ## Run k6 spike test (10→500→10 VUs)
 	docker compose $(COMPOSE_BASE) $(COMPOSE_APP) $(COMPOSE_PROXY) $(COMPOSE_LOAD) run --rm -e K6_SCRIPT=k6_spike.js k6
 
 # Testing
+.PHONY: docker-test
 docker-test:
-	docker compose -f docker-compose.test.yml up --build --abort-on-container-exit
+	docker compose -p "$(or $(COMPOSE_PROJECT_NAME),wisdoverse-cell)-smoke" -f docker-compose.test.yml up --build --exit-code-from test-runner
 
 # Restart
 restart:

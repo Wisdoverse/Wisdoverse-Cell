@@ -1,7 +1,5 @@
-# Docker Compose for CI Integration Tests
-#
-# Usage:
-#   docker compose -f docker-compose.test.yml up --build --abort-on-container-exit --exit-code-from test-runner
+# Run make docker-test to use an isolated Compose project.
+name: wisdoverse-cell-smoke
 
 services:
   # PostgreSQL Database
@@ -35,8 +33,7 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile.agents
-      target: ai-core
-    image: wisdoverse_cell-ai-core
+      target: runtime
     environment:
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"
@@ -47,6 +44,7 @@ services:
       REDIS_PORT: "6379"
       GRPC_PORT: "50051"
       API_PORT: "8000"
+      GUNICORN_WORKERS: "1"
       APP_ENV: test
       SECRET_KEY: test-secret-key
       PM_API_KEY: test-pm-api-key
@@ -57,21 +55,7 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-    command:
-      - sh
-      - -c
-      - >-
-        alembic upgrade head &&
-        exec gunicorn
-        --worker-class uvicorn.workers.UvicornWorker
-        --workers 1
-        --bind 0.0.0.0:8000
-        --timeout 120
-        --graceful-timeout 30
-        --keep-alive 5
-        --access-logfile -
-        --access-logformat '%(h)s %(l)s %(u)s %(t)s "%(r)s" %(s)s %(b)s %(D)s'
-        agents.requirement_manager.app.main:app
+    command: ["sh", "-c", "alembic upgrade head && exec wisdoverse-agent ai-core"]
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
       interval: 10s
@@ -106,23 +90,20 @@ services:
     image: python:3.13-slim
     working_dir: /app
     volumes:
-      - .:/app:ro
+      - ./tests/integration/test_docker_integration.py:/app/test_docker_integration.py:ro
     environment:
+      INTEGRATION_TEST: "1"
       GATEWAY_URL: http://gateway:8080
       AI_CORE_URL: http://ai-core:8000
-      POSTGRES_HOST: postgres
-      POSTGRES_PORT: "5432"
-      POSTGRES_DB: wisdoverse-cell_test
-      POSTGRES_USER: test
-      POSTGRES_PASSWORD: test
       PM_API_KEY: test-pm-api-key
     depends_on:
       gateway:
         condition: service_healthy
       ai-core:
         condition: service_healthy
-    command: >
-      sh -c "
-        PIP_DISABLE_PIP_VERSION_CHECK=1 pip install --root-user-action=ignore -q pytest pytest-asyncio requests httpx grpcio &&
-        python -m pytest tests/integration/test_docker_integration.py -v --tb=short -p no:cacheprovider
-      "
+    command:
+      - sh
+      - -c
+      - >-
+        PIP_DISABLE_PIP_VERSION_CHECK=1 python -m pip install --root-user-action=ignore -q pytest requests &&
+        exec python -m pytest test_docker_integration.py -v --tb=short -p no:cacheprovider
