@@ -2,18 +2,25 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from sqlalchemy import select
+import pytest_asyncio
+from fastapi import FastAPI
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from shared.control_plane.api import create_control_plane_router
 from shared.control_plane.approval_store import SqlAlchemyControlPlaneApprovalStore
 from shared.control_plane.domain.execution_policy import ExecutionDenied
 from shared.control_plane.evolution_deployment_gateway import HttpEvolutionDeploymentGateway
 from shared.control_plane.evolution_deployment_models import EvolutionDeploymentTable
 from shared.control_plane.evolution_deployment_store import SqlAlchemyEvolutionDeploymentStore
+from shared.control_plane.evolution_evaluation_models import EvolutionEvaluationReportTable
 from shared.control_plane.evolution_evaluation_store import (
     SqlAlchemyControlPlaneEvolutionEvaluationStore,
 )
@@ -34,10 +41,16 @@ from shared.evolution.evaluation_batch import (
     EvaluationBatch,
     EvaluationPolicy,
 )
+from shared.evolution.release_contract import SkillReleaseCommand, canonical_hash
 
 
 def _batch(
-    *, evaluation_id: str, revision: str, quality: float, cases: int = 50
+    *,
+    evaluation_id: str,
+    revision: str,
+    quality: float,
+    cases: int = 50,
+    include_denial: bool = False,
 ) -> EvaluationBatch:
     case_list = tuple(
         EvalCase(case_id=f"case-{index}", case_revision="1") for index in range(cases)
@@ -47,7 +60,8 @@ def _batch(
             result_id=f"{evaluation_id}-result-{index}",
             case_id=f"case-{index}",
             config_revision=revision,
-            accepted=True,
+            accepted=not (include_denial and index == 0),
+            policy_denied=include_denial and index == 0,
             quality=quality,
             total_attempt_cost_usd=0.01,
             latency_ms=100,
@@ -73,6 +87,7 @@ async def _seed_release(
     tier: EvolutionTier = EvolutionTier.L1,
     cases: int = 50,
     candidate_quality: float = 0.9,
+    include_denial: bool = False,
 ) -> str:
     proposals = SqlAlchemyControlPlaneEvolutionProposalStore(session)
     await proposals.create_company(CompanyContext(company_id=company_id, name="Release Test"))
@@ -91,13 +106,18 @@ async def _seed_release(
         company_id=company_id,
         proposal_id=proposal.proposal_id,
         baseline=_batch(
-            evaluation_id=f"{proposal_id}-baseline", revision="editor@1", quality=0.8, cases=cases
+            evaluation_id=f"{proposal_id}-baseline",
+            revision="editor@1",
+            quality=0.8,
+            cases=cases,
+            include_denial=include_denial,
         ),
         candidate=_batch(
             evaluation_id=f"{proposal_id}-candidate",
             revision="editor@2",
             quality=candidate_quality,
             cases=cases,
+            include_denial=include_denial,
         ),
         policy=EvaluationPolicy(
             minimum_sample_count=1,
@@ -123,6 +143,96 @@ def _release_kwargs(report_id: str, *, action: str = "shadow") -> dict:
         "action": action,
         "actor_id": "release-operator",
     }
+
+
+@pytest_asyncio.fixture
+async def legacy_release(db_session: AsyncSession) -> SkillReleaseCommand:
+    report_id = await _seed_release(db_session, include_denial=True)
+    store = SqlAlchemyEvolutionDeploymentStore(db_session)
+    shadow = await store.prepare(**_release_kwargs(report_id))
+    await store.acknowledge(
+        shadow, {"deployment_id": shadow.deployment_id, "state": "shadow"}, actor_id="operator"
+    )
+    await db_session.commit()
+    return shadow
+
+
+@pytest_asyncio.fixture
+async def release_client(db_session: AsyncSession) -> AsyncIterator[httpx.AsyncClient]:
+    @asynccontextmanager
+    async def session_provider() -> AsyncIterator[AsyncSession]:
+        yield db_session
+
+    app = FastAPI()
+    app.include_router(create_control_plane_router(session_provider=session_provider))
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test/api/v1/control-plane/evolution-proposals/evo_release/",
+    ) as client:
+        yield client
+
+
+@pytest.fixture
+def release_gateway(monkeypatch: pytest.MonkeyPatch) -> tuple[AsyncMock, AsyncMock]:
+    async def acknowledge(command: SkillReleaseCommand) -> dict:
+        states = {"canary": "canary", "promote": "active", "rollback": "rolled_back"}
+        return {"deployment_id": command.deployment_id, "state": states[command.action]}
+
+    lookup = AsyncMock(return_value=None)
+    apply = AsyncMock(side_effect=acknowledge)
+    monkeypatch.setattr(HttpEvolutionDeploymentGateway, "lookup", lookup)
+    monkeypatch.setattr(HttpEvolutionDeploymentGateway, "apply", apply)
+    return lookup, apply
+
+
+async def _approve_release(session: AsyncSession, report_id: str, action: str) -> None:
+    with pytest.raises(ExecutionDenied, match="skill_release_approval_required"):
+        await SqlAlchemyEvolutionDeploymentStore(session).prepare(
+            **_release_kwargs(report_id, action=action)
+        )
+    approval = (
+        await session.scalars(
+            select(ApprovalRequestTable).where(
+                ApprovalRequestTable.company_id == "cmp_release",
+                ApprovalRequestTable.metadata_json["action"].as_string() == action,
+            )
+        )
+    ).one()
+    await SqlAlchemyControlPlaneApprovalStore(session).resolve_approval(
+        approval.approval_id, status=ApprovalStatus.APPROVED, resolved_by="board"
+    )
+    await session.commit()
+
+
+async def _store_legacy_policy_denial(session: AsyncSession, report_id: str, arm: str) -> None:
+    row = await session.get(EvolutionEvaluationReportTable, report_id)
+    assert row is not None
+    field = f"{arm}_batch"
+    batch = getattr(row, field)
+    denied, accepted, *other_results = batch["results"]
+    assert denied["policy_denied"] and not denied["accepted"]
+    assert accepted["accepted"] and not accepted["policy_denied"]
+    # Move the denial to an accepted result without changing any summary counts.
+    historical = {
+        **batch,
+        "results": [
+            {**denied, "policy_denied": False},
+            {**accepted, "policy_denied": True},
+            *other_results,
+        ],
+    }
+    await session.execute(
+        update(EvolutionEvaluationReportTable)
+        .where(EvolutionEvaluationReportTable.evaluation_report_id == report_id)
+        .values(**{field: historical, f"{field}_hash": canonical_hash(historical)})
+    )
+    await session.commit()
+
+
+def _release_body(report_id: str, action: str) -> dict:
+    body = _release_kwargs(report_id, action=action)
+    del body["actor_id"], body["proposal_id"]
+    return body
 
 
 @pytest.mark.asyncio
@@ -266,6 +376,131 @@ async def test_release_rejects_low_sample_ineligible_and_non_l1_evidence(
         )
     with pytest.raises(ExecutionDenied, match=reason):
         await store.prepare(**kwargs)
+
+
+@pytest.mark.parametrize("arm", ["baseline", "candidate"])
+@pytest.mark.parametrize("action", ["canary", "promote"])
+@pytest.mark.asyncio
+async def test_live_release_rejects_legacy_accepted_policy_denial(
+    db_session: AsyncSession,
+    legacy_release: SkillReleaseCommand,
+    release_client: httpx.AsyncClient,
+    release_gateway: tuple[AsyncMock, AsyncMock],
+    action: str,
+    arm: str,
+) -> None:
+    report_id = legacy_release.evaluation_report_id
+    _, apply = release_gateway
+    prior_state = "shadow"
+    if action == "promote":
+        await _approve_release(db_session, report_id, "canary")
+        canary = await release_client.post("release", json=_release_body(report_id, "canary"))
+        assert canary.status_code == 200
+        prior_state = "canary"
+        await _approve_release(db_session, report_id, "promote")
+        apply.reset_mock()
+    await _store_legacy_policy_denial(db_session, report_id, arm)
+
+    response = await release_client.post("release", json=_release_body(report_id, action))
+
+    assert response.status_code == 403, response.json()
+    assert response.json()["detail"] == "evaluation_release_gates_failed"
+    apply.assert_not_awaited()
+    row = await db_session.get(EvolutionDeploymentTable, legacy_release.deployment_id)
+    assert row is not None and row.state == prior_state
+    if action == "canary":
+        assert await db_session.scalar(select(ApprovalRequestTable)) is None
+
+
+@pytest.mark.parametrize("recover", [False, True], ids=["retry", "recover-after-404"])
+@pytest.mark.asyncio
+async def test_pending_canary_rejects_legacy_accepted_policy_denial(
+    db_session: AsyncSession,
+    legacy_release: SkillReleaseCommand,
+    release_client: httpx.AsyncClient,
+    release_gateway: tuple[AsyncMock, AsyncMock],
+    recover: bool,
+) -> None:
+    report_id = legacy_release.evaluation_report_id
+    store = SqlAlchemyEvolutionDeploymentStore(db_session)
+    lookup, apply = release_gateway
+    await _approve_release(db_session, report_id, "canary")
+    pending = await store.prepare(**_release_kwargs(report_id, action="canary"))
+    row = await db_session.get(EvolutionDeploymentTable, pending.deployment_id)
+    assert row is not None
+    previous_receipt = row.acknowledgement
+    if recover:
+        pending = pending.model_copy(
+            update={"expires_at": datetime.now(UTC) - timedelta(seconds=1)}
+        )
+        row.command = pending.model_dump(mode="json")
+    await _store_legacy_policy_denial(db_session, report_id, "candidate")
+
+    if recover:
+        response = await release_client.post(
+            "release/recover", params={"company_id": "cmp_release"}
+        )
+    else:
+        response = await release_client.post("release", json=_release_body(report_id, "canary"))
+
+    assert response.status_code == 403, response.json()
+    assert response.json()["detail"] == "evaluation_release_gates_failed"
+    apply.assert_not_awaited()
+    row = await db_session.get(EvolutionDeploymentTable, pending.deployment_id)
+    assert row is not None and row.acknowledgement == previous_receipt
+    if recover:
+        lookup.assert_awaited_once_with(pending)
+        assert row.state == "shadow"
+        audit = await db_session.scalar(
+            select(AuditEventTable).where(
+                AuditEventTable.action == "evolution.release_expired_command_recovered"
+            )
+        )
+        assert audit is not None
+        assert audit.detail["superseded_command"]["command_id"] == pending.command_id
+        assert audit.detail["restored_acknowledged_state"] == "shadow"
+    else:
+        assert row.state == "pending"
+        assert row.command["command_id"] == pending.command_id
+
+
+@pytest.mark.parametrize("route", ["reconcile", "recover"])
+@pytest.mark.asyncio
+async def test_legacy_evidence_keeps_receipt_reconciliation_and_rollback_available(
+    db_session: AsyncSession,
+    legacy_release: SkillReleaseCommand,
+    release_client: httpx.AsyncClient,
+    release_gateway: tuple[AsyncMock, AsyncMock],
+    route: str,
+) -> None:
+    report_id = legacy_release.evaluation_report_id
+    store = SqlAlchemyEvolutionDeploymentStore(db_session)
+    lookup, apply = release_gateway
+    await _approve_release(db_session, report_id, "canary")
+    command = await store.prepare(**_release_kwargs(report_id, action="canary"))
+    command = command.model_copy(update={"expires_at": datetime.now(UTC) - timedelta(seconds=1)})
+    row = await db_session.get(EvolutionDeploymentTable, command.deployment_id)
+    assert row is not None
+    row.command = command.model_dump(mode="json")
+    await _store_legacy_policy_denial(db_session, report_id, "baseline")
+    receipt = {"deployment_id": command.deployment_id, "state": "canary", "experiment_id": "exp-1"}
+    lookup.return_value = receipt
+
+    response = await release_client.post(f"release/{route}", params={"company_id": "cmp_release"})
+
+    assert response.status_code == 200
+    assert response.json() == receipt
+    lookup.assert_awaited_once_with(command)
+    apply.assert_not_awaited()
+    row = await db_session.get(EvolutionDeploymentTable, command.deployment_id)
+    assert row is not None and row.acknowledgement == receipt
+
+    await _approve_release(db_session, report_id, "rollback")
+    lookup.return_value = None
+    rollback = await release_client.post("release", json=_release_body(report_id, "rollback"))
+    assert rollback.status_code == 200
+    assert rollback.json()["state"] == "rolled_back"
+    assert apply.await_args.args[0].action == "rollback"
 
 
 @pytest.mark.asyncio

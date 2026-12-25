@@ -252,21 +252,22 @@ def test_api_post_and_get_expose_fixed_case_reports() -> None:
         prefix="/api/v1/control-plane",
     )
 
+    path = "/api/v1/control-plane/evolution-proposals/evo_api_test/evaluations"
+    payload = {
+        "company_id": "cmp_api_test",
+        "baseline": _batch(evaluation_id="baseline-api", config_revision="skill-v1").model_dump(mode="json"),
+        "candidate": _batch(evaluation_id="candidate-api", config_revision="skill-v2").model_dump(mode="json"),
+        "policy": _policy().model_dump(mode="json"),
+    }
     with TestClient(app) as client:
-        response = client.post(
-            "/api/v1/control-plane/evolution-proposals/evo_api_test/evaluations",
-            json={
-                "company_id": "cmp_api_test",
-                "baseline": _batch(
-                    evaluation_id="baseline-api", config_revision="skill-v1"
-                ).model_dump(mode="json"),
-                "candidate": _batch(
-                    evaluation_id="candidate-api", config_revision="skill-v2"
-                ).model_dump(mode="json"),
-                "policy": _policy().model_dump(mode="json"),
-            },
-        )
-        listed = client.get("/api/v1/control-plane/evolution-proposals/evo_api_test/evaluations")
+        for arm in ("baseline", "candidate"):
+            result = payload[arm]["results"][0]
+            result["policy_denied"] = True
+            assert client.post(path, json=payload).status_code == 422
+            assert not store.reports and not store.audits and not uow.committed
+            result["policy_denied"] = False
+        response = client.post(path, json=payload)
+        listed = client.get(path)
 
     assert response.status_code == 201
     assert response.json()["proposal_id"] == proposal.proposal_id

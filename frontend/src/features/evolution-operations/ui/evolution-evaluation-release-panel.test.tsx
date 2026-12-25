@@ -32,6 +32,16 @@ describe("EvolutionEvaluationReleasePanel", () => {
     api.recoverEvolutionRelease.mockReset().mockResolvedValue({ state: "recovered" });
   });
 
+  it.each(["baseline", "candidate"] as const)("rejects an accepted policy denial in the %s", async (arm) => {
+    const invalid = structuredClone(input);
+    Object.assign(invalid[arm].results[0], { policy_denied: true });
+    render(<EvolutionEvaluationReleasePanel proposal={proposal} />);
+    fireEvent.change(screen.getByPlaceholderText("batchPlaceholder"), { target: { value: JSON.stringify(invalid) } });
+    fireEvent.click(screen.getByRole("button", { name: "evaluate" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("invalidBatch");
+    expect(api.createEvolutionEvaluation).not.toHaveBeenCalled();
+  });
+
   it("validates fixed-case JSON before recording and shows the returned report and sample gate", async () => {
     render(<EvolutionEvaluationReleasePanel proposal={proposal} />);
     fireEvent.change(screen.getByPlaceholderText("batchPlaceholder"), { target: { value: "{}" } });
