@@ -273,6 +273,12 @@ budget limit. If a company exceeds a limit, the export returns HTTP 422 with
 Creation endpoints validate that referenced company, goal, work item, and run
 IDs belong to the same company context.
 
+Acceptance and completion require reviewable evidence for successful v1 HTTP and process results.
+A nonblank summary, nonempty output object or nonblank artifact reference qualifies for review.
+An empty result returns HTTP 400 with `recorded_run_is_not_business_output`.
+Reviewers can reject an empty v1 result and clear a previous acceptance.
+See [work review](../runbooks/product-governance.md#review-and-accept-work) for recovery.
+
 The scheduler checks up to `limit` active roles per call (1–500, default 500).
 Only the JSON boolean `true` opts a role in. Roles are ordered by agent ID
 within the requested company. Send the previous `next_cursor` as `cursor`
