@@ -7,6 +7,7 @@ import json
 import os
 import signal
 import tempfile
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any
 
@@ -543,24 +544,17 @@ class ControlPlaneAgentRunner:
                         paused = False
                 await asyncio.wait({communication}, timeout=0.25)
             stdout, stderr = await communication
-        except asyncio.TimeoutError as exc:
-            if process.returncode is None:
+        except BaseException as exc:
+            # Descendants can hold the output pipes open after the group leader exits.
+            with suppress(ProcessLookupError):
                 os.killpg(process.pid, signal.SIGKILL)
             await process.wait()
-            raise AgentWakeupError(
-                "local_adapter_timeout",
-                status_code=504,
-                error_category="timeout",
-            ) from exc
-        except asyncio.CancelledError:
-            if process.returncode is None:
-                os.killpg(process.pid, signal.SIGKILL)
-            await process.wait()
-            raise
-        except Exception:
-            if process.returncode is None:
-                os.killpg(process.pid, signal.SIGKILL)
-                await process.wait()
+            if isinstance(exc, asyncio.TimeoutError):
+                raise AgentWakeupError(
+                    "local_adapter_timeout",
+                    status_code=504,
+                    error_category="timeout",
+                ) from exc
             raise
         finally:
             if communication is not None and not communication.done():
