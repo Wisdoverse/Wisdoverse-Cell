@@ -1977,6 +1977,7 @@ async def test_native_requirement_extraction_failure_replays_failed_receipt(monk
         }
         assert receipt.status_code == 200, receipt.text
         assert receipt.json() == {
+            "schema_version": "1.0",
             "runtime_id": "requirement-manager",
             "company_id": company_id,
             "run_id": run_id,

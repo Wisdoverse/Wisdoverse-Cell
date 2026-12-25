@@ -12,7 +12,6 @@ from agents.requirement_manager.db.repository import (
     RequirementEventOutboxRepository,
     RequirementRepository,
 )
-from agents.requirement_manager.db.vector_store import VectorStore
 from agents.requirement_manager.models import (
     Meeting,
     OpenQuestion,
@@ -22,17 +21,15 @@ from agents.requirement_manager.models import (
 from shared.infra.llm_gateway import llm_gateway
 from shared.schemas.event import Event, EventTypes
 
-pytestmark = [pytest.mark.resilience, pytest.mark.asyncio]
+pytestmark = [
+    pytest.mark.resilience,
+    pytest.mark.asyncio,
+    pytest.mark.usefixtures("isolated_vector_index"),
+]
 
 UPLOAD = "/api/v1/ingest/upload"
 REQUIREMENTS = "/api/v1/requirements"
 EXTRACTED = EventTypes.REQUIREMENT_EXTRACTED
-
-
-@pytest.fixture(autouse=True)
-def isolate_vector_writes(monkeypatch):
-    # Keep shared search collections and model downloads outside these fault cases.
-    monkeypatch.setattr(VectorStore, "add_requirements_batch", AsyncMock())
 
 
 @pytest.fixture
@@ -262,7 +259,7 @@ async def test_invalid_extraction_is_visible_to_upload_request_and_event_callers
 
 @pytest.mark.parametrize("broken", ["not json", "{}", '{"requirements":[{"title":" "}]}'])
 async def test_feishu_retries_invalid_extraction_then_deduplicates_success(
-    error_client, test_db, get_published_events, monkeypatch, broken
+    error_client, test_db, get_published_events, monkeypatch, isolated_vector_index, broken
 ):
     endpoint = "/api/v1/ingest/feishu"
     payload = {
@@ -276,7 +273,7 @@ async def test_feishu_retries_invalid_extraction_then_deduplicates_success(
     before = await _ingest_ids(test_db)
     _assert_internal_error(await error_client.post(endpoint, json=payload))
     assert await _ingest_ids(test_db) == before
-    VectorStore.add_requirements_batch.assert_not_awaited()
+    isolated_vector_index.assert_not_awaited()
     assert not await get_published_events(EXTRACTED)
 
     accepted = await error_client.post(endpoint, json=payload)
@@ -296,6 +293,7 @@ async def test_feishu_retries_invalid_extraction_then_deduplicates_success(
     assert duplicate.json()["meeting_id"] == meeting_id
     assert duplicate.json()["requirements_extracted"] == 0
     assert complete.await_count == 2
+    isolated_vector_index.assert_awaited_once()
     assert await _ingest_ids(test_db) == saved
     assert not await get_published_events(EXTRACTED)
 

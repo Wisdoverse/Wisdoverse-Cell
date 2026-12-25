@@ -150,27 +150,22 @@ async def test_db() -> AsyncGenerator[DatabaseManager, None]:
 
 @pytest_asyncio.fixture(scope="function")
 async def test_event_bus() -> AsyncGenerator[EventBus, None]:
-    """Test EventBus."""
+    """Keep concurrent Redis observers and cleanup in separate namespaces."""
     bus = EventBus(
         redis_url=f"redis://{_REDIS_HOST}:{_REDIS_PORT}/0",
-        queue_prefix="wisdoverse-cell_test:events"
+        queue_prefix=f"wisdoverse-cell_test:{uuid4().hex}:events",
     )
     await bus.connect()
-
-    # Clear test queues.
-    if bus._redis:
-        keys = await bus._redis.keys("wisdoverse-cell_test:events:*")
-        if keys:
-            await bus._redis.delete(*keys)
-
-    yield bus
-
-    # Cleanup.
-    if bus._redis:
-        keys = await bus._redis.keys("wisdoverse-cell_test:events:*")
-        if keys:
-            await bus._redis.delete(*keys)
-    await bus.disconnect()
+    try:
+        yield bus
+    finally:
+        try:
+            if bus._redis is not None:
+                keys = [key async for key in bus._redis.scan_iter(match=f"{bus.queue_prefix}:*")]
+                if keys:
+                    await bus._redis.delete(*keys)
+        finally:
+            await bus.disconnect()
 
 
 @pytest_asyncio.fixture(scope="function")
@@ -236,28 +231,23 @@ async def get_published_events(test_event_bus: EventBus):
 
         return events
 
-    yield _get_events
-
-    # Cleanup: best-effort removal.  The parent test_event_bus fixture
-    # does a full key cleanup anyway via keys("wisdoverse-cell_test:events:*").
-    for et in _observed_types:
-        try:
-            stream_key = test_event_bus._get_stream_key(et)
-            await test_event_bus._redis.delete(stream_key)
-        except Exception:
-            logger.debug("cleanup failed for observer stream %s", et, exc_info=True)
+    return _get_events
 
 
 # ============ App Fixtures ============
 
-@pytest_asyncio.fixture(scope="function")
-async def client(test_db, test_event_bus) -> AsyncGenerator[AsyncClient, None]:
-    """FastAPI test client with isolated Agent instance per test.
+@pytest.fixture
+def isolated_vector_index(monkeypatch):
+    """Keep HTTP benchmarks and fault tests independent of Milvus and model downloads."""
+    writes = AsyncMock()
+    monkeypatch.setattr(VectorStore, "initialize", AsyncMock())
+    monkeypatch.setattr(VectorStore, "add_requirements_batch", writes)
+    return writes
 
-    This fixture manages the agent lifecycle without relying on FastAPI
-    lifespan. During teardown it closes the consumer task and EventBus first,
-    then lets the test_db fixture clean up the database.
-    """
+
+@asynccontextmanager
+async def _agent_client(test_db, test_event_bus) -> AsyncGenerator[AsyncClient, None]:
+    """Restore the app overrides even when setup or an HTTP request fails."""
     from agents.requirement_manager.db.database import get_db
 
     test_agent = await _create_test_agent(test_db, test_event_bus)
@@ -266,26 +256,24 @@ async def client(test_db, test_event_bus) -> AsyncGenerator[AsyncClient, None]:
         async with test_db.session() as session:
             yield session
 
-    app.dependency_overrides[get_db] = override_get_db
+    try:
+        with (
+            patch.dict(app.dependency_overrides, {get_db: override_get_db}),
+            patch("agents.requirement_manager.api.dependencies.get_agent", return_value=test_agent),
+            patch("agents.requirement_manager.app.main.agent", test_agent),
+        ):
+            async with _isolated_http_transport() as transport, AsyncClient(
+                transport=transport, base_url="http://test", follow_redirects=True
+            ) as ac:
+                yield ac
+    finally:
+        await _safe_shutdown_agent(test_agent)
 
-    # `api.dependencies.get_agent` is the canonical factory; the ingest and
-    # feedback routers re-bind that symbol via `from ..service import get_agent`
-    # at module import. Patching the canonical location reaches both call sites.
-    with patch("agents.requirement_manager.api.dependencies.get_agent", return_value=test_agent), \
-         patch("agents.requirement_manager.app.main.agent", test_agent):
 
-        async with _isolated_http_transport() as transport, AsyncClient(
-            transport=transport,
-            base_url="http://test",
-            follow_redirects=True,
-        ) as ac:
-            yield ac
-
-    app.dependency_overrides.clear()
-
-    # Safely shut down the agent: close only the consumer task and EventBus.
-    # Do not close db_manager; the test_db fixture owns that lifecycle.
-    await _safe_shutdown_agent(test_agent)
+@pytest_asyncio.fixture
+async def client(test_db, test_event_bus) -> AsyncGenerator[AsyncClient, None]:
+    async with _agent_client(test_db, test_event_bus) as ac:
+        yield ac
 
 
 # ============ LLM Fixtures ============
@@ -524,30 +512,10 @@ def _teardown_otel_instrumentation(tracer) -> None:
 
 @pytest_asyncio.fixture(scope="function")
 async def traced_client(test_db, test_event_bus, tracer):
-    """FastAPI client with OpenTelemetry instrumentation (if tracing enabled)"""
-    from agents.requirement_manager.db.database import get_db
-
-    test_agent = await _create_test_agent(test_db, test_event_bus)
-
-    async def override_get_db():
-        async with test_db.session() as session:
-            yield session
-
-    app.dependency_overrides[get_db] = override_get_db
-
+    """Use the same HTTP client with optional OpenTelemetry instrumentation."""
     _setup_otel_instrumentation(tracer)
-
-    # `api.dependencies.get_agent` is the canonical factory; routers re-bind it.
-    with patch("agents.requirement_manager.api.dependencies.get_agent", return_value=test_agent), \
-         patch("agents.requirement_manager.app.main.agent", test_agent):
-
-        async with _isolated_http_transport() as transport, AsyncClient(
-            transport=transport,
-            base_url="http://test",
-            follow_redirects=True,
-        ) as client:
-            yield client
-
-    _teardown_otel_instrumentation(tracer)
-    app.dependency_overrides.clear()
-    await _safe_shutdown_agent(test_agent)
+    try:
+        async with _agent_client(test_db, test_event_bus) as ac:
+            yield ac
+    finally:
+        _teardown_otel_instrumentation(tracer)
