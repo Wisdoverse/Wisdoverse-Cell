@@ -98,6 +98,32 @@ termination on timeout or cancellation. External HTTP execution has redirect
 handling disabled and bounded request/response behavior. These controls reduce
 exposure but do not establish native executor conformance or certify a runtime.
 
+## Verify private Feishu replies
+
+1. Deploy the Chat Agent that restricts `chat_user_assistant` to a single turn without tools.
+2. Set `GATEWAY_FEISHU_CHAT_AGENT_ADDR` to the Chat Agent service address.
+3. Use `cell:8013` in the bundled topology or `chat-agent:8013` in the split topology.
+4. Configure signature verification, Feishu application credentials and both service keys.
+5. Keep traffic between the gateway and the Chat Agent on a protected service network.
+6. Send a signed private text message from an authorized test account.
+7. Check for one plain text card with forwarding disabled.
+8. Repeat the callback with the same message ID within five minutes.
+9. Check that the second callback produces no additional reply.
+
+The gateway acknowledges receipt before the turn finishes.
+It admits up to 16 concurrent turns per process and drops excess turns.
+The overall timeout is 40 seconds. The Chat Agent request has a 30-second timeout.
+The gateway rejects responses above 32 KiB and limits displayed replies to 4 KiB at a UTF-8 boundary.
+It follows no redirects and does not retry failed turns.
+The gateway keeps a short session cache separate from the Chat Agent transcript.
+
+The five-minute message claim precedes the model call.
+A crash can lose a reply. A later delivery after expiry can start a new turn.
+If Redis is unavailable at startup, duplicate suppression applies only within one process.
+A failed claim during a turn stops that reply.
+Allow in-flight turns to drain during shutdown. Forced termination can interrupt delivery.
+Review the gateway and provider status before sending a new message.
+
 ## Recover requirement intake
 
 1. Check the original meeting source, identifier and recorded outcome in the authorized system.

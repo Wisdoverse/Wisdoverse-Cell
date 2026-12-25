@@ -73,12 +73,15 @@ text and markdown responses are also rendered in Rust and delivered through
 the WeCom `message/send` API with access-token caching. Feishu requirement
 card callbacks for confirm, reject, and list pagination now execute against
 the Python requirement gRPC service and preserve the gateway response shape for
-both v2 `card.action.trigger` and legacy `card_action` callbacks. Feishu
-messages that do not match a gateway-owned requirement command are forwarded
-to the Python chat gateway through the existing `/webhook/feishu` boundary
-with the internal service key header when configured; downstream non-2xx
-responses are surfaced as forwarding errors and logged on the Rust webhook
-path. Feishu PJM decomposition
+both v2 `card.action.trigger` and legacy `card_action` callbacks.
+
+The Rust gateway owns both Feishu webhook aliases.
+It sends signed private text outside requirement commands to `POST /api/v1/chat-agent/requests` on the configured Chat Agent.
+The normalized request uses `chat_user_assistant`, the original user and chat IDs, trace headers and both configured service credentials.
+The gateway sends a nonempty reply to that user's `open_id` as a plain text card with forwarding disabled.
+The [operator guide](../runbooks/product-governance.md#verify-private-feishu-replies) describes bounded delivery and recovery.
+
+Feishu PJM decomposition
 approval and rejection card callbacks now forward to the Python PJM agent
 through `/api/v1/pm/decompose/{wp_id}/{action}` with the same internal service
 key contract and return Rust-rendered result cards.
