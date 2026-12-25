@@ -1,7 +1,7 @@
 """Verify Requirement Manager fault handling through its HTTP and outbox boundaries."""
 
 import asyncio
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from httpx import AsyncClient, HTTPStatusError, Request, Response
@@ -236,6 +236,32 @@ async def test_llm_failure_rolls_back_ingest(
     assert not await get_published_events(EXTRACTED)
 
 
+@pytest.mark.parametrize(
+    ("path", "field", "limit"),
+    [
+        (UPLOAD, "source", 32),
+        (UPLOAD, "title", 256),
+        ("/api/v1/ingest/feishu", "meeting_id", 64),
+        ("/api/v1/ingest/feishu", "topic", 256),
+    ],
+)
+async def test_rejects_oversized_meeting_metadata_before_provider(
+    error_client, test_db, monkeypatch, path, field, limit
+):
+    complete = AsyncMock(return_value='{"requirements":[]}')
+    monkeypatch.setattr(llm_gateway, "complete", complete)
+    payload = (
+        {"content": "Review export notes."}
+        if path == UPLOAD
+        else {"event_type": "meeting.summary", "summary": "Review export notes."}
+    )
+    before = await _ingest_ids(test_db)
+    response = await error_client.post(path, json={**payload, field: "x" * (limit + 1)})
+    assert response.status_code == 422
+    complete.assert_not_awaited()
+    assert await _ingest_ids(test_db) == before
+
+
 async def test_invalid_extraction_is_visible_to_upload_request_and_event_callers(
     error_client, test_db, get_published_events, upload_payload, monkeypatch
 ):
@@ -290,7 +316,9 @@ async def test_feishu_retries_invalid_extraction_then_deduplicates_success(
     assert saved["requirements"] == set(event.payload["requirement_ids"])
     assert saved["requirement_event_outbox"] == {event.event_id}
 
-    duplicate = await error_client.post(endpoint, json=payload)
+    with patch("agents.requirement_manager.api.ingest.logger") as logger:
+        duplicate = await error_client.post(endpoint, json=payload)
+    assert payload["meeting_id"] not in str(logger.mock_calls)
     assert duplicate.status_code == 200
     assert duplicate.json()["meeting_id"] == meeting_id
     assert duplicate.json()["requirements_extracted"] == 0
