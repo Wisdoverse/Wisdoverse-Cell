@@ -127,6 +127,7 @@ fn build_bitable_forwarder(config: &GatewayConfig) -> Arc<dyn BitableActionForwa
     Arc::new(HttpBitableActionForwarder::new(
         config.feishu_chat_agent_addr.clone(),
         config.feishu_internal_service_key.clone(),
+        env::var("PM_API_KEY").unwrap_or_default(),
     ))
 }
 

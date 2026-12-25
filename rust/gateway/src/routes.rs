@@ -29,11 +29,10 @@ use crate::{
     feishu,
     feishu_forward::{FeishuEventForwarder, NoopFeishuEventForwarder},
     feishu_outbound::{
-        build_bitable_cancel_card, build_bitable_duplicate_card, build_bitable_error_card,
-        build_decomposition_action_result_card, build_decomposition_error_card,
-        build_decomposition_processing_card, build_help_card, build_operation_result_card,
-        build_requirements_list_card, build_requirements_search_card, CardRequirement,
-        FeishuMessenger, NoopFeishuMessenger,
+        build_bitable_duplicate_card, build_bitable_error_card, build_bitable_uncertain_card,
+        build_decomposition_action_result_card, build_decomposition_error_card, build_help_card,
+        build_operation_result_card, build_requirements_list_card, build_requirements_search_card,
+        CardRequirement, FeishuMessenger, NoopFeishuMessenger,
     },
     matcher::{MatchType, Matcher, SkillMatch},
     pjm_forward::{NoopPjmActionForwarder, PjmActionForwarder, PjmForwardError},
@@ -669,71 +668,53 @@ async fn dispatch_feishu_card_action(
                 response.total,
             ))
         }
-        "confirm_bitable_update" => {
-            if dedup_bitable_action(state, "confirm_update", &action_context.action_value).await {
+        action @ ("confirm_bitable_update"
+        | "confirm_bitable_create"
+        | "reject_bitable_update"
+        | "reject_bitable_create") => {
+            if !state.config.feishu_verify_signature {
+                return Some(build_bitable_error_card("无法验证操作请求。"));
+            }
+            let operator = action_context.operator_id.as_str();
+            let action_id = action_context
+                .action_value
+                .get("action_id")
+                .and_then(Value::as_str)
+                .filter(|value| !value.trim().is_empty());
+            let Some(action_id) = action_id.filter(|_| !operator.trim().is_empty()) else {
+                return Some(build_bitable_error_card("缺少审批标识或操作人标识。"));
+            };
+            if matches!(action, "confirm_bitable_update" | "confirm_bitable_create")
+                && dedup_bitable_action(state, action, action_id, operator).await
+            {
                 return Some(build_bitable_duplicate_card());
             }
-            let card = match state
-                .bitable_forwarder
-                .confirm_update(&action_context.action_value, &action_context.operator_id)
-                .await
-            {
-                Ok(card) => card,
-                Err(err) if err.is_timeout() => build_decomposition_processing_card(),
-                Err(BitableError::NotConfigured) => {
-                    build_bitable_error_card("聊天服务未配置，无法执行更新")
+            let forwarder = &state.bitable_forwarder;
+            let result = match action {
+                "confirm_bitable_update" => forwarder.confirm_update(action_id, operator).await,
+                "confirm_bitable_create" => forwarder.create_record(action_id, operator).await,
+                "reject_bitable_update" => {
+                    forwarder
+                        .reject_operation(action_id, operator, "update")
+                        .await
                 }
-                Err(err) => build_bitable_error_card(&format!("转发确认请求失败：{err}")),
-            };
-            Some(card)
-        }
-        "reject_bitable_update" => {
-            let card = match state
-                .bitable_forwarder
-                .reject_operation(
-                    &action_context.action_value,
-                    &action_context.operator_id,
-                    "update",
-                )
-                .await
-            {
-                Ok(card) => card,
-                Err(_) => build_bitable_cancel_card(),
-            };
-            Some(card)
-        }
-        "confirm_bitable_create" => {
-            if dedup_bitable_action(state, "confirm_create", &action_context.action_value).await {
-                return Some(build_bitable_duplicate_card());
-            }
-            let card = match state
-                .bitable_forwarder
-                .create_record(&action_context.action_value, &action_context.operator_id)
-                .await
-            {
-                Ok(card) => card,
-                Err(err) if err.is_timeout() => build_decomposition_processing_card(),
-                Err(BitableError::NotConfigured) => {
-                    build_bitable_error_card("聊天服务未配置，无法创建任务")
+                "reject_bitable_create" => {
+                    forwarder
+                        .reject_operation(action_id, operator, "create")
+                        .await
                 }
-                Err(err) => build_bitable_error_card(&format!("转发创建请求失败：{err}")),
+                _ => return None,
             };
-            Some(card)
-        }
-        "reject_bitable_create" => {
-            let card = match state
-                .bitable_forwarder
-                .reject_operation(
-                    &action_context.action_value,
-                    &action_context.operator_id,
-                    "create",
-                )
-                .await
-            {
+            Some(match result {
                 Ok(card) => card,
-                Err(_) => build_bitable_cancel_card(),
-            };
-            Some(card)
+                Err(BitableError::NotConfigured) => build_bitable_error_card("聊天服务暂不可用。"),
+                Err(BitableError::Status(_)) => {
+                    build_bitable_error_card("无法确认表格操作结果，请检查当前状态。")
+                }
+                Err(BitableError::Timeout | BitableError::Http | BitableError::EmptyCard) => {
+                    build_bitable_uncertain_card()
+                }
+            })
         }
         "approve_decomposition" | "reject_decomposition" => {
             let wp_id = parse_i64_action_value(action_context.action_value.get("wp_id"))?;
@@ -795,12 +776,15 @@ async fn dispatch_feishu_card_action(
     }
 }
 
-async fn dedup_bitable_action(state: &AppState, action_type: &str, value: &Value) -> bool {
-    let raw = serde_json::to_vec(value).unwrap_or_default();
-    let mut hasher = Sha256::new();
-    hasher.update(&raw);
-    let hash = hex::encode(hasher.finalize());
-    let key = format!("dedup:bitable:{action_type}:{}", &hash[..16]);
+async fn dedup_bitable_action(
+    state: &AppState,
+    action: &str,
+    action_id: &str,
+    operator: &str,
+) -> bool {
+    let raw = json!([action, action_id, operator]).to_string();
+    let hash = hex::encode(Sha256::digest(raw));
+    let key = format!("dedup:bitable:{hash}");
 
     match state
         .state_store
@@ -2115,7 +2099,7 @@ mod tests {
         let app = bitable_router(bitable.clone(), true);
         let callback = bitable_callback("confirm_bitable_update", BITABLE_OPERATOR);
 
-        for title in ["表格更新完成", "已处理"] {
+        for title in ["表格更新完成", "重复请求"] {
             let (status, response) = bitable_response(&app, callback.clone(), true).await;
             assert_eq!(status, StatusCode::OK);
             assert_eq!(bitable_card(&response)["header"]["title"]["content"], title);
@@ -2955,16 +2939,16 @@ mod tests {
 
     #[derive(Default)]
     struct RecordingBitableForwarder {
-        calls: Mutex<Vec<(String, String, Value)>>,
+        calls: Mutex<Vec<(String, String, String)>>,
         fail_reject: bool,
     }
 
     impl RecordingBitableForwarder {
-        fn record(&self, action: &str, value: &Value, operator: &str) {
+        fn record(&self, action: &str, action_id: &str, operator: &str) {
             self.calls.lock().unwrap().push((
                 action.to_string(),
                 operator.to_string(),
-                value["action_id"].clone(),
+                action_id.to_string(),
             ));
         }
     }
@@ -2973,28 +2957,36 @@ mod tests {
     impl BitableActionForwarder for RecordingBitableForwarder {
         async fn confirm_update(
             &self,
-            value: &Value,
+            action_id: &str,
             operator: &str,
         ) -> Result<Card, BitableError> {
-            self.record("confirm_bitable_update", value, operator);
+            self.record("confirm_bitable_update", action_id, operator);
             if operator == BITABLE_WRONG_OPERATOR {
                 return Err(BitableError::Status(403));
             }
             Ok(test_card("表格更新完成", "green"))
         }
 
-        async fn create_record(&self, value: &Value, operator: &str) -> Result<Card, BitableError> {
-            self.record("confirm_bitable_create", value, operator);
+        async fn create_record(
+            &self,
+            action_id: &str,
+            operator: &str,
+        ) -> Result<Card, BitableError> {
+            self.record("confirm_bitable_create", action_id, operator);
             Ok(test_card("表格创建完成", "green"))
         }
 
         async fn reject_operation(
             &self,
-            value: &Value,
+            action_id: &str,
             operator: &str,
             action_type: &str,
         ) -> Result<Card, BitableError> {
-            self.record(&format!("reject_bitable_{action_type}"), value, operator);
+            self.record(
+                &format!("reject_bitable_{action_type}"),
+                action_id,
+                operator,
+            );
             if self.fail_reject {
                 return Err(BitableError::Status(503));
             }
