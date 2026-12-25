@@ -31,7 +31,11 @@ done
 
 Repeat with `--pool 1 --pool-timeout 1 --concurrency 1 --samples 1 --warmups 0` for the connection boundary. Repeat with `--pool 8 --concurrency 4 --samples 4 --warmups 0 --align-run-finalization` for the lock diagnostic.
 
-In each full aligned batch, the first workflow reaches the executor after committing its claim. The other workflows then start. All participants reach that checkpoint before the fixture starts their executors. A second barrier holds their settlement transactions after the foreign-key writes and before the existing status update. Warmups and partial batches run without alignment. Use the default mode to measure throughput.
+In each full aligned batch, the first workflow reaches the executor after committing its claim. The other workflows then start.
+All participants reach that checkpoint before the fixture starts their executors.
+The second barrier waits for every executor to return before settlement starts.
+The driver records the connection count at the final status update without pausing the transaction.
+Warmups and partial batches run without alignment. Use the default mode to measure throughput.
 
 The driver starts the existing acceptance server over loopback HTTP. Each process creates and drops its own UUID-named PostgreSQL schema. The same seeds, scoped operator, local process adapter, and zero-overflow pool apply to both revisions.
 
@@ -109,7 +113,9 @@ All 32 measured attempts launched the fixture subprocess. The baseline used eigh
 
 Each arm recorded zero input and output tokens. The local fixture did not call a model provider. Provider invoices and actual CPU cost are outside this measurement. The sample ran under heavy shared-host contention. The results describe synthetic cost per verified outcome for this sample.
 
-## Barrier verification
+## Historical barrier verification
+
+The following measurements used an earlier driver. Its second barrier waited after settlement writes and before the final work-item status update.
 
 GitHub Actions reported a Run timeout on `4d1e9c0`. The previous driver could hold the lead settlement transaction open as another workflow tried to claim work. The initial claim uses a company `FOR UPDATE` lock. The lead settlement already held a key-share lock on that company.
 
@@ -121,7 +127,9 @@ On application revision `27f8d29`, three fresh four-connection trials each used 
 
 ## Continuous integration
 
-The public Python suite includes the three real-child process cases. The PostgreSQL gate checks a one-connection workflow and a four-connection batch with a warmup and a partial tail. Its JUnit check requires all nine selected cases to pass.
+The public Python suite includes the three real-child process cases.
+The PostgreSQL gate checks one connection, two concurrent workers without barriers and four aligned workers with a partial final batch.
+The [CI workflow](../../.github/workflows/ci.yml) rejects missing, skipped or failing cases.
 
 ## Reassignment and blocking under concurrent writes
 
@@ -155,3 +163,71 @@ respectively. These shared-host observations show a latency increase in this
 trial. The reason to ship the change is the corrected concurrent behavior and
 the reproducible reduction in database round trips. The workflow speed target
 remains open.
+
+## Claim and settlement order
+
+The earlier company lock fix addressed competing foreign key checks on the company row.
+It left a different cycle between an incoming claim and a finishing execution.
+
+1. Settlement inserts usage, which takes a foreign key lock on a budget policy.
+2. A claim locks the company, then waits for that policy.
+3. Settlement needs the company lock to update the work item.
+
+PostgreSQL can abort either transaction. The adapter may already have finished when settlement rolls back.
+The [recovery guide](../runbooks/product-governance.md#execution-decisions-and-recovery) covers affected runs.
+
+Claims, settlement and operator recovery now take the same company lock before the lease or budget rows.
+Heartbeat recovery follows that order because an invalid recovery candidate can lead to a claim in the same transaction.
+A claim commits before starting the adapter. The adapter runs outside the company lock.
+Settlement looks up the owning company from the execution ID, then checks the locked lease owner, run and state.
+
+The [company lock](https://www.postgresql.org/docs/18/explicit-locking.html#LOCKING-ROWS) conflicts with itself.
+For one company, at most one participating transaction can hold it.
+A waiter cannot hold the lease or budget lock needed by that owner.
+This rules out the cycle above for these paths. It also serializes finalization until commit.
+Other writers, mixed versions and external effects fall outside this argument.
+
+The claim still locks the budget policy. It sums usage and active reservations in separate statements.
+Without serialization, a settlement could move a reservation to usage between those reads.
+The first read would miss the charge and the second would miss the reservation.
+
+The [regression cases](../../tests/control_plane/test_execution_governance.py) hold the company row with `FOR UPDATE` in a separate session.
+This stronger lock also blocks the old foreign key check on the company.
+The tests wait for PostgreSQL to report the blocked transaction.
+They then check the budget policy, lease and reservation with `SKIP LOCKED`.
+The original store locked the lease and reservation before waiting. With the new order, all three rows remain available.
+Each case checks a single effect, charge, artifact and terminal run event.
+Normal settlement records the measured $0.10. Operator recovery records the $0.30 ceiling as an estimate.
+
+### Concurrent command sample
+
+Use the [driver](../../scripts/measure_control_plane_commands.py) from the revised tree in both worktrees.
+Run the reproduction above with four workers, eight pool slots, 12 samples, two warmups and a three-second pool timeout.
+Leave alignment disabled. The order was base, change, change, base. All warmups succeeded.
+
+| Revision | Verified / attempted | Deadlocks | Starts | Usage rows | Recorded cost | Verified per second | Acceptance p50 / p95 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `e2377f1` | 9 / 24 | 15 | 15 | 9 | $0.18 | 0.349 | 3,508.7 / 5,916.5 |
+| Company first (`632826d`) | 24 / 24 | 0 | 24 | 24 | $0.48 | 1.453 | 2,081.7 / 3,279.8 |
+
+Six failed baseline attempts started the local process without recording usage. Each fixture start represents $0.02 in synthetic cost.
+Each revised attempt started one process and recorded one charge. Neither version used a model provider.
+Throughput divides verified outcomes by the elapsed time for all attempts, including failures.
+The timer stops before evidence checks and cost reconciliation.
+Latency uses verified outcomes only, with the median and nearest-rank p95.
+The host was busy and the baseline lost most requests. These samples cannot establish a general speedup or a production service level.
+
+### Late responses after recovery
+
+The operator can reconcile an expired execution before the original adapter responds.
+The initial lock change preserved the recorded charge but returned HTTP 500 to the original caller.
+A successful response also caused the runner to attempt settlement twice.
+The runner now handles adapter errors before attempting a single ledger operation.
+A rejected ledger write rolls back before the API handles the conflict.
+
+Three authenticated API cases let the operator recover first.
+The adapter then reports success, failure or an uncertain effect.
+Each original request returns HTTP 409 with `execution_owner_lost`.
+The recovered run keeps one estimated charge, one artifact and one terminal event.
+Two fault cases interrupt settlement after the database flush.
+They verify that the original reservation remains available for reconciliation and no partial charge survives.
