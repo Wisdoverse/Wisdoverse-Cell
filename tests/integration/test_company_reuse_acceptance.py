@@ -336,6 +336,14 @@ async def test_synthetic_company_template_and_knowledge_reuse_acceptance(monkeyp
             )
             assert expired_read.status_code == 404
 
+            stale_delete = await client.delete(
+                f"/api/v1/control-plane/knowledge/{knowledge_id}",
+                headers=owner_headers,
+                params={"company_id": target_company_id, "expected_version": 1},
+            )
+            assert stale_delete.status_code == 409
+            assert await session.get(KnowledgeTombstoneTable, knowledge_id) is None
+
             deleted = await client.delete(
                 f"/api/v1/control-plane/knowledge/{knowledge_id}",
                 headers=owner_headers,
