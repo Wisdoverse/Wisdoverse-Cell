@@ -212,6 +212,10 @@ HTTP workers page opted-in active roles in a company. The [operator
 runbook](../runbooks/product-governance.md#execution-decisions-and-recovery)
 covers role policy changes, recovery, rollout and rollback.
 
+The [gateway assistant](../../agents/chat_agent/README.md#gateway-assistant) handles one message without tool access or stored conversations.
+Only private turns can include the sender's daily progress.
+Company tool access still requires a separate authorization decision.
+
 The [PostgreSQL settlement tests](../evidence/control-plane-command-connections.md#claim-and-settlement-order)
 hold the company row during normal completion and operator recovery.
 Both paths wait for the company before locking the lease and reservation.

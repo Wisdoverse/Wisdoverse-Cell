@@ -528,6 +528,13 @@ Follow the [recovery procedure](../runbooks/product-governance.md#recover-an-app
 | `POST` | `/api/bitable/create` | Confirm a proposed Bitable create through the chat-agent boundary |
 | `POST` | `/webhook/feishu` | Receive Feishu webhook traffic |
 
+Use the `chat_user_assistant` action for a gateway message.
+Supply `message`, `user_id`, `chat_id` and `chat_type` from the verified event.
+An empty, anonymous or whitespace-padded user or chat ID produces an empty reply without a model call.
+Only `chat_type=p2p` allows the sender's daily progress in the model context.
+The [assistant](../../agents/chat_agent/README.md#gateway-assistant) cannot run tools or read stored conversations.
+Never forward an external action name to this internal endpoint.
+
 ## OpenProject sync results
 
 `POST /api/v1/sync/openproject/trigger` reads every page visible to the configured OpenProject user before it writes Bitable records.
