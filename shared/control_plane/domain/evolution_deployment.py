@@ -2,6 +2,10 @@
 
 from typing import Any
 
+from pydantic import ValidationError
+
+from shared.evolution.evaluation_batch import EvaluationBatch
+
 from .execution_policy import ExecutionDenied
 
 TARGET_STATES = {
@@ -17,6 +21,25 @@ ALLOWED_ACTIONS = {
     "active": {"rollback"},
     "rolled_back": set(),
 }
+
+
+LIVE_RELEASE_ACTIONS = {"canary", "promote"}
+
+
+class InvalidLiveReleaseEvidence(ExecutionDenied):
+    def __init__(self) -> None:
+        super().__init__("evaluation_release_gates_failed", 403)
+
+
+def validate_live_release_evidence(
+    action: str, *, baseline_batch: dict[str, Any], candidate_batch: dict[str, Any]
+) -> None:
+    if action in LIVE_RELEASE_ACTIONS:
+        try:
+            EvaluationBatch.model_validate(baseline_batch)
+            EvaluationBatch.model_validate(candidate_batch)
+        except ValidationError:
+            raise InvalidLiveReleaseEvidence() from None
 
 
 def validate_release(
@@ -37,7 +60,7 @@ def validate_release(
         or report["candidate"]["config_revision"] != candidate_ref
     ):
         raise ExecutionDenied("evaluation_skill_version_mismatch", 400)
-    if action in {"canary", "promote"}:
+    if action in LIVE_RELEASE_ACTIONS:
         if report.get("eligible") is not True:
             raise ExecutionDenied("evaluation_release_gates_failed", 403)
         if min(report["baseline"]["sample_count"], report["candidate"]["sample_count"]) < 50:

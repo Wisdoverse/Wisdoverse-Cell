@@ -13,7 +13,12 @@ from shared.evolution.release_contract import SkillReleaseCommand, canonical_has
 
 from .approval_store import SqlAlchemyControlPlaneApprovalStore
 from .audit_event_store import SqlAlchemyControlPlaneAuditEventStore
-from .domain.evolution_deployment import TARGET_STATES, validate_release
+from .domain.evolution_deployment import (
+    TARGET_STATES,
+    InvalidLiveReleaseEvidence,
+    validate_live_release_evidence,
+    validate_release,
+)
 from .domain.evolution_proposal import EvolutionProposal as EvolutionProposalAggregate
 from .domain.execution_policy import ExecutionDenied
 from .domain_event_audit import DomainEventAuditContext, append_control_plane_domain_event_audits
@@ -116,20 +121,25 @@ class SqlAlchemyEvolutionDeploymentStore:
         else:
             raise ExecutionDenied("release_acknowledged_state_invalid", 409)
 
-        return await self.prepare(
-            company_id=stored.company_id,
-            proposal_id=stored.proposal_id,
-            evaluation_report_id=stored.evaluation_report_id,
-            skill_id=stored.skill_id,
-            agent_id=stored.agent_id,
-            baseline_version=stored.baseline_version,
-            candidate_version=stored.candidate_version,
-            baseline_config_hash=stored.baseline_config_hash,
-            candidate_config_hash=stored.candidate_config_hash,
-            action=stored.action,
-            actor_id=actor_id,
-            deployment_id_override=deployment_id_override,
-        )
+        try:
+            return await self.prepare(
+                company_id=stored.company_id,
+                proposal_id=stored.proposal_id,
+                evaluation_report_id=stored.evaluation_report_id,
+                skill_id=stored.skill_id,
+                agent_id=stored.agent_id,
+                baseline_version=stored.baseline_version,
+                candidate_version=stored.candidate_version,
+                baseline_config_hash=stored.baseline_config_hash,
+                candidate_config_hash=stored.candidate_config_hash,
+                action=stored.action,
+                actor_id=actor_id,
+                deployment_id_override=deployment_id_override,
+            )
+        except InvalidLiveReleaseEvidence:
+            # The receiver confirmed the expired command never applied.
+            await self.checkpoint()
+            raise
 
     async def prepare(
         self,
@@ -183,10 +193,13 @@ class SqlAlchemyEvolutionDeploymentStore:
             baseline_config_hash=baseline_config_hash,
             candidate_config_hash=candidate_config_hash,
         )
-        if existing:
-            old = SkillReleaseCommand.model_validate(existing.command)
-            if any(getattr(old, key) != value for key, value in snapshot.items()):
-                raise ExecutionDenied("frozen_release_configuration_changed")
+        old = SkillReleaseCommand.model_validate(existing.command) if existing else None
+        if old is not None and any(getattr(old, key) != value for key, value in snapshot.items()):
+            raise ExecutionDenied("frozen_release_configuration_changed")
+        validate_live_release_evidence(
+            action, baseline_batch=report.baseline_batch, candidate_batch=report.candidate_batch
+        )
+        if existing is not None and old is not None:
             if existing.desired_action == action and existing.state == "pending":
                 if _as_utc(old.expires_at) <= now:
                     raise ExecutionDenied("release_command_expired_recovery_required", 409)
