@@ -81,10 +81,13 @@ responses are surfaced as forwarding errors and logged on the Rust webhook
 path. Feishu PJM decomposition
 approval and rejection card callbacks now forward to the Python PJM agent
 through `/api/v1/pm/decompose/{wp_id}/{action}` with the same internal service
-key contract and return Rust-rendered result cards. Feishu Bitable update,
-create, and reject card callbacks now forward to the Python chat gateway
-through `/api/bitable/{confirm,create,reject}`, preserve the internal service
-key contract, and deduplicate repeated confirm clicks in the Rust edge plane.
+key contract and return Rust-rendered result cards.
+
+The Rust gateway verifies signed Bitable decisions and forwards them to the Chat Agent through `/api/bitable/{confirm,create,reject}`.
+It passes the operator ID, proposal ID and both configured service credentials.
+It suppresses repeated confirmations from the same operator for 30 seconds when its cache is available.
+The [Chat Agent](../runbooks/product-governance.md#recover-a-bitable-decision) owns the pending proposal and consumes it before the decision takes effect.
+
 The Rust gateway now also propagates `X-Request-ID` and `X-Trace-ID`, generates
 missing IDs, and logs completed requests with `request_id`, `trace_id`, method,
 path, status, and latency fields. WeCom `template_card_event` callbacks now

@@ -132,6 +132,32 @@ A publication timestamp records a broker acknowledgment. It cannot establish tha
 Two workers can send the same pending event. Never infer the number of external effects from the attempt count.
 The upgrade leaves historical rows unchanged.
 
+## Recover a Bitable decision
+
+The Chat Agent activates a proposal for 30 minutes after Feishu accepts the card.
+The card shows the target and the effective field values as plain text.
+The agent resolves member links before review. A later mapping change cannot redirect the approved write.
+Only the proposer can confirm or reject it.
+
+1. Pause decisions during an upgrade.
+2. Upgrade all Chat Agent instances before enabling the new gateway.
+3. Keep signature verification and both service credentials enabled.
+4. Configure every replica to use the same protected Redis store.
+5. Let outstanding approvals expire before switching the Feishu application or Bitable workspace.
+6. Request a new proposal for any legacy card.
+
+Both decisions consume the same Redis entry before any write or denial tracking.
+Only one competing request can remove that entry.
+A crash can consume the decision before the write.
+A provider timeout can hide a completed write.
+Redis failover or restoration can bring back a consumed approval if it lost the deletion.
+
+Pause callbacks before restoring Redis.
+Keep restored approvals inactive until they expire.
+Check the target record, provider history and available operation logs before requesting another proposal.
+An unavailable result or a missing log cannot establish whether a write occurred.
+Keep callbacks paused if a rollback would restore a consumer that accepts unsigned or unbound decisions.
+
 ## Recover an OpenProject projection
 
 Sync reserves each new work package in PostgreSQL before it sends a Bitable create request.

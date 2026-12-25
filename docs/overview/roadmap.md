@@ -246,6 +246,10 @@ Exit requires fault tests and an observed recurring-work pilot within
 declared thresholds. Do not infer distributed ownership from a `RUNNING`
 check or whole-system idempotency from one component's unique key.
 
+The [Bitable decision tests](../../tests/integration/test_bitable_approval.py) race confirmations and rejections against Redis.
+They verify the proposer, operation and exact field values, including member links that change after review.
+The provider is simulated. Live card delivery and Redis failover remain open.
+
 ## M2 — Executor and Integration Conformance
 
 The native receiver supplies a stable versioned HTTP boundary for the

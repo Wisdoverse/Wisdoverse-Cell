@@ -524,7 +524,7 @@ Follow the [recovery procedure](../runbooks/product-governance.md#recover-an-app
 | `GET` | `/api/v1/chat-agent/conversation/{user_id}` | Read conversation history through the chat-agent boundary |
 | `GET` | `/api/daily-progress` | List daily progress records through the chat-agent boundary |
 | `POST` | `/api/bitable/confirm` | Confirm a proposed Bitable update through the chat-agent boundary |
-| `POST` | `/api/bitable/reject` | Reject a proposed Bitable update through the chat-agent boundary |
+| `POST` | `/api/bitable/reject` | Reject a proposed Bitable update or creation |
 | `POST` | `/api/bitable/create` | Confirm a proposed Bitable create through the chat-agent boundary |
 | `POST` | `/webhook/feishu` | Receive Feishu webhook traffic |
 
@@ -535,6 +535,20 @@ The same rule applies to `anonymous` and `unknown` in any letter case.
 Only `chat_type=p2p` allows the sender's daily progress in the model context.
 The [assistant](../../agents/chat_agent/README.md#gateway-assistant) cannot run tools or read stored conversations.
 Never forward an external action name to this internal endpoint.
+
+### Bitable card decisions
+
+The gateway verifies Feishu callbacks before forwarding decisions to the Chat Agent.
+Configure `X-API-Key` and `X-Internal-Key` on this private service boundary.
+Each decision requires the card's `action_id` and the operator's `user_id`.
+The reject route also requires `action_type` with value `create` or `update`.
+The compatibility proxy passes the same proposal ID through both decisions.
+
+The proposal binds the original user, operation, effective table, record for updates and approved field values.
+Callback fields and target IDs cannot override those values.
+An unmatched or expired decision cannot write a record.
+Inspect the returned card before reporting success.
+Follow the [recovery procedure](../runbooks/product-governance.md#recover-a-bitable-decision) if the result is uncertain.
 
 ## OpenProject sync results
 

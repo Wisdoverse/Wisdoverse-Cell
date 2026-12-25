@@ -241,6 +241,13 @@ The [HTTP confirmation case](../../tests/integration/test_requirement_delivery_h
 It checks the response, persisted receipt, Redis stream entry and next dispatch.
 Run `make test-roadmap` with isolated PostgreSQL and Redis services.
 
+### Bitable decisions
+
+The [approval tests](../../tests/integration/test_bitable_approval.py) use disposable Redis and the real card renderer and HTTP routes.
+Provider calls, operation logs and denial tracking use test doubles.
+The tests cover both operations, expiration, repeated delivery, changed member mappings and competing decisions.
+The [gateway tests](../../rust/gateway/src/routes.rs) check signed callbacks and both credentials with local HTTP endpoints.
+
 ### PJM decomposition replay and retry
 
 The architecture check verifies the dependency on the PJM domain policy.
