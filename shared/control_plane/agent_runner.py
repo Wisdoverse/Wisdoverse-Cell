@@ -150,31 +150,7 @@ class ControlPlaneAgentRunner:
                     run_id=exc.run_id,
                 ) from exc
             if ticket.replay:
-                existing = await self._repo.get_agent_run(ticket.run_id)
-                if existing is None:
-                    raise AgentWakeupError(
-                        "execution_recovery_required", status_code=409, replay=True
-                    )
-                if existing.status != AgentRunStatus.SUCCEEDED:
-                    raise AgentWakeupError(
-                        "previous_attempt_failed", status_code=409, replay=True
-                    )
-                completion = existing.output_events[-1] if existing.output_events else {}
-                metadata = completion.get("metadata")
-                evidence_id = None
-                if (
-                    completion.get("event_type") == EventTypes.AGENT_WAKEUP_COMPLETED
-                    and isinstance(metadata, dict)
-                ):
-                    stored_id = metadata.get("evidence_artifact_id")
-                    if isinstance(stored_id, str) and stored_id.strip():
-                        evidence_id = stored_id
-                return AgentWakeupResult(
-                    run_id=ticket.run_id,
-                    output=completion.get("payload", {}).get("output", {}),
-                    evidence_artifact_id=evidence_id,
-                    replay=True,
-                )
+                return await self._replay_wakeup(ticket.run_id)
             if ticket.heartbeat_payload is not None:
                 input_payload = ticket.heartbeat_payload
         self._ticket = ticket
@@ -296,6 +272,33 @@ class ControlPlaneAgentRunner:
             run_id=run.run_id,
             output=output,
             evidence_artifact_id=evidence_artifact_id,
+        )
+
+    async def _replay_wakeup(self, run_id: str) -> AgentWakeupResult:
+        existing = await self._repo.get_agent_run(run_id)
+        if existing is None:
+            raise AgentWakeupError("execution_recovery_required", status_code=409, replay=True)
+        if existing.status != AgentRunStatus.SUCCEEDED:
+            raise AgentWakeupError("previous_attempt_failed", status_code=409, replay=True)
+        completion = existing.output_events[-1] if existing.output_events else {}
+        payload = completion.get("payload", {})
+        output = payload.get("output", {}) if isinstance(payload, dict) else None
+        if not isinstance(output, dict):
+            raise AgentWakeupError("execution_recovery_required", status_code=409, replay=True)
+        metadata = completion.get("metadata")
+        evidence_id = None
+        if (
+            completion.get("event_type") == EventTypes.AGENT_WAKEUP_COMPLETED
+            and isinstance(metadata, dict)
+        ):
+            stored_id = metadata.get("evidence_artifact_id")
+            if isinstance(stored_id, str) and stored_id.strip():
+                evidence_id = stored_id
+        return AgentWakeupResult(
+            run_id=run_id,
+            output=output,
+            evidence_artifact_id=evidence_id,
+            replay=True,
         )
 
     async def _execute_adapter(
