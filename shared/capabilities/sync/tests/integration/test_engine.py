@@ -173,7 +173,9 @@ async def test_openproject_sync_reports_committed_outcome(
         async with db.session() as session:
             log = await session.scalar(select(SyncLog).where(SyncLog.sync_type == "op_to_feishu"))
             mappings = list(await session.scalars(
-                select(SyncMapping.op_work_package_id).order_by(SyncMapping.op_work_package_id)
+                select(SyncMapping.op_work_package_id)
+                .where(SyncMapping.feishu_record_id.is_not(None))
+                .order_by(SyncMapping.op_work_package_id)
             ))
             events = list(await session.scalars(select(SyncEventOutbox)))
     finally:
@@ -203,7 +205,7 @@ async def test_openproject_sync_reports_committed_outcome(
         assert terminal.payload["errors"] == response.json()["errors"]
     if case == "row":
         assert response.json()["error"] == log.error_message == terminal.payload["error"]
-        assert response.json()["errors"] == ["openproject_projection_failed: wp_id=2"]
+        assert response.json()["errors"] == ["openproject_projection_reconciliation_required: wp_id=2"]
     elif case == "partial":
         diagnostic = "openproject_projection_reconciliation_required: wp_id=2"
         assert response.json()["errors"] == [diagnostic]

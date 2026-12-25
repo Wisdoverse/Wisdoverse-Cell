@@ -16,6 +16,7 @@ from uuid import uuid4
 import pytest
 import uvicorn
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import MetaData, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -60,6 +61,7 @@ from agents.requirement_manager.service.agent import RequirementManagerAgent
 from shared.app import create_agent_app
 from shared.capabilities.sync.api import sync as sync_api
 from shared.capabilities.sync.db.database import DatabaseManager as SyncDatabase
+from shared.capabilities.sync.db.database import get_db as get_sync_db
 from shared.capabilities.sync.models.base import Base as SyncBase
 from shared.capabilities.sync.models.sync import SyncEventOutbox, SyncLog, SyncMapping
 from shared.capabilities.sync.service.agent import SyncModule
@@ -86,7 +88,7 @@ pytestmark = pytest.mark.asyncio
 
 @asynccontextmanager
 async def _database(
-    *extra_metadata: MetaData,
+    *extra_metadata: MetaData, single_connection: bool = False,
 ) -> AsyncIterator[tuple[async_sessionmaker[AsyncSession], str]]:
     if not DATABASE_URL.startswith(("postgresql+asyncpg://", "postgresql://")):
         pytest.skip("TEST_DATABASE_URL must provide disposable PostgreSQL")
@@ -95,9 +97,11 @@ async def _database(
     admin = create_async_engine(DATABASE_URL)
     async with admin.begin() as connection:
         await connection.execute(text(f'CREATE SCHEMA "{schema}"'))
+    pool_options = {"pool_size": 1, "max_overflow": 0, "pool_timeout": 1} if single_connection else {}
     engine = create_async_engine(
         DATABASE_URL,
         connect_args={"server_settings": {"search_path": schema}},
+        **pool_options,
     )
     sessions = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
     try:
@@ -607,6 +611,11 @@ async def _platform_sync_operator(monkeypatch, sessions, bus, provider_url):
     )
     monkeypatch.setattr(sync_api, "get_agent", lambda: sync)
     app = FastAPI()
+    async def read_mappings():
+        async with sessions() as session:
+            yield session
+
+    app.dependency_overrides[get_sync_db] = read_mappings
     app.include_router(sync_api.router, dependencies=[Depends(verify_internal_key)])
     await sync.startup()
     try:
@@ -625,7 +634,8 @@ async def _platform_sync_operator(monkeypatch, sessions, bus, provider_url):
     [
         ("none", 200, "success", "completed"),
         ("page-two", 502, "failed", "failed"),
-        ("row", 200, "partial_failure", "partial_failure"),
+        (1254060, 200, "partial_failure", "partial_failure"),
+        (1254302, 200, "partial_failure", "partial_failure"),
     ],
 )
 async def test_openproject_operator_sync_handoff(monkeypatch, fault, status_code, status, log_status):
@@ -643,6 +653,7 @@ async def test_openproject_operator_sync_handoff(monkeypatch, fault, status_code
         }
         for wp_id in range(1, 102)
     }
+    rejection_code = fault if isinstance(fault, int) else None
     packages[101]["_links"]["parent"] = {"href": "/api/v3/work_packages/1"}
     provider = FastAPI()
     pages = []
@@ -690,8 +701,11 @@ async def test_openproject_operator_sync_handoff(monkeypatch, fault, status_code
         fields = (await request.json())["fields"]
         wp_id = fields["关联 Feature ID (关键字段)"]
         bitable_creates.append(wp_id)
-        if fault == "row" and wp_id == 50:
-            return {"code": 1254060, "msg": "Synthetic row rejection"}
+        if rejection_code is not None and wp_id == 50:
+            return JSONResponse(
+                {"code": rejection_code, "msg": "Synthetic row rejection"},
+                status_code=403 if rejection_code == 1254302 else 200,
+            )
         record_id = f"rec{len(bitable_creates)}"
         records[record_id] = fields
         return {"code": 0, "data": {"record": {"record_id": record_id}}}
@@ -719,7 +733,7 @@ async def test_openproject_operator_sync_handoff(monkeypatch, fault, status_code
         expected_ids = set(packages)
         if fault == "page-two":
             expected_ids.clear()
-        elif fault == "row":
+        elif rejection_code is not None:
             expected_ids.remove(50)
         assert result["total_processed"] == len(expected_ids)
         assert pages == [1, 2]
@@ -781,10 +795,19 @@ async def test_openproject_operator_sync_handoff(monkeypatch, fault, status_code
         assert (handoff.payload["wp_id"], handoff.payload["wp_type"], handoff.payload["project_id"]) == (
             2, "Feature", 71
         )
-        if fault == "row":
+        if rejection_code is not None:
             (row_error,) = result["errors"]
-            assert "wp_id=50" in row_error
+            assert row_error == "openproject_projection_failed: wp_id=50"
             assert row_error in log.error_message
+
+            rejection_code = None
+            packages = {50: packages[50]}
+            corrected = await client.post(trigger)
+            assert corrected.status_code == 200 and corrected.json()["status"] == "success"
+            assert corrected.json()["total_processed"] == 1
+            assert bitable_creates.count(50) == 2
+            assert len(records) == 101
+            assert bitable_updates == op_writes == []
             return
 
         assert result["errors"] == []
@@ -804,6 +827,144 @@ async def test_openproject_operator_sync_handoff(monkeypatch, fault, status_code
         assert replayed_mappings == {
             wp_id: (mapping.id, mapping.feishu_record_id) for wp_id, mapping in mappings.items()
         }
+
+
+@pytest.mark.parametrize("fault", ["lost_acknowledgement", "mapping_rollback"])
+async def test_openproject_operator_sync_recovers_create(monkeypatch, fault):
+    provider = FastAPI()
+    records = {}
+    create_attempts = []
+    updates = []
+    visible_count = 1
+    bitable_path = "/open-apis/bitable/v1/apps/synthetic-app/tables/synthetic-tasks/records"
+    wp_field = "关联 Feature ID (关键字段)"
+    package = {
+        "id": 2,
+        "subject": "Recover the projection",
+        "_links": {
+            "project": {"href": "/api/v3/projects/71", "title": "Synthetic project"},
+            "type": {"title": "Feature"},
+        },
+    }
+
+    @provider.get("/api/v3/work_packages")
+    async def read_page():
+        return {
+            "_type": "WorkPackageCollection",
+            "total": 1,
+            "pageSize": 100,
+            "offset": 1,
+            "count": 1,
+            "_links": {"self": {"href": "/api/v3/work_packages?pageSize=100&offset=1"}},
+            "_embedded": {"elements": [package]},
+        }
+
+    @provider.post("/open-apis/auth/v3/tenant_access_token/internal")
+    async def token():
+        return {"code": 0, "tenant_access_token": "synthetic-token", "expire": 7200}
+
+    @provider.post(bitable_path)
+    async def create_record(request: Request):
+        fields = (await request.json())["fields"]
+        create_attempts.append(fields[wp_field])
+        record_id = f"rec{len(create_attempts)}"
+        records[record_id] = fields
+        if fault == "lost_acknowledgement":
+            raise HTTPException(503, detail="Synthetic lost acknowledgement")
+        return {"code": 0, "data": {"record": {"record_id": record_id}}}
+
+    @provider.get(bitable_path)
+    async def find_record(request: Request):
+        assert request.query_params["filter"] == f"CurrentValue.[{wp_field}]=2"
+        assert request.query_params["page_size"] == "2"
+        fields = {wp_field: str(records["rec1"][wp_field])}
+        items = [{"record_id": f"rec{index + 1}", "fields": fields} for index in range(visible_count)]
+        return {"code": 0, "data": {"items": items, "has_more": False, "total": len(items)}}
+
+    @provider.put(f"{bitable_path}/{{record_id}}")
+    async def update_record(record_id: str, request: Request):
+        updates.append(record_id)
+        records[record_id] = (await request.json())["fields"]
+        return {"code": 0, "data": {"record": {"record_id": record_id}}}
+
+    trigger = "/api/v1/sync/openproject/trigger"
+    mapping_url = "/api/v1/sync/mappings"
+    diagnostic = ["openproject_projection_reconciliation_required: wp_id=2"]
+    async with (
+        _database(SyncBase.metadata, single_connection=True) as (sessions, _),
+        _delivery_bus() as bus,
+        _listen(provider, threaded=True) as provider_url,
+    ):
+        if fault == "mapping_rollback":
+            async with sessions.begin() as session:
+                await session.execute(text(
+                    "ALTER TABLE sync_agent_mappings ADD CONSTRAINT synthetic_mapping_failure "
+                    "CHECK (feishu_record_id IS NULL)"
+                ))
+        async with _platform_sync_operator(monkeypatch, sessions, bus, provider_url) as (client, _):
+            first = await client.post(trigger)
+            assert first.status_code == 502
+            assert first.json()["errors"] == diagnostic
+            assert await bus.get_queue_length(EventTypes.SYNC_TASK_NEEDS_DECOMPOSE) == 0
+            assert (await client.get(mapping_url)).json() == {"total": 0, "items": []}
+            pending = (await client.get(mapping_url, params={"pending_create": True})).json()
+            assert pending["total"] == 1
+            (intent,) = pending["items"]
+            assert (intent["op_work_package_id"], intent["feishu_record_id"]) == (2, None)
+            assert "bitable_target" not in intent
+
+        if fault == "mapping_rollback":
+            async with sessions.begin() as session:
+                await session.execute(text(
+                    "ALTER TABLE sync_agent_mappings DROP CONSTRAINT synthetic_mapping_failure"
+                ))
+
+        async with _platform_sync_operator(monkeypatch, sessions, bus, provider_url) as (client, op):
+            for visible_count in (0, 2):
+                inconclusive = await client.post(trigger)
+                assert inconclusive.status_code == 502
+                assert inconclusive.json()["errors"] == diagnostic
+                assert create_attempts == [2]
+                assert updates == []
+                assert await bus.get_queue_length(EventTypes.SYNC_TASK_NEEDS_DECOMPOSE) == 0
+
+            visible_count = 1
+            recovered = await client.post(trigger)
+            assert recovered.status_code == 200, recovered.text
+            assert create_attempts == [2]
+            assert updates == ["rec1"]
+            assert recovered.json()["total_processed"] == 1
+            async with sessions() as session:
+                (mapping,) = await session.scalars(select(SyncMapping))
+                assert (mapping.id, mapping.op_work_package_id, mapping.feishu_record_id) == (
+                    intent["id"], 2, "rec1"
+                )
+                (handoff,) = await session.scalars(
+                    select(SyncEventOutbox).where(
+                        SyncEventOutbox.event_type == EventTypes.SYNC_TASK_NEEDS_DECOMPOSE
+                    )
+                )
+            assert (await client.get(mapping_url, params={"pending_create": True})).json() == {
+                "total": 0, "items": [],
+            }
+            await _assert_pending_platform_handoff(
+                monkeypatch, client, sessions, bus, op, trigger, handoff.event_id, processed=1,
+            )
+            async with sessions() as session:
+                session.add(SyncMapping(op_work_package_id=100))
+                session.add_all(
+                    SyncMapping(op_work_package_id=wp_id, bitable_target="synthetic-bound-target")
+                    for wp_id in range(101, 112)
+                )
+                await session.commit()
+            pending = (await client.get(mapping_url, params={"pending_create": True})).json()
+            assert pending["total"] == 12
+            assert {item["op_work_package_id"] for item in pending["items"]} == set(range(100, 112))
+            default = (await client.get(mapping_url)).json()
+            assert default["total"] == 2
+            assert {item["op_work_package_id"] for item in default["items"]} == {2, 100}
+        assert create_attempts == [2]
+        assert set(records) == {"rec1"}
 
 
 def _pjm_orchestrator(pjm, op, decompose, bus, company_id):
@@ -830,7 +991,7 @@ def _pjm_orchestrator(pjm, op, decompose, bus, company_id):
 
 
 async def _assert_pending_platform_handoff(
-    monkeypatch, client, sessions, bus, op, trigger, event_id,
+    monkeypatch, client, sessions, bus, op, trigger, event_id, *, processed=101,
 ):
     company_id = "cmp_platform_sync"
     async with sessions() as session:
@@ -867,7 +1028,7 @@ async def _assert_pending_platform_handoff(
         assert await pjm.handle_event(first_event) == []
         replay = await client.post(trigger)
         assert replay.status_code == 200 and replay.json()["status"] == "success", replay.text
-        assert replay.json()["total_processed"] == 101
+        assert replay.json()["total_processed"] == processed
         second_event = await asyncio.wait_for(anext(events), 15)
         assert second_event.event_id != first_event.event_id
         assert second_event.payload == first_event.payload

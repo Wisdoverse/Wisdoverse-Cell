@@ -148,4 +148,4 @@ async def test_list_mappings(test_app):
     assert resp.status_code == 200
     data = resp.json()
     assert data == {"total": 0, "items": []}
-    query_service.list_mappings.assert_awaited_once_with()
+    query_service.list_mappings.assert_awaited_once_with(pending_create=False)

@@ -119,27 +119,13 @@ class FakeOpenProjectSyncOperation:
             }
         )
 
-    @asynccontextmanager
-    async def work_package_savepoint(self):
-        yield
-
     async def get_mapping_by_op_id(self, op_id: int) -> object | None:
         return self.mappings_by_op_id.get(op_id)
 
-    async def upsert_mapping(
-        self,
-        *,
-        op_id: int,
-        record_id: str,
-        project_id: int | None = None,
-        title: str | None = None,
-    ) -> None:
-        self.mappings_by_op_id[op_id] = SimpleNamespace(
-            op_work_package_id=op_id,
-            feishu_record_id=record_id,
-            op_project_id=project_id,
-            title=title,
-        )
+    async def complete_create(self, reservation_id: int, record_id: str, title: str) -> None:
+        mapping = self.mappings_by_op_id[reservation_id]
+        mapping.feishu_record_id = record_id
+        mapping.title = title
 
     async def stage_event(self, event: object) -> None:
         self.staged_events.append(event)
@@ -154,6 +140,14 @@ class FakeOpenProjectSyncStore:
     @asynccontextmanager
     async def transaction(self):
         yield self.operation
+
+    async def reserve_create(self, op_id: int, project_id: int | None, target: str) -> int | None:
+        assert op_id not in self.operation.mappings_by_op_id
+        self.operation.mappings_by_op_id[op_id] = SimpleNamespace(
+            id=op_id, op_work_package_id=op_id, op_project_id=project_id,
+            feishu_record_id=None, bitable_target=target,
+        )
+        return op_id
 
     async def mark_event_published(self, event_id: str) -> None:
         self.published_event_ids.append(event_id)
@@ -282,6 +276,7 @@ async def test_openproject_sync_updates_existing_mapping(
     fake_openproject_store.operation.mappings_by_op_id[100] = SimpleNamespace(
         op_work_package_id=100,
         feishu_record_id="rec_existing",
+        bitable_target=None,
         op_project_id=1,
         title="Old title",
     )

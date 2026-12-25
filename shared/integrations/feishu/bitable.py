@@ -3,14 +3,22 @@ BitableService - Feishu Bitable operation service.
 
 Provides Bitable CRUD operations through the lark-oapi SDK.
 """
+import hashlib
+import json
 from typing import Any
 
 from shared.config import settings
+from shared.core.integration_ports import BitableCreateRejected
 from shared.utils.logger import get_logger
 
 from .client import _prepare_sdk, get_feishu_client
 
 logger = get_logger("feishu.bitable")
+_CREATE_REJECTION_CODES = {
+    1254040, 1254041, 1254045,  # Base, table, or field name not found.
+    1254060, 1254061, 1254062, 1254063, 1254064, 1254065, 1254066, 1254067,  # Field conversion.
+    1254302,  # Access denied.
+}
 
 
 class BitableService:
@@ -19,6 +27,11 @@ class BitableService:
     def __init__(self):
         self.app_token = settings.feishu_bitable_app_token
         self.table_id = settings.feishu_bitable_table_id
+
+    @property
+    def projection_target(self) -> str:
+        domain = get_feishu_client().base_url.removesuffix("/open-apis")
+        return hashlib.sha256(json.dumps([domain, self.app_token, self.table_id]).encode()).hexdigest()
 
     @property
     def _sdk(self):
@@ -105,6 +118,8 @@ class BitableService:
         )
         resp = await self._sdk.bitable.v1.app_table_record.acreate(req)
         if not resp.success():
+            if resp.raw.status_code in (200, 400, 403, 404) and resp.code in _CREATE_REJECTION_CODES:
+                raise BitableCreateRejected(f"create_record failed: provider rejected with code {resp.code}")
             raise Exception(f"create_record failed: {resp.msg}")
         return resp.data.record.record_id
 

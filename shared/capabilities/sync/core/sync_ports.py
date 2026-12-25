@@ -72,7 +72,7 @@ class FeishuBitableSyncStore(Protocol):
 
 
 class OpenProjectSyncOperation(Protocol):
-    """Transactional persistence operations for OpenProject-to-Feishu sync."""
+    """Short local persistence operations for OpenProject-to-Feishu sync."""
 
     async def create_log(self, sync_type: str, status: str) -> SyncLogRecord:
         """Create a sync log row."""
@@ -87,24 +87,14 @@ class OpenProjectSyncOperation(Protocol):
     ) -> None:
         """Complete a sync log row."""
 
-    def work_package_savepoint(self) -> AbstractAsyncContextManager[None]:
-        """Isolate the database changes for one work package."""
-
     async def get_mapping_by_op_id(
         self,
         op_id: int,
     ) -> SyncMappingRecord | None:
         """Return a mapping for an OpenProject work package id."""
 
-    async def upsert_mapping(
-        self,
-        *,
-        op_id: int,
-        record_id: str,
-        project_id: int | None = None,
-        title: str | None = None,
-    ) -> SyncMappingRecord:
-        """Upsert an OpenProject-to-Feishu record mapping."""
+    async def complete_create(self, reservation_id: int, record_id: str, title: str) -> None:
+        """Link an owned reservation to its verified Bitable record."""
 
     async def stage_event(self, event: Event) -> None:
         """Persist an integration event in the sync outbox."""
@@ -116,7 +106,13 @@ class OpenProjectSyncStore(Protocol):
     def transaction(
         self,
     ) -> AbstractAsyncContextManager[OpenProjectSyncOperation]:
-        """Open a persistence transaction for one sync run."""
+        """Open a persistence transaction for a log or projection."""
+
+    async def reserve_create(self, op_id: int, project_id: int | None, target: str) -> int | None:
+        """Commit a new create reservation and return its ID to the owner."""
+
+    async def release_create(self, reservation_id: int) -> None:
+        """Clear an owned reservation after definite provider rejection."""
 
     async def mark_event_published(self, event_id: str) -> None:
         """Mark a staged sync event as published."""

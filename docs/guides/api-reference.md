@@ -476,7 +476,9 @@ OpenProject uses one-based page numbers and reports the total collection size. [
 | 200 | `skipped` | Another sync holds the lock. |
 
 `total_processed` counts completed projections. A provider can accept a write before the local mapping commits.
-Check the Bitable record and its OpenProject ID when the outcome requires reconciliation.
+`GET /api/v1/sync/mappings?pending_create=true` lists work packages whose mapping lacks a Bitable record ID.
+The default query omits new reservations and preserves the existing view of legacy mappings.
+See [projection recovery](../runbooks/product-governance.md#recover-an-openproject-projection).
 
 ## Analysis, Sync, Quality, Development, and Evolution APIs
 

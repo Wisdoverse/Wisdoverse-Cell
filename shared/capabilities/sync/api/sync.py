@@ -60,9 +60,10 @@ async def sync_status(sync_api: SyncApiUseCase = Depends(get_sync_api_use_case))
 
 @router.get("/mappings", response_model=SyncMappingListResponse)
 async def list_mappings(
+    pending_create: bool = False,
     queries: SyncMappingQueryService = Depends(get_sync_mapping_query_service),
 ):
-    """List OpenProject-to-Bitable mappings."""
-    mappings = await queries.list_mappings()
+    """List mappings or unresolved Bitable creations."""
+    mappings = await queries.list_mappings(pending_create=pending_create)
     items = [SyncMappingOut.model_validate(m) for m in mappings]
     return SyncMappingListResponse(total=len(items), items=items)

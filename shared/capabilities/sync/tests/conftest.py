@@ -32,6 +32,7 @@ def mock_event_bus():
 def mock_bitable():
     """Mock Feishu BitableService."""
     bitable = AsyncMock()
+    bitable.projection_target = "synthetic-bitable-target"
     bitable.list_all_records = AsyncMock(return_value=[])
     bitable.create_record = AsyncMock(return_value="rec_mock_001")
     bitable.update_record = AsyncMock()

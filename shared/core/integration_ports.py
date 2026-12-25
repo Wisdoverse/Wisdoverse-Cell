@@ -71,6 +71,10 @@ class OpenProjectWorkPackageCollectionPort(Protocol):
         """Return all visible matches after validation or raise on an incomplete read."""
 
 
+class BitableCreateRejected(RuntimeError):
+    """The provider rejected the record before writing it."""
+
+
 @runtime_checkable
 class BitableTablePort(Protocol):
     """Feishu Bitable table operations used through a platform adapter."""
@@ -125,6 +129,14 @@ class BitableTablePort(Protocol):
         table_id: str | None = None,
     ) -> dict[str, Any]:
         """Create a table field and return adapter-specific metadata."""
+
+
+class BitableProjectionPort(BitableTablePort, Protocol):
+    """Bitable operations with a durable identity for the configured target."""
+
+    @property
+    def projection_target(self) -> str:
+        """Return the opaque identity of the target used by default calls."""
 
 
 @runtime_checkable

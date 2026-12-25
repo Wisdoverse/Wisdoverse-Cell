@@ -267,6 +267,10 @@ follows 101 synthetic work packages through the operator API and Bitable project
 One task has a child on the second page. Only the unrelated feature requests decomposition.
 Repeating the sync preserves the mapped records and the pending decision.
 The same test injects a second-page failure and a rejected Bitable write.
+Two recovery cases interrupt a create after the provider writes the record.
+One loses the acknowledgement. The other rolls back the local mapping.
+Each replay links the original Bitable record before requesting approval.
+The Sync runtime uses a one-connection pool in these tests and releases it before provider requests.
 
 Assume OpenProject serves the same filtered set in stable order and reports its size accurately.
 Each validated page then adds its declared number of distinct IDs.
@@ -280,9 +284,10 @@ After the source becomes `[2, 3, 4, 5]`, the second page returns `[4, 5]`.
 The combined read misses ID 3. OpenProject offset pagination provides no snapshot token.
 
 The [operator API reference](../guides/api-reference.md#openproject-sync-results) describes the reported outcomes.
+The [recovery runbook](../runbooks/product-governance.md#recover-an-openproject-projection) explains how to inspect pending creates.
 The legacy PJM path still needs write and recovery qualification after approval.
 The native requirement handoff has separate approved-write coverage above.
-All external writes must retain approval, idempotency, and attribution to the responsible role.
+External writes require the configured governance checks, idempotency, and an accountable role.
 
 ## M3 — Measured Self-Evolution
 

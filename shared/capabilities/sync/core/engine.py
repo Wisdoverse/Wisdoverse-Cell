@@ -3,11 +3,11 @@
 from typing import Any, Callable, Protocol
 
 from shared.core import (
-    BitableTablePort,
     EventPublisher,
     OpenProjectWorkPackageCollectionPort,
     OpenProjectWorkPackagePort,
 )
+from shared.core.integration_ports import BitableProjectionPort
 
 from .domain.sync_operation import SyncOperationStatus, combine_side_statuses
 from .feishu_bitable import FeishuBitableSyncEngine
@@ -66,7 +66,7 @@ class SyncEngine:
         lock_store: SyncLockStore,
         feishu_bitable_store: FeishuBitableSyncStore,
         op_client: _SyncOpenProjectPort,
-        bitable: BitableTablePort,
+        bitable: BitableProjectionPort,
         event_publisher: EventPublisher | None = None,
         decompose_filter: Callable[[int], bool] | None = None,
         member_table_app_token: str | None = None,
