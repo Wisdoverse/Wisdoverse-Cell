@@ -224,6 +224,7 @@ def run_first_success(options: RunOptions, api: JsonApi | None = None) -> dict[s
     if not checkpoint["timings"].get("output_time_seconds"):
         checkpoint["timings"]["output_time_seconds"] = round(time.perf_counter() - run_started, 6)
     checkpoint["status"] = "awaiting_explicit_review"
+    checkpoint["closed"] = False
     _save_checkpoint(options.checkpoint, checkpoint)
 
     acceptance_id = None
@@ -743,6 +744,7 @@ def _ensure_run_and_evidence(
         run = _find_prior_run(api, company_id, work_item_id, run_key)
 
     if run is None:
+        checkpoint["workflow_started_at_ns"] = time.time_ns()
         response = api.post(
             f"/work-items/{work_item_id}/run",
             {
@@ -893,11 +895,17 @@ def _review_and_close(
         if "run_id" in acceptance:
             _require_id(acceptance, "run_id", checkpoint["run_id"])
         acceptance_id = _require_text(acceptance.get("acceptance_id"), "acceptance_id")
+        timings = checkpoint["timings"]
+        started_at_ns = checkpoint.get("workflow_started_at_ns")
+        if "workflow_to_acceptance_seconds" not in timings and type(started_at_ns) is int:
+            elapsed_ns = time.time_ns() - started_at_ns
+            if elapsed_ns >= 0:
+                timings["workflow_to_acceptance_seconds"] = round(elapsed_ns / 1_000_000_000, 6)
 
     checkpoint["acceptance_id"] = acceptance_id
     _save_checkpoint_from_run(checkpoint)
     if current.get("status") != "completed":
-        api.post(
+        closed = api.post(
             f"/work-items/{work_item_id}/close",
             {
                 "company_id": company_id,
@@ -906,6 +914,15 @@ def _review_and_close(
                 "reason": f"Explicit review completed for synthetic first-success run {run_key}.",
             },
         )
+        if not isinstance(closed, dict) or closed.get("status") != "completed":
+            raise FirstSuccessError("The close receipt does not confirm completion.")
+        _require_id(closed, "company_id", company_id)
+        _require_id(closed, "work_item_id", work_item_id)
+        closed_metadata = closed.get("metadata")
+        if not isinstance(closed_metadata, dict):
+            raise FirstSuccessError("The close receipt has invalid metadata.")
+        _require_id(closed_metadata, "acceptance_id", acceptance_id)
+        _require_id(closed_metadata, "accepted_artifact_id", artifact_id)
     return acceptance_id
 
 
