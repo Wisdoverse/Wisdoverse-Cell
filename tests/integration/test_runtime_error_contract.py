@@ -5,18 +5,27 @@ from __future__ import annotations
 from datetime import datetime
 from importlib import import_module
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from httpx import ASGITransport, AsyncClient
+from prometheus_client.parser import text_string_to_metric_families
 from pydantic import BaseModel
+from structlog import wrap_logger
+from structlog.contextvars import merge_contextvars
+from structlog.testing import LogCapture
 
+from shared import middleware
 from shared.api import ERROR_CODE_HEADER, TRACE_ID_HEADER, ApiErrorCode, error_headers
 from shared.app import create_agent_app
 from shared.config import settings
+from shared.middleware import error_handler
+from shared.observability.privacy import hash_identifier
 from shared.schemas.agent import BaseAgent
 from shared.schemas.error import ErrorResponse
 from shared.schemas.event import Event
+from shared.utils.logger import redact_log_event
 
 RUNTIME_APP_MODULES = [
     "agents.qa_agent.app.main",
@@ -119,6 +128,130 @@ async def test_create_agent_app_exposes_runtime_prometheus_metrics() -> None:
     assert 'method="POST"' in metrics_body
     assert 'path="/agent/request"' in metrics_body
     assert 'status_code="200"' in metrics_body
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method", "route", "status", "code", "label"),
+    [
+        ("GET", "records", 200, None, "/records/{record_id}"),
+        ("GET", "missing", 404, ApiErrorCode.HTTP_ERROR, "unmatched"),
+        ("GET", "records", 401, ApiErrorCode.API_KEY_INVALID_OR_MISSING, "unmatched"),
+        ("FIXTUREMETHOD", "missing", 404, ApiErrorCode.HTTP_ERROR, "unmatched"),
+        ("GET", "failure", 500, ApiErrorCode.INTERNAL_ERROR, "/failure/{record_id}"),
+    ],
+    ids=["matched", "missing", "auth-rejected", "unknown-method", "unhandled"],
+)
+async def test_runtime_http_observability(
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+    route: str,
+    status: int,
+    code: ApiErrorCode | None,
+    label: str,
+) -> None:
+    capture = LogCapture()
+    logger = wrap_logger(None, processors=[merge_contextvars, redact_log_event, capture])
+    monkeypatch.setattr(middleware, "logger", logger)
+    monkeypatch.setattr(error_handler, "logger", logger)
+    monkeypatch.setattr(middleware.RateLimitMiddleware, "_get_redis", AsyncMock(return_value=None))
+    monkeypatch.setattr(settings, "pm_api_key", "FixtureKey")
+    app = create_agent_app(_ContractAgent(), evolution_enabled=False, harden_excluded=True)
+
+    @app.get("/records/{record_id}")
+    async def record(record_id: str, request: Request):
+        logger.info("runtime_context")
+        logger.info("runtime_explicit_trace", trace_id=request.state.trace_id)
+        return {"request_id": request.state.request_id, "trace_id": request.state.trace_id}
+
+    @app.get("/failure/{record_id}")
+    async def failure(record_id: str):
+        raise RuntimeError("FixtureErrorMarker")
+
+    ids = {"request_id": "FixtureRequestMarker", "trace_id": "FixtureTraceMarker"}
+    headers = {"X-Request-ID": ids["request_id"], TRACE_ID_HEADER: ids["trace_id"]}
+    if status != 401:
+        headers["X-API-Key"] = "FixtureKey"
+    async with AsyncClient(
+        transport=ASGITransport(app=app, raise_app_exceptions=False),
+        base_url="http://test",
+    ) as client:
+        response = await client.request(
+            method,
+            f"/{route}/FixturePathMarker",
+            params={"q": "FixtureQueryMarker"},
+            headers=headers,
+        )
+        metrics = await client.get("/metrics")
+
+    assert response.status_code == status
+    assert response.headers[TRACE_ID_HEADER] == ids["trace_id"]
+    if status < 500:
+        assert response.headers["X-Request-ID"] == ids["request_id"]
+    if code is None:
+        assert response.json() == ids
+    else:
+        assert response.headers[ERROR_CODE_HEADER] == code.value
+        assert response.json()["trace_id"] == ids["trace_id"]
+        assert response.json()["code"] == code.value
+    assert metrics.status_code == 200
+
+    events = {entry["event"]: entry for entry in capture.entries}
+    expected_method = method if method == "GET" else "OTHER"
+    labels = {"method": expected_method, "path": label}
+    samples = [
+        sample
+        for family in text_string_to_metric_families(metrics.text)
+        for sample in family.samples
+    ]
+    checks = {
+        "metric count": any(
+            sample.name == "wisdoverse_cell_http_requests_total"
+            and sample.labels == {**labels, "status_code": str(status)}
+            and sample.value == 1
+            for sample in samples
+        ),
+        "metric duration": any(
+            sample.name == "wisdoverse_cell_http_request_duration_seconds_sum"
+            and sample.labels == labels
+            and sample.value > 0
+            for sample in samples
+        ),
+    }
+    if status != 401 or "access" in events:
+        access = events["access"]
+        latency = access.get("latency_ms")
+        checks["access status"] = access.get("status") == status
+        checks["access latency"] = isinstance(latency, (float, int)) and latency >= 0
+        checks["access method"] = access.get("method") == expected_method
+        checks["access route"] = access.get("path") == label
+        for field, value in ids.items():
+            if field in access:
+                checks[f"access {field} correlation"] = access[field] == hash_identifier(value)
+    if status == 200:
+        checks["runtime correlation"] = all(
+            events[event].get(field) == hash_identifier(value)
+            for event in ("runtime_context", "runtime_explicit_trace")
+            for field, value in ids.items()
+        )
+    elif status == 401:
+        checks["auth rejection log"] = "api_key_rejected" in events
+    elif status == 500:
+        checks["exception class"] = events["unhandled_exception"].get("error_type") == "RuntimeError"
+
+    recorded = repr(capture.entries) + metrics.text
+    for description, marker in {
+        "path": "FixturePathMarker",
+        "query": "FixtureQueryMarker",
+        "exception": "FixtureErrorMarker",
+        "request ID": ids["request_id"],
+        "trace ID": ids["trace_id"],
+        "unknown method": "FIXTUREMETHOD",
+    }.items():
+        checks[f"absent raw {description}"] = marker not in recorded
+    failures = [name for name, passed in checks.items() if not passed]
+    if failures:
+        pytest.fail(", ".join(failures), pytrace=False)
 
 
 @pytest.mark.asyncio

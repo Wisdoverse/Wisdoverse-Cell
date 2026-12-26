@@ -1,11 +1,14 @@
-"""Unit tests for shared.middleware.APIKeyMiddleware."""
+"""Unit tests for shared HTTP middleware."""
 
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+import redis.asyncio
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from starlette.requests import Request
+from structlog import wrap_logger
+from structlog.testing import LogCapture
 
 from shared import middleware as _middleware_mod
 from shared.api import ERROR_CODE_HEADER, TRACE_ID_HEADER, ApiErrorCode
@@ -178,6 +181,32 @@ def test_api_key_empty_still_skips_health_in_production():
         client = TestClient(app)
         resp = client.get("/health")
         assert resp.status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("operation", "event"),
+    [("ping", "rate_limit_redis_unavailable"), ("incr", "rate_limit_redis_error")],
+)
+def test_rate_limit_redis_failure_uses_safe_log(monkeypatch, operation, event):
+    marker = "FixtureRedisError"
+    client = Mock(ping=AsyncMock(), incr=AsyncMock(return_value=2))
+    getattr(client, operation).side_effect = RuntimeError(marker)
+    monkeypatch.setattr(redis.asyncio, "from_url", Mock(return_value=client))
+    monkeypatch.setattr(_middleware_mod.settings, "pm_api_key", "FixtureKey")
+    monkeypatch.setattr(_middleware_mod.settings, "rate_limit_requests", 10)
+    capture = LogCapture()
+    monkeypatch.setattr(_middleware_mod, "logger", wrap_logger(None, processors=[capture]))
+    app = _make_app()
+    app.add_middleware(_middleware_mod.RateLimitMiddleware)
+
+    with TestClient(app) as http:
+        response = http.get("/test", headers={"X-API-Key": "FixtureKey"})
+
+    assert response.status_code == 200
+    entry = next(entry for entry in capture.entries if entry["event"] == event)
+    if marker in repr(entry):
+        pytest.fail("Redis failure log includes exception text", pytrace=False)
+    assert entry.get("error_type") == "RuntimeError"
 
 
 @pytest.mark.asyncio
