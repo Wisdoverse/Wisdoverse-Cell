@@ -553,6 +553,17 @@
             "minLength": 1,
             "title": "Resolved By",
             "type": "string"
+          },
+          "reviewed_intent_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewed Intent Hash"
           }
         },
         "title": "ApprovalActionRequest",

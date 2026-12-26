@@ -235,6 +235,10 @@ The [budget policy tests](../../tests/control_plane/test_budget_use_cases.py) ra
 They check [active policy conflicts](../guides/api-reference.md#active-budget-policies), rollback and persisted audits.
 Execution claims use the committed limit even when the session has an older policy.
 
+Required [scheduled HTTP wakeup reviews](../guides/api-reference.md#scheduled-http-wakeup-review) bind the operator's confirmation to the displayed intent.
+The [scheduler checks](../../tests/control_plane/test_execution_governance.py) cover stale approvals and changed costs before dispatch.
+The [worker tests](../../tests/integration/test_recurring_worker_runtime.py) exercise restart and competing workers.
+
 The [gateway assistant](../../agents/chat_agent/README.md#gateway-assistant) handles one message without tool access or stored conversations.
 Only private turns can include the sender's daily progress.
 Company tool access still requires a separate authorization decision.
