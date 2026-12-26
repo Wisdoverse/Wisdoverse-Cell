@@ -15,6 +15,8 @@ function formatAcceptanceRate(attempted: number, rate: number | null, locale: st
   if (!Number.isFinite(attempted) || attempted <= 0) return unknown;
   if (rate == null || !Number.isFinite(rate) || rate < 0 || rate > 1) return unknown;
   if (rate === 0) return "0%";
+  if (rate < 0.001) return `<${formatNumber(0.1, locale, unknown)}%`;
+  if (rate > 0.999 && rate < 1) return `>${formatNumber(99.9, locale, unknown)}%`;
   return `${formatNumber(rate * 100, locale, unknown)}%`;
 }
 
