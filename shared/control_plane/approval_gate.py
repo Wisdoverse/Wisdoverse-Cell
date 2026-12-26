@@ -13,7 +13,7 @@ from shared.core.identifiers import ApprovalRequestId
 from .approval_ports import ControlPlaneApprovalStore
 from .approval_store import SqlAlchemyControlPlaneApprovalStore
 from .context import get_current_run_context
-from .domain.agent_wakeup_adapter import SCHEDULED_HEARTBEAT
+from .domain.agent_wakeup_adapter import is_scheduled_heartbeat_approval
 from .domain.approval_request import ApprovalRequest as ApprovalRequestAggregate
 from .domain.approval_request import ApprovalRequiredError as ApprovalRequiredError
 from .domain_event_audit import (
@@ -172,10 +172,7 @@ class ApprovalGate:
         row = await self._store.get_approval(ApprovalRequestId(approval_id))
         if row is None:
             raise ApprovalRequiredError(f"approval_not_found: {approval_id}")
-        if (
-            row.metadata.get("execution_namespace") == SCHEDULED_HEARTBEAT
-            or "heartbeat_review_version" in row.metadata
-        ):
+        if is_scheduled_heartbeat_approval(row.metadata):
             raise ApprovalRequiredError("scheduled_heartbeat_approval_is_scoped")
         aggregate = ApprovalRequestAggregate.from_record(row)
         if not aggregate.is_approved:

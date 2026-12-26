@@ -8,6 +8,7 @@ from shared.core.identifiers import ApprovalRequestId, CompanyId, EvolutionPropo
 from shared.schemas.event import Event, EventTypes
 
 from .approval_gate import ApprovalGate
+from .domain.agent_wakeup_adapter import is_scheduled_heartbeat_approval
 from .domain.approval_resolution import ApprovalResolutionPolicy
 from .domain.events import ControlPlaneDomainEvent
 from .domain.evolution_proposal import (
@@ -35,7 +36,7 @@ from .models import (
 
 
 class EvolutionProposalApprovalNotFoundError(Exception):
-    """Raised when a linked approval is missing or belongs to another company."""
+    """Raised when an approval cannot be linked to the proposal."""
 
 
 class EvolutionProposalApprovalRequiredError(Exception):
@@ -92,16 +93,20 @@ async def create_evolution_proposal_with_audit(
     proposed_by: str,
 ) -> EvolutionProposal:
     """Create an evolution proposal and record its approval/audit side effects."""
-    await _ensure_company(store, proposal.company_id)
-
     approval_id = proposal.approval_id
     approval_state = ApprovalStatus.PENDING.value
     if approval_id:
         approval = await store.get_approval(ApprovalRequestId(approval_id))
-        if approval is None or approval.company_id != proposal.company_id:
+        if (
+            approval is None
+            or approval.company_id != proposal.company_id
+            or is_scheduled_heartbeat_approval(approval.metadata)
+        ):
             raise EvolutionProposalApprovalNotFoundError(approval_id)
         approval_state = approval.status
-    elif approval_required:
+
+    await _ensure_company(store, proposal.company_id)
+    if not approval_id and approval_required:
         approval = await ApprovalGate(store).request_approval(
             company_id=proposal.company_id,
             category=ApprovalCategory.TECHNICAL,
@@ -170,6 +175,11 @@ async def record_evolution_proposal_with_audit(
     trace_id: str | None,
 ) -> EvolutionProposal:
     """Record an agent-originated evolution proposal and its audit event."""
+    if approval_id:
+        approval = await store.get_approval(ApprovalRequestId(approval_id))
+        if approval is not None and is_scheduled_heartbeat_approval(approval.metadata):
+            raise EvolutionProposalApprovalNotFoundError(approval_id)
+
     await _ensure_company(store, company_id)
     created = await store.create_evolution_proposal(
         EvolutionProposal(
@@ -225,17 +235,26 @@ async def update_evolution_proposal_status_with_audit(
     approval_state_value = _enum_value(approval_state)
     rollout_state_value = _enum_value(rollout_state)
     rollout_state_target = evolution_rollout_state(rollout_state_value)
+    requires_approval = rollout_state_requires_approval(rollout_state_target)
     approval_identifier = ApprovalRequestId(approval_id) if approval_id else None
-    if approval_id:
+    if approval_identifier is not None:
         approval = await store.get_approval(approval_identifier)
-        if approval is None or approval.company_id != company_id:
-            raise EvolutionProposalApprovalNotFoundError(approval_id)
+        if (
+            approval is None
+            or approval.company_id != company_id
+            or is_scheduled_heartbeat_approval(approval.metadata)
+        ):
+            raise EvolutionProposalApprovalNotFoundError(approval_identifier)
         approval_state_value = approval_state_value or approval.status
+    elif existing.approval_id and (
+        requires_approval or approval_state_is_approved(approval_state_value)
+    ):
+        approval = await store.get_approval(ApprovalRequestId(existing.approval_id))
+        if approval is not None and is_scheduled_heartbeat_approval(approval.metadata):
+            raise EvolutionProposalApprovalRequiredError(proposal_id)
 
     effective_approval_state = approval_state_value or existing.approval_state
-    if rollout_state_requires_approval(rollout_state_target) and not approval_state_is_approved(
-        effective_approval_state
-    ):
+    if requires_approval and not approval_state_is_approved(effective_approval_state):
         raise EvolutionProposalApprovalRequiredError(proposal_id)
 
     domain_events: list[ControlPlaneDomainEvent] = []
@@ -294,9 +313,14 @@ async def apply_approval_resolution_to_linked_proposal(
     resolved_by: str,
 ) -> EvolutionProposal | None:
     """Apply a resolved approval to a linked evolution proposal in its own transaction."""
+    approval_identifier = ApprovalRequestId(approval_id)
+    approval = await store.get_approval(approval_identifier)
+    if approval is not None and is_scheduled_heartbeat_approval(approval.metadata):
+        return None
+
     effect = ApprovalResolutionPolicy().resolve(approved=approved)
     proposal = await store.update_evolution_proposal_approval_state_by_approval(
-        ApprovalRequestId(approval_id),
+        approval_identifier,
         **effect.proposal_update_kwargs(),
     )
     if proposal is None:

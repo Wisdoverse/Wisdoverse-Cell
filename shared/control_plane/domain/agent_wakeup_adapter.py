@@ -63,6 +63,14 @@ def canonical_heartbeat_slot(
     return (key, canonical) if canonical == payload else None
 
 
+def is_scheduled_heartbeat_approval(metadata: Mapping[str, Any]) -> bool:
+    """Identify versioned and legacy scheduler approvals."""
+    return (
+        metadata.get("execution_namespace") == SCHEDULED_HEARTBEAT
+        or "heartbeat_review_version" in metadata
+    )
+
+
 def scheduled_http_wakeup_review_hash(agent_id: str, metadata: Mapping[str, Any]) -> str | None:
     """Return the digest for a complete scheduled HTTP wakeup review."""
     version = metadata.get("heartbeat_review_version")
