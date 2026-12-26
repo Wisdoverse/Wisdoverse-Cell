@@ -3,13 +3,14 @@
 import hashlib
 import json
 from collections.abc import AsyncIterator
+from pathlib import Path
 
 import pytest
 import pytest_asyncio
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from starlette.exceptions import HTTPException
 
 from shared.config import settings
@@ -18,8 +19,11 @@ from shared.control_plane.budget_guard import BudgetGuard
 from shared.control_plane.budget_guard_store import SqlAlchemyControlPlaneBudgetGuardStore
 from shared.control_plane.models import BudgetPeriod, BudgetPolicy, BudgetScope, CompanyContext
 from shared.control_plane.store_factory import ControlPlaneStores
+from shared.control_plane.tables import BudgetUsageTable, control_plane_metadata
+from shared.infra.event_publisher import EventBusEventPublisher
 from shared.middleware.error_handler import http_exception_handler, validation_exception_handler
-from shared.schemas.event import EventTypes
+from shared.schemas.event import Event, EventTypes
+from shared.schemas.event_payloads import BudgetUsageRecordedPayload
 
 API = "/api/v1/control-plane"
 HOLDS = f"{API}/budgets/holds"
@@ -45,8 +49,39 @@ def _token(actor: str) -> dict[str, str]:
 
 
 @pytest_asyncio.fixture
+async def db_session(tmp_path: Path) -> AsyncIterator[AsyncSession]:
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'ledger.db'}")
+    async with engine.begin() as conn:
+        await conn.run_sync(control_plane_metadata.create_all)
+    async with AsyncSession(engine, expire_on_commit=False) as session:
+        yield session
+    await engine.dispose()
+
+
+@pytest.fixture
+def direct_events(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest,
+) -> list[tuple[Event, str | None]]:
+    observations: list[tuple[Event, str | None]] = []
+    observer_fails = getattr(request, "param", False)
+
+    async def record(self: EventBusEventPublisher, event: Event) -> bool:
+        usage_id = event.payload.get("usage_id")
+        # A separate connection cannot see an uncommitted charge.
+        async with AsyncSession(db_session.bind) as observer:
+            usage = await observer.get(BudgetUsageTable, usage_id) if isinstance(usage_id, str) else None
+        observations.append((event, usage.budget_id if usage is not None else None))
+        if observer_fails:
+            raise RuntimeError("Synthetic event observer failure")
+        return True
+
+    monkeypatch.setattr(EventBusEventPublisher, "publish", record)
+    return observations
+
+
+@pytest_asyncio.fixture
 async def client(
-    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, direct_events: list,
 ) -> AsyncIterator[AsyncClient]:
     grants = [
         {
@@ -142,7 +177,7 @@ async def test_budget_hold_list_is_company_scoped_and_bounded(
 
 @pytest.mark.asyncio
 async def test_budget_hold_routes_enforce_scope_and_company_selectors(
-    client: AsyncClient, db_session: AsyncSession, hold_guard: BudgetGuard,
+    client: AsyncClient, db_session: AsyncSession, hold_guard: BudgetGuard, direct_events: list,
 ) -> None:
     await _reserve(hold_guard, ATTEMPT, FOREIGN)
     await db_session.commit()
@@ -150,7 +185,9 @@ async def test_budget_hold_routes_enforce_scope_and_company_selectors(
     denied = (
         await client.get(HOLDS, params={"company_id": FOREIGN}),
         await client.get(HOLDS, params={"company_id": COMPANY}, headers=_token("writer")),
-        await client.post(RECONCILE, json=RELEASE, headers=_token("reader")),
+        await client.post(
+            RECONCILE, json=RELEASE | {"action": "charge", "cost_usd": 1}, headers=_token("reader"),
+        ),
         await client.post(RECONCILE, json=RELEASE | {"company_id": FOREIGN}),
         await client.post(
             RECONCILE, params={"company_id": COMPANY}, json=RELEASE | {"company_id": FOREIGN},
@@ -169,6 +206,26 @@ async def test_budget_hold_routes_enforce_scope_and_company_selectors(
     missing = await client.post(RECONCILE, json=RELEASE)
     assert missing.status_code == 404
     assert missing.json()["detail"] == "budget_hold_not_found"
+    assert direct_events == []
+
+
+@pytest.mark.asyncio
+async def test_budget_hold_reconcile_requires_configured_operator(
+    client: AsyncClient, db_session: AsyncSession, hold_guard: BudgetGuard,
+    direct_events: list, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _reserve(hold_guard, ATTEMPT)
+    await db_session.commit()
+    monkeypatch.setattr(settings, "app_env", "development")
+    monkeypatch.setattr(settings, "control_plane_operators_json", "")
+    del client.headers["X-Control-Plane-Operator-Token"]
+
+    result = await client.post(RECONCILE, json=RELEASE | {"action": "charge", "cost_usd": 1})
+    assert result.status_code == 403
+    opened = await client.get(HOLDS, params={"company_id": COMPANY})
+    assert opened.status_code == 200
+    assert [item["attempt_id"] for item in opened.json()["items"]] == [ATTEMPT]
+    assert direct_events == []
 
 
 @pytest.mark.asyncio
@@ -189,14 +246,19 @@ async def test_budget_hold_routes_enforce_scope_and_company_selectors(
         pytest.param({"action": "charge", "cost_usd": True}, id="boolean-cost"),
         pytest.param({"action": "charge", "cost_usd": -0.5}, id="negative-cost"),
         pytest.param({"action": "charge", "cost_usd": "1e309"}, id="nonfinite-cost"),
+        pytest.param({"action": "charge", "cost_usd": "0.25"}, id="string-cost"),
         pytest.param({"action": "charge", "cost_usd": 0.1, "input_tokens": -1}, id="negative-tokens"),
+        pytest.param({"action": "charge", "cost_usd": 1, "input_tokens": True}, id="boolean-tokens"),
+        pytest.param({"action": "charge", "cost_usd": 1, "input_tokens": 0.5}, id="fractional-tokens"),
+        pytest.param({"action": "charge", "cost_usd": 1, "output_tokens": "1"}, id="string-tokens"),
+        pytest.param({"action": "charge", "cost_usd": 1, "output_tokens": 2**31}, id="large-tokens"),
         pytest.param({"cost_usd": 0}, id="release-with-cost"),
         pytest.param({"input_tokens": 0}, id="release-with-tokens"),
     ],
 )
 async def test_budget_hold_reconcile_rejects_malformed_requests(
     client: AsyncClient, db_session: AsyncSession, hold_guard: BudgetGuard,
-    change: dict[str, object],
+    change: dict[str, object], direct_events: list,
 ) -> None:
     await _reserve(hold_guard, ATTEMPT)
     await db_session.commit()
@@ -212,17 +274,23 @@ async def test_budget_hold_reconcile_rejects_malformed_requests(
     opened = await client.get(HOLDS, params={"company_id": COMPANY})
     assert opened.status_code == 200
     assert [item["attempt_id"] for item in opened.json()["items"]] == [ATTEMPT]
+    assert direct_events == []
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("action", "cost"),
-    [("release", None), ("charge", 0.25), ("charge", 0.0)],
-    ids=["release", "charge", "verified-zero-charge"],
+    ("action", "cost", "direct_events"),
+    [
+        pytest.param("release", None, False, id="release"),
+        pytest.param("charge", 0.25, False, id="charge"),
+        pytest.param("charge", 0.0, False, id="verified-zero-charge"),
+        pytest.param("charge", 0.25, True, id="observer-error"),
+    ],
+    indirect=["direct_events"],
 )
 async def test_budget_hold_recovery_replays_and_audits(
     client: AsyncClient, db_session: AsyncSession, hold_guard: BudgetGuard,
-    action: str, cost: float | None,
+    action: str, cost: float | None, direct_events: list[tuple[Event, str | None]],
 ) -> None:
     await _reserve(hold_guard, ATTEMPT)
     await db_session.commit()
@@ -232,6 +300,8 @@ async def test_budget_hold_recovery_replays_and_audits(
 
     result = await client.post(RECONCILE, json=body)
     assert result.status_code == 200
+    expected_events = 0 if cost is None else 1
+    assert len(direct_events) == expected_events
     result_body = result.json()
     usage_id = result_body["usage_id"]
     assert result_body == {
@@ -263,6 +333,15 @@ async def test_budget_hold_recovery_replays_and_audits(
     else:
         assert usage_id
         (charge,) = usage.json()["usage"]
+        ((event, committed_budget_id),) = direct_events
+        assert committed_budget_id == charge["budget_id"]
+        assert event.event_type == EventTypes.BUDGET_USAGE_RECORDED
+        assert (event.source_agent, event.metadata.trace_id) == ("test-agent", TRACE)
+        payload = BudgetUsageRecordedPayload.model_validate(event.payload)
+        assert payload.model_dump() == event.payload
+        assert (payload.usage_id, payload.budget_id, payload.company_id) == (usage_id, committed_budget_id, COMPANY)
+        assert (payload.cost_usd, payload.model, payload.trace_id) == (cost, MODEL, TRACE)
+        assert (payload.input_tokens, payload.output_tokens) == (3, 5)
         assert (charge["usage_id"], charge["cost_usd"], charge["model"]) == (usage_id, cost, MODEL)
         assert (charge["input_tokens"], charge["output_tokens"], charge["trace_id"]) == (3, 5, TRACE)
 
@@ -278,3 +357,4 @@ async def test_budget_hold_recovery_replays_and_audits(
     assert [
         row["target_id"] for row in audits if row["action"] == EventTypes.BUDGET_USAGE_RECORDED
     ] == ([] if cost is None else [usage_id])
+    assert len(direct_events) == expected_events
