@@ -129,6 +129,7 @@ def _assert_finalized(ledger, failed: bool):
     assert evidence["error_category"] == run["error_category"]
     [artifact_event] = ledger["outbox"]
     assert artifact_event["event_type"] == EventTypes.ARTIFACT_CREATED
+    assert artifact_event["status"] == "pending"
     assert artifact_event["trace_id"] == run["trace_id"]
     assert artifact_event["payload"]["target_id"] == artifact["artifact_id"]
     assert artifact_event["payload"]["run_id"] == run["run_id"]

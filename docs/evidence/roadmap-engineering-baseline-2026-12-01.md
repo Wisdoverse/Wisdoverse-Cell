@@ -193,6 +193,8 @@ The migration job requires all six PostgreSQL PJM cases before the round trip.
 
 The [work-item tests](../../tests/control_plane/test_work_item_use_cases.py) cover changes `3e7ed6e`, `27731f7` and `45da27a`.
 Status, reassign, block and close each wait for a competing writer.
+The waiting session retains the original work item in its identity map.
+Removing the locked refresh made the status audit report the earlier state after the writer committed.
 The writer either commits or rolls back. Each waiting command fails after its audit insert or at transaction commit.
 These 16 schedules compare the work item, audit history and outbox after rollback and retry.
 Four more schedules let the waiting command commit directly after the writer commits.

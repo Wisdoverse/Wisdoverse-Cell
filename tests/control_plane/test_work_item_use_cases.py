@@ -275,6 +275,11 @@ async def _exercise_command(factory, monkeypatch, writer_commits, operation, bod
                     if command_pid.done():
                         yield session
                         return
+                    # Keep a strong reference across the request so the identity map retains it.
+                    preloaded = await session.get(WorkItemTable, original.work_item_id)
+                    assert preloaded is not None
+                    assert preloaded.status == original.status
+                    assert preloaded.owner_user_id == original.owner_user_id
                     if fail_at == "audit":
                         flush = session.flush
 
