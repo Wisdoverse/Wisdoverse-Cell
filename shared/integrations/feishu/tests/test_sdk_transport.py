@@ -1,19 +1,22 @@
-"""Exercise the Feishu SDK with synthetic HTTP responses."""
+"""Exercise Feishu HTTP adapters against loopback servers."""
 
 import asyncio
+import json
+import socket
+from contextlib import ExitStack
 from functools import partial
-from time import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Event, Thread
+from urllib.parse import urlsplit
+from uuid import uuid4
 
-import httpx
 import pytest
-import requests
 
 from shared.core.integration_ports import BitableCreateRejected
-from shared.integrations.feishu import bitable
+from shared.integrations.feishu import bitable, webhook
 from shared.integrations.feishu.client import FeishuClient
 from shared.integrations.feishu.errors import FeishuAPIError
 
-BASE_URL = "https://feishu.test"
 TOKEN_PATH = "/open-apis/auth/v3/tenant_access_token/internal"
 CARD_PATH = "/open-apis/im/v1/messages"
 RECORD_PATH = "/open-apis/bitable/v1/apps/synthetic-app/tables/synthetic-table/records"
@@ -31,58 +34,71 @@ RESPONSE_CASES = [
 
 
 @pytest.fixture
-def sdk_http(monkeypatch):
-    from lark_oapi.core.cache import LocalCache
-    from lark_oapi.core.token.manager import TokenManager
+def serve_http(monkeypatch):
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    with ExitStack() as stack:
 
-    monkeypatch.setattr(TokenManager, "cache", LocalCache())
-    client = FeishuClient("synthetic-app-id", "synthetic-secret", f"{BASE_URL}/open-apis")
-    responses = {
+        def serve(respond):
+            calls = []
+
+            class Handler(BaseHTTPRequestHandler):
+                def do_POST(self):
+                    self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                    path = urlsplit(self.path).path
+                    calls.append((self.command, path, self.headers.get("Authorization")))
+                    response = respond(path)
+                    if response is None:
+                        return
+                    status, body = response
+                    payload = json.dumps(body).encode()
+                    self.send_response(status)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(payload)))
+                    if status in (302, 307):
+                        self.send_header("Location", "/unexpected-redirect")
+                    self.end_headers()
+                    self.wfile.write(payload)
+
+                do_GET = do_POST
+
+                def log_message(self, *_):
+                    pass
+
+            server = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Handler))
+            server.daemon_threads = False
+            thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
+            thread.start()
+            stack.callback(thread.join)
+            stack.callback(server.shutdown)
+            return f"http://127.0.0.1:{server.server_port}", calls
+
+        yield serve
+
+
+def new_client(origin):
+    return FeishuClient(f"synthetic-app-{uuid4().hex}", "synthetic-secret", f"{origin}/open-apis")
+
+
+def sdk_responses():
+    return {
         TOKEN_PATH: (200, {"code": 0, "tenant_access_token": TOKEN, "expire": 7200}),
         CARD_PATH: (200, {"code": 0, "data": {"message_id": MESSAGE_ID}}),
         RECORD_PATH: (200, {"code": 0, "data": {"record": {"record_id": RECORD_ID}}}),
     }
-    paths = []
-
-    def respond(request):
-        path = request.url.path
-        paths.append(path)
-        if request.url.host not in ("feishu.test", "other.feishu.test") or path not in responses:
-            pytest.fail("Unexpected Feishu HTTP destination")
-        if request.method != "POST":
-            pytest.fail("Unexpected Feishu HTTP method")
-        expected_token = "other-token" if request.url.host == "other.feishu.test" else TOKEN
-        if path != TOKEN_PATH and request.headers.get("Authorization") != f"Bearer {expected_token}":
-            pytest.fail("Signed Feishu request did not use the synthetic token")
-        status, body = responses[path]
-        if path == TOKEN_PATH and request.url.host == "other.feishu.test":
-            body = {**body, "tenant_access_token": expected_token}
-        headers = {"Location": "/unexpected-redirect"} if status in (302, 307) else {}
-        return httpx.Response(status, json=body, headers=headers)
-
-    def forbid_sync_http(*args, **kwargs):
-        pytest.fail("Feishu SDK used synchronous HTTP")
-
-    transport = httpx.MockTransport(respond)
-
-    async def handle_async_request(_transport, request):
-        if request.url.path == TOKEN_PATH:
-            await asyncio.sleep(0)
-        return await transport.handle_async_request(request)
-
-    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle_async_request)
-    monkeypatch.setattr(httpx.Client, "send", forbid_sync_http)
-    monkeypatch.setattr(requests.Session, "request", forbid_sync_http)
-    return client, responses, paths
 
 
 @pytest.fixture
-def cached_token(sdk_http):
-    from lark_oapi.core.token.manager import TokenManager
+def sdk_http(serve_http):
+    responses = sdk_responses()
+    origin, calls = serve_http(responses.get)
+    return new_client(origin), responses, calls
 
-    client, _, _ = sdk_http
-    # Isolate the signed endpoint's response from the SDK token path.
-    TokenManager.cache.set(f"self_tenant_token:{client.app_id}", TOKEN, int(time()) + 3600)
+
+def assert_calls(calls, *paths, token=TOKEN):
+    assert calls == [
+        ("POST", path, None if path == TOKEN_PATH else f"Bearer {token}") for path in paths
+    ]
 
 
 async def send_card(client):
@@ -91,35 +107,35 @@ async def send_card(client):
 
 @pytest.mark.parametrize("status, code, accepted", RESPONSE_CASES)
 async def test_explicit_token_requires_http_and_platform_success(sdk_http, status, code, accepted):
-    client, responses, paths = sdk_http
+    client, responses, calls = sdk_http
     responses[TOKEN_PATH] = (status, {**responses[TOKEN_PATH][1], "code": code})
     if accepted:
         assert await client.get_access_token() == TOKEN
     else:
         with pytest.raises(FeishuAPIError):
             await client.get_access_token()
-    assert paths == [TOKEN_PATH]
+    assert_calls(calls, TOKEN_PATH)
 
 
 @pytest.mark.parametrize("status, code, accepted", RESPONSE_CASES)
 async def test_card_token_acquisition_requires_http_and_platform_success(
     sdk_http, status, code, accepted
 ):
-    client, responses, paths = sdk_http
+    client, responses, calls = sdk_http
     responses[TOKEN_PATH] = (status, {**responses[TOKEN_PATH][1], "code": code})
     if accepted:
         assert await send_card(client) == MESSAGE_ID
-        assert paths == [TOKEN_PATH, CARD_PATH]
+        assert_calls(calls, TOKEN_PATH, CARD_PATH)
     else:
         with pytest.raises(FeishuAPIError):
             await send_card(client)
-        assert paths == [TOKEN_PATH]
+        assert_calls(calls, TOKEN_PATH)
 
 
 async def test_card_requests_share_first_token_but_keep_request_options(sdk_http, monkeypatch):
     import shared.integrations.feishu.client as client_module
 
-    client, responses, paths = sdk_http
+    client, responses, calls = sdk_http
     now = [0]
     monkeypatch.setattr(client_module, "monotonic_ns", lambda: now[0])
     responses[TOKEN_PATH] = (200, {"code": 0, "tenant_access_token": TOKEN, "expire": 1200})
@@ -137,93 +153,111 @@ async def test_card_requests_share_first_token_but_keep_request_options(sdk_http
         client.send_card("ou_second_fixture", "open_id", {"elements": [{"tag": "div"}]}),
     )
     assert results == [MESSAGE_ID, MESSAGE_ID]
-    assert paths.count(TOKEN_PATH) == 1
-    assert paths.count(CARD_PATH) == 2
+    assert_calls(calls, TOKEN_PATH, CARD_PATH, CARD_PATH)
     assert len(options) == 2 and options[0] is not options[1]
 
+    calls.clear()
     responses[TOKEN_PATH] = (200, {"code": 0, "tenant_access_token": "fresh-token", "expire": 1200})
     assert await client.get_access_token() == "fresh-token"
-    assert paths.count(TOKEN_PATH) == 2
-    # Explicit validation fetches do not replace the independently cached send token.
+    # Explicit validation preserves the cached send token.
     assert await send_card(client) == MESSAGE_ID
-    assert paths.count(TOKEN_PATH) == 2
+    assert_calls(calls, TOKEN_PATH, CARD_PATH)
 
+    calls.clear()
     responses[TOKEN_PATH] = (200, {"code": 0, "tenant_access_token": TOKEN, "expire": 1200})
     now[0] = 599 * 1_000_000_000
     assert await send_card(client) == MESSAGE_ID
-    assert paths.count(TOKEN_PATH) == 2
+    assert_calls(calls, CARD_PATH)
     now[0] = 600 * 1_000_000_000
     assert await send_card(client) == MESSAGE_ID
-    assert paths.count(TOKEN_PATH) == 3
+    assert_calls(calls, CARD_PATH, TOKEN_PATH, CARD_PATH)
 
 
-async def test_card_clients_do_not_share_tokens_across_domains(sdk_http):
-    client, _, paths = sdk_http
-    other = FeishuClient(client.app_id, client.app_secret, "https://other.feishu.test/open-apis")
+async def test_card_clients_do_not_share_tokens_across_domains(sdk_http, serve_http):
+    client, responses, calls = sdk_http
+    other_token = "other-token"
+    other_responses = responses | {
+        TOKEN_PATH: (200, {**responses[TOKEN_PATH][1], "tenant_access_token": other_token})
+    }
+    origin, other_calls = serve_http(other_responses.get)
+    other = FeishuClient(client.app_id, client.app_secret, f"{origin}/open-apis")
+
     assert await send_card(client) == MESSAGE_ID
     assert await send_card(other) == MESSAGE_ID
-    assert paths.count(TOKEN_PATH) == 2
+    assert_calls(calls, TOKEN_PATH, CARD_PATH)
+    assert_calls(other_calls, TOKEN_PATH, CARD_PATH, token=other_token)
 
 
-async def test_cancelled_token_refresh_releases_waiting_card(sdk_http, monkeypatch):
-    client, _, paths = sdk_http
+async def test_cancelled_token_refresh_releases_waiting_card(serve_http):
+    loop = asyncio.get_running_loop()
     started = asyncio.Event()
-    fetch = client._fetch_tenant_token
+    release = Event()
+    responses = sdk_responses()
+    first_token_request = True
 
-    async def pause_first_fetch():
-        if not started.is_set():
-            started.set()
-            await asyncio.Future()
-        return await fetch()
+    def respond(path):
+        nonlocal first_token_request
+        if path == TOKEN_PATH and first_token_request:
+            first_token_request = False
+            loop.call_soon_threadsafe(started.set)
+            # The loop must cancel the first request before the server releases it.
+            release.wait(5)
+            return None
+        return responses.get(path)
 
-    monkeypatch.setattr(client, "_fetch_tenant_token", pause_first_fetch)
-    async with asyncio.timeout(5):
-        first = asyncio.create_task(send_card(client))
-        await started.wait()
-        second = asyncio.create_task(send_card(client))
-        first.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await first
-        assert await second == MESSAGE_ID
-    assert paths == [TOKEN_PATH, CARD_PATH]
+    origin, calls = serve_http(respond)
+    client = new_client(origin)
+    try:
+        async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+            first = tasks.create_task(send_card(client))
+            await started.wait()
+            second = tasks.create_task(send_card(client))
+            await asyncio.sleep(0)
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+            assert await second == MESSAGE_ID
+    finally:
+        release.set()
+    assert_calls(calls, TOKEN_PATH, TOKEN_PATH, CARD_PATH)
 
 
 @pytest.mark.parametrize("lifetime", [True, 0])
 async def test_card_rejects_invalid_token_lifetime(sdk_http, monkeypatch, lifetime):
     import shared.integrations.feishu.client as client_module
 
-    client, responses, _ = sdk_http
+    client, responses, calls = sdk_http
     monkeypatch.setattr(client_module, "monotonic_ns", lambda: 10_000_000_000)
     responses[TOKEN_PATH] = (200, {"code": 0, "tenant_access_token": TOKEN, "expire": lifetime})
     with pytest.raises(FeishuAPIError, match="invalid tenant token lifetime"):
         await send_card(client)
+    assert_calls(calls, TOKEN_PATH)
 
 
 async def test_card_rejects_token_that_expires_during_fetch(sdk_http, monkeypatch):
     import shared.integrations.feishu.client as client_module
 
-    client, responses, _ = sdk_http
+    client, responses, calls = sdk_http
     times = iter((10_000_000_000, 11_000_000_000))
     monkeypatch.setattr(client_module, "monotonic_ns", lambda: next(times))
     responses[TOKEN_PATH] = (200, {"code": 0, "tenant_access_token": TOKEN, "expire": 1})
     with pytest.raises(FeishuAPIError, match="tenant token expired"):
         await send_card(client)
+    assert_calls(calls, TOKEN_PATH)
 
 
-@pytest.mark.usefixtures("cached_token")
 @pytest.mark.parametrize("status, code, accepted", RESPONSE_CASES)
 async def test_card_delivery_requires_http_and_platform_success(sdk_http, status, code, accepted):
-    client, responses, paths = sdk_http
+    client, responses, calls = sdk_http
     responses[CARD_PATH] = (status, {**responses[CARD_PATH][1], "code": code})
     if accepted:
         assert await send_card(client) == MESSAGE_ID
     else:
         with pytest.raises(FeishuAPIError):
             await send_card(client)
-    assert paths in ([CARD_PATH], [TOKEN_PATH, CARD_PATH])
+    assert_calls(calls, TOKEN_PATH, CARD_PATH)
 
 
-@pytest.mark.usefixtures("cached_token")
 @pytest.mark.parametrize(
     "status, code, outcome",
     [
@@ -235,7 +269,7 @@ async def test_card_delivery_requires_http_and_platform_success(sdk_http, status
     ],
 )
 async def test_bitable_create_classifies_the_receipt(sdk_http, monkeypatch, status, code, outcome):
-    client, responses, paths = sdk_http
+    client, responses, calls = sdk_http
     monkeypatch.setattr(bitable, "get_feishu_client", lambda: client)
     responses[RECORD_PATH] = (status, {**responses[RECORD_PATH][1], "code": code})
     service = bitable.BitableService()
@@ -250,7 +284,40 @@ async def test_bitable_create_classifies_the_receipt(sdk_http, monkeypatch, stat
         with pytest.raises(BitableCreateRejected):
             await create()
     else:
-        with pytest.raises(Exception) as caught:
+        with pytest.raises(FeishuAPIError):
             await create()
-        assert not isinstance(caught.value, BitableCreateRejected)
-    assert paths in ([RECORD_PATH], [TOKEN_PATH, RECORD_PATH])
+    assert_calls(calls, TOKEN_PATH, RECORD_PATH)
+
+
+@pytest.mark.parametrize(
+    "status, result, error_type",
+    [
+        (400, False, "HTTPStatusError"),
+        (302, False, "HTTPStatusError"),
+        (None, False, "ConnectError"),
+        (200, True, None),
+    ],
+)
+async def test_webhook_failure_logs_only_safe_error_type(
+    serve_http, monkeypatch, status, result, error_type
+):
+    path = "/private/webhook/fixture"
+    origin, calls = serve_http({path: (status, {"msg": "synthetic response body marker"})}.get)
+    log_calls = []
+    monkeypatch.setattr(
+        webhook.logger, "error", lambda *args, **kwargs: log_calls.append((args, kwargs))
+    )
+
+    with socket.socket() as refused_socket:
+        if status is None:
+            refused_socket.bind(("127.0.0.1", 0))
+            origin = f"http://127.0.0.1:{refused_socket.getsockname()[1]}"
+        delivered = await webhook.FeishuWebhookClient().send_interactive_card(
+            webhook_url=f"{origin}{path}?token=synthetic-query-token", card={"fixture": True}
+        )
+
+    assert delivered is result
+    assert calls == ([] if status is None else [("POST", path, None)])
+    assert log_calls == (
+        [] if error_type is None else [(("feishu_webhook_failed",), {"error_type": error_type})]
+    )
