@@ -49,6 +49,19 @@ describe("OperatingMetricsPanel", () => {
     expect(screen.queryByText("company-private")).not.toBeInTheDocument();
   });
 
+  it.each([
+    [0, "0%"], [1, "<0.1%"], [9999, ">99.9%"], [10000, "100%"],
+  ] as const)("distinguishes %i acceptances in 10,000 attempts", (accepted, display) => {
+    const work_items = {
+      attempted: 10000, accepted, acceptance_rate: accepted / 10000,
+      rejected: 0, failed: 0, cancelled: 0, approval_blocked: 0,
+    };
+    metricsHook.mockReturnValue({ data: { ...metrics, work_items }, isLoading: false });
+    render(<OperatingMetricsPanel companyId="company-private" />);
+    const card = within(screen.getByText("goalAcceptance").parentElement!);
+    expect(card.getByText(display, { exact: true })).toBeInTheDocument();
+  });
+
   it("renders null metric values as unknown rather than zero", () => {
     metricsHook.mockReturnValue({
       data: {
