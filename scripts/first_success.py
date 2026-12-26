@@ -27,11 +27,12 @@ import tempfile
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
+from http.client import HTTPResponse
 from pathlib import Path
 from typing import Any, Protocol, cast
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import HTTPErrorProcessor, Request, build_opener
 
 CONTROL_PLANE_PREFIX = "/api/v1/control-plane"
 FIXTURE_PATH = Path(__file__).with_name("fixtures") / "operating_report.json"
@@ -98,6 +99,18 @@ class RunOptions:
     runtime_urls: dict[str, str | None] | None = None
 
 
+class _RejectRedirects(HTTPErrorProcessor):
+    def http_response(self, request: Request, response: HTTPResponse) -> HTTPResponse:
+        # Reject the response before urllib reads the redirect location.
+        if 300 <= response.status < 400:
+            raise HTTPError(
+                request.full_url, response.status, response.reason, response.headers, response
+            )
+        return super().http_response(request, response)
+
+    https_response = http_response
+
+
 class ControlPlaneApi:
     """Small JSON HTTP client; response/error bodies are never printed."""
 
@@ -105,6 +118,7 @@ class ControlPlaneApi:
         self.base_url = _validate_base_url(base_url).rstrip("/")
         self._headers = {"Accept": "application/json"}
         self._headers.update(headers or {})
+        self._opener = build_opener(_RejectRedirects())
 
     def get(self, path: str, *, params: dict[str, str] | None = None) -> dict[str, Any]:
         query = f"?{urlencode(params)}" if params else ""
@@ -127,7 +141,7 @@ class ControlPlaneApi:
             headers["Content-Type"] = "application/json"
         request = Request(url, data=data, headers=headers, method=method)
         try:
-            with urlopen(request, timeout=30) as response:
+            with self._opener.open(request, timeout=30) as response:
                 payload = response.read()
         except HTTPError as exc:
             if exc.code == 404:
@@ -153,12 +167,14 @@ def headers_from_environment(environment: dict[str, str] | None = None) -> dict[
 
     environment_values: Mapping[str, str] = os.environ if environment is None else environment
     headers: dict[str, str] = {}
-    internal_key = environment_values.get("INTERNAL_SERVICE_KEY", "").strip()
-    operator_token = environment_values.get("CONTROL_PLANE_OPERATOR_TOKEN", "").strip()
-    if internal_key:
-        headers["X-Internal-Key"] = internal_key
-    if operator_token:
-        headers["X-Control-Plane-Operator-Token"] = operator_token
+    for variable, header in (
+        ("INTERNAL_SERVICE_KEY", "X-Internal-Key"),
+        ("CONTROL_PLANE_OPERATOR_TOKEN", "X-Control-Plane-Operator-Token"),
+        ("PM_API_KEY", "X-API-Key"),
+    ):
+        value = environment_values.get(variable, "").strip()
+        if value:
+            headers[header] = value
     return headers
 
 
@@ -278,6 +294,7 @@ FIXED_SOFTWARE_CASES = (
 def _probe_runtime(name: str, base_url: str, headers: dict[str, str]) -> dict[str, Any]:
     """Probe liveness/readiness and authenticated health detail only (read-only)."""
     origin = _validate_base_url(base_url)
+    opener = build_opener(_RejectRedirects())
     result: dict[str, Any] = {"runtime": name, "configured": True, "probes": {}}
     for label, path, auth in (
         ("liveness", "/health", False),
@@ -286,12 +303,18 @@ def _probe_runtime(name: str, base_url: str, headers: dict[str, str]) -> dict[st
     ):
         request_headers = {"Accept": "application/json"}
         if auth:
-            request_headers.update(headers)
+            request_headers.update(
+                {
+                    name: value
+                    for name, value in headers.items()
+                    if name.lower() in {"x-internal-key", "x-api-key"} and value
+                }
+            )
         request = Request(f"{origin}{path}", headers=request_headers, method="GET")
         status: int | None = None
         body: dict[str, Any] = {}
         try:
-            with urlopen(request, timeout=5) as response:
+            with opener.open(request, timeout=5) as response:
                 status = response.status
                 payload = response.read()
             decoded = json.loads(payload.decode("utf-8"))
