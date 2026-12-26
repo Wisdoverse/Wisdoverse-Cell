@@ -169,6 +169,8 @@ def _work_item_totals(company_id: str, captured_at: datetime) -> Subquery:
 
     return (
         select(
+            # Costs retain every current acceptance, including work without a goal.
+            func.count(outcome.acceptance_id).label("accepted_outcome_count"),
             func.count().filter(latest.attempted == 1).label("attempted"),
             func.count()
             .filter(
@@ -187,6 +189,15 @@ def _work_item_totals(company_id: str, captured_at: datetime) -> Subquery:
             _approval_blocked(company_id, captured_at).label("approval_blocked"),
         )
         .select_from(work)
+        .outerjoin(
+            outcome,
+            and_(
+                outcome.acceptance_id == acceptance_id,
+                outcome.company_id == work.company_id,
+                outcome.work_item_id == work.work_item_id,
+                outcome.verdict == "accepted",
+            ),
+        )
         .outerjoin(ranked_runs, and_(latest.work_item_id == work.work_item_id, latest.rank == 1))
         .outerjoin(
             ranked_reviews,
@@ -303,28 +314,6 @@ class SqlAlchemyOperatingMetricsStore:
             )
         ).one()
 
-        # A work item contributes once, only while its latest acceptance pointer
-        # still names an accepted decision. Repeated/overridden history is ignored.
-        current_acceptance_id = WorkItemTable.metadata_json["acceptance_id"].as_string()
-        accepted_totals = (
-            select(func.count().label("accepted_outcome_count"))
-            .select_from(WorkItemTable)
-            .join(
-                OutcomeAcceptanceTable,
-                and_(
-                    OutcomeAcceptanceTable.acceptance_id == current_acceptance_id,
-                    OutcomeAcceptanceTable.company_id == WorkItemTable.company_id,
-                    OutcomeAcceptanceTable.work_item_id == WorkItemTable.work_item_id,
-                    OutcomeAcceptanceTable.verdict == "accepted",
-                ),
-            )
-            .where(
-                WorkItemTable.company_id == company_id,
-                current_acceptance_id.is_not(None),
-            )
-            .subquery()
-        )
-
         # Reservations from overlapping budgets are one execution ceiling. Missing
         # reservations and missing actual usage remain visible as coverage gaps.
         estimated_by_execution = (
@@ -420,13 +409,10 @@ class SqlAlchemyOperatingMetricsStore:
         # Work item and cost summaries must share one statement snapshot.
         totals = (
             await self._session.execute(
-                select(
-                    accepted_totals, reservation_totals, usage_totals, run_totals, work_item_totals
-                ).select_from(
-                    accepted_totals.join(reservation_totals, true())
+                select(work_item_totals, reservation_totals, usage_totals, run_totals).select_from(
+                    work_item_totals.join(reservation_totals, true())
                     .join(usage_totals, true())
                     .join(run_totals, true())
-                    .join(work_item_totals, true())
                 )
             )
         ).one()
