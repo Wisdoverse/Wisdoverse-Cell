@@ -24,6 +24,8 @@ from .budget_store import (
     open_call_hold_groups,
 )
 from .domain.agent_wakeup_adapter import (
+    DEFAULT_AGENT_WAKEUP_ACTION,
+    HEARTBEAT_REVIEW_VERSION,
     SCHEDULED_HEARTBEAT,
     AgentWakeupAdapterConfig,
     canonical_heartbeat_slot,
@@ -345,6 +347,24 @@ class SqlAlchemyExecutionGovernanceStore:
             if approved is None:
                 if needs_review:
                     approvals_store = SqlAlchemyControlPlaneApprovalStore(self._session)
+                    metadata: dict[str, Any] = {
+                        "execution_intent_hash": digest,
+                        "execution_key": idempotency_key,
+                        "reviewed_parameters": audit_detail_for_storage(payload),
+                        "reviewed_adapter_type": current.adapter_type,
+                        "cost_ceiling_usd": str(ceiling),
+                    }
+                    if scheduled_heartbeat:
+                        metadata["execution_namespace"] = SCHEDULED_HEARTBEAT
+                        if (
+                            config.adapter_type == "http"
+                            and config.action() == DEFAULT_AGENT_WAKEUP_ACTION
+                        ):
+                            metadata.update(
+                                heartbeat_review_version=HEARTBEAT_REVIEW_VERSION,
+                                reviewed_action=DEFAULT_AGENT_WAKEUP_ACTION,
+                                cost_ceiling_usd=f"{ceiling.copy_abs():.6f}",
+                            )
                     requested = await approvals_store.request_approval(
                         ApprovalRequest(
                             company_id=agent.company_id,
@@ -359,14 +379,7 @@ class SqlAlchemyExecutionGovernanceStore:
                             work_item_id=work_item_id,
                             goal_id=goal_id,
                             expires_at=now + timedelta(hours=24),
-                            metadata={
-                                "execution_intent_hash": digest,
-                                "execution_key": idempotency_key,
-                                "reviewed_parameters": audit_detail_for_storage(payload),
-                                "reviewed_adapter_type": agent.adapter_type,
-                                "cost_ceiling_usd": str(ceiling),
-                                **({"execution_namespace": SCHEDULED_HEARTBEAT} if scheduled_heartbeat else {}),
-                            },
+                            metadata=metadata,
                         )
                     )
                     if scheduled_heartbeat:

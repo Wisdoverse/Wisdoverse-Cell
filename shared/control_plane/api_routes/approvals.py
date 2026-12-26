@@ -9,7 +9,11 @@ from ..api_serialization import row_to_dict
 from ..approval_gate import ApprovalRequiredError
 from ..approval_use_cases import list_approvals as list_approvals_from_store
 from ..approval_use_cases import resolve_approval
-from ..domain.approval_request import InvalidApprovalTransitionError
+from ..domain.approval_request import (
+    HEARTBEAT_REVIEW_MISMATCH,
+    HeartbeatReviewMismatchError,
+    InvalidApprovalTransitionError,
+)
 from ..evolution_proposal_use_cases import apply_approval_resolution_to_linked_proposal
 from ..operator_auth import OperatorPrincipal, require_operator
 from ..store_factory import ControlPlaneStores
@@ -19,6 +23,7 @@ from .dependencies import CompanyResolver, StoresDependency, UnitOfWorkDependenc
 
 class ApprovalActionRequest(BaseModel):
     resolved_by: str = Field(default="api", min_length=1, max_length=128)
+    reviewed_intent_hash: str | None = None
 
 
 def create_approval_router(
@@ -66,7 +71,12 @@ def create_approval_router(
                 approval_id=approval_id,
                 resolved_by=principal.actor_id,
                 approved=True,
+                reviewed_intent_hash=(
+                    None if principal.is_development_fallback else body.reviewed_intent_hash
+                ),
             )
+        except HeartbeatReviewMismatchError:
+            decision = None
         except ApprovalRequiredError as exc:
             raise_control_plane_api_error(status_code=404, detail=str(exc))
         except InvalidApprovalTransitionError:
@@ -74,13 +84,16 @@ def create_approval_router(
                 status_code=400,
                 detail="invalid_approval_transition",
             )
-        await apply_approval_resolution_to_linked_proposal(
-            stores.evolution_proposals,
-            approval_id=approval_id,
-            resolved_by=principal.actor_id,
-            approved=True,
-        )
+        if decision is not None:
+            await apply_approval_resolution_to_linked_proposal(
+                stores.evolution_proposals,
+                approval_id=approval_id,
+                resolved_by=principal.actor_id,
+                approved=True,
+            )
         await uow.commit()
+        if decision is None:
+            raise_control_plane_api_error(status_code=409, detail=HEARTBEAT_REVIEW_MISMATCH)
         return decision.__dict__
 
     @router.post("/approvals/{approval_id}/reject")

@@ -43,6 +43,7 @@ class ControlPlaneApprovalStore(Protocol):
         *,
         status: ApprovalStatus | str,
         resolved_by: str,
+        reviewed_intent_hash: str | None = None,
     ) -> ApprovalRequest | None:
         """Resolve an approval request by typed identifier."""
 
