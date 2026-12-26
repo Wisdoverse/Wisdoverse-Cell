@@ -40,9 +40,16 @@ def _question(**overrides):
 
 
 @pytest.mark.asyncio
-async def test_export_prd_fetches_filtered_requirements_and_generates_document():
+@pytest.mark.parametrize("confirmed_by", ["ou_7f3a", "Product Manager"])
+async def test_export_prd_fetches_filtered_requirements_and_generates_document(
+    confirmed_by,
+):
+    confirmed_at = datetime.now(UTC)
+    requirement = _requirement()
+    requirement.confirmed_by = confirmed_by
+    requirement.confirmed_at = confirmed_at
     requirement_repo = MagicMock()
-    requirement_repo.list_all = AsyncMock(return_value=([_requirement()], 1))
+    requirement_repo.list_all = AsyncMock(return_value=([requirement], 1))
     question_repo = MagicMock()
     generator = MagicMock()
     generator.generate_prd = AsyncMock(
@@ -71,7 +78,14 @@ async def test_export_prd_fetches_filtered_requirements_and_generates_document()
     generator.generate_prd.assert_awaited_once()
     generated_requirements = generator.generate_prd.call_args.kwargs["requirements"]
     assert generated_requirements[0]["id"] == "req_1"
-    assert generated_requirements[0]["confirmed_at"] is not None
+    assert generated_requirements[0]["title"] == "Launch sequencing"
+    assert generated_requirements[0]["description"] == "Choose first launch market."
+    assert generated_requirements[0]["category"] == "Feature"
+    assert generated_requirements[0]["priority"] == "high"
+    assert generated_requirements[0]["source_quote"] == "Launch market was not specified."
+    assert generated_requirements[0]["status"] == "confirmed"
+    assert generated_requirements[0]["confirmed_at"] == confirmed_at.isoformat()
+    assert "confirmed_by" not in generated_requirements[0]
     assert result.requirements_count == 1
 
 
