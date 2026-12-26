@@ -156,6 +156,11 @@ npm run test:e2e
 
 ### Knowledge review
 
+The company panel loads reader roles on request through the existing agent list.
+The selected company scopes each request.
+The editable list of role IDs preserves grants outside the returned page.
+Changing company clears both the draft and the choices.
+
 The [real API case](e2e/control-plane-real-api.spec.ts) checks deletion after a concurrent access revision.
 The owner reviews the latest version before retrying.
 The [company panel tests](src/widgets/company-governance/ui/company-governance-page.test.tsx) cover company changes, pending reads and original retention timestamps.
