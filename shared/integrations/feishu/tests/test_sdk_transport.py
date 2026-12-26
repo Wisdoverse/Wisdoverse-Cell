@@ -189,6 +189,9 @@ async def test_card_clients_do_not_share_tokens_across_domains(sdk_http, serve_h
 
 
 async def test_cancelled_token_refresh_releases_waiting_card(serve_http):
+    import shared.integrations.feishu.client as client_module
+
+    await client_module._prepare_sdk()
     loop = asyncio.get_running_loop()
     started = asyncio.Event()
     release = Event()
