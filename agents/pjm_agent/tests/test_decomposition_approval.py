@@ -1,7 +1,8 @@
 """Tests for control-plane approval wiring in PJM decomposition."""
 
 import re
-from contextlib import asynccontextmanager
+import time
+from contextlib import ExitStack, asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -826,6 +827,8 @@ async def test_approve_decomposition_publishes_only_committed_worker_events(monk
         ("unbound_default_types", "ready_for_release"),
         ("bound_configured_types", "ready_for_release"),
         ("marked_reviewed", "ready_for_release"),
+        ("marked_naive_expired", "reconciliation_required"),
+        ("marked_naive_unexpired", "ready_for_release"),
         ("marked_missing_review", "reconciliation_required"),
         ("marked_malformed_review", "reconciliation_required"),
         ("marked_changed_review", "reconciliation_required"),
@@ -842,7 +845,7 @@ async def test_approve_decomposition_publishes_only_committed_worker_events(monk
     ],
 )
 async def test_native_release_requires_matching_approval_and_preserves_old_rows(
-    scenario, expected_status,
+    scenario, expected_status, monkeypatch,
 ):
     transaction = _MutableDecompositionTransaction()
     result = {
@@ -975,23 +978,36 @@ async def test_native_release_requires_matching_approval_and_preserves_old_rows(
         write_target=WRITE_TARGET,
     )
     scope = NativeDeliveryScope("cmp_native", "goal_native", "work_native", "run_intake")
-    status = await workflow.get_native_delivery(321, scope)
     release = NativeDeliveryRelease(scope, "run_delivery", "appr_native")
-    if expected_status == "ready_for_release":
-        outcome = await workflow.approve_decomposition(321, "", release=release)
-        assert outcome.response["status"] == "released"
-        assert outcome.response["child_wp_ids"] == [801]
-        workflow._op_writer.write_wbs.assert_awaited_once()
-        assert [event.event_type for event in transaction.staged_events] == [
-            EventTypes.PM_DECOMPOSE_COMPLETED,
-            EventTypes.PM_TASKS_READY_FOR_DEV,
-        ]
-    elif scenario in {"legacy_approved", "legacy_released"}:
-        outcome = await workflow.approve_decomposition(321, "", release=release)
-        assert outcome.response == status
-    else:
-        with pytest.raises(NativeDeliveryConflict, match="wbs_approval_required"):
-            await workflow.approve_decomposition(321, "", release=release)
+    naive_expiry = {
+        "marked_naive_expired": (-1, "EST5"),
+        "marked_naive_unexpired": (1, "CET-1"),
+    }.get(scenario)
+    with ExitStack() as cleanup:
+        if naive_expiry is not None:
+            minutes, timezone = naive_expiry
+            expiry = datetime.now(UTC) + timedelta(minutes=minutes)
+            approval.expires_at = expiry.replace(tzinfo=None)
+            # Restore TZ before refreshing the process timezone.
+            cleanup.callback(time.tzset)
+            cleanup.enter_context(monkeypatch.context()).setenv("TZ", timezone)
+            time.tzset()
+        status = await workflow.get_native_delivery(321, scope)
+        if expected_status == "ready_for_release":
+            outcome = await workflow.approve_decomposition(321, "", release=release)
+            assert outcome.response["status"] == "released"
+            assert outcome.response["child_wp_ids"] == [801]
+            workflow._op_writer.write_wbs.assert_awaited_once()
+            assert [event.event_type for event in transaction.staged_events] == [
+                EventTypes.PM_DECOMPOSE_COMPLETED,
+                EventTypes.PM_TASKS_READY_FOR_DEV,
+            ]
+        elif scenario in {"legacy_approved", "legacy_released"}:
+            outcome = await workflow.approve_decomposition(321, "", release=release)
+            assert outcome.response == status
+        else:
+            with pytest.raises(NativeDeliveryConflict, match="wbs_approval_required"):
+                await workflow.approve_decomposition(321, "", release=release)
     if expected_status != "ready_for_release":
         workflow._op_writer.write_wbs.assert_not_awaited()
         assert not transaction.staged_events
