@@ -400,10 +400,12 @@ function CreateGoalDialog({ workbench }: { workbench: Workbench }) {
 
 function CreateWorkItemDialog({ workbench }: { workbench: Workbench }) {
   const t = useTranslations("controlPlane");
+  const tExecutionPolicy = useTranslations("executionPolicy");
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [ownerAgentId, setOwnerAgentId] = useState("dev-agent");
+  const [approvalRequired, setApprovalRequired] = useState(false);
   const isCreating = workbench.workItemActionId === "create";
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -414,10 +416,12 @@ function CreateWorkItemDialog({ workbench }: { workbench: Workbench }) {
       title: cleanedTitle,
       description: description.trim(),
       owner_agent_id: ownerAgentId.trim() || undefined,
+      ...(approvalRequired && { approval_required: true }),
     });
     setTitle("");
     setDescription("");
     setOwnerAgentId("dev-agent");
+    setApprovalRequired(false);
     setOpen(false);
   }
 
@@ -462,6 +466,15 @@ function CreateWorkItemDialog({ workbench }: { workbench: Workbench }) {
               onChange={(event) => setOwnerAgentId(event.target.value)}
             />
           </div>
+          <label className="flex items-start gap-2 text-sm font-medium">
+            <input
+              className="mt-0.5"
+              type="checkbox"
+              checked={approvalRequired}
+              onChange={(event) => setApprovalRequired(event.target.checked)}
+            />
+            {tExecutionPolicy("approvalRequired")}
+          </label>
           <DialogFooter>
             <Button type="submit" disabled={isCreating || !title.trim()}>
               {isCreating ? (
