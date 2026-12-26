@@ -6,10 +6,12 @@ import math
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import and_, case, func, or_, select, true
+from sqlalchemy import and_, case, func, or_, select, true, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.sql.selectable import Subquery
+from sqlalchemy.sql.selectable import ScalarSelect, Subquery
 
+from .domain.agent_wakeup_adapter import SCHEDULED_HEARTBEAT
+from .domain.approval_request import NATIVE_WBS_REVIEW
 from .execution_models import ExecutionLeaseTable, ExecutionReservationTable
 from .outcome_models import OutcomeAcceptanceTable
 from .tables import (
@@ -44,12 +46,87 @@ def _p95(values: list[float]) -> float | None:
     return values[max(0, math.ceil(0.95 * len(values)) - 1)]
 
 
+def _approval_blocked(company_id: str, captured_at: datetime) -> ScalarSelect[int]:
+    approval = ApprovalRequestTable
+    work = WorkItemTable
+    run = AgentRunTable
+    approval_metadata = approval.metadata_json
+    # The -> operator distinguishes a missing key from JSON null.
+    approval_key = approval_metadata.op("->")
+    snapshot_path = ("reviewed_parameters", "work_item")
+    snapshot = approval_key("reviewed_parameters").op("->")("work_item")
+    snapshot_matches = and_(
+        approval_metadata[(*snapshot_path, "company_id")].as_string() == work.company_id,
+        approval_metadata[(*snapshot_path, "work_item_id")].as_string() == work.work_item_id,
+        snapshot.op("->")("owner_agent_id").is_not(None),
+        approval_metadata[(*snapshot_path, "owner_agent_id")]
+        .as_string()
+        .is_not_distinct_from(work.owner_agent_id),
+    )
+    execution_namespace = approval_metadata["execution_namespace"].as_string()
+    approval_unexpired = approval.expires_at > captured_at
+    intakes = select(run.run_id, run.work_item_id, run.goal_id, run.trace_id).where(
+        run.company_id == company_id,
+        func.trim(run.trace_id) != "",
+        run.agent_id == "requirement-manager",
+        run.status == "succeeded",
+        run.input_event[("payload", "trigger")].as_string() == "work_item_run",
+        run.input_event[("payload", "input", "action")].as_string() == "ingest",
+    )
+    return (
+        select(func.count(approval.work_item_id.distinct()))
+        .select_from(approval)
+        .join(
+            work,
+            and_(
+                approval.work_item_id == work.work_item_id,
+                approval.company_id == work.company_id,
+                approval.goal_id.is_not_distinct_from(work.goal_id),
+            ),
+        )
+        .where(
+            approval.company_id == company_id,
+            approval.status == "pending",
+            approval_key("consumed_execution_id").is_(None),
+            approval_key("heartbeat_review_version").is_(None),
+            execution_namespace.is_distinct_from(SCHEDULED_HEARTBEAT),
+            or_(
+                and_(
+                    work.status == "awaiting_approval",
+                    approval.category == "technical",
+                    approval_metadata["execution_intent_hash"].as_string() != "",
+                    approval_key(NATIVE_WBS_REVIEW).is_(None),
+                    approval_unexpired,
+                    or_(
+                        and_(snapshot.is_(None), work.owner_agent_id == approval.source_agent_id),
+                        snapshot_matches,
+                    ),
+                ),
+                and_(
+                    work.status.in_(("queued", "ready", "running", "blocked", "awaiting_approval")),
+                    approval.category == "customer",
+                    approval.source_agent_id == "pjm-agent",
+                    approval.requested_by == "agent:pjm-agent",
+                    approval_key("execution_intent_hash").is_(None),
+                    approval_key("reviewed_intent_hash").is_(None),
+                    approval_metadata[(NATIVE_WBS_REVIEW, "intent_hash")].as_string() != "",
+                    tuple_(
+                        approval.run_id, approval.work_item_id, approval.goal_id, approval.trace_id
+                    ).in_(intakes),
+                    or_(approval.expires_at.is_(None), approval_unexpired),
+                ),
+            ),
+        )
+        .correlate(None)
+        .scalar_subquery()
+    )
+
+
 def _work_item_totals(company_id: str, captured_at: datetime) -> Subquery:
     work = WorkItemTable
     run = AgentRunTable
-    review = OutcomeAcceptanceTable
+    outcome = OutcomeAcceptanceTable
     artifact = ArtifactTable
-    approval = ApprovalRequestTable
     ranked_runs = (
         select(
             run.run_id,
@@ -67,43 +144,29 @@ def _work_item_totals(company_id: str, captured_at: datetime) -> Subquery:
         .subquery()
     )
     latest = ranked_runs.c
-    acceptance_id = work.metadata_json["acceptance_id"].as_string()
-    approval_unexpired = approval.expires_at > captured_at
-    approval_blocked = (
-        select(func.count(approval.work_item_id.distinct()))
-        .select_from(approval)
-        .join(
-            work,
-            and_(
-                approval.work_item_id == work.work_item_id,
-                approval.company_id == work.company_id,
-                approval.goal_id.is_not_distinct_from(work.goal_id),
-            ),
+    ranked_reviews = (
+        select(
+            outcome.acceptance_id,
+            outcome.company_id,
+            outcome.work_item_id,
+            outcome.run_id,
+            outcome.artifact_id,
+            outcome.artifact_hash,
+            outcome.verdict,
+            func.row_number()
+            .over(
+                partition_by=outcome.work_item_id,
+                order_by=(outcome.created_at.desc(), outcome.acceptance_id.desc()),
+            )
+            .label("rank"),
         )
-        .where(
-            approval.company_id == company_id,
-            approval.status == "pending",
-            or_(
-                and_(
-                    work.status == "awaiting_approval",
-                    work.owner_agent_id == approval.source_agent_id,
-                    approval.category == "technical",
-                    approval.metadata_json["execution_intent_hash"].as_string() != "",
-                    approval_unexpired,
-                ),
-                and_(
-                    work.status.in_(("queued", "ready", "running", "blocked", "awaiting_approval")),
-                    approval.category == "customer",
-                    approval.source_agent_id == "pjm-agent",
-                    approval.requested_by == "agent:pjm-agent",
-                    approval.metadata_json[("native_wbs_review", "intent_hash")].as_string() != "",
-                    or_(approval.expires_at.is_(None), approval_unexpired),
-                ),
-            ),
-        )
-        .correlate(None)
-        .scalar_subquery()
+        .where(outcome.company_id == company_id)
+        .subquery()
     )
+    review = ranked_reviews.c
+    acceptance_id = work.metadata_json["acceptance_id"].as_string()
+    review_id = func.coalesce(work.metadata_json["last_outcome_review_id"].as_string(), acceptance_id)
+
     return (
         select(
             func.count().filter(latest.attempted == 1).label("attempted"),
@@ -121,19 +184,19 @@ def _work_item_totals(company_id: str, captured_at: datetime) -> Subquery:
             .label("rejected"),
             func.count().filter(work.status == "failed").label("failed"),
             func.count().filter(work.status == "cancelled").label("cancelled"),
-            approval_blocked.label("approval_blocked"),
+            _approval_blocked(company_id, captured_at).label("approval_blocked"),
         )
         .select_from(work)
         .outerjoin(ranked_runs, and_(latest.work_item_id == work.work_item_id, latest.rank == 1))
         .outerjoin(
-            review,
+            ranked_reviews,
             and_(
-                review.acceptance_id
-                == func.coalesce(
-                    work.metadata_json["last_outcome_review_id"].as_string(), acceptance_id
-                ),
                 review.company_id == work.company_id,
                 review.work_item_id == work.work_item_id,
+                or_(
+                    review.acceptance_id == review_id,
+                    and_(review_id.is_(None), review.rank == 1),
+                ),
                 review.run_id == latest.run_id,
                 latest.status == "succeeded",
                 work.status.not_in(("failed", "cancelled")),
