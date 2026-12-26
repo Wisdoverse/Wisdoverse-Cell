@@ -428,3 +428,20 @@ The single-policy median rose with four clients despite a lower median claim tim
 The shared host and small samples limit timing comparisons.
 Up to 512 policies share two budget reads. Distinct prices can still produce one result per charge.
 These checks omit network sockets, remote providers, migrated production data and deployment acceptance.
+
+## Run evidence at equal timestamps
+
+Each snapshot includes up to 100 approvals, 100 budget usage records and
+100 audit events for one company and run. Each query orders rows by
+creation time, then by its primary ID, both descending. The database applies
+the limit after sorting. IDs break ties within the database collation.
+They do not establish which event happened first.
+
+The [ordering tests](../../tests/control_plane/test_run_evidence_order.py)
+reverse insertion order for two tied rows and for 101 rows with one newer
+record. The newer record has the lowest ID. PostgreSQL and SQLite must
+return the same expected IDs in both layouts.
+
+On PostgreSQL 18.7, reversing the inserts previously changed which tied
+records appeared at the cutoff. The new queries produced identical lists
+for both layouts. Existing artifacts retain their original content and hashes.
