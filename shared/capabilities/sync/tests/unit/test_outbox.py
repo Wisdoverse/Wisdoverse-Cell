@@ -1,15 +1,29 @@
 """Sync outbox unit tests."""
 
+from asyncio import CancelledError
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from structlog import wrap_logger
+from structlog.processors import format_exc_info
+from structlog.testing import LogCapture
 
+from shared.capabilities.sync.core import application_facade, outbox_delivery_use_cases
 from shared.capabilities.sync.core.sync_ports import SyncEventOutboxStore
 from shared.capabilities.sync.db.repository import SyncEventOutboxRepository
 from shared.capabilities.sync.models import SyncEventOutbox
 from shared.capabilities.sync.service.agent import SyncModule
 from shared.schemas.event import Event, EventTypes
+
+
+@pytest.fixture
+def outbox_logs(monkeypatch):
+    capture = LogCapture()
+    logger = wrap_logger(None, processors=[format_exc_info, capture])
+    monkeypatch.setattr(application_facade, "logger", logger)
+    monkeypatch.setattr(outbox_delivery_use_cases, "logger", logger)
+    return capture.entries
 
 
 def _outbox_row(**overrides):
@@ -103,9 +117,20 @@ async def test_publish_pending_sync_events_marks_success():
 
 
 @pytest.mark.asyncio
-async def test_runtime_result_is_accepted_after_staging_when_broker_is_down():
+@pytest.mark.parametrize(
+    ("publish_result", "failure_reason"),
+    [
+        pytest.param(False, "event_bus_publish_returned_false", id="rejected"),
+        pytest.param(
+            RuntimeError("provider publish detail"), "sync_event_publish_failed", id="raised"
+        ),
+    ],
+)
+async def test_runtime_result_is_accepted_after_staging_when_broker_is_down(
+    publish_result, failure_reason, outbox_logs
+):
     publisher = MagicMock()
-    publisher.publish = AsyncMock(return_value=False)
+    publisher.publish = AsyncMock(side_effect=[publish_result])
     outbox_store = FakeSyncEventOutboxStore()
     agent = SyncModule(
         db=AsyncMock(),
@@ -122,19 +147,24 @@ async def test_runtime_result_is_accepted_after_staging_when_broker_is_down():
     assert await agent.publish_event_via_outbox(event) is True
 
     assert outbox_store.added == [event]
-    assert outbox_store.failed == [(event.event_id, "event_bus_publish_returned_false")]
+    assert outbox_store.published == []
+    assert outbox_store.failed == [(event.event_id, failure_reason)]
+    assert "provider publish detail" not in repr(outbox_logs)
 
 
 @pytest.mark.asyncio
-async def test_publish_pending_sync_events_marks_failure_and_continues():
+async def test_publish_pending_sync_events_marks_failure_and_continues(outbox_logs):
     bus = MagicMock()
     bus.publish = AsyncMock(return_value=True)
     publisher = MagicMock()
-    publisher.publish = AsyncMock(side_effect=[RuntimeError("broker down"), True])
+    publisher.publish = AsyncMock(
+        side_effect=[RuntimeError("provider publish detail"), False, True]
+    )
 
     failed_row = _outbox_row(event_id="evt_failed")
+    rejected_row = _outbox_row(event_id="evt_rejected")
     ok_row = _outbox_row(event_id="evt_ok")
-    outbox_store = FakeSyncEventOutboxStore(rows=[failed_row, ok_row])
+    outbox_store = FakeSyncEventOutboxStore(rows=[failed_row, rejected_row, ok_row])
     agent = SyncModule(
         db=AsyncMock(),
         bus=bus,
@@ -142,13 +172,100 @@ async def test_publish_pending_sync_events_marks_failure_and_continues():
         outbox_store=outbox_store,
     )
 
-    result = await agent.publish_pending_sync_events(limit=2)
+    result = await agent.publish_pending_sync_events(limit=3)
+
+    assert publisher.publish.await_count == 3
+    bus.publish.assert_not_awaited()
+    assert outbox_store.failed == [
+        ("evt_failed", "sync_event_publish_failed"),
+        ("evt_rejected", "event_bus_publish_returned_false"),
+    ]
+    assert outbox_store.published == ["evt_ok"]
+    assert result == {"total": 3, "published": 1, "failed": 2}
+    assert "provider publish detail" not in repr(outbox_logs)
+
+
+@pytest.mark.asyncio
+async def test_publish_pending_sync_events_preserves_counts_when_receipt_writes_fail(
+    monkeypatch, outbox_logs
+):
+    publisher = MagicMock()
+    publisher.publish = AsyncMock(side_effect=[RuntimeError("provider publish detail"), True])
+    outbox_store = FakeSyncEventOutboxStore(
+        rows=[_outbox_row(event_id="evt_failed"), _outbox_row(event_id="evt_accepted")]
+    )
+    mark_failed = AsyncMock(side_effect=RuntimeError("failed receipt detail"))
+    mark_published = AsyncMock(side_effect=RuntimeError("published receipt detail"))
+    monkeypatch.setattr(outbox_store, "mark_failed", mark_failed)
+    monkeypatch.setattr(outbox_store, "mark_published", mark_published)
+    agent = SyncModule(
+        db=AsyncMock(),
+        bus=MagicMock(),
+        event_publisher=publisher,
+        outbox_store=outbox_store,
+    )
+
+    result = await agent.publish_pending_sync_events()
 
     assert publisher.publish.await_count == 2
-    bus.publish.assert_not_awaited()
-    assert outbox_store.failed[0][0] == "evt_failed"
-    assert outbox_store.published == ["evt_ok"]
     assert result == {"total": 2, "published": 1, "failed": 1}
+    mark_published.assert_awaited_once_with("evt_accepted")
+    logged = repr(outbox_logs)
+    assert "provider publish detail" not in logged
+    assert "failed receipt detail" not in logged
+    assert "published receipt detail" not in logged
+    mark_failed.assert_awaited_once_with("evt_failed", "sync_event_publish_failed")
+
+
+@pytest.mark.asyncio
+async def test_publish_sync_event_via_outbox_reraises_original_publisher_exception():
+    error = RuntimeError("provider publish detail")
+    publisher = MagicMock()
+    publisher.publish = AsyncMock(side_effect=error)
+    outbox_store = FakeSyncEventOutboxStore()
+    agent = SyncModule(
+        db=AsyncMock(),
+        bus=MagicMock(),
+        event_publisher=publisher,
+        outbox_store=outbox_store,
+    )
+    event = Event.create(
+        event_type=EventTypes.SYNC_COMPLETED,
+        source_agent="sync-module",
+        payload={"scope": "openproject", "synced_count": 1, "errors": []},
+    )
+
+    with pytest.raises(RuntimeError) as raised:
+        await agent.publish_sync_event_via_outbox(event)
+
+    assert raised.value is error
+    assert outbox_store.added == [event]
+    assert outbox_store.published == []
+    assert outbox_store.failed == [(event.event_id, "sync_event_publish_failed")]
+
+
+@pytest.mark.asyncio
+async def test_publish_pending_sync_events_propagates_cancellation():
+    cancelled = CancelledError()
+    publisher = MagicMock()
+    publisher.publish = AsyncMock(side_effect=[cancelled, True])
+    outbox_store = FakeSyncEventOutboxStore(
+        rows=[_outbox_row(), _outbox_row(event_id="evt_next")]
+    )
+    agent = SyncModule(
+        db=AsyncMock(),
+        bus=MagicMock(),
+        event_publisher=publisher,
+        outbox_store=outbox_store,
+    )
+
+    with pytest.raises(CancelledError) as raised:
+        await agent.publish_pending_sync_events()
+
+    assert raised.value is cancelled
+    publisher.publish.assert_awaited_once()
+    assert outbox_store.published == []
+    assert outbox_store.failed == []
 
 
 @pytest.mark.asyncio

@@ -3,11 +3,15 @@ Unit Tests - SyncEngine
 
 Core SyncEngine tests using mocked OpenProject and Bitable clients.
 """
-from contextlib import asynccontextmanager
+
+from asyncio import CancelledError
+from contextlib import asynccontextmanager, nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from structlog.processors import format_exc_info
+from structlog.testing import capture_logs
 
 from shared.capabilities.sync.core import (
     FeishuBitableSyncEngine,
@@ -17,7 +21,7 @@ from shared.capabilities.sync.core.api_use_cases import SyncApiUseCase
 from shared.capabilities.sync.core.engine import SyncEngine
 from shared.capabilities.sync.core.mapper import DataMapper
 from shared.capabilities.sync.service.agent import SyncModule
-from shared.schemas.event import EventTypes
+from shared.schemas.event import Event, EventTypes
 
 
 class FakeSyncLockStore:
@@ -35,7 +39,7 @@ class FakeSyncLockStore:
 class FakeFeishuBitableSyncOperation:
     def __init__(self):
         self.subtasks: list[dict] = []
-        self.staged_events: list[object] = []
+        self.staged_events: list[Event] = []
         self.completed: list[dict] = []
 
     async def create_log(self, sync_type: str, status: str) -> object:
@@ -72,31 +76,14 @@ class FakeFeishuBitableSyncOperation:
             }
         )
 
-    async def stage_event(self, event: object) -> None:
+    async def stage_event(self, event: Event) -> None:
         self.staged_events.append(event)
-
-
-class FakeFeishuBitableSyncStore:
-    def __init__(self):
-        self.operation = FakeFeishuBitableSyncOperation()
-        self.published_event_ids: list[str] = []
-        self.failed_events: list[tuple[str, str]] = []
-
-    @asynccontextmanager
-    async def transaction(self):
-        yield self.operation
-
-    async def mark_event_published(self, event_id: str) -> None:
-        self.published_event_ids.append(event_id)
-
-    async def mark_event_failed(self, event_id: str, error: str) -> None:
-        self.failed_events.append((event_id, error))
 
 
 class FakeOpenProjectSyncOperation:
     def __init__(self):
         self.mappings_by_op_id: dict[int, SimpleNamespace] = {}
-        self.staged_events: list[object] = []
+        self.staged_events: list[Event] = []
         self.completed: list[dict] = []
 
     async def create_log(self, sync_type: str, status: str) -> object:
@@ -127,19 +114,39 @@ class FakeOpenProjectSyncOperation:
         mapping.feishu_record_id = record_id
         mapping.title = title
 
-    async def stage_event(self, event: object) -> None:
+    async def stage_event(self, event: Event) -> None:
         self.staged_events.append(event)
 
 
-class FakeOpenProjectSyncStore:
-    def __init__(self):
-        self.operation = FakeOpenProjectSyncOperation()
-        self.published_event_ids: list[str] = []
-        self.failed_events: list[tuple[str, str]] = []
+class FakeSyncStore:
+    def __init__(self, operation):
+        self.operation = operation
+        self.committed_events: list[Event] = []
+        self.published_attempts: list[str] = []
+        self.failed_attempts: list[tuple[str, str]] = []
+        self.mark_published_error: BaseException | None = None
+        self.mark_failed_error: BaseException | None = None
 
     @asynccontextmanager
     async def transaction(self):
+        before = len(self.operation.staged_events)
         yield self.operation
+        self.committed_events.extend(self.operation.staged_events[before:])
+
+    async def mark_event_published(self, event_id: str) -> None:
+        self.published_attempts.append(event_id)
+        if self.mark_published_error is not None:
+            raise self.mark_published_error
+
+    async def mark_event_failed(self, event_id: str, error: str) -> None:
+        self.failed_attempts.append((event_id, error))
+        if self.mark_failed_error is not None:
+            raise self.mark_failed_error
+
+
+class FakeOpenProjectSyncStore(FakeSyncStore):
+    def __init__(self):
+        super().__init__(FakeOpenProjectSyncOperation())
 
     async def reserve_create(self, op_id: int, project_id: int | None, target: str) -> int | None:
         assert op_id not in self.operation.mappings_by_op_id
@@ -148,12 +155,6 @@ class FakeOpenProjectSyncStore:
             feishu_record_id=None, bitable_target=target,
         )
         return op_id
-
-    async def mark_event_published(self, event_id: str) -> None:
-        self.published_event_ids.append(event_id)
-
-    async def mark_event_failed(self, event_id: str, error: str) -> None:
-        self.failed_events.append((event_id, error))
 
 
 @pytest.fixture
@@ -178,7 +179,7 @@ def fake_lock_store():
 
 @pytest.fixture
 def fake_feishu_bitable_store():
-    return FakeFeishuBitableSyncStore()
+    return FakeSyncStore(FakeFeishuBitableSyncOperation())
 
 
 @pytest.fixture
@@ -312,116 +313,6 @@ async def test_openproject_sync_updates_existing_mapping(
 
 
 @pytest.mark.asyncio
-async def test_openproject_sync_preserves_trace_id_on_decompose_event(
-    fake_openproject_store,
-    fake_lock_store,
-    mock_op_client,
-    mock_bitable,
-):
-    """OpenProject-to-PJM handoff events inherit the sync trigger trace ID."""
-    event_publisher = AsyncMock()
-    engine = OpenProjectSyncEngine(
-        sync_store=fake_openproject_store,
-        lock_store=fake_lock_store,
-        op_client=mock_op_client,
-        bitable=mock_bitable,
-        event_publisher=event_publisher,
-        decompose_filter=lambda project_id: project_id == 1,
-    )
-    mock_op_client.get_all_work_packages.return_value = [
-        {
-            "id": 101,
-            "subject": "Feature X",
-            "_links": {
-                "project": {"title": "Project"},
-                "status": {"title": "New"},
-                "type": {"title": "Feature"},
-                "assignee": {"href": "/api/v3/users/7"},
-            },
-            "percentageDone": 0,
-            "description": {"raw": "Description"},
-        }
-    ]
-    mock_bitable.create_record.return_value = "rec_101"
-
-    with patch("shared.capabilities.sync.core.openproject.engine.data_mapper") as mock_mapper:
-        wp_data = MagicMock()
-        wp_data.op_id = 101
-        wp_data.project_id = 1
-        wp_data.title = "Feature X"
-        wp_data.description = "Description"
-        wp_data.parent_id = None
-        wp_data.assignee = "Owner"
-        mock_mapper.op_to_work_package_data.return_value = wp_data
-        mock_mapper.work_package_to_feishu_fields.return_value = {"task": "Feature X"}
-
-        result = await engine.sync_to_bitable(trace_id="trace-sync-op")
-
-    assert result["status"] == "success"
-    published_event = event_publisher.publish.await_args.args[0]
-    assert published_event.event_type == "sync.task-needs-decompose"
-    assert published_event.metadata.trace_id == "trace-sync-op"
-
-
-@pytest.mark.asyncio
-async def test_openproject_sync_stages_decompose_event_before_publish(
-    fake_openproject_store,
-    fake_lock_store,
-    mock_op_client,
-    mock_bitable,
-):
-    """OpenProject-to-PJM handoff events are staged in the Sync outbox."""
-    event_publisher = AsyncMock()
-    engine = OpenProjectSyncEngine(
-        sync_store=fake_openproject_store,
-        lock_store=fake_lock_store,
-        op_client=mock_op_client,
-        bitable=mock_bitable,
-        event_publisher=event_publisher,
-        decompose_filter=lambda project_id: project_id == 1,
-    )
-    engine._mark_sync_event_published = AsyncMock()
-    engine._mark_sync_event_failed = AsyncMock()
-    mock_op_client.get_all_work_packages.return_value = [
-        {
-            "id": 101,
-            "subject": "Feature X",
-            "_links": {
-                "project": {"title": "Project"},
-                "status": {"title": "New"},
-                "type": {"title": "Feature"},
-                "assignee": {"href": "/api/v3/users/7"},
-            },
-            "percentageDone": 0,
-            "description": {"raw": "Description"},
-        }
-    ]
-    mock_bitable.create_record.return_value = "rec_101"
-
-    with patch("shared.capabilities.sync.core.openproject.engine.data_mapper") as mock_mapper:
-        wp_data = MagicMock()
-        wp_data.op_id = 101
-        wp_data.project_id = 1
-        wp_data.title = "Feature X"
-        wp_data.description = "Description"
-        wp_data.parent_id = None
-        wp_data.assignee = "Owner"
-        mock_mapper.op_to_work_package_data.return_value = wp_data
-        mock_mapper.work_package_to_feishu_fields.return_value = {"task": "Feature X"}
-
-        result = await engine.sync_to_bitable(trace_id="trace-sync-op")
-
-    assert result["status"] == "success"
-    assert len(fake_openproject_store.operation.staged_events) == 1
-    staged_event = fake_openproject_store.operation.staged_events[0]
-    assert staged_event.event_type == EventTypes.SYNC_TASK_NEEDS_DECOMPOSE
-    assert staged_event.metadata.trace_id == "trace-sync-op"
-    event_publisher.publish.assert_awaited_once_with(staged_event)
-    engine._mark_sync_event_published.assert_awaited_once_with(staged_event)
-    engine._mark_sync_event_failed.assert_not_awaited()
-
-
-@pytest.mark.asyncio
 async def test_openproject_member_map_config_is_injected(
     fake_openproject_store,
     fake_lock_store,
@@ -532,40 +423,133 @@ async def test_feishu_bitable_sync_rolls_up_parent_progress(
 
 
 @pytest.mark.asyncio
-async def test_feishu_bitable_sync_publishes_staged_progress_event(
-    fake_lock_store,
-    fake_feishu_bitable_store,
-    mock_op_client,
-    mock_bitable,
+@pytest.mark.parametrize("scope", ["openproject", "feishu_bitable"])
+@pytest.mark.parametrize(
+    ("case", "failure_reason"),
+    [
+        ("accepted", None),
+        ("rejected", "sync_event_publish_rejected"),
+        ("publisher_error", "sync_event_publish_failed"),
+        ("mark_published_error", None),
+        ("mark_failed_error", "sync_event_publish_failed"),
+        ("missing_publisher", None),
+        ("cancelled", None),
+        ("mark_published_cancelled", None),
+        ("mark_failed_cancelled", "sync_event_publish_rejected"),
+    ],
+)
+async def test_sync_event_delivery_after_commit(
+    scope, case, failure_reason, fake_lock_store, fake_openproject_store,
+    fake_feishu_bitable_store, mock_op_client, mock_bitable,
 ):
-    """Feishu progress updates are staged before post-commit publishing."""
+    provider_sentinel = "synthetic-publisher-private-error"
+    store_sentinel = "synthetic-store-private-error"
     publisher = AsyncMock()
-    engine = FeishuBitableSyncEngine(
-        sync_store=fake_feishu_bitable_store,
-        lock_store=fake_lock_store,
-        op_client=mock_op_client,
-        bitable=mock_bitable,
-        event_publisher=publisher,
-    )
-    mock_bitable.list_all_records.return_value = [
-        {
-            "record_id": "rec_done",
-            "fields": {
-                DataMapper.FIELD_PARENT_OP_ID: 123.0,
-                DataMapper.FIELD_SUBTASK_STATUS: "完成",
-            },
-        }
-    ]
+    event_publisher = None if case == "missing_publisher" else publisher
 
-    result = await engine.sync_progress_to_openproject(trace_id="trace-sync")
+    if scope == "openproject":
+        store = fake_openproject_store
+        mock_op_client.get_all_work_packages.return_value = [
+            {
+                "id": 101,
+                "subject": "Feature X",
+                "_links": {
+                    "project": {"href": "/api/v3/projects/1", "title": "Project"},
+                    "type": {"title": "Feature"},
+                },
+            }
+        ]
+        engine = OpenProjectSyncEngine(
+            sync_store=store,
+            lock_store=fake_lock_store,
+            op_client=mock_op_client,
+            bitable=mock_bitable,
+            event_publisher=event_publisher,
+            decompose_filter=lambda project_id: project_id == 1,
+        )
+        sync = engine.sync_to_bitable
+        event_type = EventTypes.SYNC_TASK_NEEDS_DECOMPOSE
+    else:
+        store = fake_feishu_bitable_store
+        mock_bitable.list_all_records.return_value = [
+            {
+                "record_id": "rec_done",
+                "fields": {
+                    DataMapper.FIELD_PARENT_OP_ID: 123.0,
+                    DataMapper.FIELD_SUBTASK_STATUS: "完成",
+                },
+            }
+        ]
+        engine = FeishuBitableSyncEngine(
+            sync_store=store,
+            lock_store=fake_lock_store,
+            op_client=mock_op_client,
+            bitable=mock_bitable,
+            event_publisher=event_publisher,
+        )
+        sync = engine.sync_progress_to_openproject
+        event_type = EventTypes.SYNC_PROGRESS_UPDATED
 
-    assert result["status"] == "success"
-    [staged_event] = fake_feishu_bitable_store.operation.staged_events
-    assert staged_event.event_type == EventTypes.SYNC_PROGRESS_UPDATED
-    assert staged_event.metadata.trace_id == "trace-sync"
-    publisher.publish.assert_awaited_once_with(staged_event)
-    assert fake_feishu_bitable_store.published_event_ids == [staged_event.event_id]
-    assert fake_feishu_bitable_store.failed_events == []
+    publish_observations = []
+
+    async def publish(_event):
+        publish_observations.append(
+            (
+                store.committed_events.copy(),
+                store.published_attempts.copy(),
+                store.failed_attempts.copy(),
+            )
+        )
+        if case in {"publisher_error", "mark_failed_error"}:
+            raise RuntimeError(provider_sentinel)
+        if case == "cancelled":
+            raise CancelledError()
+        return case not in {"rejected", "mark_failed_cancelled"}
+
+    publisher.publish.side_effect = publish
+    if case == "mark_published_error":
+        store.mark_published_error = RuntimeError(store_sentinel)
+    if case == "mark_failed_error":
+        store.mark_failed_error = RuntimeError(store_sentinel)
+    if case == "mark_published_cancelled":
+        store.mark_published_error = CancelledError()
+    if case == "mark_failed_cancelled":
+        store.mark_failed_error = CancelledError()
+
+    cancellation = pytest.raises(CancelledError) if case.endswith("cancelled") else nullcontext()
+    with capture_logs(processors=[format_exc_info]) as logs, cancellation:
+        assert await sync(trace_id="trace-sync") == {"status": "success", "processed": 1, "errors": []}
+
+    assert len(fake_lock_store.released) == 1
+    [sync_log] = store.operation.completed
+    assert sync_log["records_processed"] == 1
+    assert sync_log["error"] is None
+    assert store.committed_events == store.operation.staged_events
+    if case == "missing_publisher":
+        publisher.publish.assert_not_awaited()
+        assert [event.event_type for event in store.committed_events] == (
+            [] if scope == "openproject" else [event_type]
+        )
+        assert store.published_attempts == []
+        assert store.failed_attempts == []
+    else:
+        [staged_event] = store.committed_events
+        assert staged_event.event_type == event_type
+        assert staged_event.metadata.trace_id == "trace-sync"
+        publisher.publish.assert_awaited_once_with(staged_event)
+        assert publish_observations == [([staged_event], [], [])]
+        assert store.published_attempts == (
+            [staged_event.event_id] if case == "accepted" or case.startswith("mark_published") else []
+        )
+        assert store.failed_attempts == (
+            [(staged_event.event_id, failure_reason)] if failure_reason is not None else []
+        )
+
+    if not case.endswith("cancelled") and (failure_reason is not None or case == "mark_published_error"):
+        assert any(log["log_level"] in {"warning", "error"} for log in logs)
+    for sentinel in (provider_sentinel, store_sentinel):
+        assert sentinel not in repr(logs)
+        assert all(sentinel not in reason for _, reason in store.failed_attempts)
 
 
 @pytest.mark.asyncio

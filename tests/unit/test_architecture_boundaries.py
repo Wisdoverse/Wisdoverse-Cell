@@ -707,7 +707,7 @@ def test_sync_mapper_uses_domain_value_objects_and_typed_ports() -> None:
     assert "rollup.progress_percent" in feishu_source
     assert "EventTypes.SYNC_PROGRESS_UPDATED" in feishu_source
     assert "await store.stage_event(progress_event)" in feishu_source
-    assert "await self._publish_staged_sync_event(event)" in feishu_source
+    assert "await publish_staged_sync_events(" in feishu_source
 
 
 def test_daily_progress_read_api_belongs_to_chat_agent_boundary() -> None:
@@ -5909,6 +5909,9 @@ def test_sync_events_have_durable_outbox_contract() -> None:
     outbox_use_case_source = Path(
         "shared/capabilities/sync/core/outbox_delivery_use_cases.py"
     ).read_text()
+    feishu_source = Path(
+        "shared/capabilities/sync/core/feishu_bitable/engine.py"
+    ).read_text()
     openproject_source = Path("shared/capabilities/sync/core/openproject/engine.py").read_text()
     engine_source = Path("shared/capabilities/sync/core/engine.py").read_text()
     port_source = Path("shared/capabilities/sync/core/sync_ports.py").read_text()
@@ -5927,7 +5930,8 @@ def test_sync_events_have_durable_outbox_contract() -> None:
     assert "def event_from_outbox" in outbox_use_case_source
     assert "await self._event_publisher.publish(event)" in outbox_use_case_source
     assert "await self.mark_event_published(event)" in outbox_use_case_source
-    assert "await self.mark_event_failed(event, exc)" in outbox_use_case_source
+    assert 'await self.mark_event_failed(event, "sync_event_publish_failed")' in outbox_use_case_source
+    assert "async def publish_staged_sync_events(" in outbox_use_case_source
     assert "async def publish_sync_event_via_outbox" in service_source
     assert "publish_pending_sync_events" in service_source
     assert "SyncEventOutboxRepository" not in service_source
@@ -5943,7 +5947,10 @@ def test_sync_events_have_durable_outbox_contract() -> None:
     assert "await self._event_bus.publish(event)" not in service_source
     assert "await store.stage_event(decompose_event)" in openproject_source
     assert "await self._outbox_repo.add(event)" in adapter_source
-    assert "await self._publish_staged_sync_event(event)" in openproject_source
+    for source in (openproject_source, feishu_source):
+        assert "await publish_staged_sync_events(" in source
+        assert "mark_event_published" not in source
+        assert "mark_event_failed" not in source
     assert "shared.infra.event_bus" not in openproject_source
     assert "shared.infra.event_bus" not in engine_source
     assert "`sync_agent_event_outbox`" in doc_source

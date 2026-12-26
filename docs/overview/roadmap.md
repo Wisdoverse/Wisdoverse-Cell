@@ -396,6 +396,12 @@ Each replay links the original Bitable record before requesting approval.
 The Sync runtime uses a one-connection pool in these tests and releases it before provider requests.
 A PostgreSQL case races three sessions per work package and checks that pending reservations block a downgrade.
 
+Both Sync engines publish staged events after commit.
+The [delivery tests](../../shared/capabilities/sync/tests/unit/test_engine.py) cover broker rejection, exceptions, receipt failures and cancellation.
+New failure receipts retain stable reasons without copying provider messages.
+The [retry tests](../../shared/capabilities/sync/tests/unit/test_outbox.py) check that one failed publication leaves later events deliverable.
+An accepted publication with a missing receipt can repeat. Consumers must still deduplicate by event ID.
+
 Assume OpenProject serves the same filtered set in stable order and reports its size accurately.
 Each validated page then adds its declared number of distinct IDs.
 Sync rejects a duplicate ID or a change in the declared total.
