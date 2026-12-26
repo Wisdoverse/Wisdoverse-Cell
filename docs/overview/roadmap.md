@@ -46,6 +46,10 @@ image also delivered two approved reports within the local pilot thresholds.
 The December [recurring-work evidence](../evidence/roadmap-engineering-baseline-2026-12-01.md#governed-recurring-work)
 records the measured scheduler scope and remaining pilot gates.
 
+The [frontend source count](../evidence/roadmap-engineering-baseline-2026-12-01.md#private-frontend-components)
+records 959 fewer implementation lines after removing unused private components.
+The overall reduction target remains open.
+
 The synthetic report operator can recover from a failed run, reassign and
 retry, reject evidence, reload and close only after acceptance. The v1
 company template exporter rejects a roster or portable budget set too large

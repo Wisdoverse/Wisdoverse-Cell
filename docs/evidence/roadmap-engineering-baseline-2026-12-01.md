@@ -86,6 +86,25 @@ print("source lines by extension", dict(sorted(source_lines.items())))
 
 A 50% reduction in the implementation source would leave **74,331 lines or fewer** under the same rules. Publish the test, documentation, lock file, and other text totals alongside each new source count.
 
+### Private frontend components
+
+The same counter measured the following revisions before documentation changes.
+The test column includes fixtures.
+
+| Revision | Implementation | Tests | Documentation | Locks | Generated | Other | All text |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `984d3ba` | 156,062 | 133,210 | 39,243 | 19,133 | 337 | 15,361 | 363,346 |
+| `984d3ba` with the private component removal | 155,103 | 133,210 | 39,243 | 18,982 | 337 | 15,358 | 362,233 |
+
+The frontend had no callers for the command palette, form adapter or switch.
+Removing those modules and unused component exports saved 959 implementation lines.
+The package manifest also dropped `cmdk`, `react-hook-form` and `@hookform/resolvers`.
+The lock file preserved every retained package version.
+
+This comparison isolates the deletion from concurrent work.
+It leaves 80,772 implementation lines above the original target.
+The count measures source size only.
+
 ## Invariant seed and current evidence
 
 The table identifies five invariants with existing regression cases. Each row describes the inputs those cases cover.
