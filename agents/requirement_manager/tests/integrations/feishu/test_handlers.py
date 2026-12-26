@@ -14,7 +14,10 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
+from structlog import wrap_logger
+from structlog.testing import LogCapture
 
+from agents.requirement_manager.integrations.feishu import card as card_module
 from agents.requirement_manager.integrations.feishu.bot import BotHandler
 from agents.requirement_manager.integrations.feishu.card import CardHandler
 from agents.requirement_manager.integrations.feishu.event import EventHandler
@@ -74,8 +77,7 @@ class TestCardHandler:
         )
         result = await handler.handle_action(data)
 
-        assert result["toast"]["type"] == "success"
-        assert "3" in result["toast"]["content"]
+        assert result["toast"] == {"type": "success", "content": "已确认 3 个需求"}
         assert "card" in result
         mock_requirement_agent.batch_confirm_requirements.assert_awaited_once()
 
@@ -90,8 +92,7 @@ class TestCardHandler:
         )
         result = await handler.handle_action(data)
 
-        assert result["toast"]["type"] == "success"
-        assert "2" in result["toast"]["content"]
+        assert result["toast"] == {"type": "success", "content": "已拒绝 2 个需求"}
         assert "card" in result
         mock_requirement_agent.batch_reject_requirements.assert_awaited_once()
 
@@ -566,7 +567,7 @@ class TestSignedCardDecisions:
                 "已拒绝: Test Requirement",
             ),
             ("batch_confirm_all", "batch_confirm_requirements", "confirmed_by", "已确认 3 个需求"),
-            ("batch_reject_all", "batch_reject_requirements", "rejected_by", "已拒绝 2 个需求"),
+            ("batch_reject_all", "batch_reject_requirements", "rejected_by", "已拒绝 2 个需求，1 个失败"),
         ],
     )
     @pytest.mark.parametrize("lookup_fails", [False, True], ids=["display_name", "directory_outage"])
@@ -587,7 +588,8 @@ class TestSignedCardDecisions:
 
         assert response.status_code == 200
         result = response.json()
-        assert result["toast"] == {"type": "success", "content": toast}
+        toast_type = "info" if action == "batch_reject_all" else "success"
+        assert result["toast"] == {"type": toast_type, "content": toast}
         assert result["card"]["type"] == "raw"
         assert open_id not in response.text
         card = json.dumps(result["card"]["data"], ensure_ascii=False)
@@ -599,6 +601,79 @@ class TestSignedCardDecisions:
         mutation = getattr(mock_requirement_agent, command)
         mutation.assert_awaited_once()
         assert mutation.await_args.kwargs[actor_key] == open_id
+
+    @pytest.mark.parametrize(
+        "decision, actor_key, verb",
+        [
+            pytest.param("confirm", "confirmed_by", "确认", id="confirm"),
+            pytest.param("reject", "rejected_by", "拒绝", id="reject"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "success_count, failed_count, toast_type",
+        [
+            pytest.param(1, 0, "success", id="one-success"),
+            pytest.param(1, 1, "info", id="two-partial"),
+            pytest.param(0, 3, "error", id="three-failed"),
+        ],
+    )
+    def test_signed_batch_card_renders_counts_without_result_rows(
+        self, post_signed_card, mock_requirement_agent, monkeypatch,
+        decision, actor_key, verb, success_count, failed_count, toast_type,
+    ):
+        open_id = "ou_SignedReviewer"
+        error = "private batch error detail"
+        total = success_count + failed_count
+        requirement_ids = [f"req_private_batch_{index}" for index in range(total)]
+        mutation = AsyncMock(return_value=[
+            {
+                "requirement_id": req_id,
+                "success": index < success_count,
+                "error": None if index < success_count else error,
+            }
+            for index, req_id in enumerate(requirement_ids)
+        ])
+        monkeypatch.setattr(mock_requirement_agent, f"batch_{decision}_requirements", mutation)
+        logs = LogCapture()
+        monkeypatch.setattr(card_module, "logger", wrap_logger(None, processors=[logs]))
+        reason = "out of scope"
+        payload = make_card_action(
+            action_type=f"batch_{decision}_all",
+            operator_open_id=open_id,
+            extra={"req_ids": requirement_ids, "reason": reason},
+        )
+
+        response = post_signed_card(payload)
+
+        assert response.status_code == 200
+        kwargs = {actor_key: open_id, "requirement_ids": requirement_ids}
+        if decision == "reject":
+            kwargs["reason"] = reason
+        mutation.assert_awaited_once_with(**kwargs)
+        for value in (open_id, error, *requirement_ids):
+            assert value not in response.text
+            assert value not in str(logs.entries)
+
+        result = response.json()
+        message = f"已{verb} {success_count} 个需求"
+        if failed_count:
+            message += f"，{failed_count} 个失败"
+        assert result["toast"] == {"type": toast_type, "content": message}
+        assert result["card"]["type"] == "raw"
+        card = json.dumps(result["card"]["data"], ensure_ascii=False)
+        assert f"**处理结果**: {success_count}/{total} 成功" in card
+        if not success_count:
+            assert result["card"]["data"]["header"]["template"] == "red"
+            assert "完成" not in result["card"]["data"]["header"]["title"]["content"]
+        if failed_count:
+            assert f"⚠️ {failed_count} 个需求处理失败" in card
+        else:
+            assert "个需求处理失败" not in card
+        assert [
+            (entry["success"], entry["failed"])
+            for entry in logs.entries
+            if entry["event"] == f"batch_{decision}_complete"
+        ] == [(success_count, failed_count)]
 
 
 # ──────────────────────────────────────────────

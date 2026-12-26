@@ -118,8 +118,24 @@ def mock_requirement_agent():
         {"id": "req_1", "title": "Req 1"},
         {"id": "req_2", "title": "Req 2"},
     ])
-    agent.batch_confirm_requirements = AsyncMock(return_value=(3, 0))
-    agent.batch_reject_requirements = AsyncMock(return_value=(2, 1))
+    def batch_confirm(requirement_ids, confirmed_by):
+        return [
+            {"requirement_id": req_id, "success": True, "error": None}
+            for req_id in requirement_ids
+        ]
+
+    def batch_reject(requirement_ids, reason, rejected_by):
+        return [
+            {
+                "requirement_id": req_id,
+                "success": index < 2,
+                "error": None if index < 2 else "需求不存在或已处理",
+            }
+            for index, req_id in enumerate(requirement_ids)
+        ]
+
+    agent.batch_confirm_requirements = AsyncMock(side_effect=batch_confirm)
+    agent.batch_reject_requirements = AsyncMock(side_effect=batch_reject)
     agent.get_meeting = AsyncMock(return_value=None)
 
     return agent
