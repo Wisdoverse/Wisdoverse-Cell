@@ -7,6 +7,7 @@ import { listControlPlaneAgents, type ControlPlaneAgentDefinition } from "@/enti
 import { ApiClientError } from "@/lib/api/client";
 import { Button } from "@/shared/ui/button";
 import { Input } from "@/shared/ui/input";
+import { Textarea } from "@/shared/ui/textarea";
 
 import {
   createCompanyKnowledge,
@@ -126,14 +127,15 @@ export function CompanyKnowledgePanel({ companyId }: { companyId: string }) {
         <p className="mt-1 text-sm text-muted-foreground">{t("description")}</p>
       </div>
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-      <div className="grid gap-3 md:grid-cols-2">
-        <Input aria-label={t("sourceArtifact")} value={artifactId} disabled={busy} onChange={(event) => {
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+        <Input className="col-span-full" aria-label={t("sourceArtifact")} value={artifactId} disabled={busy} onChange={(event) => {
           const value = event.target.value;
           if (record && value.trim() !== record.source_artifact_id) showRecord();
           setArtifactId(value);
         }} placeholder={t("sourceArtifactPlaceholder")} />
-        <div className="min-w-0 space-y-2">
-          <Input aria-label={t("readerRoles")} value={roleIds} disabled={busy} onChange={(event) => setRoleIds(event.target.value)} placeholder={t("readerRolesPlaceholder")} />
+        <div className="col-span-full min-w-0 space-y-2">
+          <label className="text-sm font-medium" htmlFor="knowledge-reader-roles">{t("readerRoles")}</label>
+          <Textarea id="knowledge-reader-roles" className="max-h-32 overflow-y-auto" value={roleIds} disabled={busy} onChange={(event) => setRoleIds(event.target.value)} placeholder={t("readerRolesPlaceholder")} />
           <Button type="button" variant="outline" disabled={busy || !companyId || readerRoleLookup?.status === "loading"} onClick={() => void loadReaderRoles()}>
             {t("loadReaderRoles")}
           </Button>

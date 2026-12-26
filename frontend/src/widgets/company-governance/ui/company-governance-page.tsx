@@ -20,7 +20,7 @@ export function CompanyGovernancePage() {
         <label htmlFor="governance-company-id" className="text-sm font-medium">{t("companyId")}</label>
         <Input id="governance-company-id" value={companyId} onChange={(event) => setCompanyId(event.target.value)} placeholder={t("companyIdPlaceholder")} />
       </div>
-      <div className="grid gap-5 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2 wrap-anywhere [&_button]:h-auto [&_button]:min-h-9 [&_button]:max-w-full [&_button]:whitespace-normal">
         <CompanyTemplatePanel companyId={scopedCompanyId} />
         <CompanyKnowledgePanel key={scopedCompanyId} companyId={scopedCompanyId} />
       </div>
