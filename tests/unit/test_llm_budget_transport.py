@@ -183,3 +183,66 @@ async def test_budget_bound_usage_rejects_duplicate_wire_fields(model, field, du
     assert requests == [("POST", ROUTES[model][1])]
     assert response.content[0].text == REPLY
     assert response.usage.reported is False
+
+
+@pytest.mark.parametrize(
+    ("model", "field", "value"),
+    [
+        pytest.param(OPENAI, "choices", [], id="openai-empty-choices"),
+        pytest.param(
+            OPENROUTER,
+            "choices",
+            [{
+                "index": 0,
+                "message": {"role": "assistant", "content": REPLY},
+                "finish_reason": "error",
+                "error": {"code": 502, "message": "Synthetic provider error"},
+            }],
+            id="openrouter-choice-error",
+        ),
+        pytest.param(
+            GEMINI,
+            "error",
+            {"code": 500, "message": "Synthetic provider error", "status": "INTERNAL"},
+            id="gemini-error-with-candidate",
+        ),
+        pytest.param(GEMINI, "candidates", None, id="gemini-missing-candidates"),
+    ],
+)
+async def test_budget_bound_usage_rejects_failed_response_envelopes(model, field, value):
+    response_validation_error = import_module("openai").APIResponseValidationError
+    body = reply(model, (11, 7))
+    if value is None:
+        del body[field]
+    else:
+        body[field] = value
+    with loopback(body) as (base_url, requests):
+        try:
+            response = await budget_bound_call(model, base_url)
+        except response_validation_error as exc:
+            assert exc.status_code == 200
+        else:
+            assert response.usage.reported is False
+        finally:
+            assert requests == [("POST", ROUTES[model][1])]
+
+
+async def test_budget_bound_usage_reports_tool_only_reply():
+    body = reply(OPENROUTER, (11, 7))
+    choice = body["choices"][0]
+    choice["finish_reason"] = "tool_calls"
+    choice["message"] = {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [{
+            "id": "call_local",
+            "type": "function",
+            "function": {"name": "inspect_status", "arguments": "{}"},
+        }],
+    }
+    with loopback(body) as (base_url, requests):
+        response = await budget_bound_call(OPENROUTER, base_url)
+    assert requests == [("POST", ROUTES[OPENROUTER][1])]
+    assert [(block.type, block.name) for block in response.content] == [("tool_use", "inspect_status")]
+    assert (response.usage.input_tokens, response.usage.output_tokens) == (11, 7)
+    assert response.usage.reported is True
