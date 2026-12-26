@@ -686,3 +686,62 @@ async def test_full_cost_sums_disjoint_run_and_usage_ledger_costs(
     metrics = await SqlAlchemyOperatingMetricsStore(cost_session).get_metrics(COMPANY, now=now)
     assert metrics["costs"]["full_cost_usd_total"] == 3
     assert metrics["costs"]["full_cost_usd_per_accepted_outcome"] == 3
+
+
+@pytest.mark.asyncio
+async def test_cost_reconciliation_preserves_coverage_and_company_scope(
+    cost_session: AsyncSession,
+) -> None:
+    now = datetime(2025, 1, 1, 12, tzinfo=UTC)
+    started_at = now - timedelta(minutes=1)
+    await _add_company(cost_session, COMPANY)
+    await _add_company(cost_session, OTHER_COMPANY)
+    cost_session.add_all(
+        [
+            _run(COMPANY, "run-reported-higher", started_at, cost=8, status="failed"),
+            _run(COMPANY, "run-usage-higher", started_at, cost=1),
+            _run(COMPANY, "run-zero-metered", started_at, cost=0),
+            _run(COMPANY, "run-zero-unmetered", started_at, cost=0),
+            _run(OTHER_COMPANY, "run-foreign", started_at, cost=64, status="failed"),
+            BudgetPolicyTable(
+                budget_id="budget-a", company_id=COMPANY, scope="company", period="daily",
+                limit_usd=100,
+            ),
+        ]
+    )
+    await cost_session.flush()
+    charges = (
+        ("run-reported-higher", 2),
+        ("run-usage-higher", 2),
+        ("run-usage-higher", 4),
+        ("run-zero-metered", 0),
+        (None, 8),
+        ("run-foreign", 16),
+    )
+    cost_session.add_all(
+        BudgetUsageTable(
+            usage_id=f"usage-{index}", company_id=COMPANY, budget_id="budget-a",
+            cost_usd=amount, model="m", run_id=run_id, created_at=now,
+        )
+        for index, (run_id, amount) in enumerate(charges)
+    )
+    await cost_session.flush()
+
+    store = SqlAlchemyOperatingMetricsStore(cost_session)
+    costs = (await store.get_metrics(COMPANY, now=now))["costs"]
+    assert costs["full_cost_usd_total"] == 8 + 6 + 8 + 16
+    assert costs["run_reported_cost_usd_total"] == 9
+    assert costs["deduplicated_budget_usage_usd_total"] == 32
+    assert costs["failed_run_reported_cost_usd"] == 8
+    assert costs["failed_run_budget_charges_usd"] == 2
+    assert costs["budget_usage_run_coverage"] == 4
+    assert costs["run_cost_coverage"] == 2
+    assert costs["unmetered_run_count"] == 1
+
+    foreign_costs = (await store.get_metrics(OTHER_COMPANY, now=now))["costs"]
+    assert foreign_costs["full_cost_usd_total"] == 64
+    assert foreign_costs["deduplicated_budget_usage_usd_total"] == 0
+    assert foreign_costs["failed_run_reported_cost_usd"] == 64
+    assert foreign_costs["failed_run_budget_charges_usd"] == 0
+    assert foreign_costs["budget_usage_run_coverage"] == 0
+    assert foreign_costs["run_cost_coverage"] == 1
