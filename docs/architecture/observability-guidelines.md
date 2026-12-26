@@ -71,6 +71,22 @@ Mirrors the senior-architect brief's 10-item observability list.
 5. Stack traces only at `error` and above, and only for unexpected
    exceptions.
 
+### HTTP request privacy
+
+Python agent apps use the registered route template in access logs and
+Prometheus labels. Unresolved routes use `unmatched`. Unrecognized HTTP
+methods use `OTHER`. Use these values in dashboards and alerts.
+
+The shared logger hashes top-level string fields `request_id` and `trace_id`
+with [hash_identifier](../../shared/observability/privacy.py). Use the same
+helper to look up a request. The short hash can collide. Never use it to
+authorize a request. HTTP headers and error responses retain the original IDs.
+
+The app factory suppresses duplicate Uvicorn access records and protocol
+traces. Shared request failures report the exception type. Check the
+[server log tests](../../shared/observability/tests/test_privacy.py) when
+upgrading the server. Review proxy logs and custom handlers separately.
+
 ---
 
 ## 4. Tracing
