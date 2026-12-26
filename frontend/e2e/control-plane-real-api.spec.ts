@@ -342,7 +342,12 @@ test("recovers a failed run and closes work only after a persisted artifact acce
   expect(acceptanceId).not.toBe(rejectionId);
   expect(accepted.work_item.metadata.accepted_artifact_id).toBe(artifact.artifact_id);
   expect(accepted.activity).toContainEqual(reviewEvent("accepted", reviewerReason, acceptanceId));
-  await closeButton.click();
+  const closed = await clickAndWaitForPost(closeButton, `${workPath}/close`);
+  expect(closed.request().postDataJSON()).toMatchObject({
+    company_id: companyId,
+    expected_acceptance_id: acceptanceId,
+  });
+  expect(closed.status(), await closed.text()).toBe(200);
   await expect(workItemButton.getByText("Completed", { exact: true })).toBeVisible();
 
   const completed = await readActivity();
