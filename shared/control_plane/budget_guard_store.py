@@ -96,6 +96,12 @@ class SqlAlchemyControlPlaneBudgetGuardStore(ControlPlaneBudgetGuardStore):
     async def get_budget_hold_run(
         self, company_id: CompanyId, source_agent_id: str, run_id: str
     ) -> AgentRun | None:
+        if not self._session.autoflush:
+            # Refreshing the run can discard pending caller edits.
+            key = self._session.identity_key(AgentRunTable, run_id)
+            run = self._session.identity_map.get(key)
+            if run is not None and (run in self._session.deleted or self._session.is_modified(run)):
+                return None
         executor_owned = (
             select(ExecutionLeaseTable.run_id).where(ExecutionLeaseTable.run_id == run_id).exists()
         )

@@ -76,7 +76,7 @@ class PaidAttempt:
         self._enforced = enforced
         self._admitted = not enforced
         self._hold: BudgetHold | None = None
-        self._borrowed = not enforced and session_provider is not None
+        self._borrowed = False
         self._session_provider: SessionProvider | None = None
 
         context_conflict = current is not None and (
@@ -113,32 +113,34 @@ class PaidAttempt:
         if not enforced and self.run_id is None:
             return
 
-        if self._borrowed:
-            self._session_provider = session_provider
-        else:
-            try:
-                from .database import control_plane_db_manager
+        try:
+            from .database import control_plane_db_manager
 
-                primary = control_plane_db_manager.async_session
-            except Exception as exc:
-                logger.warning("budget_session_factory_unavailable", error_type=type(exc).__name__)
-                if enforced:
-                    raise PermissionError("budget_admission_unavailable") from None
-                return
-            if session_provider is not None and session_provider is not primary:
+            primary = control_plane_db_manager.async_session
+        except Exception as exc:
+            logger.warning("budget_session_factory_unavailable", error_type=type(exc).__name__)
+            if enforced:
+                raise PermissionError("budget_admission_unavailable") from None
+            primary = None
+        if session_provider is not None and session_provider is not primary:
+            if enforced:
                 raise PermissionError("budget_session_provider_invalid")
-            self._session_provider = primary
+            self._borrowed = True
+        self._session_provider = session_provider if session_provider is not None else primary
 
     @asynccontextmanager
     async def _command(self, provider: SessionProvider) -> AsyncIterator[ControlPlaneUnitOfWork]:
         async with asyncio.timeout(_COMMAND_TIMEOUT), provider() as session:
-            if not self._borrowed and session.get_bind().dialect.name == "postgresql":
+            if self._borrowed:
+                yield ControlPlaneUnitOfWork(session)
+                return
+
+            if session.get_bind().dialect.name == "postgresql":
                 await session.connection(execution_options={"isolation_level": "READ COMMITTED"})
             uow = ControlPlaneUnitOfWork(session)
             with session.no_autoflush:
                 yield uow
-            if not self._borrowed:
-                await uow.commit()
+            await uow.commit()
 
     async def reserve(
         self,
