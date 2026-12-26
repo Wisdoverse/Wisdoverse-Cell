@@ -4,10 +4,11 @@ from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock
 
 import pytest
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shared.control_plane.approval_gate import ApprovalGate, ApprovalRequiredError
 from shared.control_plane.budget_guard import BudgetExceededError
+from shared.control_plane.database import control_plane_db_manager
 from shared.control_plane.models import (
     AgentRun,
     AgentRunStatus,
@@ -129,6 +130,12 @@ async def test_expensive_tool_budget_blocks_before_handler(
             trace_id="trace-tool-block",
         )
     )
+    await db_session.commit()
+    monkeypatch.setattr(
+        control_plane_db_manager,
+        "async_session",
+        async_sessionmaker(db_session.bind, expire_on_commit=False),
+    )
     calls = 0
 
     async def handler(_input: dict, _context: ToolContext) -> ToolResult:
@@ -150,7 +157,6 @@ async def test_expensive_tool_budget_blocks_before_handler(
                 agent_id="dev-agent",
                 company_id=company.company_id,
                 run_id=run.run_id,
-                control_plane_session_provider=_session_provider(db_session),
             ),
         )
 
@@ -250,6 +256,12 @@ async def test_expensive_tool_records_budget_usage_when_allowed(
             trace_id="trace-tool-allowed",
         )
     )
+    await db_session.commit()
+    monkeypatch.setattr(
+        control_plane_db_manager,
+        "async_session",
+        async_sessionmaker(db_session.bind, expire_on_commit=False),
+    )
 
     async def handler(_input: dict, _context: ToolContext) -> ToolResult:
         return ToolResult(success=True)
@@ -274,7 +286,6 @@ async def test_expensive_tool_records_budget_usage_when_allowed(
             company_id=company.company_id,
             run_id=run.run_id,
             trace_id="trace-tool-allowed",
-            control_plane_session_provider=_session_provider(db_session),
         ),
     )
 

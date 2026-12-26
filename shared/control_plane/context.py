@@ -20,6 +20,12 @@ _current_run_context: ContextVar[ControlPlaneRunContext | None] = ContextVar(
 )
 
 
+native_paid_attempt_active: ContextVar[bool] = ContextVar(
+    "native_paid_attempt_active",
+    default=False,
+)
+
+
 def get_current_run_context() -> ControlPlaneRunContext | None:
     return _current_run_context.get()
 
