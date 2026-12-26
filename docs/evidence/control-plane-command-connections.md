@@ -875,6 +875,44 @@ The table gives pooled times in milliseconds.
 Individual trials varied. At 100,000 rows, p95 rose from 795.8 to 862.2 ms in the first trial.
 It fell in both later trials. These results cover the local store under varying host load.
 
+### Goal-linked acceptance
+
+The [scorecard](../runbooks/control-plane-metrics.md#read-goal-linked-acceptance) adds current work counts to the cost statement.
+Each company work item joins at most one latest run. A second ranking selects one fallback review when both pointers are absent.
+Explicit pointers match at most one primary key. The fallback and explicit cases exclude each other.
+An accepted item must have a successful latest run, so it also contributes to attempted work.
+Consequently, the count cannot exceed the denominator. The rate is undefined for zero attempts.
+This argument assumes the current primary keys and ranking rules. It does not validate historical artifact contents.
+
+An early draft scanned 2,500 approvals for each of 2,500 work items.
+A distinct work count reduced this to one approval scan. The draft never shipped.
+An explicit executor can differ from the owner. Matching only the executor missed two of three pending items in a local API check.
+Matching the reviewed owner snapshot counted all three, including an unassigned item.
+
+Two paired trials measured the final query against separate baselines on PostgreSQL 18.7.
+The first baseline was version D. The second was the query at `bf08b04e`, before the cost changes.
+Each four usage rows represented one work item with a run, a pending approval and a lease.
+The fixture included failed work, accepted and rejected outputs, overlapping reservations and work without estimates.
+The client checked every unchanged response field and independently calculated the added work counts.
+Each trial used four warmups per dataset, then six repetitions of ABBA followed by BAAB.
+Each version had 24 timed reads per dataset. Times below are milliseconds.
+
+| Baseline | Usage rows | Baseline median | With scorecard | Baseline p95 | With scorecard p95 |
+|----------|-----------:|----------------:|---------------:|-------------:|-------------------:|
+| D | 0 | 16.6 | 25.2 | 35.1 | 56.0 |
+| D | 40 | 19.7 | 31.0 | 29.5 | 36.8 |
+| D | 10,000 | 93.8 | 143.8 | 122.1 | 203.1 |
+| D | 100,000 | 655.3 | 1,131.2 | 851.9 | 1,550.6 |
+| `bf08b04e` | 0 | 32.1 | 23.7 | 39.4 | 37.4 |
+| `bf08b04e` | 40 | 35.1 | 25.1 | 53.3 | 35.9 |
+| `bf08b04e` | 10,000 | 207.9 | 128.7 | 233.2 | 147.5 |
+| `bf08b04e` | 100,000 | 1,813.3 | 1,104.1 | 2,137.2 | 1,488.5 |
+
+Version D and the new query both used six statements and read usage once.
+The earlier main revision used 22 statements and read usage eight times.
+The new counts increased latency against version D in all four datasets.
+These single-client store timings exclude HTTP, browser and provider latency. Variable host load limits comparisons across trials.
+
 ## Run evidence reads at settlement
 
 Execution and runtime plugins use [one query](../../shared/control_plane/run_evidence_store.py) for the approval, usage and audit IDs in a run artifact.
