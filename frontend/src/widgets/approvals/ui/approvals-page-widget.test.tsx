@@ -1,0 +1,195 @@
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { SWRConfig } from "swr";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { ControlPlaneApproval } from "@/entities/control-plane";
+
+import { ApprovalsPageWidget } from "./approvals-page-widget";
+
+const approvalsPath = "/api/operator/control-plane/approvals";
+const firstHash = "a".repeat(64);
+const nextHash = "b".repeat(64);
+const scheduledApproval: ControlPlaneApproval = {
+  approval_id: "apr_01nkenpq800000000000000001",
+  company_id: "cmp_recurring_review",
+  category: "technical",
+  status: "pending",
+  requested_by: "control-plane:scheduler",
+  source_agent_id: "dev-agent",
+  proposed_action: "Execute agent:dev-agent using http",
+  reason: "Review the bound dispatch intent before any executor call.",
+  risk: "The executor can produce external effects and incur the declared cost ceiling.",
+  rollback_note: "Pause the role; uncertain external effects require reconciliation.",
+  affected_resources: ["agent:dev-agent"],
+  artifact_links: [],
+  run_id: null,
+  work_item_id: null,
+  goal_id: null,
+  trace_id: null,
+  resolved_by: null,
+  resolved_at: null,
+  expires_at: "2030-07-15T14:00:41+00:00",
+  metadata: {
+    execution_namespace: "scheduled_heartbeat",
+    heartbeat_review_version: 1,
+    reviewed_action: "wakeup",
+    execution_intent_hash: firstHash,
+    execution_key: "heartbeat:dev-agent:360:1910268000",
+    reviewed_adapter_type: "http",
+    cost_ceiling_usd: "0.123456",
+    reviewed_parameters: {
+      trigger: "heartbeat",
+      scheduled_at: "2030-07-14T14:00:00+00:00",
+      heartbeat_interval_seconds: 360,
+    },
+  },
+  created_at: "2030-07-14T14:00:41+00:00",
+  updated_at: "2030-07-14T14:00:41+00:00",
+};
+
+const fetchMock = vi.fn<typeof fetch>();
+let pending: ControlPlaneApproval[];
+
+function renderInbox() {
+  return render(
+    <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0, focusThrottleInterval: 0 }}>
+      <ApprovalsPageWidget />
+    </SWRConfig>,
+  );
+}
+
+function decisionRequests() {
+  return fetchMock.mock.calls.filter(([, options]) => options?.method === "POST");
+}
+
+function decisionBody(approval: ControlPlaneApproval, action: "approve" | "reject") {
+  const calls = decisionRequests();
+  expect(calls).toHaveLength(1);
+  expect(calls[0][0]).toBe(`${approvalsPath}/${approval.approval_id}/${action}`);
+  return JSON.parse(String(calls[0][1]?.body));
+}
+
+function approveButton() {
+  return screen.getByRole("button", { name: /\bapprove\b/i });
+}
+
+describe("ApprovalsPageWidget", () => {
+  beforeEach(() => {
+    pending = [scheduledApproval];
+    fetchMock.mockReset().mockImplementation(async (input, options) => {
+      const url = new URL(String(input), "http://localhost");
+      if (url.pathname === approvalsPath && url.searchParams.get("status") === "pending") {
+        return Response.json({ approvals: pending });
+      }
+      if (url.pathname.startsWith(`${approvalsPath}/`) && options?.method === "POST") {
+        pending = [];
+        return Response.json({});
+      }
+      return Response.json({ detail: "Not found" }, { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("shows the reviewed scheduled wakeup evidence", async () => {
+    const { container } = renderInbox();
+    await screen.findByRole("button", { name: /\bapprove\b/i });
+
+    for (const value of [
+      scheduledApproval.company_id,
+      scheduledApproval.source_agent_id,
+      /\bHTTP wakeup\b/i,
+      /^heartbeat$/i,
+      /(?:2030-07-14|Jul(?:y)? 14,? 2030|7\/14\/2030).*(?:14:00:00|2:00:00)(?:\.0+)?\s*(?:PM\s*)?(?:Z|\+00:00|UTC|GMT)/i,
+      /\b360\b/,
+      /\b0\.123456\b/,
+      /(?:2030-07-15|Jul(?:y)? 15,? 2030|7\/15\/2030).*(?:14:00:41|2:00:41)(?:\.0+)?\s*(?:PM\s*)?(?:Z|\+00:00|UTC|GMT)/i,
+    ]) {
+      expect.soft(screen.queryByText(value), String(value)).toBeVisible();
+    }
+    expect(container).toHaveTextContent(/\bUSD\b|\$/);
+  });
+
+  it("requires acknowledgement and sends the reviewed intent hash", async () => {
+    renderInbox();
+    const approve = await screen.findByRole("button", { name: /\bapprove\b/i });
+    expect.soft(approve).toBeDisabled();
+    await act(async () => fireEvent.click(approve));
+    expect.soft(decisionRequests()).toHaveLength(0);
+
+    const acknowledgement = screen.getByRole("checkbox");
+    expect(acknowledgement).toHaveAccessibleName();
+    expect(acknowledgement).not.toBeChecked();
+    fireEvent.click(acknowledgement);
+    expect(approveButton()).toBeEnabled();
+
+    await act(async () => fireEvent.click(approveButton()));
+    expect(decisionBody(scheduledApproval, "approve")).toHaveProperty("reviewed_intent_hash", firstHash);
+  });
+
+  it("requires renewed acknowledgement when SWR returns a different intent", async () => {
+    renderInbox();
+    fireEvent.click(await screen.findByRole("checkbox"));
+    expect(approveButton()).toBeEnabled();
+
+    pending = [{
+      ...scheduledApproval,
+      metadata: {
+        ...scheduledApproval.metadata,
+        execution_intent_hash: nextHash,
+        cost_ceiling_usd: "0.654321",
+      },
+    }];
+    fireEvent.focus(window);
+    expect(await screen.findByText(/\b0\.654321\b/)).toBeVisible();
+    expect(screen.getByRole("checkbox")).not.toBeChecked();
+    expect(approveButton()).toBeDisabled();
+
+    fireEvent.click(screen.getByRole("checkbox"));
+    await act(async () => fireEvent.click(approveButton()));
+    expect(decisionBody(scheduledApproval, "approve")).toHaveProperty("reviewed_intent_hash", nextHash);
+  });
+
+  it.each([
+    { execution_intent_hash: undefined },
+    { reviewed_parameters: undefined },
+    { heartbeat_review_version: 2 },
+  ])("keeps rejection available when review evidence is invalid (%o)", async (metadata) => {
+    pending = [{ ...scheduledApproval, metadata: { ...scheduledApproval.metadata, ...metadata } }];
+    renderInbox();
+    expect.soft(await screen.findByRole("button", { name: /\bapprove\b/i })).toBeDisabled();
+    const reject = screen.getByRole("button", { name: /\breject\b/i });
+    expect(reject).toBeEnabled();
+    await act(async () => fireEvent.click(reject));
+    expect(decisionBody(scheduledApproval, "reject")).not.toHaveProperty("reviewed_intent_hash");
+  });
+
+  it("preserves the generic approval card and decision request", async () => {
+    const generic: ControlPlaneApproval = {
+      ...scheduledApproval,
+      approval_id: "apr_01nkenpq800000000000000002",
+      source_agent_id: "requirement-manager",
+      requested_by: "requirement-manager",
+      proposed_action: "Confirm REQ-041",
+      reason: "Confirm the extracted requirement before handoff.",
+      risk: "The scope needs review.",
+      rollback_note: "Return the requirement to draft.",
+      affected_resources: ["REQ-041"],
+      artifact_links: ["https://example.test/requirements/REQ-041"],
+      expires_at: null,
+      metadata: { urgency: "normal" },
+    };
+    pending = [generic];
+    renderInbox();
+
+    expect(await screen.findByText(generic.proposed_action)).toBeVisible();
+    expect(screen.getByText(generic.reason)).toBeVisible();
+    expect(screen.getByRole("link")).toHaveAttribute("href", generic.artifact_links[0]);
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(approveButton()).toBeEnabled();
+
+    await act(async () => fireEvent.click(approveButton()));
+    expect(decisionBody(generic, "approve")).toEqual({ resolved_by: "human:operator" });
+  });
+});
