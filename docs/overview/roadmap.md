@@ -419,6 +419,10 @@ remain separately reviewed experiments with their own boundary/release gates.
    roll back. Verify restoration of the prior version and durable audit state
    under an injected regression and an interrupted experiment.
 
+[Automatic optimization](../guides/operations.md#automatic-optimization) uses only traces attributed to the deployment company.
+The [integration tests](../../shared/evolution/tests/test_integration.py) check triggering events and mixed history before reflection.
+Existing history without company evidence remains excluded.
+
 The [synthetic release test](../../tests/integration/test_evolution_loop_acceptance.py) compares 50 paired cases.
 Each arm includes 48 accepted outcomes, one required denial and one failed case.
 The [release checks](../../tests/control_plane/test_evolution_deployments.py) reject contradictory stored evidence before a live change.
