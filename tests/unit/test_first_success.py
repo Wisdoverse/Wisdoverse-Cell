@@ -6,12 +6,29 @@ import json
 import stat
 import subprocess
 import sys
+from collections.abc import Iterator
+from http.client import HTTPResponse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Thread
 from typing import Any
+from urllib.parse import urlsplit
+from urllib.request import HTTPHandler, Request
 
 import pytest
 
 from scripts import first_success
+
+AUTH_HEADERS = {
+    "X-Internal-Key": "fixture-internal-key",
+    "X-Control-Plane-Operator-Token": "fixture-operator-token",
+    "X-API-Key": "fixture-api-key",
+}
+REDIRECT_STATUSES = (301, 302, 303, 307, 308)
+DELIVERY_PATH = "/work-items/work_fixture/delivery"
+URL_MARKER = "fixture-private-url"
+BODY_MARKER = "fixture-private-body"
+LoopbackHttp = tuple[str, dict[str, int], list[tuple[str, str, dict[str, bool]]], list[int]]
 
 
 class FakeControlPlaneApi:
@@ -320,55 +337,151 @@ def test_agent_http_option_reports_pending_without_faking_handoffs() -> None:
     assert all(not row["configured"] for row in result["runtime_probes"])
 
 
-def test_agent_http_probes_only_health_gets_and_never_claims_completion(monkeypatch: Any) -> None:
-    requests: list[tuple[str, str]] = []
+@pytest.fixture
+def loopback_http(
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[LoopbackHttp]:
+    statuses: dict[str, int] = {}
+    requests: list[tuple[str, str, dict[str, bool]]] = []
+    timeouts: list[int] = []
 
-    class Response:
-        status = 200
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            path = urlsplit(self.path).path
+            auth = {
+                name: self.headers.get(name) == value
+                for name, value in AUTH_HEADERS.items()
+                if name in self.headers
+            }
+            requests.append((self.command, path, auth))
+            status = statuses.get(path, 200)
+            self.send_response(status)
+            if status in REDIRECT_STATUSES:
+                self.send_header(
+                    "Location",
+                    f"http://localhost:{server.server_port}/redirected?private={URL_MARKER}",
+                )
+            self.end_headers()
+            body = {"status": "ready" if status == 200 else BODY_MARKER, "private": BODY_MARKER}
+            self.wfile.write(json.dumps(body).encode())
 
-        def __enter__(self) -> Response:
-            return self
+        do_POST = do_GET
 
-        def __exit__(self, *args: Any) -> None:
-            return None
+        def log_message(self, *_: Any) -> None:
+            pass
 
-        def read(self) -> bytes:
-            return b'{"status":"ready"}'
+    http_open = HTTPHandler.http_open
 
-    def fake_urlopen(request: Any, timeout: int) -> Response:
-        requests.append((request.get_method(), request.full_url))
-        return Response()
+    def record_timeout(handler: HTTPHandler, request: Request) -> HTTPResponse:
+        timeouts.append(getattr(request, "timeout"))
+        return http_open(handler, request)
 
-    monkeypatch.setattr(first_success, "urlopen", fake_urlopen)
-    urls = {name: f"https://{name}.example" for name in first_success.RUNTIME_NAMES}
-    result = first_success.agent_workflow_pending(
-        "https://control.example", runtime_urls=urls, headers={"X-Internal-Key": "secret"}
-    )
+    monkeypatch.setattr(HTTPHandler, "http_open", record_timeout)
+    monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}", statuses, requests, timeouts
+        finally:
+            server.shutdown()
+            thread.join(timeout=2)
 
-    assert len(requests) == 12
-    assert all(method == "GET" for method, _ in requests)
-    assert all(any(path in url for path in ("/health",)) for _, url in requests)
+
+def test_agent_http_probes_only_health_gets_and_never_claims_completion(
+    loopback_http: LoopbackHttp,
+) -> None:
+    origin, _, requests, timeouts = loopback_http
+    urls = dict.fromkeys(first_success.RUNTIME_NAMES, origin)
+    result = first_success.agent_workflow_pending(origin, runtime_urls=urls, headers=AUTH_HEADERS)
+
+    assert requests == [
+        ("GET", "/health", {}),
+        ("GET", "/health/ready", {}),
+        ("GET", "/health/ready/detail", {"X-Internal-Key": True, "X-API-Key": True}),
+    ] * len(urls)
+    assert timeouts == [5] * len(requests)
     assert result["status"] == "pending"
     assert result["completion_claimed"] is False
     assert all(
         all(probe["ok"] for probe in runtime["probes"].values())
         for runtime in result["runtime_probes"]
     )
-    assert "secret" not in json.dumps(result)
+    rendered = json.dumps(result)
+    assert all(value not in rendered for value in AUTH_HEADERS.values())
+    assert BODY_MARKER not in rendered
 
 
-def test_auth_headers_are_read_from_environment_without_echoing_them() -> None:
-    headers = first_success.headers_from_environment(
-        {
-            "INTERNAL_SERVICE_KEY": "internal-secret-value",
-            "CONTROL_PLANE_OPERATOR_TOKEN": "operator-secret-value",
-        }
+def test_delivery_sends_configured_auth_headers(
+    monkeypatch: pytest.MonkeyPatch,
+    loopback_http: LoopbackHttp,
+) -> None:
+    monkeypatch.setenv("INTERNAL_SERVICE_KEY", AUTH_HEADERS["X-Internal-Key"])
+    monkeypatch.setenv("CONTROL_PLANE_OPERATOR_TOKEN", AUTH_HEADERS["X-Control-Plane-Operator-Token"])
+    monkeypatch.setenv("PM_API_KEY", f"  {AUTH_HEADERS['X-API-Key']}  ")
+    origin, _, requests, timeouts = loopback_http
+    api = first_success.ControlPlaneApi(origin, first_success.headers_from_environment())
+
+    assert api.get(DELIVERY_PATH)["status"] == "ready"
+    assert api.post(f"{DELIVERY_PATH}/start", {"company_id": "cmp_fixture"})["status"] == "ready"
+
+    expected_auth = dict.fromkeys(AUTH_HEADERS, True)
+    path = f"/api/v1/control-plane{DELIVERY_PATH}"
+    assert requests == [("GET", path, expected_auth), ("POST", f"{path}/start", expected_auth)]
+    assert timeouts == [30, 30]
+
+
+def test_auth_headers_are_omitted_when_environment_is_empty() -> None:
+    assert first_success.headers_from_environment({}) == {}
+
+
+@pytest.mark.parametrize("status", (*REDIRECT_STATUSES, 403))
+@pytest.mark.parametrize("method", ("GET", "POST"))
+def test_control_plane_http_error_keeps_status_and_redacts_details(
+    loopback_http: LoopbackHttp,
+    status: int,
+    method: str,
+) -> None:
+    origin, statuses, requests, _ = loopback_http
+    endpoint = DELIVERY_PATH if method == "GET" else f"{DELIVERY_PATH}/start"
+    statuses[f"/api/v1/control-plane{endpoint}"] = status
+    api = first_success.ControlPlaneApi(origin, AUTH_HEADERS)
+
+    with pytest.raises(first_success.FirstSuccessError) as caught:
+        if method == "GET":
+            api.get(endpoint, params={"private": URL_MARKER})
+        else:
+            api.post(endpoint, {"private": BODY_MARKER})
+
+    assert requests == [
+        (method, f"/api/v1/control-plane{endpoint}", dict.fromkeys(AUTH_HEADERS, True))
+    ]
+    error = caught.value
+    assert str(error) == (
+        f"Control Plane request failed (HTTP {status}); response details were redacted."
+    )
+    assert error.__suppress_context__
+
+
+@pytest.mark.parametrize("status", REDIRECT_STATUSES)
+def test_health_redirect_stays_unsuccessful_with_original_status(
+    loopback_http: LoopbackHttp,
+    status: int,
+) -> None:
+    origin, statuses, requests, _ = loopback_http
+    paths = ("/health", "/health/ready", "/health/ready/detail")
+    statuses.update(dict.fromkeys(paths, status))
+    runtime = first_success.RUNTIME_NAMES[0]
+
+    result = first_success.agent_workflow_pending(
+        origin, runtime_urls={runtime: origin}, headers=AUTH_HEADERS
     )
 
-    assert headers == {
-        "X-Internal-Key": "internal-secret-value",
-        "X-Control-Plane-Operator-Token": "operator-secret-value",
-    }
-    assert "internal-secret-value" not in json.dumps(
-        first_success.agent_workflow_pending("https://cell.example")
+    assert [(method, path) for method, path, _ in requests] == [("GET", path) for path in paths]
+    assert result["runtime_probes"][0]["probes"] == dict.fromkeys(
+        ("liveness", "readiness", "authenticated_readiness"),
+        {"http_status": status, "ok": False, "reported_status": None},
     )
+    rendered = json.dumps(result)
+    assert URL_MARKER not in rendered
+    assert BODY_MARKER not in rendered
