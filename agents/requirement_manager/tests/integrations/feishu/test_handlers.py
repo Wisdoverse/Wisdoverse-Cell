@@ -757,6 +757,76 @@ class TestBotHandler:
         reply_text = mock_feishu_client.reply_message.call_args[0][1]
         assert "暂无已确认需求" in reply_text
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "content",
+        [
+            pytest.param('{"text": "/list"}', id="list"),
+            pytest.param('{"text": "/export"}', id="export"),
+            pytest.param('{"text": "提取这个需求"}', id="plain_text"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "sender",
+        [
+            pytest.param(None, id="missing"),
+            pytest.param({}, id="empty_sender"),
+            pytest.param({"sender_id": {"open_id": "ou_user"}}, id="missing_sender_type"),
+            pytest.param({"sender_type": "user"}, id="missing_sender_id"),
+            pytest.param({"sender_type": "user", "sender_id": None}, id="malformed_sender_id"),
+            pytest.param({"sender_type": "user", "sender_id": {}}, id="missing_open_id"),
+            pytest.param(
+                {"sender_type": "user", "sender_id": {"open_id": 12}},
+                id="non_string_open_id",
+            ),
+            pytest.param(
+                {"sender_type": "user", "sender_id": {"open_id": ""}},
+                id="empty_open_id",
+            ),
+            pytest.param(
+                {"sender_type": "user", "sender_id": {"open_id": " \t"}},
+                id="blank_open_id",
+            ),
+            pytest.param(
+                {"sender_type": "user", "sender_id": {"open_id": " ou_user "}},
+                id="padded_open_id",
+            ),
+            pytest.param(
+                {"sender_type": "user", "sender_id": {"open_id": "AnOnYmOuS"}},
+                id="anonymous_open_id",
+            ),
+            pytest.param(
+                {"sender_type": "user", "sender_id": {"open_id": "UnKnOwN"}},
+                id="unknown_open_id",
+            ),
+            pytest.param(
+                {"sender_type": "bot", "sender_id": {"open_id": "ou_bot"}},
+                id="bot_sender",
+            ),
+        ],
+    )
+    async def test_handle_message__invalid_sender__skips_business_processing(
+        self,
+        handler,
+        mock_feishu_client,
+        mock_requirement_agent,
+        content,
+        sender,
+    ):
+        data = make_feishu_event(content=content)
+        if sender is None:
+            data.pop("sender")
+        else:
+            data["sender"] = sender
+
+        await handler.handle_message(data)
+
+        mock_requirement_agent.list_pending_requirements.assert_not_awaited()
+        mock_requirement_agent.get_confirmed_requirements.assert_not_awaited()
+        mock_requirement_agent.ingest_meeting.assert_not_awaited()
+        mock_feishu_client.send_card.assert_not_awaited()
+        mock_feishu_client.reply_message.assert_not_awaited()
+
 
 # ──────────────────────────────────────────────
 # EventHandler
