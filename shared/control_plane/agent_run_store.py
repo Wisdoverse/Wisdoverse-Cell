@@ -4,7 +4,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.core.identifiers import AgentRunId, CompanyId
@@ -111,11 +111,15 @@ class SqlAlchemyControlPlaneAgentRunStore(ControlPlaneAgentRunStore):
         input_tokens: int = 0,
         output_tokens: int = 0,
     ) -> AgentRun | None:
-        row = await self._get_agent_run_row(run_id)
-        if row is None:
-            return None
-        row.cost_usd = float(row.cost_usd or 0.0) + cost_usd
-        row.input_tokens = int(row.input_tokens or 0) + input_tokens
-        row.output_tokens = int(row.output_tokens or 0) + output_tokens
-        await self._session.flush()
-        return agent_run_record(row)
+        row = await self._session.scalar(
+            update(AgentRunTable)
+            .where(AgentRunTable.run_id == run_id)
+            .values(
+                cost_usd=AgentRunTable.cost_usd + cost_usd,
+                input_tokens=AgentRunTable.input_tokens + input_tokens,
+                output_tokens=AgentRunTable.output_tokens + output_tokens,
+            )
+            .returning(AgentRunTable)
+            .execution_options(populate_existing=True)
+        )
+        return agent_run_record(row) if row is not None else None
