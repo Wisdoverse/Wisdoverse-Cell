@@ -650,8 +650,8 @@ The PostgreSQL integration test checks the creation and execution limits separat
 ## Operating metrics and concurrent charges
 
 The [cost snapshot test](../../tests/control_plane/test_operating_metrics.py) uses two PostgreSQL sessions under Read Committed.
-The first reads a failed run with no reported cost or usage.
-The second commits a $0.125 ceiling charge after the first usage query.
+The reader observes a running job before the writer records a failure.
+The writer commits a $0.125 ceiling charge after the first usage query.
 The first report must retain the unmetered run. The next report must include the charge and remove the coverage gap.
 
 The previous implementation read the usage ledger eight times.
@@ -684,3 +684,33 @@ Each column reports 24 measured calls per dataset. Times are milliseconds. The p
 
 Total statements fell from 22 to 12 in each dataset. One statement read usage.
 The shared host had variable load. These measurements exclude HTTP, browser rendering, provider calls and outcome execution.
+
+### Reading related values during concurrent writes
+
+The same PostgreSQL test now commits four changes during one report.
+The reader observes the previous values within each group. Its next report observes the committed values.
+Restoring each of the three older query groups below failed its corresponding assertion.
+
+| Concurrent change | Inconsistent result before grouping |
+|-------------------|--------------------------------------|
+| A process failed | Zero failed runs and one adapter error |
+| A pending approval arrived | One pending approval without an age |
+| An execution reserved $0.125 | One estimate with a total of $0 |
+
+Version C reads each group in one statement. The whole report uses eight statements with separate snapshots.
+Its store digest was `137a54e257ad8b4130481397bca37f4912a6b84b40ef542682400f8a131f8bba`.
+
+Two further comparisons used the same ordering, sample counts and timing method.
+The A and C comparison reused the original data shape.
+The B and C comparison added one lease and one pending approval per run.
+Every fourth lease had no reservation. Each other lease had two matching reservations.
+Both versions in each pair returned identical results.
+
+| Usage rows | A median | C median | B median with leases | C median with leases | B p95 with leases | C p95 with leases |
+|-----------:|---------:|---------:|---------------------:|---------------------:|------------------:|------------------:|
+| 0 | 47.0 | 24.4 | 26.1 | 22.2 | 48.0 | 29.9 |
+| 40 | 43.1 | 22.1 | 22.4 | 17.6 | 30.9 | 28.6 |
+| 10,000 | 227.7 | 76.2 | 97.1 | 85.2 | 180.3 | 117.4 |
+| 100,000 | 2,459.0 | 693.5 | 702.3 | 666.6 | 878.1 | 835.6 |
+
+Compare values within each pair. The datasets and host load differed across comparisons.

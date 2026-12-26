@@ -73,6 +73,22 @@ Generic `wakeup_error` records include valid executor responses that report a fa
 They affect run success but do not identify an adapter failure reliably.
 Inspect unresolved HTTP effects through the execution recovery queue.
 
+## Read related values together
+
+Each row below describes one database query for the selected company.
+
+| Group | Values read together |
+|-------|----------------------|
+| Runs | Status counts, success rate and adapter error count |
+| Approvals | Pending count and oldest pending creation time |
+| Estimates | Total ceiling, estimated executions and executions without an estimate |
+| Charges | Run costs, recorded usage and coverage |
+
+Overlapping reservations contribute the largest amount for each execution.
+A zero reservation counts as an estimate. A lease without a reservation has no estimate.
+Separate queries can observe different commits during one request.
+Recheck the ledger before acting on changes across groups.
+
 ## Validate alert rules
 
 The rules in

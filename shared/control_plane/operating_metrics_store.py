@@ -6,7 +6,7 @@ import math
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import and_, case, func, not_, or_, select, true
+from sqlalchemy import and_, case, func, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .execution_models import ExecutionLeaseTable, ExecutionReservationTable
@@ -51,29 +51,28 @@ class SqlAlchemyOperatingMetricsStore:
         captured_at = _utc(now or datetime.now(UTC))
 
         # Counts are exact for company history. Only queue sample rows are bounded.
-        status_result = await self._session.execute(
-            select(AgentRunTable.status, func.count())
-            .where(AgentRunTable.company_id == company_id)
-            .group_by(AgentRunTable.status)
+        adapter_error = or_(
+            AgentRunTable.error_category.like("adapter%"),
+            AgentRunTable.error_category.in_(
+                ("process_failed", "unsupported_adapter", "executor_contract", "timeout")
+            ),
         )
-        run_counts = {str(status): int(count) for status, count in status_result.all()}
+        status_rows = (
+            await self._session.execute(
+                select(
+                    AgentRunTable.status,
+                    func.count(),
+                    func.count().filter(AgentRunTable.status == "failed", adapter_error),
+                )
+                .where(AgentRunTable.company_id == company_id)
+                .group_by(AgentRunTable.status)
+            )
+        ).all()
+        run_counts = {str(status): int(count) for status, count, _ in status_rows}
         run_count = sum(run_counts.values())
         terminal_count = sum(run_counts.get(status, 0) for status in TERMINAL_RUN_STATUSES)
         success_count = run_counts.get("succeeded", 0)
-        adapter_errors = await self._session.scalar(
-            select(func.count())
-            .select_from(AgentRunTable)
-            .where(
-                AgentRunTable.company_id == company_id,
-                AgentRunTable.status == "failed",
-                or_(
-                    AgentRunTable.error_category.like("adapter%"),
-                    AgentRunTable.error_category.in_(
-                        ("process_failed", "unsupported_adapter", "executor_contract", "timeout")
-                    ),
-                ),
-            )
-        )
+        adapter_errors = sum(count for _, _, count in status_rows)
 
         # Queue delay is work creation to first recorded run start, not lease
         # creation to run start (which measures dispatch latency instead).
@@ -113,25 +112,14 @@ class SqlAlchemyOperatingMetricsStore:
         ]
         queue_without_run = len(queue_pairs) - len(queue_delays)
 
-        oldest_pending_approval = await self._session.scalar(
-            select(func.min(ApprovalRequestTable.created_at)).where(
-                ApprovalRequestTable.company_id == company_id,
-                ApprovalRequestTable.status == "pending",
-            )
-        )
-        pending_approvals = int(
-            (
-                await self._session.scalar(
-                    select(func.count())
-                    .select_from(ApprovalRequestTable)
-                    .where(
-                        ApprovalRequestTable.company_id == company_id,
-                        ApprovalRequestTable.status == "pending",
-                    )
+        pending_approvals, oldest_pending_approval = (
+            await self._session.execute(
+                select(func.count(), func.min(ApprovalRequestTable.created_at)).where(
+                    ApprovalRequestTable.company_id == company_id,
+                    ApprovalRequestTable.status == "pending",
                 )
             )
-            or 0
-        )
+        ).one()
 
         # A work item contributes once, only while its latest acceptance pointer
         # still names an accepted decision. Repeated/overridden history is ignored.
@@ -161,45 +149,26 @@ class SqlAlchemyOperatingMetricsStore:
         # Reservations from overlapping budgets are one execution ceiling. Missing
         # reservations and missing actual usage remain visible as coverage gaps.
         estimated_by_execution = (
-            select(
-                ExecutionReservationTable.execution_id.label("execution_id"),
-                func.max(ExecutionReservationTable.amount_usd).label("amount_usd"),
-            )
-            .join(
-                ExecutionLeaseTable,
-                ExecutionLeaseTable.execution_id == ExecutionReservationTable.execution_id,
+            select(func.max(ExecutionReservationTable.amount_usd).label("amount_usd"))
+            .select_from(ExecutionLeaseTable)
+            .outerjoin(
+                ExecutionReservationTable,
+                ExecutionReservationTable.execution_id == ExecutionLeaseTable.execution_id,
             )
             .where(ExecutionLeaseTable.company_id == company_id)
-            .group_by(ExecutionReservationTable.execution_id)
+            .group_by(ExecutionLeaseTable.execution_id)
             .subquery()
         )
-        estimated_total = await self._session.scalar(
-            select(func.coalesce(func.sum(estimated_by_execution.c.amount_usd), 0))
-        )
-        estimated_execution_count = int(
-            (await self._session.scalar(select(func.count()).select_from(estimated_by_execution)))
-            or 0
-        )
-        unestimated_execution_count = int(
-            (
-                await self._session.scalar(
-                    select(func.count())
-                    .select_from(ExecutionLeaseTable)
-                    .where(
-                        ExecutionLeaseTable.company_id == company_id,
-                        not_(
-                            select(ExecutionReservationTable.execution_id)
-                            .where(
-                                ExecutionReservationTable.execution_id
-                                == ExecutionLeaseTable.execution_id
-                            )
-                            .exists()
-                        ),
-                    )
+        estimated_amount = estimated_by_execution.c.amount_usd
+        estimated_total, estimated_execution_count, unestimated_execution_count = (
+            await self._session.execute(
+                select(
+                    func.coalesce(func.sum(estimated_amount), 0),
+                    func.count(estimated_amount),
+                    func.count().filter(estimated_amount.is_(None)),
                 )
             )
-            or 0
-        )
+        ).one()
 
         # Explicit execution_id identifies overlapping policy-budget charges. Rows
         # without it remain distinct by usage_id, even when trace_id is shared.
