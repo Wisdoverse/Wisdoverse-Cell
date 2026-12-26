@@ -119,7 +119,6 @@ async def test_full_cost_includes_failed_attempts_and_deduplicates_policy_charge
         error_category="adapter_disabled",
     )
     foreign = _run(OTHER_COMPANY, "run-foreign", now - timedelta(minutes=3), cost=100)
-    cost_session.add_all([successful, failed, foreign])
     cost_session.add_all(
         [
             WorkItemTable(
@@ -129,6 +128,21 @@ async def test_full_cost_includes_failed_attempts_and_deduplicates_policy_charge
                 created_at=now - timedelta(minutes=9, seconds=30),
                 metadata_json={"acceptance_id": "accept-success"},
             ),
+            # Older accepted history must not count once the current work-item pointer
+            # has moved to a later rejection.
+            WorkItemTable(
+                work_item_id="work-rejected",
+                company_id=COMPANY,
+                title="Rejected",
+                metadata_json={"acceptance_id": "accept-latest-rejection"},
+            ),
+        ]
+    )
+    await cost_session.flush()
+    cost_session.add_all([successful, failed, foreign])
+    await cost_session.flush()
+    cost_session.add_all(
+        [
             ArtifactTable(
                 artifact_id="artifact-success",
                 company_id=COMPANY,
@@ -137,23 +151,6 @@ async def test_full_cost_includes_failed_attempts_and_deduplicates_policy_charge
                 uri="local:test",
                 run_id="run-success",
                 work_item_id="work-success",
-            ),
-            _acceptance(
-                "accept-success",
-                COMPANY,
-                "work-success",
-                "artifact-success",
-                "run-success",
-                "accepted",
-                now,
-            ),
-            # Older accepted history must not count once the current work-item pointer
-            # has moved to a later rejection.
-            WorkItemTable(
-                work_item_id="work-rejected",
-                company_id=COMPANY,
-                title="Rejected",
-                metadata_json={"acceptance_id": "accept-latest-rejection"},
             ),
             ArtifactTable(
                 artifact_id="artifact-rejected",
@@ -164,28 +161,6 @@ async def test_full_cost_includes_failed_attempts_and_deduplicates_policy_charge
                 run_id="run-success",
                 work_item_id="work-rejected",
             ),
-            _acceptance(
-                "accept-history",
-                COMPANY,
-                "work-rejected",
-                "artifact-rejected",
-                "run-success",
-                "accepted",
-                now - timedelta(days=1),
-            ),
-            _acceptance(
-                "accept-latest-rejection",
-                COMPANY,
-                "work-rejected",
-                "artifact-rejected",
-                "run-success",
-                "rejected",
-                now,
-            ),
-        ]
-    )
-    cost_session.add_all(
-        [
             BudgetPolicyTable(
                 budget_id="budget-one",
                 company_id=COMPANY,
@@ -201,10 +176,6 @@ async def test_full_cost_includes_failed_attempts_and_deduplicates_policy_charge
                 period="daily",
                 limit_usd=100,
             ),
-        ]
-    )
-    cost_session.add_all(
-        [
             ExecutionLeaseTable(
                 execution_id="exec-success",
                 company_id=COMPANY,
@@ -228,6 +199,38 @@ async def test_full_cost_includes_failed_attempts_and_deduplicates_policy_charge
                 control_action="resume",
                 expires_at=now,
                 created_at=now - timedelta(minutes=2),
+            ),
+        ]
+    )
+    await cost_session.flush()
+    cost_session.add_all(
+        [
+            _acceptance(
+                "accept-success",
+                COMPANY,
+                "work-success",
+                "artifact-success",
+                "run-success",
+                "accepted",
+                now,
+            ),
+            _acceptance(
+                "accept-history",
+                COMPANY,
+                "work-rejected",
+                "artifact-rejected",
+                "run-success",
+                "accepted",
+                now - timedelta(days=1),
+            ),
+            _acceptance(
+                "accept-latest-rejection",
+                COMPANY,
+                "work-rejected",
+                "artifact-rejected",
+                "run-success",
+                "rejected",
+                now,
             ),
             ExecutionReservationTable(
                 execution_id="exec-success",
@@ -335,6 +338,11 @@ async def test_distinct_usage_rows_with_same_trace_are_both_counted(
                 title="Accepted",
                 metadata_json={"acceptance_id": "accept-a"},
             ),
+        ]
+    )
+    await cost_session.flush()
+    cost_session.add_all(
+        [
             ArtifactTable(
                 artifact_id="artifact-a",
                 company_id=COMPANY,
@@ -344,7 +352,6 @@ async def test_distinct_usage_rows_with_same_trace_are_both_counted(
                 run_id="run-a",
                 work_item_id="work-a",
             ),
-            _acceptance("accept-a", COMPANY, "work-a", "artifact-a", "run-a", "accepted", now),
             BudgetPolicyTable(
                 budget_id="budget-a",
                 company_id=COMPANY,
@@ -352,6 +359,12 @@ async def test_distinct_usage_rows_with_same_trace_are_both_counted(
                 period="daily",
                 limit_usd=100,
             ),
+        ]
+    )
+    await cost_session.flush()
+    cost_session.add_all(
+        [
+            _acceptance("accept-a", COMPANY, "work-a", "artifact-a", "run-a", "accepted", now),
             BudgetUsageTable(
                 usage_id="usage-a",
                 company_id=COMPANY,
@@ -514,6 +527,11 @@ async def test_full_cost_sums_disjoint_run_and_usage_ledger_costs(
                 title="Accepted",
                 metadata_json={"acceptance_id": "accept-b"},
             ),
+        ]
+    )
+    await cost_session.flush()
+    cost_session.add_all(
+        [
             ArtifactTable(
                 artifact_id="artifact-b",
                 company_id=COMPANY,
@@ -523,7 +541,6 @@ async def test_full_cost_sums_disjoint_run_and_usage_ledger_costs(
                 run_id="run-b",
                 work_item_id="work-b",
             ),
-            _acceptance("accept-b", COMPANY, "work-b", "artifact-b", "run-b", "accepted", now),
             BudgetPolicyTable(
                 budget_id="budget-b",
                 company_id=COMPANY,
@@ -531,6 +548,12 @@ async def test_full_cost_sums_disjoint_run_and_usage_ledger_costs(
                 period="daily",
                 limit_usd=100,
             ),
+        ]
+    )
+    await cost_session.flush()
+    cost_session.add_all(
+        [
+            _acceptance("accept-b", COMPANY, "work-b", "artifact-b", "run-b", "accepted", now),
             BudgetUsageTable(
                 usage_id="usage-b",
                 company_id=COMPANY,
