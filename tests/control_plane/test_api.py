@@ -2403,6 +2403,15 @@ async def test_operator_confirms_scheduled_http_wakeup_approval(
         await ApprovalGate(ControlPlaneStores(db_session).approvals).ensure_approved(approval_id)
 
 
+def test_approval_openapi_documents_review_conflict_details() -> None:
+    app = FastAPI()
+    app.include_router(create_control_plane_router())
+    operation = app.openapi()["paths"]["/api/v1/control-plane/approvals/{approval_id}/approve"]["post"]
+    description = operation["responses"]["409"]["description"]
+    assert "heartbeat_review_mismatch" in description
+    assert "native_wbs_review_mismatch" in description
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "case", ["missing", "empty", "wrong", "prior", "version", "slot", "incomplete", "custom"],

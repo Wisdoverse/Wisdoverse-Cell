@@ -179,33 +179,49 @@ describe("ApprovalsPageWidget", () => {
     expect(decisionBody(scheduledApproval, "approve")).toHaveProperty("reviewed_intent_hash", firstHash);
   });
 
-  it.each([
+  describe.each([
     { name: "scheduled HTTP", approval: scheduledApproval },
     { name: "native WBS", approval: { ...nativeApproval, expires_at: "2030-07-15T14:00:41" } },
-  ])("expires $name consent on an open card without refreshing", async ({ approval }) => {
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    vi.setSystemTime(new Date("2030-07-15T14:00:40Z"));
-    pending = [approval];
-    await act(async () => {
-      renderInbox();
+  ])("$name approval deadline", ({ approval }) => {
+    beforeEach(async () => {
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+      vi.setSystemTime(new Date("2030-07-15T14:00:40Z"));
+      pending = [approval];
+      await act(async () => {
+        renderInbox();
+      });
     });
 
-    fireEvent.click(screen.getByRole("checkbox"));
-    expect(approveButton()).toBeEnabled();
+    it("expires consent on an open card without refreshing", async () => {
+      const checkbox = screen.getByRole("checkbox");
+      fireEvent.click(checkbox);
+      expect(approveButton()).toBeEnabled();
 
-    await act(async () => vi.advanceTimersByTimeAsync(2_000));
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    const reject = screen.getByRole("button", { name: /\breject\b/i });
-    expect(reject).toBeEnabled();
-    const approve = screen.queryByRole("button", { name: /\bapprove\b/i });
-    if (approve) {
-      expect.soft(approve).toBeDisabled();
-      await act(async () => fireEvent.click(approve));
-    }
-    expect(decisionRequests()).toHaveLength(0);
+      await act(async () => vi.advanceTimersByTimeAsync(1_000));
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(approveButton()).toBeDisabled();
+      expect(checkbox).not.toBeChecked();
+      expect(checkbox).toBeDisabled();
+      expect(screen.getByText("This review has expired.")).toBeVisible();
 
-    await act(async () => fireEvent.click(reject));
-    expect(decisionBody(approval, "reject")).toHaveProperty("resolved_by", "human:operator");
+      const reject = screen.getByRole("button", { name: /\breject\b/i });
+      expect(reject).toBeEnabled();
+      await act(async () => fireEvent.click(reject));
+      const body = decisionBody(approval, "reject");
+      expect(body).toHaveProperty("resolved_by", "human:operator");
+      expect(body).not.toHaveProperty("reviewed_intent_hash");
+    });
+
+    it.each(["acknowledging", "approving"])("checks for clock jumps before %s", async (step) => {
+      const checkbox = screen.getByRole("checkbox");
+      if (step === "approving") fireEvent.click(checkbox);
+      vi.setSystemTime(new Date("2030-07-15T14:00:41Z"));
+      fireEvent.click(step === "acknowledging" ? checkbox : approveButton());
+      expect(decisionRequests()).toHaveLength(0);
+      expect(checkbox).not.toBeChecked();
+      expect(approveButton()).toBeDisabled();
+      expect(screen.getByText("This review has expired.")).toBeVisible();
+    });
   });
 
   it("requires renewed acknowledgement when SWR returns a different intent", async () => {
