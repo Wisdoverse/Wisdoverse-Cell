@@ -64,9 +64,14 @@ def _filter_http_wire_log(record: logging.LogRecord) -> bool:
     return record.levelno > logging.DEBUG
 
 
-def _filter_urllib3_retry(record: logging.LogRecord) -> bool:
+def _filter_urllib3_pool_log(record: logging.LogRecord) -> bool:
     if record.msg == "Retrying (%r) after connection broken by '%r': %s":
         record.msg = "Retrying HTTP request after a connection failure"
+        record.args = ()
+    elif record.msg == (
+        "Connection pool is full, discarding connection: %s. Connection pool size: %s"
+    ):
+        record.msg = "Connection pool is full, discarding connection"
         record.args = ()
     return True
 
@@ -85,7 +90,7 @@ def configure_http_client_logging() -> None:
         "urllib3.util.retry",
     ):
         logging.getLogger(name).addFilter(_filter_http_wire_log)
-    logging.getLogger("urllib3.connectionpool").addFilter(_filter_urllib3_retry)
+    logging.getLogger("urllib3.connectionpool").addFilter(_filter_urllib3_pool_log)
 
 
 def _is_sensitive_key(key: Any) -> bool:
