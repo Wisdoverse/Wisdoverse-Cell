@@ -187,6 +187,17 @@ class DecompositionRequestWorkflow:
                 project_name=project_name,
                 assignee=assignee,
             )
+            result_dict = result.model_dump()
+            if delivery_context:
+                result_dict["delivery_context"] = delivery_context
+            approval_id = await self.request_decomposition_approval(
+                wp_id=wp_id,
+                project_id=project_id,
+                subject=subject,
+                result_dict=result_dict,
+                trace_id=trace_id,
+                assignee_id=assignee_id,
+            )
         except DecomposeError as exc:
             return await self._handle_decompose_failure(
                 wp_id=wp_id,
@@ -196,18 +207,6 @@ class DecompositionRequestWorkflow:
                 error=exc,
                 delivery_context=delivery_context,
             )
-
-        result_dict = result.model_dump()
-        if delivery_context:
-            result_dict["delivery_context"] = delivery_context
-        approval_id = await self.request_decomposition_approval(
-            wp_id=wp_id,
-            project_id=project_id,
-            subject=subject,
-            result_dict=result_dict,
-            trace_id=trace_id,
-            assignee_id=assignee_id,
-        )
         if payload.native_intake is not None and not approval_id:
             raise ApprovalRequiredError("native_intake_requires_control_plane_approval")
         if approval_id:
@@ -276,7 +275,7 @@ class DecompositionRequestWorkflow:
                     OpenProjectWritePlan.from_result(result_dict),
                 )
             except (TypeError, ValueError):
-                raise ValueError("native_wbs_review_invalid") from None
+                raise DecomposeError("native_wbs_review_invalid") from None
             approval_kwargs["metadata"] = {"native_wbs_review": review.model_dump(mode="json")}
         else:
             requires_approval = bool(self._approval_gate.enabled or requires_approval)
