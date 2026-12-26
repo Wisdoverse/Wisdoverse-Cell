@@ -404,3 +404,114 @@ def test_result_rejects_invalid_numeric_values(field: str, value: float) -> None
 
     with pytest.raises(ValidationError):
         EvalResult.model_validate(payload)
+
+
+def _cost_batch(
+    revision: str,
+    costs: tuple[float, ...],
+    *,
+    accepted_count: int,
+    budget: float,
+    reverse: bool = False,
+) -> EvaluationBatch:
+    cases = tuple(EvalCase(case_id=f"case-{index}", case_revision="1") for index in range(len(costs)))
+    results = tuple(
+        _result(
+            result_id=f"{revision}-{case.case_id}",
+            config_revision=revision,
+            case_id=case.case_id,
+            accepted=index < accepted_count,
+            cost=cost,
+        )
+        for index, (case, cost) in enumerate(zip(cases, costs, strict=True))
+    )
+    return _batch(
+        evaluation_id=revision,
+        config_revision=revision,
+        cases=cases,
+        results=results[::-1] if reverse else results,
+        budget_usd=budget,
+    )
+
+
+@pytest.mark.parametrize(
+    "failed_cost,exceeds_cap",
+    [
+        pytest.param(0.19999999999999998, False, id="below"),
+        pytest.param(0.2, False, id="equal"),
+        pytest.param(0.20000000000000004, True, id="above"),
+    ],
+)
+def test_cost_gates_include_failed_retries_at_decimal_boundaries(
+    failed_cost: float, exceeds_cap: bool
+) -> None:
+    # The failed case aggregates the cost of its initial attempt and retry.
+    costs = (0.1, 0.0, failed_cost)
+    baseline = _cost_batch("v1", costs, accepted_count=2, budget=0.3)
+    candidate = _cost_batch("v2", costs, accepted_count=2, budget=0.3)
+    policy = _eligible_policy(
+        maximum_cost_per_accepted_outcome_usd=0.15,
+        maximum_total_attempt_cost_usd=0.3,
+    )
+
+    comparison = compare_evaluations(baseline, candidate, policy)
+
+    assert comparison.reasons == (
+        (
+            "baseline_budget_exceeded",
+            "candidate_budget_exceeded",
+            "candidate_cost_per_accepted_outcome_exceeds_maximum",
+            "candidate_total_attempt_cost_exceeds_maximum",
+        )
+        if exceeds_cap
+        else ()
+    )
+    assert comparison.eligible is not exceeds_cap
+
+
+@pytest.mark.parametrize("reverse", [False, True], ids=["forward", "reverse"])
+@pytest.mark.parametrize("overrun", [1e-17, 5e-324], ids=["tiny", "subnormal"])
+@pytest.mark.parametrize(
+    "over_budget_arm,expected_reasons",
+    [
+        ("v1", ("baseline_budget_exceeded",)),
+        (
+            "v2",
+            (
+                "candidate_budget_exceeded",
+                "candidate_cost_per_accepted_outcome_exceeds_maximum",
+                "candidate_total_attempt_cost_exceeds_maximum",
+            ),
+        ),
+    ],
+    ids=["baseline", "candidate"],
+)
+def test_cost_gates_detect_small_overruns_in_a_fixed_50_case_batch(
+    reverse: bool, overrun: float, over_budget_arm: str, expected_reasons: tuple[str, ...]
+) -> None:
+    # Forty outcomes pass. The last failed case adds cost to the exact one-dollar total.
+    costs = (0.015625,) * 48 + (0.25,)
+    baseline = _cost_batch(
+        "v1",
+        costs + (overrun if over_budget_arm == "v1" else 0.0,),
+        accepted_count=40,
+        budget=1.0,
+        reverse=reverse,
+    )
+    candidate = _cost_batch(
+        "v2",
+        costs + (overrun if over_budget_arm == "v2" else 0.0,),
+        accepted_count=40,
+        budget=1.0,
+        reverse=reverse,
+    )
+    policy = _eligible_policy(
+        minimum_sample_count=50,
+        maximum_cost_per_accepted_outcome_usd=0.025,
+        maximum_total_attempt_cost_usd=1.0,
+    )
+
+    comparison = compare_evaluations(baseline, candidate, policy)
+
+    assert comparison.reasons == expected_reasons
+    assert comparison.eligible is False
