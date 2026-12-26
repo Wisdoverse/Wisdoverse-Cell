@@ -150,7 +150,26 @@ def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 class BudgetHoldReconcileRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+    model_config = ConfigDict(
+        extra="forbid",
+        strict=True,
+        json_schema_extra={
+            "oneOf": [
+                {
+                    "properties": {"action": {"const": "charge"}, "cost_usd": {"type": "number"}},
+                    "required": ["cost_usd"],
+                },
+                {
+                    "properties": {
+                        "action": {"const": "release"},
+                        "cost_usd": False,
+                        "input_tokens": False,
+                        "output_tokens": False,
+                    },
+                },
+            ],
+        },
+    )
 
     company_id: str = Field(min_length=1, max_length=48)
     action: Literal["charge", "release"]

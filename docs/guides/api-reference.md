@@ -470,7 +470,9 @@ The following synthetic request records a verified charge.
 ```
 
 A charge requires a nonnegative JSON amount that round-trips through the ledger.
-Optional token counts default to zero. A release must omit the amount and both counts.
+Send an explicit zero for a verified zero charge. Optional token counts default to zero.
+A release must omit the amount and both counts.
+The [OpenAPI definition](../api/openapi/control-plane-v1.json) describes these actions as separate alternatives.
 Both decisions require a nonblank reason and evidence reference. Set `dispatcher_stopped` to the literal `true`.
 The response includes `attempt_id`, `state` and `usage_id`. A release has no usage ID.
 An exact replay returns the same receipt. Changed settlement facts or a different actor return HTTP 409.
