@@ -2,6 +2,7 @@
 
 import { useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { useLocale, useTranslations } from "next-intl";
+import { toast } from "sonner";
 import {
   AlertCircle,
   Archive,
@@ -24,6 +25,10 @@ import {
 } from "lucide-react";
 
 import {
+  NativeWbsReviewCard,
+  readNativeWbsReview,
+  readScheduledWakeupReview,
+  ScheduledWakeupReviewCard,
   type ControlPlaneAgentRun,
   type ControlPlaneApproval,
   type ControlPlaneArtifact,
@@ -1240,7 +1245,7 @@ function EvidencePanel({ workbench, tab, onTabChange }: { workbench: Workbench; 
       )}
 
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-        <TabsList className="h-9 rounded-lg bg-zinc-100/80 dark:bg-white/10">
+        <TabsList className="max-w-full flex-wrap justify-start rounded-lg bg-zinc-100/80 group-data-[orientation=horizontal]/tabs:h-auto dark:bg-white/10">
           <TabsTrigger value="timeline">{t("timeline")}</TabsTrigger>
           <TabsTrigger value="runs">{t("runs")}</TabsTrigger>
           <TabsTrigger value="approvals">{t("approvals")}</TabsTrigger>
@@ -1485,12 +1490,30 @@ function ApprovalItem({
   approval: ControlPlaneApproval;
   locale: string;
   actionId: string | undefined;
-  onApprove: (approvalId: string) => Promise<void>;
+  onApprove: (approvalId: string, reviewedIntentHash?: string) => Promise<void>;
   onReject: (approvalId: string) => Promise<void>;
 }) {
   const t = useTranslations("controlPlane");
+  const tc = useTranslations("common");
   const isPending = approval.status === "pending";
   const isMutating = actionId === approval.approval_id;
+
+  if (isPending) {
+    const nativeReview = readNativeWbsReview(approval);
+    const wakeupReview = readScheduledWakeupReview(approval);
+    const decision = {
+      disabled: isMutating,
+      onApprove: (hash: string) => void onApprove(approval.approval_id, hash).catch(() => toast.error(tc("error"))),
+      onReject: () => void onReject(approval.approval_id).catch(() => toast.error(tc("error"))),
+    };
+
+    if (nativeReview !== undefined) {
+      return <NativeWbsReviewCard approval={approval} review={nativeReview} {...decision} />;
+    }
+    if (wakeupReview !== undefined) {
+      return <ScheduledWakeupReviewCard review={wakeupReview} {...decision} />;
+    }
+  }
 
   return (
     <div className="rounded-lg border border-zinc-200/80 bg-white/75 px-3 py-3 shadow-[0_1px_1px_rgba(15,23,42,0.03)] dark:border-white/10 dark:bg-white/[0.035]">

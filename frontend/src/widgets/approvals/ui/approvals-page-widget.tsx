@@ -11,12 +11,12 @@ import { ApprovalFilters } from "./approval-filters";
 import { ApprovalList, type ApprovalListItem } from "./approval-list";
 import { PageHeader } from "@/shared/ui/page-header";
 import {
-  approveControlPlaneApproval,
   listControlPlaneApprovals,
+  readNativeWbsReview,
   readScheduledWakeupReview,
-  rejectControlPlaneApproval,
   type ControlPlaneApproval,
 } from "@/entities/control-plane";
+import { resolveApproval } from "@/features/control-plane-operations";
 import type { ApprovalRequest } from "@/lib/api/types";
 
 function approvalUrgency(
@@ -30,7 +30,8 @@ function approvalUrgency(
 }
 
 function toApprovalListItem(approval: ControlPlaneApproval): ApprovalListItem {
-  const review = readScheduledWakeupReview(approval);
+  const nativeReview = readNativeWbsReview(approval);
+  const wakeupReview = nativeReview === undefined ? readScheduledWakeupReview(approval) : undefined;
   return {
     id: approval.approval_id,
     source_agent_id: approval.source_agent_id,
@@ -41,13 +42,15 @@ function toApprovalListItem(approval: ControlPlaneApproval): ApprovalListItem {
     risk: approval.risk,
     rollback_note: approval.rollback_note,
     affected_resources: approval.affected_resources,
-    context_link: review === undefined ? approval.artifact_links[0] : undefined,
+    context_link: nativeReview === undefined && wakeupReview === undefined ? approval.artifact_links[0] : undefined,
     urgency: approvalUrgency(approval),
     status: "pending",
     created_at: approval.created_at,
     resolved_at: approval.resolved_at ?? undefined,
     resolved_by: approval.resolved_by ?? undefined,
-    review,
+    record: approval,
+    nativeReview,
+    wakeupReview,
   };
 }
 
@@ -84,7 +87,8 @@ function SummaryTile({
 export function ApprovalsPageWidget() {
   const t = useTranslations("approvals");
   const tc = useTranslations("common");
-  const [activeType, setActiveType] = useState<string | undefined>(undefined);
+  const [activeType, setActiveType] = useState<string>();
+  const [actionId, setActionId] = useState<string>();
   const { data, error, isLoading, mutate } = useSWR(
     ["control-plane-approvals", "pending"],
     () => listControlPlaneApprovals({ status: "pending", limit: 200 }),
@@ -116,35 +120,24 @@ export function ApprovalsPageWidget() {
     [approvals],
   );
 
-  const handleApprove = useCallback(
-    async (id: string, reviewedIntentHash?: string) => {
+  const handleDecision = useCallback(
+    async (id: string, decision: "approve" | "reject", reviewedIntentHash?: string) => {
+      if (actionId === id) return;
+      setActionId(id);
       try {
-        await approveControlPlaneApproval(
-          id,
-          reviewedIntentHash === undefined
-            ? { resolved_by: "human:operator" }
-            : { reviewed_intent_hash: reviewedIntentHash },
-        );
-        await mutate();
-        toast.success(t("approved"));
+        try {
+          await resolveApproval(id, decision, reviewedIntentHash);
+        } finally {
+          await mutate();
+        }
+        toast.success(t(decision === "approve" ? "approved" : "rejected"));
       } catch {
         toast.error(tc("error"));
+      } finally {
+        setActionId((current) => current === id ? undefined : current);
       }
     },
-    [mutate, t, tc],
-  );
-
-  const handleReject = useCallback(
-    async (id: string) => {
-      try {
-        await rejectControlPlaneApproval(id, { resolved_by: "human:operator" });
-        await mutate();
-        toast.success(t("rejected"));
-      } catch {
-        toast.error(tc("error"));
-      }
-    },
-    [mutate, t, tc],
+    [actionId, mutate, t, tc],
   );
 
   return (
@@ -186,8 +179,9 @@ export function ApprovalsPageWidget() {
       ) : (
         <ApprovalList
           approvals={filtered}
-          onApprove={handleApprove}
-          onReject={handleReject}
+          actionId={actionId}
+          onApprove={(id, hash) => void handleDecision(id, "approve", hash)}
+          onReject={(id) => void handleDecision(id, "reject")}
         />
       )}
     </div>

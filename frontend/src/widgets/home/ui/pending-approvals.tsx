@@ -8,6 +8,7 @@ import useSWR from "swr";
 import { ApprovalCard } from "@/entities/approval";
 import {
   listControlPlaneApprovals,
+  readNativeWbsReview,
   readScheduledWakeupReview,
   ScheduledWakeupReviewCard,
   type ControlPlaneApproval,
@@ -22,14 +23,14 @@ function approvalUrgency(approval: ControlPlaneApproval): ApprovalRequest["urgen
   return "normal";
 }
 
-function toApprovalRequest(approval: ControlPlaneApproval): ApprovalRequest {
+function toApprovalRequest(approval: ControlPlaneApproval, contextLink?: string): ApprovalRequest {
   return {
     id: approval.approval_id,
     source_agent_id: approval.source_agent_id,
     approval_type: approval.category,
     title: approval.proposed_action,
     summary: approval.reason || approval.risk,
-    context_link: approval.artifact_links[0],
+    context_link: contextLink,
     urgency: approvalUrgency(approval),
     status: "pending",
     created_at: approval.created_at,
@@ -84,11 +85,12 @@ export function PendingApprovals() {
       ) : displayApprovals.length > 0 ? (
         <div className="space-y-3">
           {displayApprovals.map((approval) => {
-            const review = readScheduledWakeupReview(approval);
+            const isNative = readNativeWbsReview(approval) !== undefined;
+            const review = isNative ? undefined : readScheduledWakeupReview(approval);
             return review === undefined ? (
               <ApprovalCard
                 key={approval.approval_id}
-                approval={toApprovalRequest(approval)}
+                approval={toApprovalRequest(approval, isNative ? undefined : approval.artifact_links[0])}
                 preview
               />
             ) : (

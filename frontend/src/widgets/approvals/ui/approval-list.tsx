@@ -3,15 +3,24 @@
 import { useTranslations } from "next-intl";
 import type { ApprovalRequest } from "@/lib/api/types";
 import { ApprovalCard } from "@/entities/approval";
-import { ScheduledWakeupReviewCard, type ScheduledWakeupReview } from "@/entities/control-plane";
+import {
+  NativeWbsReviewCard,
+  ScheduledWakeupReviewCard,
+  type ControlPlaneApproval,
+  type NativeWbsReview,
+  type ScheduledWakeupReview,
+} from "@/entities/control-plane";
 import { cn } from "@/lib/utils";
 
 export type ApprovalListItem = ApprovalRequest & {
-  review: ScheduledWakeupReview | undefined;
+  record: ControlPlaneApproval;
+  nativeReview: NativeWbsReview | null | undefined;
+  wakeupReview: ScheduledWakeupReview | undefined;
 };
 
 interface ApprovalListProps {
   approvals: ApprovalListItem[];
+  actionId?: string;
   onApprove: (id: string, reviewedIntentHash?: string) => void;
   onReject: (id: string) => void;
 }
@@ -20,6 +29,7 @@ const URGENCY_ORDER = ["urgent", "normal", "low"] as const;
 
 export function ApprovalList({
   approvals,
+  actionId,
   onApprove,
   onReject,
 }: ApprovalListProps) {
@@ -61,21 +71,41 @@ export function ApprovalList({
               {t(urgency)}
             </h3>
             <div className="space-y-3">
-              {items.map((approval) => approval.review === undefined ? (
-                <ApprovalCard
-                  key={approval.id}
-                  approval={approval}
-                  onApprove={() => onApprove(approval.id)}
-                  onReject={() => onReject(approval.id)}
-                />
-              ) : (
-                <ScheduledWakeupReviewCard
-                  key={approval.id}
-                  review={approval.review}
-                  onApprove={(hash) => onApprove(approval.id, hash)}
-                  onReject={() => onReject(approval.id)}
-                />
-              ))}
+              {items.map((approval) => {
+                const decision = {
+                  disabled: actionId === approval.id,
+                  onApprove: (hash: string) => onApprove(approval.id, hash),
+                  onReject: () => onReject(approval.id),
+                };
+
+                if (approval.nativeReview !== undefined) {
+                  return (
+                    <NativeWbsReviewCard
+                      key={approval.id}
+                      approval={approval.record}
+                      review={approval.nativeReview}
+                      {...decision}
+                    />
+                  );
+                }
+                if (approval.wakeupReview !== undefined) {
+                  return (
+                    <ScheduledWakeupReviewCard
+                      key={approval.id}
+                      review={approval.wakeupReview}
+                      {...decision}
+                    />
+                  );
+                }
+                return (
+                  <ApprovalCard
+                    key={approval.id}
+                    approval={approval}
+                    onApprove={() => onApprove(approval.id)}
+                    onReject={decision.onReject}
+                  />
+                );
+              })}
             </div>
           </section>
         );
