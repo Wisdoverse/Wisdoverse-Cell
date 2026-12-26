@@ -139,6 +139,33 @@ containers: `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `GEMINI_API_KEY`, and
 `GOOGLE_API_KEY`. Add additional provider keys to the Compose `x-llm-env`
 anchor when a new provider is promoted to production use.
 
+### 3.2 Model calls with budget holds
+
+Set `CONTROL_PLANE_LLM_BUDGET_ENFORCED=true` only after the [ledger upgrade](../runbooks/product-governance.md#upgrade-and-rollback).
+Choose a company, scope and period that match one active policy.
+The default scope is the agent. The default period is daily.
+Without a matching policy, the gateway does not reserve funds.
+
+For a matching policy, `complete` and `create_messages` use the following nonstreaming routes.
+
+| Provider | Model name | Public endpoint |
+| --- | --- | --- |
+| Anthropic | Native or provider-prefixed Claude models | `api.anthropic.com/v1/messages` |
+| OpenAI | `openai/gpt-5`, `openai/gpt-5-mini`, `openai/gpt-4o-mini` | `api.openai.com/v1/chat/completions` |
+| Gemini | `gemini/gemini-*` | `generativelanguage.googleapis.com/v1beta/models/{model}:generateContent` |
+| OpenRouter | `openrouter/{provider}/{model}` | `openrouter.ai/api/v1/chat/completions` |
+
+Use the provider's own credential and a positive finite timeout.
+Set the temperature to `1` for the two GPT-5 models. The gateway default of `0` is incompatible.
+Check frozen skill settings before enabling enforcement.
+Each attempt permits one POST to the selected endpoint. SDK retries and redirect following are disabled.
+Custom proxies, routing overrides and unqualified models can cause admission refusal.
+Only isolated tests should use the HTTP loopback exception. Use synthetic credentials in those tests.
+
+The [transport tests](../../tests/unit/test_llm_budget_transport.py) use the pinned LiteLLM version and local HTTP servers.
+Repeat them before upgrading LiteLLM or its provider clients.
+They establish request counts and response handling. They do not measure provider billing or model availability.
+
 ## 4. Service Topology
 
 | Service | Internal port | Purpose |
@@ -753,9 +780,11 @@ scheduler -> POST /api/v1/control-plane/scheduler/heartbeats/run-once
 
 Budget policy:
 
-- LLM usage is recorded through `LLMGateway`.
-- Tool usage is recorded when `ToolRegistry` entries declare
-  `estimated_cost_usd`.
+- `LLMGateway` uses provider token counts and a local price estimate.
+  Models without a matching rate use the Claude Sonnet estimate.
+- `CONTROL_PLANE_TOOL_BUDGET_ENFORCED=true` covers registered tool handlers with a positive `estimated_cost_usd`.
+  Direct handlers outside the registry require their own admission checks.
+- [Investigate open attempts](../runbooks/product-governance.md#investigate-and-reconcile) before repeating an uncertain operation.
 - When budget enforcement is enabled, `BudgetGuard` must approve the estimated
   cost before the call runs.
 - A call with a matching budget policy retries only the approved model.

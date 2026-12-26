@@ -269,7 +269,9 @@ Only one finalizer can commit the terminal status and evidence for the same runn
   keep the selected model under an active budget and check the message request cap before fallback.
 - The [call hold ledger](../runbooks/product-governance.md#recover-an-open-call-hold) serializes admission and settlement for a company.
   Execution claims include unsettled calls. One hold can produce at most one charge.
-  The model and tool wrappers still need to acquire holds before dispatch.
+  With enforcement and a matching policy, model attempts and metered registry tools commit a hold before dispatch.
+  Each retry needs another hold. Unknown usage stays open for [operator reconciliation](../runbooks/product-governance.md#investigate-and-reconcile).
+  Local HTTP checks cover [four model routes](../guides/operations.md#32-model-calls-with-budget-holds). Provider invoices and direct tool handlers remain separate checks.
 - Prove pause/terminate and safe recovery on each supported adapter before
   advertising those controls. Preserve pending human decisions across restart.
   The [local process check](../evidence/control-plane-command-connections.md#operator-control-between-process-polls)
