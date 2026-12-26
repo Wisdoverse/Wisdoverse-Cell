@@ -22,7 +22,8 @@ from .decomposition_ports import DecompositionSnapshot, PJMDecompositionStore
 from .domain.decomposition_policy import DecompositionWorkflowPolicy
 from .domain.decomposition_proposal import bind_legacy_proposal
 from .domain.lifecycle.decomposition_lifecycle import FAILED, PENDING
-from .domain.native_delivery import wbs_approval_resources
+from .domain.native_delivery import native_wbs_review, wbs_approval_resources
+from .domain.openproject_write import OpenProjectWritePlan
 from .legacy_decomposition_approval import legacy_approval_matches
 
 logger = get_logger("pjm_agent.decomposition_request_workflow")
@@ -263,11 +264,20 @@ class DecompositionRequestWorkflow:
         assignee_id: int | None = None,
         previous_approval: ApprovalRequest | None = None,
     ) -> str | None:
-        scope = self._native_approval_scope(result_dict)
+        approval_kwargs = self._native_approval_scope(result_dict)
         requires_approval = self._approval_gate.enforced
-        if scope:
+        if approval_kwargs:
             result_dict["native_write_target"] = self._write_target
-            resources = wbs_approval_resources(project_id, wp_id, result_dict)
+            result_dict["native_wbs_review_version"] = 1
+            try:
+                resources = wbs_approval_resources(project_id, wp_id, result_dict)
+                review = native_wbs_review(
+                    project_id, wp_id, result_dict["native_wbs_review_version"], resources[2],
+                    OpenProjectWritePlan.from_result(result_dict),
+                )
+            except (TypeError, ValueError):
+                raise ValueError("native_wbs_review_invalid") from None
+            approval_kwargs["metadata"] = {"native_wbs_review": review.model_dump(mode="json")}
         else:
             requires_approval = bool(self._approval_gate.enabled or requires_approval)
             context = result_dict.get("delivery_context", {})
@@ -290,7 +300,7 @@ class DecompositionRequestWorkflow:
                 work_item_id=context.get("work_item_id") or (lineage.work_item_id if lineage else None),
             )
             resources = result_dict["proposal_resources"]
-            scope = {"company_id": self._config.company_id, **result_dict["proposal_lineage"]}
+            approval_kwargs = {"company_id": self._config.company_id, **result_dict["proposal_lineage"]}
         try:
             approval = await self._approval_gate.request_approval(
                 category=ApprovalCategory.CUSTOMER,
@@ -306,7 +316,7 @@ class DecompositionRequestWorkflow:
                 ),
                 affected_resources=resources,
                 trace_id=trace_id,
-                **scope,
+                **approval_kwargs,
             )
         except Exception as exc:
             logger.error(

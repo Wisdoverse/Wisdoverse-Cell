@@ -4,6 +4,12 @@ import json
 from dataclasses import dataclass
 from hashlib import sha256
 
+from shared.schemas.native_delivery import NativeWbsReview
+
+from .openproject_write import OpenProjectWritePlan
+
+_WBS_INTENT_RESOURCE_PREFIX = "pjm:wbs:sha256:"
+
 
 @dataclass(frozen=True)
 class NativeDeliveryScope:
@@ -53,5 +59,33 @@ def wbs_approval_resources(project_id: int, wp_id: int, result: dict) -> list[st
     return [
         f"openproject:project:{project_id}",
         f"openproject:wp:{wp_id}",
-        f"pjm:wbs:sha256:{digest}",
+        f"{_WBS_INTENT_RESOURCE_PREFIX}{digest}",
     ]
+
+
+def native_wbs_review(
+    project_id: int,
+    parent_wp_id: int,
+    version: object,
+    intent_resource: str,
+    plan: OpenProjectWritePlan,
+) -> NativeWbsReview:
+    """Project the ordered write operations into the operator review."""
+    stories: dict[int, dict] = {}
+    for position, operation in enumerate(plan.operations):
+        item = {"subject": operation.subject, "estimated_hours": operation.estimated_hours}
+        if operation.is_story:
+            stories[position] = {**item, "tasks": []}
+        elif operation.parent_position in stories:
+            stories[operation.parent_position]["tasks"].append(item)
+        else:
+            raise ValueError("openproject_plan_invalid")
+    return NativeWbsReview.model_validate(
+        {
+            "version": version,
+            "project_id": project_id,
+            "parent_wp_id": parent_wp_id,
+            "intent_hash": intent_resource.removeprefix(_WBS_INTENT_RESOURCE_PREFIX),
+            "stories": list(stories.values()),
+        }
+    )

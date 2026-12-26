@@ -18,6 +18,7 @@ from shared.schemas.event_payloads import PMTasksReadyForDevPayload
 from shared.schemas.native_delivery import (
     NativeChildProjectionRequest,
     NativeDeliveryContext,
+    NativeWbsReview,
     native_task_hash,
 )
 from shared.utils.logger import get_logger
@@ -41,6 +42,7 @@ from .domain.native_delivery import (
     NativeDeliveryConflict,
     NativeDeliveryRelease,
     NativeDeliveryScope,
+    native_wbs_review,
     wbs_approval_resources,
 )
 from .domain.openproject_write import OpenProjectWritePlan
@@ -140,8 +142,9 @@ class DecompositionApprovalWorkflow:
         elif not self._op_writer.uses_default_types:
             return None
         try:
-            OpenProjectWritePlan.from_result(result)
-        except ValueError:
+            plan = OpenProjectWritePlan.from_result(result)
+            resources = wbs_approval_resources(record.project_id, record.wp_id, result)
+        except (TypeError, ValueError):
             return None
         context = result["delivery_context"]
         approval = await self._approval_gate.get_sensitive_action_approval(approval_id)
@@ -155,12 +158,25 @@ class DecompositionApprovalWorkflow:
             or approval.requested_by != "agent:pjm-agent"
             or approval.category != ApprovalCategory.CUSTOMER
             or approval.proposed_action != f"Write approved decomposition for OP WP#{record.wp_id}"
-            or approval.affected_resources
-            != wbs_approval_resources(record.project_id, record.wp_id, result)
+            or approval.affected_resources != resources
         ):
             return None
         if approval.expires_at and approval.expires_at.astimezone(UTC) <= datetime.now(UTC):
             return None
+        if "native_wbs_review_version" in result or "native_wbs_review" in approval.metadata:
+            try:
+                expected = native_wbs_review(
+                    record.project_id, record.wp_id, result.get("native_wbs_review_version"),
+                    resources[2], plan,
+                )
+                reviewed = NativeWbsReview.model_validate(approval.metadata.get("native_wbs_review"))
+            except ValueError:
+                return None
+            if reviewed != expected or (
+                approval.status == ApprovalStatus.APPROVED
+                and approval.metadata.get("reviewed_intent_hash") != expected.intent_hash
+            ):
+                return None
         return approval
 
     async def _native_delivery_projection(self, record: DecompositionSnapshot) -> dict:
@@ -546,6 +562,16 @@ class DecompositionApprovalWorkflow:
                 return DecompositionApprovalWorkflowResult(None)
             current = DecompositionSnapshot.from_record(locked)
             if current == record:
+                if "native_wbs_review_version" in wbs_result:
+                    # The digest distinguishes JSON types that Python equality equates.
+                    try:
+                        resources = wbs_approval_resources(
+                            current.project_id, current.wp_id, current.decompose_result,
+                        )
+                    except (TypeError, ValueError):
+                        raise NativeDeliveryConflict("wbs_approval_required") from None
+                    if resources != approval.affected_resources:
+                        raise NativeDeliveryConflict("wbs_approval_required")
                 if not await decomposition.update_status(
                     wp_id, WRITING, approved_by=approval.resolved_by, decompose_result=wbs_result,
                 ):
