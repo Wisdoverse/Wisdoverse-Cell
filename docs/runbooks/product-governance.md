@@ -351,6 +351,31 @@ procedure](#recover-a-bitable-decision) for a consumed approval.
 The incoming webhook adapter reports HTTP success separately from SDK receipts.
 It logs the exception type on failure. Keep the webhook URL private.
 
+## Operate the Python Feishu callback
+
+Use this procedure only for the optional [Python gateway](../../services/gateways/user_interaction/README.md#optional-python-callback).
+
+1. Deploy the Chat Agent with tool access disabled for gateway turns.
+2. Set `CHAT_AGENT_URL` to the private Chat Agent service.
+3. Configure `PM_API_KEY` and `INTERNAL_SERVICE_KEY` through the deployment secret store.
+4. Configure Feishu application credentials, `FEISHU_ENCRYPT_KEY` and `FEISHU_VERIFY_SIGNATURE=true`.
+5. Connect every Python gateway replica to the same Redis service.
+6. Route the Feishu application to one ingress implementation.
+7. Verify a signed private message and its replay with an authorized test account.
+8. Check for one plain text card with forwarding disabled.
+
+Each process admits 32 concurrent turns.
+The claim timeout is two seconds.
+The background turn timeout is 40 seconds.
+Redis normally retains a message claim for 300 seconds, including after a timeout.
+Losing the claim acknowledgement can suppress a retry without starting a turn.
+A restart after acknowledgement can lose a reply.
+Redis loss, expiry or an ingress switch can permit another delivery.
+
+Check provider receipts before retrying an uncertain delivery.
+Keep existing claims during recovery.
+Do not record message content, personal identifiers or credentials.
+
 ## Recover requirement intake
 
 1. Check the original meeting source, identifier and recorded outcome in the authorized system.

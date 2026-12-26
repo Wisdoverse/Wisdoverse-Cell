@@ -351,6 +351,12 @@ and live delivery require separate checks.
 
 ## M2 — Executor and Integration Conformance
 
+The optional [Python callback](../../services/gateways/user_interaction/README.md#optional-python-callback)
+admits signed private text and uses the authenticated Chat Agent boundary.
+The [callback tests](../../services/gateways/user_interaction/tests/unit/test_webhook.py)
+cover replay, excluded traffic and bounded replies.
+Live provider delivery and recovery across an ingress switch remain open.
+
 The native receiver supplies a stable versioned HTTP boundary for the
 Requirement Manager, PJM, Dev, and QA runtimes. Its contract is default-off,
 company-scoped, idempotent by run ID and backed by owner-local durable
