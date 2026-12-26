@@ -5,8 +5,9 @@ from __future__ import annotations
 from decimal import Decimal, InvalidOperation, localcontext
 from typing import Any
 
-from sqlalchemy import Select, func, select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.selectable import ExecutableReturnsRows
 
 from shared.core.identifiers import BudgetPolicyId, CompanyId
 
@@ -30,7 +31,7 @@ from .tables import BudgetPolicyTable, BudgetUsageTable
 
 async def accumulate_budget_groups(
     session: AsyncSession,
-    statement: Select[tuple[str, float, int]] | Select[tuple[str, Decimal, int]],
+    statement: ExecutableReturnsRows,
     totals: dict[str, Decimal | None],
 ) -> None:
     result = await session.stream(statement.execution_options(yield_per=512))
