@@ -250,6 +250,15 @@ The [Bitable decision tests](../../tests/integration/test_bitable_approval.py) r
 They verify the proposer, operation and exact field values, including member links that change after review.
 The provider is simulated. Live card delivery and Redis failover remain open.
 
+[Feishu decisions](../runbooks/product-governance.md#verify-feishu-decisions)
+require verified callbacks and attributable operators. The Rust gateway and
+the direct Python bot check the sender before reading requirements.
+Python cards keep display names separate from workflow actor IDs.
+PRD prompts omit the reviewer field. Batch receipts count individual
+outcomes. A local PostgreSQL check covered
+15 signed batches, including five database faults. Reviewer eligibility
+and live delivery require separate checks.
+
 ## M2 — Executor and Integration Conformance
 
 The native receiver supplies a stable versioned HTTP boundary for the

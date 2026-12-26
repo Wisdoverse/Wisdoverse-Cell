@@ -131,7 +131,7 @@ async def batch_confirm_requirements(
         total=len(request.requirement_ids),
         succeeded=result.succeeded,
         failed=result.failed,
-        confirmed_by=request.confirmed_by
+        confirmed_by_hash=hash_identifier(request.confirmed_by),
     )
 
     return BatchOperationResponse(

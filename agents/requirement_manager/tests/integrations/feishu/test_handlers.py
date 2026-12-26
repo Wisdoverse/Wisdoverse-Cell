@@ -4,15 +4,26 @@ Uses shared fixtures from conftest: mock_feishu_client, mock_requirement_agent,
 MockIngestResult, make_card_action.
 """
 
+import json
+from hashlib import sha256
+from importlib import import_module
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from pydantic import SecretStr
+from structlog import wrap_logger
+from structlog.testing import LogCapture
 
+from agents.requirement_manager.integrations.feishu import card as card_module
 from agents.requirement_manager.integrations.feishu.bot import BotHandler
 from agents.requirement_manager.integrations.feishu.card import CardHandler
 from agents.requirement_manager.integrations.feishu.event import EventHandler
+from agents.requirement_manager.integrations.feishu.router import router
 from shared.infra.agent_client import PMAgentClient
+from shared.integrations.feishu.client import FeishuClient
 
 from .conftest import MockIngestResult, MockPRDResult, make_card_action, make_feishu_event
 
@@ -66,8 +77,7 @@ class TestCardHandler:
         )
         result = await handler.handle_action(data)
 
-        assert result["toast"]["type"] == "success"
-        assert "3" in result["toast"]["content"]
+        assert result["toast"] == {"type": "success", "content": "已确认 3 个需求"}
         assert "card" in result
         mock_requirement_agent.batch_confirm_requirements.assert_awaited_once()
 
@@ -82,8 +92,7 @@ class TestCardHandler:
         )
         result = await handler.handle_action(data)
 
-        assert result["toast"]["type"] == "success"
-        assert "2" in result["toast"]["content"]
+        assert result["toast"] == {"type": "success", "content": "已拒绝 2 个需求"}
         assert "card" in result
         mock_requirement_agent.batch_reject_requirements.assert_awaited_once()
 
@@ -417,6 +426,256 @@ class TestCardHandler:
         assert name == "Unknown"
 
 
+class TestSignedCardDecisions:
+    @pytest.fixture
+    def pm_client(self):
+        return MagicMock(
+            approve_decomposition=AsyncMock(
+                return_value={"success": True, "wp_id": 123, "action": "approve"},
+            ),
+            reject_decomposition=AsyncMock(
+                return_value={"success": True, "wp_id": 123, "action": "reject"},
+            ),
+        )
+
+    @pytest.fixture
+    def post_signed_card(self, monkeypatch, mock_feishu_client, mock_requirement_agent, pm_client):
+        webhook = import_module("shared.integrations.feishu.router")
+        key = "encrypt_key_for_test"
+        monkeypatch.setattr(webhook.settings, "feishu_encrypt_key", SecretStr(key))
+        monkeypatch.setattr(webhook.settings, "feishu_verify_signature", True)
+        monkeypatch.setattr(webhook.settings, "feishu_card_enabled", True)
+        verifier = FeishuClient(app_id="cli_test", app_secret="secret_for_test")
+        monkeypatch.setattr(webhook, "feishu_client", lambda: verifier)
+        monkeypatch.setattr(
+            webhook, "card_handler", CardHandler(mock_feishu_client, mock_requirement_agent, pm_client)
+        )
+        app = FastAPI()
+        app.include_router(router)
+        client = TestClient(app)
+
+        def post(payload):
+            body = json.dumps(payload).encode()
+            timestamp = "1706169600"
+            nonce = "nonce_abc"
+            signature = sha256(f"{timestamp}{nonce}{key}".encode() + body).hexdigest()
+            return client.post(
+                "/api/feishu/webhook",
+                content=body,
+                headers={
+                    "content-type": "application/json",
+                    "x-lark-request-timestamp": timestamp,
+                    "x-lark-request-nonce": nonce,
+                    "x-lark-signature": signature,
+                },
+            )
+
+        return post
+
+    @pytest.mark.parametrize(
+        "action",
+        [
+            "confirm_requirement", "reject_requirement",
+            "list_confirm_requirement", "list_reject_requirement",
+            "batch_confirm_all", "batch_reject_all",
+            "approve_decomposition", "reject_decomposition",
+        ],
+    )
+    @pytest.mark.parametrize(
+        "actor",
+        [
+            pytest.param({}, id="missing"),
+            pytest.param({"operator": {"user_id": "ou_NonOpenId"}}, id="different_id_type"),
+            pytest.param({"operator": {"open_id": ""}}, id="empty"),
+            pytest.param({"operator": {"open_id": 12}}, id="nonstring"),
+            pytest.param({"operator": {"open_id": " \t"}}, id="blank"),
+            pytest.param({"open_id": " ou_Padded "}, id="padded_legacy"),
+            pytest.param({"operator": {"open_id": "anonymous"}}, id="anonymous"),
+            pytest.param({"operator": {"open_id": "Unknown"}}, id="unknown"),
+            pytest.param(
+                {"operator": {"open_id": "ou_Reviewer"}, "open_id": "ou_reviewer"},
+                id="conflicting_copies",
+            ),
+            pytest.param(
+                {"operator": {"open_id": 12}, "open_id": "ou_Reviewer"},
+                id="malformed_operator_with_legacy_id",
+            ),
+        ],
+    )
+    def test_signed_decisions_require_open_id_before_dispatch(
+        self, post_signed_card, mock_feishu_client, mock_requirement_agent, pm_client, action, actor
+    ):
+        payload = make_card_action(
+            action_type=action,
+            extra={
+                "req_ids": ["req_123"],
+                "wp_id": 123,
+                "proposal_id": "Proposal-Mixed_Case",
+                "open_id": "ou_ActionValue",
+            },
+        )
+        del payload["operator"]
+        response = post_signed_card({**payload, **actor})
+
+        assert response.status_code == 200
+        assert mock_feishu_client.mock_calls == []
+        assert mock_requirement_agent.mock_calls == []
+        assert pm_client.mock_calls == []
+        assert response.json()["toast"]["type"] == "error"
+        assert "card" not in response.json()
+
+    @pytest.mark.parametrize(
+        "actor",
+        [
+            pytest.param({"operator": {"open_id": "ou_MixedCase"}}, id="operator"),
+            pytest.param({"open_id": "ou_MixedCase"}, id="legacy_top_level"),
+        ],
+    )
+    def test_signed_decisions_preserve_valid_open_id(
+        self, post_signed_card, mock_feishu_client, mock_requirement_agent, pm_client, actor
+    ):
+        requirement = make_card_action(action_type="confirm_requirement")
+        decomposition = make_card_action(
+            action_type="approve_decomposition",
+            extra={"wp_id": 123, "proposal_id": "Proposal-Mixed_Case"},
+        )
+        for payload in (requirement, decomposition):
+            del payload["operator"]
+            response = post_signed_card({**payload, **actor})
+            assert response.status_code == 200
+            assert response.json()["toast"]["type"] == "success"
+            assert response.json()["card"]["type"] == "raw"
+
+        mock_feishu_client.get_user_info.assert_awaited_once_with("ou_MixedCase")
+        mock_requirement_agent.confirm_requirement.assert_awaited_once()
+        pm_client.approve_decomposition.assert_awaited_once_with(
+            wp_id=123, operator="ou_MixedCase", proposal_id="Proposal-Mixed_Case"
+        )
+
+
+    @pytest.mark.parametrize(
+        "action, command, actor_key, toast",
+        [
+            ("confirm_requirement", "confirm_requirement", "confirmed_by", "需求已确认"),
+            ("reject_requirement", "reject_requirement", "rejected_by", "需求已拒绝"),
+            (
+                "list_confirm_requirement", "confirm_requirement", "confirmed_by",
+                "已确认: Test Requirement",
+            ),
+            (
+                "list_reject_requirement", "reject_requirement", "rejected_by",
+                "已拒绝: Test Requirement",
+            ),
+            ("batch_confirm_all", "batch_confirm_requirements", "confirmed_by", "已确认 3 个需求"),
+            ("batch_reject_all", "batch_reject_requirements", "rejected_by", "已拒绝 2 个需求，1 个失败"),
+        ],
+    )
+    @pytest.mark.parametrize("lookup_fails", [False, True], ids=["display_name", "directory_outage"])
+    def test_signed_requirements_use_open_id_for_mutations(
+        self, post_signed_card, mock_feishu_client, mock_requirement_agent,
+        action, command, actor_key, toast, lookup_fails,
+    ):
+        open_id = "ou_SignedReviewer"
+        if lookup_fails:
+            mock_feishu_client.get_user_info.side_effect = RuntimeError("Directory unavailable")
+        payload = make_card_action(
+            action_type=action,
+            operator_open_id=open_id,
+            extra={"req_ids": ["req_1", "req_2", "req_3"], "open_id": "ou_ActionValue"},
+        )
+
+        response = post_signed_card(payload)
+
+        assert response.status_code == 200
+        result = response.json()
+        toast_type = "info" if action == "batch_reject_all" else "success"
+        assert result["toast"] == {"type": toast_type, "content": toast}
+        assert result["card"]["type"] == "raw"
+        assert open_id not in response.text
+        card = json.dumps(result["card"]["data"], ensure_ascii=False)
+        if action.startswith("list_"):
+            assert "Req 1" in card
+        else:
+            assert ("Unknown" if lookup_fails else "TestUser") in card
+
+        mutation = getattr(mock_requirement_agent, command)
+        mutation.assert_awaited_once()
+        assert mutation.await_args.kwargs[actor_key] == open_id
+
+    @pytest.mark.parametrize(
+        "decision, actor_key, verb",
+        [
+            pytest.param("confirm", "confirmed_by", "确认", id="confirm"),
+            pytest.param("reject", "rejected_by", "拒绝", id="reject"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "success_count, failed_count, toast_type",
+        [
+            pytest.param(1, 0, "success", id="one-success"),
+            pytest.param(1, 1, "info", id="two-partial"),
+            pytest.param(0, 3, "error", id="three-failed"),
+        ],
+    )
+    def test_signed_batch_card_renders_counts_without_result_rows(
+        self, post_signed_card, mock_requirement_agent, monkeypatch,
+        decision, actor_key, verb, success_count, failed_count, toast_type,
+    ):
+        open_id = "ou_SignedReviewer"
+        error = "private batch error detail"
+        total = success_count + failed_count
+        requirement_ids = [f"req_private_batch_{index}" for index in range(total)]
+        mutation = AsyncMock(return_value=[
+            {
+                "requirement_id": req_id,
+                "success": index < success_count,
+                "error": None if index < success_count else error,
+            }
+            for index, req_id in enumerate(requirement_ids)
+        ])
+        monkeypatch.setattr(mock_requirement_agent, f"batch_{decision}_requirements", mutation)
+        logs = LogCapture()
+        monkeypatch.setattr(card_module, "logger", wrap_logger(None, processors=[logs]))
+        reason = "out of scope"
+        payload = make_card_action(
+            action_type=f"batch_{decision}_all",
+            operator_open_id=open_id,
+            extra={"req_ids": requirement_ids, "reason": reason},
+        )
+
+        response = post_signed_card(payload)
+
+        assert response.status_code == 200
+        kwargs = {actor_key: open_id, "requirement_ids": requirement_ids}
+        if decision == "reject":
+            kwargs["reason"] = reason
+        mutation.assert_awaited_once_with(**kwargs)
+        for value in (open_id, error, *requirement_ids):
+            assert value not in response.text
+            assert value not in str(logs.entries)
+
+        result = response.json()
+        message = f"已{verb} {success_count} 个需求"
+        if failed_count:
+            message += f"，{failed_count} 个失败"
+        assert result["toast"] == {"type": toast_type, "content": message}
+        assert result["card"]["type"] == "raw"
+        card = json.dumps(result["card"]["data"], ensure_ascii=False)
+        assert f"**处理结果**: {success_count}/{total} 成功" in card
+        if not success_count:
+            assert result["card"]["data"]["header"]["template"] == "red"
+            assert "完成" not in result["card"]["data"]["header"]["title"]["content"]
+        if failed_count:
+            assert f"⚠️ {failed_count} 个需求处理失败" in card
+        else:
+            assert "个需求处理失败" not in card
+        assert [
+            (entry["success"], entry["failed"])
+            for entry in logs.entries
+            if entry["event"] == f"batch_{decision}_complete"
+        ] == [(success_count, failed_count)]
+
+
 # ──────────────────────────────────────────────
 # BotHandler
 # ──────────────────────────────────────────────
@@ -526,15 +785,49 @@ class TestBotHandler:
     async def test_handle_message__extract_raises__replies_error(
         self, handler, mock_feishu_client, mock_requirement_agent
     ):
-        mock_requirement_agent.ingest_meeting.side_effect = RuntimeError("LLM down")
+        error_text = "actor=ACTOR-SECRET-7 backend=BACKEND-SECRET-9"
+        mock_requirement_agent.ingest_meeting.side_effect = RuntimeError(error_text)
 
         data = make_feishu_event(content='{"text": "some requirement text here"}')
-        await handler.handle_message(data)
+        with patch("agents.requirement_manager.integrations.feishu.bot.logger") as logger:
+            await handler.handle_message(data)
 
         mock_feishu_client.reply_message.assert_awaited_once()
         reply_text = mock_feishu_client.reply_message.call_args[0][1]
         assert "处理失败" in reply_text
-        assert "LLM down" in reply_text
+        assert "ACTOR-SECRET-7" not in reply_text
+        assert "BACKEND-SECRET-9" not in reply_text
+        assert logger.error.call_args.args == ("bot_extraction_error",)
+        assert "ACTOR-SECRET-7" not in repr(logger.error.call_args)
+        assert "BACKEND-SECRET-9" not in repr(logger.error.call_args)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "content, dependency, event_name, reply_prefix",
+        [
+            ('{"text": "/list"}', "list_pending_requirements", "list_command_error", "获取需求列表失败"),
+            ('{"text": "/export"}', "get_confirmed_requirements", "export_command_error", "导出 PRD 失败"),
+        ],
+        ids=["list", "export"],
+    )
+    async def test_handle_message__command_dependency_raises__keeps_error_private(
+        self, handler, mock_feishu_client, mock_requirement_agent,
+        content, dependency, event_name, reply_prefix,
+    ):
+        error_text = "actor=ACTOR-SECRET-7 backend=BACKEND-SECRET-9"
+        getattr(mock_requirement_agent, dependency).side_effect = RuntimeError(error_text)
+
+        with patch("agents.requirement_manager.integrations.feishu.bot.logger") as logger:
+            await handler.handle_message(make_feishu_event(content=content))
+
+        mock_feishu_client.reply_message.assert_awaited_once()
+        reply_text = mock_feishu_client.reply_message.call_args.args[1]
+        assert reply_text.startswith(reply_prefix)
+        assert "ACTOR-SECRET-7" not in reply_text
+        assert "BACKEND-SECRET-9" not in reply_text
+        assert logger.error.call_args.args == (event_name,)
+        assert "ACTOR-SECRET-7" not in repr(logger.error.call_args)
+        assert "BACKEND-SECRET-9" not in repr(logger.error.call_args)
 
     # ── /export success ──
 
@@ -572,6 +865,76 @@ class TestBotHandler:
         mock_feishu_client.reply_message.assert_awaited_once()
         reply_text = mock_feishu_client.reply_message.call_args[0][1]
         assert "暂无已确认需求" in reply_text
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "content",
+        [
+            pytest.param('{"text": "/list"}', id="list"),
+            pytest.param('{"text": "/export"}', id="export"),
+            pytest.param('{"text": "提取这个需求"}', id="plain_text"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "sender",
+        [
+            pytest.param(None, id="missing"),
+            pytest.param({}, id="empty_sender"),
+            pytest.param({"sender_id": {"open_id": "ou_user"}}, id="missing_sender_type"),
+            pytest.param({"sender_type": "user"}, id="missing_sender_id"),
+            pytest.param({"sender_type": "user", "sender_id": None}, id="malformed_sender_id"),
+            pytest.param({"sender_type": "user", "sender_id": {}}, id="missing_open_id"),
+            pytest.param(
+                {"sender_type": "user", "sender_id": {"open_id": 12}},
+                id="non_string_open_id",
+            ),
+            pytest.param(
+                {"sender_type": "user", "sender_id": {"open_id": ""}},
+                id="empty_open_id",
+            ),
+            pytest.param(
+                {"sender_type": "user", "sender_id": {"open_id": " \t"}},
+                id="blank_open_id",
+            ),
+            pytest.param(
+                {"sender_type": "user", "sender_id": {"open_id": " ou_user "}},
+                id="padded_open_id",
+            ),
+            pytest.param(
+                {"sender_type": "user", "sender_id": {"open_id": "AnOnYmOuS"}},
+                id="anonymous_open_id",
+            ),
+            pytest.param(
+                {"sender_type": "user", "sender_id": {"open_id": "UnKnOwN"}},
+                id="unknown_open_id",
+            ),
+            pytest.param(
+                {"sender_type": "bot", "sender_id": {"open_id": "ou_bot"}},
+                id="bot_sender",
+            ),
+        ],
+    )
+    async def test_handle_message__invalid_sender__skips_business_processing(
+        self,
+        handler,
+        mock_feishu_client,
+        mock_requirement_agent,
+        content,
+        sender,
+    ):
+        data = make_feishu_event(content=content)
+        if sender is None:
+            data.pop("sender")
+        else:
+            data["sender"] = sender
+
+        await handler.handle_message(data)
+
+        mock_requirement_agent.list_pending_requirements.assert_not_awaited()
+        mock_requirement_agent.get_confirmed_requirements.assert_not_awaited()
+        mock_requirement_agent.ingest_meeting.assert_not_awaited()
+        mock_feishu_client.send_card.assert_not_awaited()
+        mock_feishu_client.reply_message.assert_not_awaited()
 
 
 # ──────────────────────────────────────────────

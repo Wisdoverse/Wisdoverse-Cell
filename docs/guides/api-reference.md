@@ -37,6 +37,11 @@ challenge: when the body contains an `encrypt` wrapper and no signature headers,
 the gateway decrypts the challenge with `FEISHU_ENCRYPT_KEY` and responds with
 the decrypted challenge value.
 
+The Rust gateway and the shared Python webhook require verification for
+business callbacks. Disabling verification keeps URL challenges available.
+Other callbacks can receive HTTP 200 without reaching a handler. The Rust
+gateway returns error cards for decoded card actions in this mode.
+
 ## Common Service Endpoints
 
 Services created through `create_agent_app()` expose:
@@ -544,6 +549,34 @@ The same rule applies to `anonymous` and `unknown` in any letter case.
 Only `chat_type=p2p` allows the sender's daily progress in the model context.
 The [assistant](../../agents/chat_agent/README.md#gateway-assistant) cannot run tools or read stored conversations.
 Never forward an external action name to this internal endpoint.
+
+### Feishu commands and reviewers
+
+The Rust gateway requires a user sender and a valid `open_id` for matched
+commands, including `/list`. Both card formats require the operator's
+`open_id` for actions and pagination. The gateway rejects blank and
+whitespace-padded IDs. It also rejects `anonymous` and `unknown` in any case.
+
+Requirement Manager accepts the operator ID from the signed card envelope.
+Its Python handler rejects conflicting nested and legacy IDs. Single, list
+and batch decisions now pass the exact ID to the requirement workflow.
+Displayed names can change without changing reviewer identity.
+
+The direct Python bot requires a user sender with a valid nested
+`sender.sender_id.open_id` before listing, exporting or extracting requirements.
+Confirmation logs use `confirmed_by_hash`. The workflow still records the exact ID.
+The Rust gateway hides backend details on failed confirmation and rejection cards.
+Check the requirement state before retrying an uncertain decision.
+
+Python batch cards count each result returned by Requirement Manager.
+The toast indicates success when every item succeeds, information for mixed
+results and an error when every item fails. The card reports both counts.
+Individual errors stay out of the card. The bot omits backend details from
+list, export and extraction failure replies.
+
+PRD generation omits the reviewer field from the model input. The
+requirement keeps its confirmation time and reviewer for audit purposes.
+Review the underlying text for personal data before export.
 
 ### Bitable card decisions
 

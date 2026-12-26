@@ -18,7 +18,6 @@ class PRDRequirementSnapshot:
     priority: str | None = None
     status: str | None = None
     source_quote: str | None = None
-    confirmed_by: str | None = None
     confirmed_at: str | None = None
 
     @classmethod
@@ -32,7 +31,6 @@ class PRDRequirementSnapshot:
             priority=_optional_str(values.get("priority")),
             status=_optional_str(values.get("status")),
             source_quote=_optional_str(values.get("source_quote")),
-            confirmed_by=_optional_str(values.get("confirmed_by")),
             confirmed_at=_optional_str(values.get("confirmed_at")),
         )
 
@@ -46,7 +44,6 @@ class PRDRequirementSnapshot:
             "priority": self.priority,
             "status": self.status,
             "source_quote": self.source_quote,
-            "confirmed_by": self.confirmed_by,
             "confirmed_at": self.confirmed_at,
         }
 

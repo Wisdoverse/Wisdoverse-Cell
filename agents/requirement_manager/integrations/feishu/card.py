@@ -11,6 +11,7 @@ from shared.integrations.feishu.cards.decomposition import (
 from shared.observability.privacy import hash_identifier
 from shared.utils.logger import get_logger
 
+from ...core.feedback_use_cases import summarize_batch
 from .acl import FeishuCardAction, FeishuCardActionResponse
 from .cards.requirement import (
     build_batch_result_card,
@@ -56,6 +57,8 @@ class CardHandler:
             Response payload with toast and/or card data.
         """
         action = FeishuCardAction.from_payload(data)
+        if not action.operator_id:
+            return FeishuCardActionResponse.error("缺少操作人标识").to_payload()
 
         logger.info(
             "card_action_received",
@@ -84,11 +87,8 @@ class CardHandler:
                 return await self._handle_list_pagination(action)
 
             # Batch operations
-            elif action.action_type == "batch_confirm_all":
-                return await self._handle_batch_confirm(action)
-
-            elif action.action_type == "batch_reject_all":
-                return await self._handle_batch_reject(action)
+            elif action.action_type in ("batch_confirm_all", "batch_reject_all"):
+                return await self._handle_batch(action)
 
             # Decomposition approval actions
             elif action.action_type in ("approve_decomposition", "reject_decomposition"):
@@ -125,7 +125,7 @@ class CardHandler:
         # Call agent to confirm
         requirement = await self.agent.confirm_requirement(
             requirement_id=action.requirement_id,
-            confirmed_by=user_name,
+            confirmed_by=action.operator_id,
         )
 
         if not requirement:
@@ -163,7 +163,7 @@ class CardHandler:
         requirement = await self.agent.reject_requirement(
             requirement_id=action.requirement_id,
             reason=reason,
-            rejected_by=user_name,
+            rejected_by=action.operator_id,
         )
 
         if not requirement:
@@ -241,12 +241,10 @@ class CardHandler:
         if not action.has_requirement_id:
             return FeishuCardActionResponse.error("缺少需求 ID").to_payload()
 
-        user_name = await self._get_user_name(action.operator_id)
-
         # Confirm requirement
         requirement = await self.agent.confirm_requirement(
             requirement_id=action.requirement_id,
-            confirmed_by=user_name,
+            confirmed_by=action.operator_id,
         )
 
         if not requirement:
@@ -283,13 +281,11 @@ class CardHandler:
 
         reason = action.requirement_rejection_reason
 
-        user_name = await self._get_user_name(action.operator_id)
-
         # Reject requirement
         requirement = await self.agent.reject_requirement(
             requirement_id=action.requirement_id,
             reason=reason,
-            rejected_by=user_name,
+            rejected_by=action.operator_id,
         )
 
         if not requirement:
@@ -338,82 +334,60 @@ class CardHandler:
 
         return FeishuCardActionResponse.card_only(card).to_payload()
 
-    async def _handle_batch_confirm(self, action: FeishuCardAction) -> dict:
-        """Handle batch confirmation."""
+    async def _handle_batch(self, action: FeishuCardAction) -> dict:
+        rejecting = action.action_type == "batch_reject_all"
+        operation = "reject" if rejecting else "confirm"
+        verb = "拒绝" if rejecting else "确认"
         if not action.has_requirement_ids:
-            return FeishuCardActionResponse.error("没有需要确认的需求").to_payload()
+            return FeishuCardActionResponse.error(f"没有需要{verb}的需求").to_payload()
 
         user_name = await self._get_user_name(action.operator_id)
+        requirement_ids = action.requirement_ids_list()
+        reason_details = {}
+        if rejecting:
+            reason = action.batch_rejection_reason
+            results = await self.agent.batch_reject_requirements(
+                requirement_ids=requirement_ids,
+                reason=reason,
+                rejected_by=action.operator_id,
+            )
+            reason_details = {"reason_hash": hash_identifier(reason), "reason_length": len(reason)}
+        else:
+            results = await self.agent.batch_confirm_requirements(
+                requirement_ids=requirement_ids,
+                confirmed_by=action.operator_id,
+            )
 
-        # Call agent to batch confirm
-        success_count, failed_count = await self.agent.batch_confirm_requirements(
-            requirement_ids=action.requirement_ids_list(),
-            confirmed_by=user_name,
-        )
-
+        summary = summarize_batch(results)
         logger.info(
-            "batch_confirm_complete",
-            success=success_count,
-            failed=failed_count,
+            f"batch_{operation}_complete",
+            success=summary.succeeded,
+            failed=summary.failed,
             operator_hash=hash_identifier(action.operator_id),
+            **reason_details,
         )
 
-        # Build result card
         card = build_batch_result_card(
-            action_type="confirm",
-            success_count=success_count,
-            failed_count=failed_count,
+            action_type=operation,
+            success_count=summary.succeeded,
+            failed_count=summary.failed,
             operator_name=user_name,
         )
 
-        return FeishuCardActionResponse.success(
-            f"已确认 {success_count} 个需求",
-            card=card,
-        ).to_payload()
-
-    async def _handle_batch_reject(self, action: FeishuCardAction) -> dict:
-        """Handle batch rejection."""
-        reason = action.batch_rejection_reason
-
-        if not action.has_requirement_ids:
-            return FeishuCardActionResponse.error("没有需要拒绝的需求").to_payload()
-
-        user_name = await self._get_user_name(action.operator_id)
-
-        # Call agent to batch reject
-        success_count, failed_count = await self.agent.batch_reject_requirements(
-            requirement_ids=action.requirement_ids_list(),
-            reason=reason,
-            rejected_by=user_name,
-        )
-
-        logger.info(
-            "batch_reject_complete",
-            success=success_count,
-            failed=failed_count,
-            operator_hash=hash_identifier(action.operator_id),
-            reason_hash=hash_identifier(reason),
-            reason_length=len(reason),
-        )
-
-        # Build result card
-        card = build_batch_result_card(
-            action_type="reject",
-            success_count=success_count,
-            failed_count=failed_count,
-            operator_name=user_name,
-        )
-
-        return FeishuCardActionResponse.success(
-            f"已拒绝 {success_count} 个需求",
+        message = f"已{verb} {summary.succeeded} 个需求"
+        toast_type = "success"
+        if summary.failed:
+            message += f"，{summary.failed} 个失败"
+            toast_type = "info" if summary.succeeded else "error"
+        return FeishuCardActionResponse(
+            toast_type=toast_type,
+            toast_content=message,
             card=card,
         ).to_payload()
 
     async def _handle_decomposition(self, action: FeishuCardAction) -> dict:
         if not action.has_work_package_id:
             return FeishuCardActionResponse.error("缺少工作包 ID").to_payload()
-        if not action.operator_id.strip():
-            return FeishuCardActionResponse.error("缺少操作人标识").to_payload()
         if action.proposal_id is not None and not isinstance(action.proposal_id, str):
             return FeishuCardActionResponse.error("拆解方案标识无效").to_payload()
         if not self.pm_client:
