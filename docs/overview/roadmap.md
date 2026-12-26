@@ -176,6 +176,9 @@ company operations as well as software delivery.
   require reviewable content before accepting a successful v1 executor result.
   The same check applies when closing work with a historical acceptance.
   Operators still judge the quality of the submitted evidence.
+- The [executor preview](../runbooks/product-governance.md#inspect-executor-evidence)
+  shows supported counts and report references from matching HTTP and process results.
+  The operator can open the business summary and inspect additional evidence separately.
 - [Execution budget checks](../evidence/control-plane-command-connections.md#execution-budget-totals)
   include current-period charges and every active reservation.
   At the exact limit, changing the order of charges preserves the decision.

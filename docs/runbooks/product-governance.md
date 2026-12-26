@@ -517,6 +517,23 @@ For open work, record a rejection with a reason before arranging a new attempt.
 Completed work stays closed. A repeated completion check still rejects the empty result.
 Preserve the previous run and review history.
 
+### Inspect executor evidence
+
+The workbench can preview a matching HTTP or process result in **Artifacts**.
+It checks the linked work, run, executor and walkthrough before showing values.
+Conflicting identifiers suppress the preview.
+The server checks the stored hashes when you submit a review.
+
+1. Check **Total** and **Discrepancies** when the executor supplies these counts.
+2. Select **Show summary** to read the executor's business summary.
+3. Keep the summary private. It can contain sensitive business data.
+4. Match each report reference to the original artifact in the approved storage system.
+5. Inspect any additional evidence separately before deciding.
+
+The preview displays supported `artifact://reports/` references as plain text.
+It omits raw output, nested fields and arbitrary links.
+A missing preview does not establish that the executor produced no evidence.
+
 ### Synthetic operating report
 
 The [first-success CLI](../../scripts/first_success.py) runs a synthetic report through a local process.
