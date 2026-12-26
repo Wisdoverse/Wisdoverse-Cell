@@ -260,6 +260,53 @@ The recovered run keeps one estimated charge, one artifact and one terminal even
 Two fault cases interrupt settlement after the database flush.
 They verify that the original reservation remains available for reconciliation and no partial charge survives.
 
+## Model and tool budget decisions
+
+The optional model and tool guards compare the estimated cost with all recorded charges for the selected policy ID.
+The configured period selects the policy. It does not filter historical charges on this path.
+Execution claims use their own period window and include outstanding execution reservations.
+
+The [guard tests](../../tests/control_plane/test_budget_guard.py) cover exact limits, charge order, old charges, model restrictions and missing policies.
+For example, $0.10 plus $0.20 fits a $0.30 limit.
+Adding a positive charge to a fully spent budget exceeds the limit, even when the displayed total stays unchanged.
+
+Both SQL adapters group equal prices and multiply their decimal values by the row counts.
+The guard adds the estimate before comparing the total with the limit.
+Use the decision and reason for enforcement. The reported floating-point amounts can round to the same value.
+
+Custom Python guard stores must implement `get_budget_usage_amount` and return a `BudgetAmount`.
+Its `usd` field now holds a `Decimal`. Use `as_float()` at existing float boundaries.
+Conversion rejects infinity and positive amounts that would become zero.
+The SQL adapters retain `get_budget_usage_total` for callers that need a float.
+
+### Local checks
+
+A rational arithmetic reference checked twelve charge histories in both orders against three adjacent limits on SQLite and PostgreSQL.
+Of 144 decisions, the previous implementation refused 13 valid calls and allowed 20 over budget.
+The updated comparisons matched every reference decision.
+These deliberately selected boundary cases do not estimate the frequency of production errors.
+
+Another 36 cases exercised both model entry points and the metered tool wrapper on both databases.
+The checks used simulated providers and handlers. Denied calls produced no dispatch, usage row or publication.
+
+### Concurrent spending
+
+A PostgreSQL 18.7 probe started with $0.01 recorded per policy.
+It held each simulated response until every concurrent caller passed its check.
+Each successful call cost its estimate. The table shows final recorded totals in USD.
+
+| Entry point | Policy limit | One call | Two calls | Four calls |
+| --- | ---: | ---: | ---: | ---: |
+| Metered tool | 0.11 | 0.11 | 0.21 | 0.41 |
+| `complete` | 0.025639 | 0.025639 | 0.041278 | 0.072556 |
+| `create_messages` | 0.025639 | 0.025639 | 0.041278 | 0.072556 |
+
+These checks do not reserve funds. Each caller sees the same remaining balance until another usage record commits.
+With exactly one estimate remaining, `n` identical successful calls can exceed the limit by `(n - 1) × estimate`.
+One additional tool trial recorded only the successful call when the other handler raised after starting.
+Missing usage, retry charges and provider billing delays preclude a general upper bound from these observations.
+No live provider received a request.
+
 ## Failed executor charges
 
 The HTTP and local process adapters previously discarded the bill when a valid v1 result reported failure.
