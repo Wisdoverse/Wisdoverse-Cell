@@ -346,6 +346,7 @@ the project, parent work package, stories, nested tasks, estimated hours and int
 The authenticated operator needs `approval:resolve`.
 The development fallback cannot confirm a native plan.
 A missing or mismatched confirmation returns HTTP 409 with `native_wbs_review_mismatch`.
+An expired native plan returns the same conflict. Native plans usually have no deadline.
 The request remains pending. The denial audit omits the submitted value.
 Rejection uses the existing reject endpoint without a digest.
 
@@ -389,6 +390,9 @@ The server records the authenticated operator and confirmed hash. The developmen
 Missing or mismatched confirmation on a pending versioned review returns HTTP 409 with `heartbeat_review_mismatch`.
 The same response applies to older scheduled HTTP requests without an action marker.
 Only the requesting scheduler can replace those requests on its next poll.
+Expired scheduled requests return HTTP 404 with `approval_expired`.
+Both review cards interpret timestamps without offsets as UTC.
+At expiry, the cards clear consent and disable approval. Rejection remains available.
 New scheduled HTTP requests for other actions carry `metadata.heartbeat_custom_action` equal to `true`.
 They retain the ordinary approval flow without exposing the configured action.
 The denial audit records the reason without the submitted value.

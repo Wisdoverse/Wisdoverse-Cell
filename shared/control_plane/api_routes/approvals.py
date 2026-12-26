@@ -55,7 +55,17 @@ def create_approval_router(
         )
         return {"approvals": [row_to_dict(row) for row in rows]}
 
-    @router.post("/approvals/{approval_id}/approve")
+    @router.post(
+        "/approvals/{approval_id}/approve",
+        responses={
+            409: {
+                "description": (
+                    "Review confirmation failed with `heartbeat_review_mismatch` "
+                    "or `native_wbs_review_mismatch`."
+                ),
+            },
+        },
+    )
     async def approve(
         approval_id: str,
         body: ApprovalActionRequest,
