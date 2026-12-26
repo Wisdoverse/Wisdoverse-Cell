@@ -147,6 +147,7 @@ export interface ControlPlaneBudgetPolicyUpdateRequest {
 
 export interface ControlPlaneApprovalActionRequest {
   resolved_by?: string;
+  reviewed_intent_hash?: string;
 }
 
 export interface ControlPlaneWorkItemRunRequest {

@@ -20,6 +20,7 @@ interface ApprovalCardProps {
   onApprove?: () => void;
   onReject?: () => void;
   onAsk?: () => void;
+  preview?: boolean;
   className?: string;
 }
 
@@ -60,6 +61,7 @@ export function ApprovalCard({
   onApprove,
   onReject,
   onAsk,
+  preview = false,
   className,
 }: ApprovalCardProps) {
   const t = useTranslations("approvals");
@@ -134,28 +136,30 @@ export function ApprovalCard({
         </a>
       ) : null}
 
-      <div className="flex flex-wrap items-center gap-2">
-        <Button size="sm" onClick={onApprove} className="gap-1" aria-label={t("approve")}>
-          <Check className="h-3.5 w-3.5" />
-          {t("approve")}
-        </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={onReject}
-          className="gap-1 text-red-600 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950"
-          aria-label={t("reject")}
-        >
-          <X className="h-3.5 w-3.5" />
-          {t("reject")}
-        </Button>
-        {onAsk && (
-          <Button size="sm" variant="ghost" onClick={onAsk} className="gap-1" aria-label={t("ask")}>
-            <MessageCircle className="h-3.5 w-3.5" />
-            {t("ask")}
+      {!preview && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" onClick={onApprove} className="gap-1" aria-label={t("approve")}>
+            <Check className="h-3.5 w-3.5" />
+            {t("approve")}
           </Button>
-        )}
-      </div>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={onReject}
+            className="gap-1 text-red-600 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950"
+            aria-label={t("reject")}
+          >
+            <X className="h-3.5 w-3.5" />
+            {t("reject")}
+          </Button>
+          {onAsk && (
+            <Button size="sm" variant="ghost" onClick={onAsk} className="gap-1" aria-label={t("ask")}>
+              <MessageCircle className="h-3.5 w-3.5" />
+              {t("ask")}
+            </Button>
+          )}
+        </div>
+      )}
     </div>
   );
 }
