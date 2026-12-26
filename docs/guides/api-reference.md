@@ -568,6 +568,12 @@ Confirmation logs use `confirmed_by_hash`. The workflow still records the exact 
 The Rust gateway hides backend details on failed confirmation and rejection cards.
 Check the requirement state before retrying an uncertain decision.
 
+Python batch cards count each result returned by Requirement Manager.
+The toast indicates success when every item succeeds, information for mixed
+results and an error when every item fails. The card reports both counts.
+Individual errors stay out of the card. The bot omits backend details from
+list, export and extraction failure replies.
+
 ### Bitable card decisions
 
 The gateway verifies Feishu callbacks before forwarding decisions to the Chat Agent.

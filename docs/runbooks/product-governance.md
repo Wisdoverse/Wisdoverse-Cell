@@ -111,6 +111,12 @@ exposure but do not establish native executor conformance or certify a runtime.
 9. Verify that no requirement or proposal changed.
 10. Check confirmation logs for `confirmed_by_hash`.
 11. Verify that failure cards omit service errors and operator IDs.
+12. Submit a batch with a disposable requirement and a missing ID.
+13. Check the counts against the stored decisions and outbox records.
+
+Before this change, the direct Python handler could report failure after a
+successful batch commit. Check the stored decisions before repeating any
+older request. A failed receipt alone cannot establish whether a write committed.
 
 Both entry points can acknowledge callbacks while verification is disabled.
 They skip business processing in that mode. Treat an acknowledgement as
