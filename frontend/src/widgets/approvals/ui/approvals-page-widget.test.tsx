@@ -134,7 +134,10 @@ describe("ApprovalsPageWidget", () => {
     vi.stubGlobal("fetch", fetchMock);
   });
 
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
 
   it("shows the reviewed scheduled wakeup evidence", async () => {
     const { container } = renderInbox();
@@ -174,6 +177,35 @@ describe("ApprovalsPageWidget", () => {
 
     await act(async () => fireEvent.click(approveButton()));
     expect(decisionBody(scheduledApproval, "approve")).toHaveProperty("reviewed_intent_hash", firstHash);
+  });
+
+  it.each([
+    { name: "scheduled HTTP", approval: scheduledApproval },
+    { name: "native WBS", approval: { ...nativeApproval, expires_at: "2030-07-15T14:00:41" } },
+  ])("expires $name consent on an open card without refreshing", async ({ approval }) => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    vi.setSystemTime(new Date("2030-07-15T14:00:40Z"));
+    pending = [approval];
+    await act(async () => {
+      renderInbox();
+    });
+
+    fireEvent.click(screen.getByRole("checkbox"));
+    expect(approveButton()).toBeEnabled();
+
+    await act(async () => vi.advanceTimersByTimeAsync(2_000));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const reject = screen.getByRole("button", { name: /\breject\b/i });
+    expect(reject).toBeEnabled();
+    const approve = screen.queryByRole("button", { name: /\bapprove\b/i });
+    if (approve) {
+      expect.soft(approve).toBeDisabled();
+      await act(async () => fireEvent.click(approve));
+    }
+    expect(decisionRequests()).toHaveLength(0);
+
+    await act(async () => fireEvent.click(reject));
+    expect(decisionBody(approval, "reject")).toHaveProperty("resolved_by", "human:operator");
   });
 
   it("requires renewed acknowledgement when SWR returns a different intent", async () => {
