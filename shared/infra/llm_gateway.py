@@ -620,10 +620,11 @@ class LLMGateway:
                 execution_trace.skill_used = selection.skill_id
                 execution_trace.skill_version = selection.version
                 execution_trace.skill_selections[selection.skill_id] = selection
-                response = await self._call_with_recovery(
-                    create_kwargs, agent_id=agent_id, allow_model_fallback=False)
-            else:
-                response = await self._call_with_recovery(create_kwargs, agent_id=agent_id)
+            response = await self._call_with_recovery(
+                create_kwargs,
+                agent_id=agent_id,
+                allow_model_fallback=selection is None and budget_reservation is None,
+            )
             model = create_kwargs["model"]
 
             # Record success.
@@ -1025,7 +1026,11 @@ class LLMGateway:
             kwargs["tools"] = tools
 
         try:
-            response = await self._call_messages_with_retry(kwargs, _agent_id=agent_id)
+            response = await self._call_with_recovery(
+                kwargs,
+                agent_id=agent_id,
+                allow_model_fallback=budget_reservation is None,
+            )
             model = kwargs["model"]
 
             self._circuit_breaker.record_success()
@@ -1110,10 +1115,6 @@ class LLMGateway:
                 error_fingerprint=hash_identifier(str(e), length=16),
             )
             raise
-
-    async def _call_messages_with_retry(self, kwargs: dict, _agent_id: str = "unknown"):
-        """messages.create call with retry; delegates to _call_with_recovery."""
-        return await self._call_with_recovery(kwargs, agent_id=_agent_id)
 
     # ------------------------------------------------------------------ #
     # Durable control-plane budget enforcement
