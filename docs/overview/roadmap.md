@@ -519,7 +519,8 @@ Existing history without company evidence remains excluded.
 
 The [synthetic release test](../../tests/integration/test_evolution_loop_acceptance.py) compares 50 paired cases.
 Each arm includes 48 accepted outcomes, one required denial and one failed case.
-The [release checks](../../tests/control_plane/test_evolution_deployments.py) reject contradictory stored evidence before a live change.
+The [comparison tests](../../shared/evolution/tests/test_evaluation_batch.py) cover exact limits, small overruns and quality regressions hidden by rounding.
+The [release checks](../../tests/control_plane/test_evolution_deployments.py) reject contradictory results and recheck historical costs before canary or promotion.
 They retain receiver reconciliation and rollback. Live quality and cost measurements remain open.
 
 Simple work may use a smaller model when it passes the task's quality and
