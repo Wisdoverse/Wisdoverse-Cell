@@ -444,8 +444,14 @@ A call hold reserves a model or tool estimate. The [recovery procedure](../runbo
 `GET /budgets/holds` requires `control-plane:read` for the selected company.
 It returns `items` ordered by creation time and attempt ID, oldest first.
 `limit` defaults to 50 and accepts 1 through 100. Only open holds appear.
+Each full page returns the last attempt ID as `next_cursor`. A shorter page returns `null`.
+Pass the value as `cursor` to continue after that entry, even after settlement.
+An unknown cursor or one from another company returns HTTP 400 with `budget_hold_cursor_invalid`.
+Restart from the first page to find new holds created during a scan.
 
 `POST /budgets/holds/{attempt_id}/reconcile` requires an identified operator with `budget:write`.
+Reservation IDs use 1 to 64 ASCII letters, digits or characters from `-._~`.
+A single dot or double dot cannot identify a reservation.
 The development board fallback cannot reconcile a hold.
 The following synthetic request records a verified charge.
 

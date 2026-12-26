@@ -11,6 +11,10 @@ from .domain.budget_hold import BudgetHold, BudgetHoldReconciliation
 from .models import AgentRun, AuditEvent, BudgetPeriod, BudgetPolicy, BudgetScope, BudgetUsage
 
 
+class BudgetHoldCursorError(ValueError):
+    """The cursor does not identify a hold in the requested company."""
+
+
 class ControlPlaneBudgetGuardStore(Protocol):
     """Persistence operations required by budget enforcement."""
 
@@ -76,8 +80,10 @@ class ControlPlaneBudgetGuardStore(Protocol):
     async def get_budget_hold_usage(self, usage_id: str) -> BudgetUsage:
         """Return the usage linked to a charged hold."""
 
-    async def list_open_holds(self, company_id: CompanyId, limit: int) -> list[BudgetHold]:
-        """Return a bounded list of open holds in creation order."""
+    async def list_open_holds(
+        self, company_id: CompanyId, limit: int, *, cursor: str | None = None
+    ) -> list[BudgetHold]:
+        """Return open holds in creation order after the optional cursor."""
 
     async def record_budget_usage(self, usage: BudgetUsage) -> BudgetUsage:
         """Record one budget usage row."""

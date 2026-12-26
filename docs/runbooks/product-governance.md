@@ -127,6 +127,8 @@ Review holds older than the configured call timeout and expected provider report
 A timeout alone cannot establish that the call cost nothing.
 
 1. List open attempts with `GET /api/v1/control-plane/budgets/holds?company_id=cmp_example`.
+   Pass each `next_cursor` as `cursor` until the response returns `null`.
+   A cursor remains valid after you reconcile that attempt.
 2. Stop the original dispatcher and any automatic restarts.
 3. Confirm that the attempt cannot resume.
 4. Match its attempt ID, run, source and model to the provider receipt.

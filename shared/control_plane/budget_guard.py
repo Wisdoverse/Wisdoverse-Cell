@@ -1,5 +1,6 @@
 """Shared budget guard for expensive agent and LLM work."""
 
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -124,7 +125,12 @@ class BudgetGuard:
         required_budget_id: str | None = None,
     ) -> BudgetHold | None:
         """Fund one attempt in the caller's Control Plane transaction."""
-        _validate_hold_text(attempt_id, "attempt_id", 64)
+        if (
+            not isinstance(attempt_id, str)
+            or attempt_id in {".", ".."}
+            or not re.fullmatch(r"[A-Za-z0-9._~-]{1,64}", attempt_id)
+        ):
+            raise ValueError("budget_hold_invalid_attempt_id")
         _validate_hold_text(source_agent_id, "source_agent_id", 64)
         _validate_hold_text(model, "model", 128)
         if not _is_hold_text(company_id, 48):
@@ -325,11 +331,13 @@ class BudgetGuard:
             )
         return BudgetSettlement(finished, usage, applied=True)
 
-    async def list_open_holds(self, *, company_id: str, limit: int = 50) -> list[BudgetHold]:
+    async def list_open_holds(
+        self, *, company_id: str, limit: int = 50, cursor: str | None = None
+    ) -> list[BudgetHold]:
         """List open holds without changing their state."""
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
             raise ValueError("budget_hold_invalid_limit")
-        return await self._repo.list_open_holds(CompanyId(company_id), limit)
+        return await self._repo.list_open_holds(CompanyId(company_id), limit, cursor=cursor)
 
     async def record_usage(
         self,

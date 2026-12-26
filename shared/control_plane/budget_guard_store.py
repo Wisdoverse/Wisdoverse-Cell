@@ -6,7 +6,7 @@ from dataclasses import asdict
 from decimal import Decimal
 from typing import Literal, cast
 
-from sqlalchemy import select, update
+from sqlalchemy import select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from shared.core.identifiers import AgentRunId, CompanyId
 
 from .agent_run_store import SqlAlchemyControlPlaneAgentRunStore
-from .budget_guard_ports import ControlPlaneBudgetGuardStore
+from .budget_guard_ports import BudgetHoldCursorError, ControlPlaneBudgetGuardStore
 from .budget_store import (
     SqlAlchemyControlPlaneBudgetStore,
     accumulate_outstanding_budget_amounts,
@@ -182,15 +182,27 @@ class SqlAlchemyControlPlaneBudgetGuardStore(ControlPlaneBudgetGuardStore):
             raise RuntimeError("Charged hold has no linked usage")
         return budget_usage_record(row)
 
-    async def list_open_holds(self, company_id: CompanyId, limit: int) -> list[BudgetHold]:
-        rows = await self._session.scalars(
-            select(BudgetHoldTable)
-            .where(
-                BudgetHoldTable.company_id == company_id,
-                BudgetHoldTable.state == "open",
+    async def list_open_holds(
+        self, company_id: CompanyId, limit: int, *, cursor: str | None = None
+    ) -> list[BudgetHold]:
+        query = select(BudgetHoldTable).where(
+            BudgetHoldTable.company_id == company_id,
+            BudgetHoldTable.state == "open",
+        )
+        if cursor is not None:
+            created_at = await self._session.scalar(
+                select(BudgetHoldTable.created_at).where(
+                    BudgetHoldTable.company_id == company_id,
+                    BudgetHoldTable.attempt_id == cursor,
+                )
             )
-            .order_by(BudgetHoldTable.created_at, BudgetHoldTable.attempt_id)
-            .limit(limit)
+            if created_at is None:
+                raise BudgetHoldCursorError("budget_hold_cursor_invalid")
+            query = query.where(
+                tuple_(BudgetHoldTable.created_at, BudgetHoldTable.attempt_id) > (created_at, cursor)
+            )
+        rows = await self._session.scalars(
+            query.order_by(BudgetHoldTable.created_at, BudgetHoldTable.attempt_id).limit(limit)
         )
         return [_hold_record(row) for row in rows]
 

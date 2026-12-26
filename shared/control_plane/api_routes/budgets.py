@@ -13,6 +13,7 @@ from shared.api import raise_control_plane_api_error
 
 from ..api_serialization import row_to_dict
 from ..budget_guard import BudgetGuard, BudgetHold, BudgetHoldConflict, BudgetHoldNotFound
+from ..budget_guard_ports import BudgetHoldCursorError
 from ..budget_use_cases import (
     ActiveBudgetPolicyConflictError,
     BudgetPolicyNotFoundError,
@@ -198,6 +199,7 @@ class BudgetHoldReconcileRequest(BaseModel):
 
 class BudgetHoldListResponse(BaseModel):
     items: list[BudgetHold]
+    next_cursor: str | None
 
 
 class BudgetHoldReceipt(BaseModel):
@@ -220,16 +222,22 @@ def create_budget_router(
         company_id: str | None = Query(
             default=None, min_length=1, max_length=48, pattern=r"^[^\x00]+$",
         ),
+        cursor: str | None = Query(default=None, min_length=1, max_length=64, pattern=r"^[^\x00]+$"),
         limit: int = Query(default=50, ge=1, le=100),
         stores: ControlPlaneStores = Depends(get_stores),
         principal: OperatorPrincipal = Depends(require_operator),
     ) -> BudgetHoldListResponse:
         company = resolve_company(company_id)
         principal.require("control-plane:read", company)
-        holds = await BudgetGuard(stores.budget_guard).list_open_holds(
-            company_id=company, limit=limit,
+        try:
+            holds = await BudgetGuard(stores.budget_guard).list_open_holds(
+                company_id=company, limit=limit, cursor=cursor,
+            )
+        except BudgetHoldCursorError as exc:
+            raise_control_plane_api_error(status_code=400, detail=str(exc))
+        return BudgetHoldListResponse(
+            items=holds, next_cursor=holds[-1].attempt_id if len(holds) == limit else None,
         )
-        return BudgetHoldListResponse(items=holds)
 
     @router.post(
         "/budgets/holds/{attempt_id}/reconcile",
