@@ -10,6 +10,7 @@ from shared.api import (
     internal_error_response,
     validation_error_response,
 )
+from shared.middleware import request_observability_labels
 from shared.utils.logger import get_logger
 
 logger = get_logger("error_handler")
@@ -34,11 +35,12 @@ async def validation_exception_handler(
 async def global_exception_handler(request: Request, exc: Exception) -> JSONResponse:
     """Catch-all handler that returns a consistent ErrorResponse JSON body."""
     trace_id = getattr(request.state, "trace_id", "")
+    method, path = request_observability_labels(request)
     logger.error(
         "unhandled_exception",
-        error=str(exc),
         error_type=type(exc).__name__,
-        path=request.url.path,
+        method=method,
+        path=path,
         trace_id=trace_id,
     )
     return internal_error_response(request)

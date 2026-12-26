@@ -261,6 +261,11 @@ engineering receipt](../evidence/native-executor-engineering-2026-10-01.md)
 and [native executor runbook](../runbooks/native-executor.md). A `recorded`
 receipt is not accepted delivery. No new bus events were introduced.
 
+Python agent apps use [route templates in HTTP telemetry](../architecture/observability-guidelines.md#http-request-privacy).
+The [runtime checks](../../tests/integration/test_runtime_error_contract.py)
+cover successful requests, rejected requests and failures without recording
+raw request paths.
+
 The default-off Requirement Manager handoff binds a confirmed native
 requirement to the selected Control Plane run and to existing OpenProject
 project and work package IDs. The Requirement Manager compares its own
