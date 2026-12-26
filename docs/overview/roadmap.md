@@ -254,7 +254,8 @@ The provider is simulated. Live card delivery and Redis failover remain open.
 require verified callbacks and attributable operators. The Rust gateway and
 the direct Python bot check the sender before reading requirements.
 Python cards keep display names separate from workflow actor IDs.
-Batch receipts count individual outcomes. A local PostgreSQL check covered
+PRD prompts omit the reviewer field. Batch receipts count individual
+outcomes. A local PostgreSQL check covered
 15 signed batches, including five database faults. Reviewer eligibility
 and live delivery require separate checks.
 

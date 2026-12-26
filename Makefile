@@ -63,11 +63,13 @@ PYTEST_PUBLIC_PATHS = \
 	services/gateways/user_interaction/tests/unit/test_tools.py \
 	agents/requirement_manager/tests/contracts/test_events.py::TestAgentEventContracts::test_update_publishes_valid_event \
 	agents/requirement_manager/tests/unit/test_event_use_cases.py \
+	agents/requirement_manager/tests/unit/test_export_use_cases.py \
 	agents/requirement_manager/tests/unit/test_ingest_side_effect_use_cases.py \
 	agents/requirement_manager/tests/unit/test_ingest_use_cases.py \
 	agents/requirement_manager/tests/unit/test_llm_extraction_response.py \
 	agents/requirement_manager/tests/unit/test_meeting_ingest_workflow.py \
 	agents/requirement_manager/tests/unit/test_meeting_source_metadata.py \
+	agents/requirement_manager/tests/unit/test_prompt_boundaries.py \
 	agents/requirement_manager/tests/unit/test_requirement_extractor.py \
 	agents/requirement_manager/tests/unit/test_requirement_mutation_workflow.py \
 	agents/requirement_manager/tests/test_requirement_mutation_api.py \

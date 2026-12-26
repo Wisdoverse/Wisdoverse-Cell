@@ -574,6 +574,10 @@ results and an error when every item fails. The card reports both counts.
 Individual errors stay out of the card. The bot omits backend details from
 list, export and extraction failure replies.
 
+PRD generation omits the reviewer field from the model input. The
+requirement keeps its confirmation time and reviewer for audit purposes.
+Review the underlying text for personal data before export.
+
 ### Bitable card decisions
 
 The gateway verifies Feishu callbacks before forwarding decisions to the Chat Agent.
