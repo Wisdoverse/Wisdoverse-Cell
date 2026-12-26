@@ -571,18 +571,28 @@ class TestSignedCardDecisions:
         ],
     )
     @pytest.mark.parametrize("lookup_fails", [False, True], ids=["display_name", "directory_outage"])
+    @pytest.mark.parametrize("identity", ["nested", "legacy", "matching"])
     def test_signed_requirements_use_open_id_for_mutations(
         self, post_signed_card, mock_feishu_client, mock_requirement_agent,
-        action, command, actor_key, toast, lookup_fails,
+        action, command, actor_key, toast, lookup_fails, identity,
     ):
         open_id = "ou_SignedReviewer"
         if lookup_fails:
             mock_feishu_client.get_user_info.side_effect = RuntimeError("Directory unavailable")
+        requirement_ids = ["Req_3", "Req_1", "Req_2"]
         payload = make_card_action(
             action_type=action,
+            req_id="Req_Single",
             operator_open_id=open_id,
-            extra={"req_ids": ["req_1", "req_2", "req_3"], "open_id": "ou_ActionValue"},
+            extra={"req_ids": requirement_ids.copy(), "open_id": "ou_ActionValue", "reason": "Old reason"},
         )
+        payload["action"]["form_value"] = {"open_id": "ou_FormValue", "reason": "Review reason"}
+        if identity != "nested":
+            payload["open_id"] = open_id
+        if identity == "legacy":
+            del payload["operator"]
+        if lookup_fails:
+            payload = dict(reversed(payload.items()))
 
         response = post_signed_card(payload)
 
@@ -598,9 +608,21 @@ class TestSignedCardDecisions:
         else:
             assert ("Unknown" if lookup_fails else "TestUser") in card
 
-        mutation = getattr(mock_requirement_agent, command)
-        mutation.assert_awaited_once()
-        assert mutation.await_args.kwargs[actor_key] == open_id
+        expected = {actor_key: open_id}
+        if action.startswith("batch_"):
+            expected["requirement_ids"] = requirement_ids
+        else:
+            expected["requirement_id"] = "Req_Single"
+        if actor_key == "rejected_by":
+            expected["reason"] = "Review reason"
+        getattr(mock_requirement_agent, command).assert_awaited_once_with(**expected)
+        decisions = {
+            "confirm_requirement", "reject_requirement", "batch_confirm_requirements", "batch_reject_requirements",
+        }
+        for other in decisions - {command}:
+            getattr(mock_requirement_agent, other).assert_not_called()
+        mock_feishu_client.send_card.assert_not_awaited()
+        mock_feishu_client.reply_message.assert_not_awaited()
 
     @pytest.mark.parametrize(
         "decision, actor_key, verb",
@@ -731,9 +753,12 @@ class TestBotHandler:
 
         mock_requirement_agent.ingest_meeting.assert_awaited_once()
         call_kwargs = mock_requirement_agent.ingest_meeting.call_args[1]
-        assert call_kwargs["content"] == "我们需要一个离线录音功能"
-        assert call_kwargs["source"] == "feishu_bot"
+        assert call_kwargs == {"content": "我们需要一个离线录音功能", "source": "feishu_bot"}
         mock_feishu_client.send_card.assert_awaited_once()
+        card = mock_feishu_client.send_card.await_args.kwargs
+        assert card["receive_id"] == data["message"]["chat_id"]
+        assert card["receive_id_type"] == "chat_id"
+        mock_feishu_client.reply_message.assert_not_awaited()
 
     # ── extraction returns 0 requirements ──
 
@@ -751,8 +776,11 @@ class TestBotHandler:
         data = make_feishu_event(content='{"text": "今天天气不错"}')
         await handler.handle_message(data)
 
+        mock_requirement_agent.ingest_meeting.assert_awaited_once_with(content="今天天气不错", source="feishu_bot")
+        mock_feishu_client.send_card.assert_not_awaited()
         mock_feishu_client.reply_message.assert_awaited_once()
-        reply_text = mock_feishu_client.reply_message.call_args[0][1]
+        reply_id, reply_text = mock_feishu_client.reply_message.await_args.args
+        assert reply_id == data["message"]["message_id"]
         assert "未从内容中识别出需求" in reply_text
 
     # ── non-text message ──

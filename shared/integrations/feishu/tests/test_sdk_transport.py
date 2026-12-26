@@ -22,6 +22,8 @@ CARD_PATH = "/open-apis/im/v1/messages"
 RECORD_PATH = "/open-apis/bitable/v1/apps/synthetic-app/tables/synthetic-table/records"
 TOKEN = "synthetic-token"
 MESSAGE_ID = "om_synthetic_ack"
+TEXT_MESSAGE_ID = "om_SyntheticAck"
+TEXT_MESSAGE_RECEIPT = {"code": 0, "data": {"message_id": TEXT_MESSAGE_ID}}
 RECORD_ID = "recSynthetic"
 BAD_HTTP_STATUSES = (302, 307, 400, 502)
 RESPONSE_CASES = [
@@ -259,6 +261,53 @@ async def test_card_delivery_requires_http_and_platform_success(sdk_http, status
         with pytest.raises(FeishuAPIError):
             await send_card(client)
     assert_calls(calls, TOKEN_PATH, CARD_PATH)
+
+
+@pytest.mark.parametrize(
+    "send, path, args",
+    [
+        pytest.param(
+            FeishuClient.send_message,
+            CARD_PATH,
+            ("ou_synthetic_fixture", "open_id", "text", '{"text": "Synthetic message"}'),
+            id="send",
+        ),
+        pytest.param(
+            FeishuClient.reply_message,
+            f"{CARD_PATH}/{MESSAGE_ID}/reply",
+            (MESSAGE_ID, "Synthetic reply"),
+            id="reply",
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    "status, body, accepted",
+    [
+        pytest.param(201, TEXT_MESSAGE_RECEIPT, True, id="created"),
+        pytest.param(400, TEXT_MESSAGE_RECEIPT, False, id="http-error"),
+        pytest.param(200, {"code": 0, "data": {"message_id": 42}}, False, id="nonstring-id"),
+        pytest.param(200, {"code": 0, "data": {"message_id": " \t"}}, False, id="blank-id"),
+        pytest.param(200, {"code": 0, "data": {}}, False, id="missing-id"),
+        pytest.param(200, {"code": 0}, False, id="missing-data"),
+        pytest.param(200, {"data": TEXT_MESSAGE_RECEIPT["data"]}, False, id="missing-code"),
+        pytest.param(200, TEXT_MESSAGE_RECEIPT | {"code": "0"}, False, id="string-code"),
+        pytest.param(200, TEXT_MESSAGE_RECEIPT | {"code": 0.0}, False, id="float-code"),
+        pytest.param(200, TEXT_MESSAGE_RECEIPT | {"code": False}, False, id="boolean-code"),
+        pytest.param(200, TEXT_MESSAGE_RECEIPT | {"code": 10003}, False, id="platform-rejection"),
+    ],
+)
+async def test_text_message_requires_valid_delivery_receipt(
+    sdk_http, send, path, args, status, body, accepted
+):
+    client, responses, calls = sdk_http
+    responses[path] = (status, body)
+
+    if accepted:
+        assert await send(client, *args) == TEXT_MESSAGE_ID
+    else:
+        with pytest.raises(FeishuAPIError):
+            await send(client, *args)
+    assert_calls(calls, TOKEN_PATH, path)
 
 
 @pytest.mark.parametrize(

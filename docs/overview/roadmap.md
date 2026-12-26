@@ -327,6 +327,8 @@ The provider is simulated. Live card delivery and Redis failover remain open.
 require verified callbacks and attributable operators. The Rust gateway and
 the direct Python bot check the sender before reading requirements.
 Python cards keep display names separate from workflow actor IDs.
+The [decision tests](../../agents/requirement_manager/tests/integrations/feishu/test_handlers.py) check six signed actions across three operator formats and two directory outcomes.
+They compare exact reviewer and requirement IDs, batch order and rejection reasons.
 PRD prompts omit the reviewer field. Batch receipts count individual
 outcomes. A local PostgreSQL check covered
 15 signed batches, including five database faults. Reviewer eligibility
@@ -419,6 +421,8 @@ The [operator checks](../runbooks/product-governance.md#verify-private-feishu-re
 
 The [Python adapter tests](../../shared/integrations/feishu/tests/test_sdk_transport.py)
 cover credential refresh, redirect handling and Bitable create outcomes.
+Message creation and replies require HTTP success, an integer provider code of zero and a nonblank message ID.
+A receipt confirms provider acceptance. It cannot confirm delivery to the intended reader.
 Loopback checks exercised 13 authenticated SDK methods on versions 1.5.3
 and 1.6.2. The [operator checks](../runbooks/product-governance.md#verify-feishu-sdk-receipts)
 still require a live tenant and approved test records.
