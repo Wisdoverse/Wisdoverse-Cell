@@ -2,10 +2,12 @@
 
 import asyncio
 import os
+from collections import Counter
+from contextlib import AsyncExitStack, aclosing, suppress
 from uuid import uuid4
 
 import pytest
-from nats.js.api import AckPolicy, ConsumerConfig
+from nats.js.api import AckPolicy, ConsumerConfig, DeliverPolicy
 
 from shared.app.runtime import AgentRuntime
 from shared.infra.nats_event_bus import STREAM_NAME, SUBJECT_PREFIX, NATSEventBus
@@ -85,3 +87,90 @@ async def test_failed_head_cannot_exhaust_deliveries_of_healthy_siblings(sibling
             await bus._js.purge_stream(STREAM_NAME, subject=subject)
     finally:
         await bus.disconnect()
+
+
+async def test_interrupted_delivery_preserves_siblings_and_ack_counts():
+    unique_id = uuid4().hex
+    durable = f"recovery-{unique_id}"
+    event_type = f"test.recovery.{unique_id}"
+    subject = f"{SUBJECT_PREFIX}.{event_type}"
+    original = NATSEventBus(NATS_URL, consumer_name=durable)
+    replacement = NATSEventBus(NATS_URL, consumer_name=durable)
+    events = [Event.create(event_type=event_type, source_agent="test", payload={}) for _ in range(4)]
+
+    async with AsyncExitStack() as cleanup:
+        cleanup.push_async_callback(original.disconnect)
+        cleanup.push_async_callback(replacement.disconnect)
+        async with asyncio.timeout(10):
+            await original.connect()
+            await replacement.connect()
+        jetstream = replacement._js
+        cleanup.push_async_callback(jetstream.purge_stream, STREAM_NAME, subject=subject)
+        for event in events:
+            assert await original.publish(event) is True
+        assert await original.get_pending_count(event_type, durable) == -1
+        await jetstream.add_consumer(
+            STREAM_NAME,
+            config=ConsumerConfig(
+                durable_name=durable,
+                filter_subject=subject,
+                ack_policy=AckPolicy.EXPLICIT,
+                deliver_policy=DeliverPolicy.ALL,
+                ack_wait=2,
+                max_deliver=3,
+            ),
+        )
+        cleanup.push_async_callback(jetstream.delete_consumer, STREAM_NAME, durable)
+
+        async def wait_for_counts(ack_pending, backlog):
+            async with asyncio.timeout(10):
+                while True:
+                    info = await jetstream.consumer_info(STREAM_NAME, durable)
+                    if (info.num_ack_pending, info.num_pending) == (ack_pending, backlog):
+                        return info
+                    await asyncio.sleep(0.02)
+
+        # Record public counts before asserting them so the broker recovery also runs on the base.
+        pending_counts = {}
+        await wait_for_counts(0, 4)
+        pending_counts["before delivery"] = await original.get_pending_count(event_type, durable)
+        assert await original.get_queue_length(event_type) == 4
+
+        async with aclosing(original.subscribe([event_type])) as subscriber:
+            for event in events[:2]:
+                assert await asyncio.wait_for(anext(subscriber), timeout=5) == event
+        interrupted = await wait_for_counts(1, 2)
+        assert interrupted.ack_floor.consumer_seq == 1
+        pending_counts["after interruption"] = await original.get_pending_count(event_type, durable)
+        assert await original.get_queue_length(event_type) == 2
+
+        await original.disconnect()
+        pending_counts["after disconnect"] = await replacement.get_pending_count(event_type, durable)
+        assert await replacement.get_queue_length(event_type) == 2
+
+        recovered_ids = []
+
+        async def drain():
+            async with aclosing(replacement.subscribe([event_type])) as subscriber:
+                async for event in subscriber:
+                    recovered_ids.append(event.event_id)
+
+        reader = asyncio.create_task(drain())
+        try:
+            recovered = await wait_for_counts(0, 0)
+        finally:
+            reader.cancel()
+            with suppress(asyncio.CancelledError):
+                await reader
+
+        assert Counter(recovered_ids) == Counter(event.event_id for event in events[1:])
+        assert recovered.ack_floor.stream_seq == recovered.delivered.stream_seq
+        assert recovered.delivered.consumer_seq == len(events) + 1
+        pending_counts["after recovery"] = await replacement.get_pending_count(event_type, durable)
+        assert await replacement.get_queue_length(event_type) == 0
+        assert pending_counts == {
+            "before delivery": 0,
+            "after interruption": 1,
+            "after disconnect": 1,
+            "after recovery": 0,
+        }
