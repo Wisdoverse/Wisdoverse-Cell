@@ -129,6 +129,29 @@ describe("EvolutionEvaluationReleasePanel", () => {
     });
   });
 
+  it("keeps a newly created report selected when the initial list resolves late", async () => {
+    const pending = Promise.withResolvers<{ evaluations: typeof report[]; total: number; report_kind: string }>();
+    api.listEvolutionEvaluations.mockReturnValue(pending.promise);
+    api.createEvolutionEvaluation.mockResolvedValue(newerReport);
+    render(<EvolutionEvaluationReleasePanel proposal={proposal} />);
+
+    fireEvent.change(screen.getByPlaceholderText("batchPlaceholder"), { target: { value: JSON.stringify(input) } });
+    fireEvent.click(screen.getByRole("button", { name: "evaluate" }));
+    const selector = screen.getByRole("combobox", { name: "evaluationReport" });
+    expect(await screen.findByText(newerReport.evaluation_report_id, { exact: true })).toBeVisible();
+    expect(selector).toHaveValue(newerReport.evaluation_report_id);
+
+    pending.resolve({ evaluations: [report], total: 1, report_kind: "fixed_evaluation_case_comparison" });
+    await within(selector).findByRole("option", { name: /evr-1/ });
+    const options = within(selector).getAllByRole("option", { name: /evr[-_]/ });
+    expect(options).toHaveLength(2);
+    expect(options[0]).toHaveTextContent(newerReport.evaluation_report_id);
+    expect(options[1]).toHaveTextContent(report.evaluation_report_id);
+    expect(selector).toHaveValue(newerReport.evaluation_report_id);
+    expect(screen.getByText(/"sample_count": 50/)).toBeInTheDocument();
+    expect(api.requestEvolutionRelease).not.toHaveBeenCalled();
+  });
+
   it("warns when the frozen report is missing and blocks dispatch with a replacement", async () => {
     const missingId = "evr-missing";
     api.listEvolutionEvaluations.mockResolvedValue({
