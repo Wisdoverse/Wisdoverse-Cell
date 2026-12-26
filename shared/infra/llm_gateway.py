@@ -772,6 +772,7 @@ class LLMGateway:
         retry_config: LLMRetryConfig | None = None,
         agent_id: str = "unknown",
         allow_model_fallback: bool = True,
+        check_model_cost: Callable[[str], None] | None = None,
     ) -> Any:
         """
         Category-aware retry loop replacing tenacity.
@@ -855,6 +856,8 @@ class LLMGateway:
                 and strategy.fallback_model
                 and not fallback_attempted
             ):
+                if check_model_cost is not None:
+                    check_model_cost(strategy.fallback_model)
                 fallback_attempted = True
                 LLM_FALLBACK_TOTAL.labels(
                     from_model=create_kwargs.get("model", "unknown"),
@@ -985,12 +988,17 @@ class LLMGateway:
                 "tools": tools or [],
             }
         )
-        self.preflight_cost_check(
-            max_tokens=max_tokens,
-            model=model,
-            estimated_input_tokens=estimated_input_tokens,
-            cost_cap_usd=settings.llm_per_request_cost_cap_usd,
-        )
+        cost_cap_usd = settings.llm_per_request_cost_cap_usd
+
+        def check_model_cost(model: str) -> None:
+            self.preflight_cost_check(
+                max_tokens=max_tokens,
+                model=model,
+                estimated_input_tokens=estimated_input_tokens,
+                cost_cap_usd=cost_cap_usd,
+            )
+
+        check_model_cost(model)
         budget_reservation = await self._check_control_plane_budget(
             company_id=resolved_company_id,
             agent_id=agent_id,
@@ -1030,6 +1038,7 @@ class LLMGateway:
                 kwargs,
                 agent_id=agent_id,
                 allow_model_fallback=budget_reservation is None,
+                check_model_cost=check_model_cost,
             )
             model = kwargs["model"]
 
