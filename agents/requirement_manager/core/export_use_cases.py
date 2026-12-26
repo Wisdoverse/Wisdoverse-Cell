@@ -83,7 +83,6 @@ class ExportUseCase:
                     "priority": requirement.priority,
                     "status": requirement.status,
                     "source_quote": requirement.source_quote,
-                    "confirmed_by": requirement.confirmed_by,
                     "confirmed_at": (
                         requirement.confirmed_at.isoformat()
                         if requirement.confirmed_at
