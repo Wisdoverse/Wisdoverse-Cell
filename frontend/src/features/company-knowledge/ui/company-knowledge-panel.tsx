@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useTranslations } from "next-intl";
 
+import { listControlPlaneAgents, type ControlPlaneAgentDefinition } from "@/entities/agent";
 import { ApiClientError } from "@/lib/api/client";
 import { Button } from "@/shared/ui/button";
 import { Input } from "@/shared/ui/input";
@@ -14,6 +15,24 @@ import {
   reviseCompanyKnowledge,
   type CompanyKnowledgeRecord,
 } from "../api/company-knowledge";
+
+const readerRoleLimit = 500;
+type ReaderRoleChoice = Pick<ControlPlaneAgentDefinition, "agent_id" | "display_name" | "role_id">;
+type ReaderRoleLookup =
+  | { status: "loading" | "failed" }
+  | { status: "loaded"; choices: ReaderRoleChoice[]; partial: boolean };
+
+function readerRoleChoices(agents: ControlPlaneAgentDefinition[], companyId: string): ReaderRoleChoice[] {
+  const scoped = agents.filter((agent) => agent?.company_id === companyId);
+  return scoped.filter(({ agent_id, display_name, role_id }, index) => (
+    typeof agent_id === "string" && Boolean(agent_id.trim()) &&
+    typeof display_name === "string" && Boolean(display_name.trim()) &&
+    typeof role_id === "string" && role_id.length > 0 && !/[,\s\p{Cc}]/u.test(role_id) &&
+    !scoped.some((other, otherIndex) => otherIndex !== index && (
+      other.agent_id === agent_id || other.role_id === role_id
+    ))
+  )).map(({ agent_id, display_name, role_id }) => ({ agent_id, display_name, role_id }));
+}
 
 function parseRoleIds(value: string): string[] {
   return [...new Set(value.split(",").map((role) => role.trim()).filter(Boolean))];
@@ -36,6 +55,7 @@ export function CompanyKnowledgePanel({ companyId }: { companyId: string }) {
   const t = useTranslations("companyKnowledge");
   const [artifactId, setArtifactId] = useState("");
   const [roleIds, setRoleIds] = useState("");
+  const [readerRoleLookup, setReaderRoleLookup] = useState<ReaderRoleLookup>();
   const [retention, setRetention] = useState("");
   const [lookupId, setLookupId] = useState("");
   const [record, setRecord] = useState<CompanyKnowledgeRecord>();
@@ -43,6 +63,30 @@ export function CompanyKnowledgePanel({ companyId }: { companyId: string }) {
   const [deleteReviewed, setDeleteReviewed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const editedRoleIds = parseRoleIds(roleIds);
+
+  async function loadReaderRoles() {
+    if (!companyId || readerRoleLookup?.status === "loading") return;
+    setReaderRoleLookup({ status: "loading" });
+    try {
+      const { agents, total } = await listControlPlaneAgents({ company_id: companyId, limit: readerRoleLimit });
+      setReaderRoleLookup({
+        status: "loaded",
+        choices: readerRoleChoices(agents, companyId),
+        partial: agents.length >= readerRoleLimit || total > agents.length,
+      });
+    } catch {
+      setReaderRoleLookup({ status: "failed" });
+    }
+  }
+
+  function toggleReaderRole(roleId: string, checked: boolean) {
+    setRoleIds((current) => {
+      const next = parseRoleIds(current).filter((id) => id !== roleId);
+      if (checked) next.push(roleId);
+      return next.join(", ");
+    });
+  }
 
   async function act(action: () => Promise<void>) {
     setBusy(true); setError("");
@@ -68,7 +112,7 @@ export function CompanyKnowledgePanel({ companyId }: { companyId: string }) {
     return {
       company_id: companyId,
       source_artifact_id: artifactId.trim(),
-      reader_role_ids: parseRoleIds(roleIds),
+      reader_role_ids: editedRoleIds,
       retention_until: retention === retentionInputValue(originalRetention)
         ? originalRetention
         : retentionValue(retention),
@@ -88,7 +132,36 @@ export function CompanyKnowledgePanel({ companyId }: { companyId: string }) {
           if (record && value.trim() !== record.source_artifact_id) showRecord();
           setArtifactId(value);
         }} placeholder={t("sourceArtifactPlaceholder")} />
-        <Input aria-label={t("readerRoles")} value={roleIds} disabled={busy} onChange={(event) => setRoleIds(event.target.value)} placeholder={t("readerRolesPlaceholder")} />
+        <div className="min-w-0 space-y-2">
+          <Input aria-label={t("readerRoles")} value={roleIds} disabled={busy} onChange={(event) => setRoleIds(event.target.value)} placeholder={t("readerRolesPlaceholder")} />
+          <Button type="button" variant="outline" disabled={busy || !companyId || readerRoleLookup?.status === "loading"} onClick={() => void loadReaderRoles()}>
+            {t("loadReaderRoles")}
+          </Button>
+          <div role="status" className="text-sm text-muted-foreground">
+            {readerRoleLookup?.status === "loading" && <p>{t("readerRolesLoading")}</p>}
+            {readerRoleLookup?.status === "failed" && <p>{t("readerRolesFailed")}</p>}
+            {readerRoleLookup?.status === "loaded" && <>
+              {readerRoleLookup.choices.length === 0 && <p>{t("readerRolesEmpty")}</p>}
+              {readerRoleLookup.partial && <p>{t("readerRolesPartial")}</p>}
+            </>}
+          </div>
+          {readerRoleLookup?.status === "loaded" && readerRoleLookup.choices.length > 0 && (
+            <ul className="max-h-44 divide-y overflow-y-auto rounded-md border">
+              {readerRoleLookup.choices.map(({ agent_id, display_name, role_id }) => (
+                <li key={role_id}>
+                  <label className="flex items-start gap-2 p-2 text-sm">
+                    <input type="checkbox" className="mt-1 shrink-0" checked={editedRoleIds.includes(role_id)} disabled={busy} onChange={(event) => toggleReaderRole(role_id, event.target.checked)} />
+                    <span className="min-w-0 wrap-anywhere">
+                      <span className="block font-medium">{display_name}</span>
+                      <span className="block font-mono text-xs">{agent_id}</span>
+                      <span className="block font-mono text-xs">{role_id}</span>
+                    </span>
+                  </label>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
         <div className="space-y-1">
           <label className="text-sm" htmlFor="knowledge-retention">{t("retention")}</label>
           <Input id="knowledge-retention" type="datetime-local" value={retention} disabled={busy} onChange={(event) => setRetention(event.target.value)} />

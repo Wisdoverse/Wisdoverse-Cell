@@ -11,6 +11,7 @@ import type {
 } from "../model/types";
 
 export function listControlPlaneAgents(filters?: {
+  company_id?: string;
   status?: string;
   agent_kind?: string;
   interaction_mode?: string;
