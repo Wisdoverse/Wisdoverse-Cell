@@ -59,6 +59,7 @@
     "readerRolesFailed": "无法加载读取角色。请手动输入角色 ID，或留空以仅允许所有者访问。",
     "readerRolesEmpty": "此公司没有可用的读取角色。",
     "readerRolesPartial": "列表可能未显示全部读取角色。请手动输入缺少的角色 ID。",
+    "readerRolesSkip": "在读取角色选项中按 Esc，焦点将移至保留期限字段。",
     "readerRoleLimitReached": "已达到 {limit} 个读取角色的上限。",
     "readerRoleLimitExceeded": "请将不同的读取角色数量减少到 {limit} 个以内。",
     "retention": "保留期限（可选）",

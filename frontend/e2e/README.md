@@ -25,6 +25,7 @@ The test checks the synthetic period, five metrics, artifact ID and hash.
 It rejects the successful output, reloads the review, accepts the output and closes the work.
 It uses the displayed artifact ID to create a knowledge reference in the company panel.
 It selects a reader from the company role list and checks the requested and stored role IDs.
+It checks that Escape moves focus to the retention field without changing those IDs.
 It reads the reference and repeats deletion review after a competing access change.
 Its browser requests pass
 through the authenticated Next.js operator proxy to a separately prepared,

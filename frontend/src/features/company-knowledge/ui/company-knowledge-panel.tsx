@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 
 import { listControlPlaneAgents, type ControlPlaneAgentDefinition } from "@/entities/agent";
@@ -55,6 +55,8 @@ function retentionInputValue(value: string | null): string {
 
 export function CompanyKnowledgePanel({ companyId }: { companyId: string }) {
   const t = useTranslations("companyKnowledge");
+  const readerRolesHintId = useId();
+  const retentionInputRef = useRef<HTMLInputElement>(null);
   const [artifactId, setArtifactId] = useState("");
   const [roleIds, setRoleIds] = useState("");
   const [readerRoleLookup, setReaderRoleLookup] = useState<ReaderRoleLookup>();
@@ -169,28 +171,43 @@ export function CompanyKnowledgePanel({ companyId }: { companyId: string }) {
             </>}
           </div>
           {readerRoleLookup?.status === "loaded" && readerRoleLookup.choices.length > 0 && (
-            <ul className="max-h-44 divide-y overflow-y-auto rounded-md border">
-              {readerRoleLookup.choices.map(({ agent_id, display_name, role_id }) => {
-                const checked = editedRoleIds.has(role_id);
-                return (
-                  <li key={role_id}>
-                    <label className="flex items-start gap-2 p-2 text-sm">
-                      <input type="checkbox" className="mt-1 shrink-0" checked={checked} disabled={busy || (readerRoleLimitReached && !checked)} onChange={(event) => toggleReaderRole(role_id, event.target.checked)} />
-                      <span className="min-w-0 wrap-anywhere">
-                        <span className="block font-medium">{display_name}</span>
-                        <span className="block font-mono text-xs">{agent_id}</span>
-                        <span className="block font-mono text-xs">{role_id}</span>
-                      </span>
-                    </label>
-                  </li>
-                );
-              })}
-            </ul>
+            <>
+              <p id={readerRolesHintId} className="text-sm text-muted-foreground">{t("readerRolesSkip")}</p>
+              <ul aria-describedby={readerRolesHintId} className="max-h-44 divide-y overflow-y-auto rounded-md border">
+                {readerRoleLookup.choices.map(({ agent_id, display_name, role_id }) => {
+                  const checked = editedRoleIds.has(role_id);
+                  return (
+                    <li key={role_id}>
+                      <label className="flex items-start gap-2 p-2 text-sm">
+                        <input
+                          type="checkbox"
+                          className="mt-1 shrink-0"
+                          aria-describedby={readerRolesHintId}
+                          checked={checked}
+                          disabled={busy || (readerRoleLimitReached && !checked)}
+                          onChange={(event) => toggleReaderRole(role_id, event.target.checked)}
+                          onKeyDown={(event) => {
+                            if (event.key !== "Escape") return;
+                            event.preventDefault();
+                            retentionInputRef.current?.focus();
+                          }}
+                        />
+                        <span className="min-w-0 wrap-anywhere">
+                          <span className="block font-medium">{display_name}</span>
+                          <span className="block font-mono text-xs">{agent_id}</span>
+                          <span className="block font-mono text-xs">{role_id}</span>
+                        </span>
+                      </label>
+                    </li>
+                  );
+                })}
+              </ul>
+            </>
           )}
         </div>
         <div className="space-y-1">
           <label className="text-sm" htmlFor="knowledge-retention">{t("retention")}</label>
-          <Input id="knowledge-retention" type="datetime-local" value={retention} disabled={busy} onChange={(event) => setRetention(event.target.value)} />
+          <Input ref={retentionInputRef} id="knowledge-retention" type="datetime-local" value={retention} disabled={busy} onChange={(event) => setRetention(event.target.value)} />
         </div>
         <div className="flex items-end gap-2">
           <Button disabled={busy || readerRoleLimitExceeded || !companyId.trim() || !artifactId.trim()} onClick={() => void act(async () => {

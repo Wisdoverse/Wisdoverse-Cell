@@ -628,6 +628,7 @@ and version before publication or revision.
 
 Select **Load reader roles** to see available roles for the selected company.
 Check the display name, agent ID and role ID before selecting a reader.
+Press **Esc** on a reader choice to move to **Retention until** without changing the draft.
 Loading roles grants no access.
 Check **Reader role IDs** before creating a reference or revising access.
 Leave the field empty for owner-only access.
