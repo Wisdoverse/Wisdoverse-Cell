@@ -1,5 +1,6 @@
 "use client";
 
+import Decimal from "decimal.js-light";
 import { useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { toast } from "sonner";
@@ -169,13 +170,17 @@ function getString(
   return fallback;
 }
 
-function formatCost(value: number): string {
+function formatCost(value: number | `${number}`): string {
   const minimum = 0.000001;
-  const belowMinimum = value > 0 && value < minimum;
-  const amount = (belowMinimum ? minimum : value).toLocaleString(undefined, {
+  const cost = typeof value === "string" ? new Decimal(value) : value;
+  const belowMinimum = typeof cost === "number"
+    ? cost > 0 && cost < minimum
+    : cost.gt(0) && cost.lt(minimum);
+  const amount = new Intl.NumberFormat(undefined, {
     minimumFractionDigits: 2,
     maximumFractionDigits: 6,
-  });
+    roundingMode: "halfExpand",
+  }).format(belowMinimum ? minimum : value);
   return `${belowMinimum ? "<" : ""}$${amount}`;
 }
 
@@ -1372,7 +1377,7 @@ function RunsTable({
           <TableHead>{t("run")}</TableHead>
           <TableHead>{t("agent")}</TableHead>
           <TableHead>{t("status")}</TableHead>
-          <TableHead>{t("cost")}</TableHead>
+          <TableHead>{t("storedRunCost")}</TableHead>
           <TableHead>{t("started")}</TableHead>
         </TableRow>
       </TableHeader>

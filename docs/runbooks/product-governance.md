@@ -137,7 +137,9 @@ Rows without an execution ID remain separate by usage ID, even under the same tr
 An estimate or ceiling charge marks the summary as estimated.
 An explicit zero appears as $0.00. Missing usage shows **No data**.
 Positive charges below one millionth of a dollar appear as `<$0.000001`.
-The summary and run table display up to six decimal places.
+The summary adds decimal charges before rounding once to six places. Halfway values round up.
+**Stored run cost** shows the recorded run total. That total can include calls without a budget record.
+Earlier floating-point additions can also affect its last displayed digit.
 Check the full ledger and provider receipts before reconciling costs.
 
 ## Recover an open call hold

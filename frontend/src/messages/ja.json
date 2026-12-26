@@ -753,6 +753,7 @@
     "pendingApprovals": "承認待ち",
     "cost": "コスト",
     "selectedRunBudgetUsage": "選択した実行の予算使用額",
+    "storedRunCost": "実行の記録済み総コスト",
     "budgetUsageNoData": "データなし",
     "budgetUsageEstimate": "推定値",
     "budgetUsageMayBePartial": "一部のみの可能性あり",

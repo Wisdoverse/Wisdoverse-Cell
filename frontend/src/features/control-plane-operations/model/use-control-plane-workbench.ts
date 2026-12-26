@@ -1,5 +1,6 @@
 "use client";
 
+import Decimal from "decimal.js-light";
 import { useCallback, useMemo, useState } from "react";
 import useSWR from "swr";
 
@@ -61,6 +62,7 @@ const OPEN_WORK_STATUSES: WorkItemStatus[] = [
   "failed",
 ];
 const BUDGET_USAGE_LIMIT = 50;
+const BudgetDecimal = Decimal.clone({ precision: 660 });
 
 export function withIdempotencyKey(
   payload: ControlPlaneWorkItemRunRequest,
@@ -113,7 +115,9 @@ export function summarizeControlPlaneWorkbench(input: {
       (approval) => approval.status === "pending",
     ).length,
     costUsd: charges.size
-      ? [...charges.values()].reduce((total, cost) => total + cost, 0)
+      ? [...charges.values()]
+          .reduce((total, cost) => total.plus(String(cost)), new BudgetDecimal(0))
+          .toString() as `${number}`
       : null,
     costIsEstimate: usage.some(
       ({ metadata }) => metadata.charged_ceiling === true || metadata.cost_is_estimate === true,

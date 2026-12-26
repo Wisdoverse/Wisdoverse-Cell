@@ -753,6 +753,7 @@
     "pendingApprovals": "Pending Approvals",
     "cost": "Cost",
     "selectedRunBudgetUsage": "Selected run budget usage",
+    "storedRunCost": "Stored run cost",
     "budgetUsageNoData": "No data",
     "budgetUsageEstimate": "Estimate",
     "budgetUsageMayBePartial": "May be partial",

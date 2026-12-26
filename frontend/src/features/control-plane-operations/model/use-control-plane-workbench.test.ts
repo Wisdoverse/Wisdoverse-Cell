@@ -43,7 +43,7 @@ describe("summarizeControlPlaneWorkbench cost", () => {
     const { costUsd } = summarize(usage);
 
     expect(usage.map((row) => row.usage_id)).toEqual(["usage_1", "usage_2"]);
-    expect(costUsd).toBeCloseTo(0.02, 8);
+    expect(costUsd).toBe("0.02");
   });
 
   const lowerCharge = usageRow("usage_1", {
@@ -64,23 +64,23 @@ describe("summarizeControlPlaneWorkbench cost", () => {
   ])(
     "adds the maximum execution charge and the independent charge in $order order",
     ({ usage }) => {
-      expect(summarize(usage).costUsd).toBeCloseTo(0.04, 8);
+      expect(summarize(usage).costUsd).toBe("0.04");
     },
   );
 
   it("counts the same execution ID separately in distinct runs", () => {
     const usage = [usageRow("usage_1"), usageRow("usage_2", { run_id: "run_2" })];
 
-    expect(summarize(usage).costUsd).toBeCloseTo(0.04, 8);
+    expect(summarize(usage).costUsd).toBe("0.04");
   });
 
   it.each([
-    { name: "larger charge first", charges: [0.000039, 0.00003775, 0.00003775], total: 0.0001145 },
-    { name: "larger charge in the middle", charges: [0.00003775, 0.000039, 0.00003775], total: 0.0001145 },
-    { name: "larger charge last", charges: [0.00003775, 0.00003775, 0.000039], total: 0.0001145 },
-    { name: "at the display floor", charges: [1e-7, 8.9e-7, 1e-8], total: 0.000001 },
-    { name: "below the display floor", charges: [1e-7, 8.9e-7], total: 0.00000099 },
-    { name: "tenths of a dollar", charges: [0.1, 0.2], total: 0.3 },
+    { name: "larger charge first", charges: [0.000039, 0.00003775, 0.00003775], total: "0.0001145" },
+    { name: "larger charge in the middle", charges: [0.00003775, 0.000039, 0.00003775], total: "0.0001145" },
+    { name: "larger charge last", charges: [0.00003775, 0.00003775, 0.000039], total: "0.0001145" },
+    { name: "at the display floor", charges: [1e-7, 8.9e-7, 1e-8], total: "0.000001" },
+    { name: "below the display floor", charges: [1e-7, 8.9e-7], total: "9.9e-7" },
+    { name: "tenths of a dollar", charges: [0.1, 0.2], total: "0.3" },
   ])("sums independent selected-run charges exactly ($name)", ({ charges, total }) => {
     const usage = charges.map((costUsd, index) =>
       usageRow(`usage_${index}`, {
@@ -89,7 +89,7 @@ describe("summarizeControlPlaneWorkbench cost", () => {
       }),
     );
 
-    expect(summarize(usage).costUsd?.toString()).toBe(String(total));
+    expect(summarize(usage).costUsd).toBe(total);
   });
 
   it.each([
@@ -99,13 +99,13 @@ describe("summarizeControlPlaneWorkbench cost", () => {
     const usage = [amount, 9.999999999999999e-9].map((cost_usd, i) =>
       usageRow(String(i), { cost_usd, metadata: {} }),
     );
-    expect(summarize(usage).costUsd?.toString()).toBe(total);
+    expect(summarize(usage).costUsd).toBe(total);
   });
 
   it("distinguishes missing data and empty usage from an explicit zero", () => {
     expect(summarize().costUsd).toBeNull();
     expect(summarize([]).costUsd).toBeNull();
-    expect(summarize([usageRow("usage_1", { cost_usd: 0 })]).costUsd).toBe(0);
+    expect(summarize([usageRow("usage_1", { cost_usd: 0 })]).costUsd).toBe("0");
   });
 
   it.each([{ charged_ceiling: true }, { cost_is_estimate: true }])("preserves an estimate from any policy row (%j)", (flags) => {
@@ -113,12 +113,12 @@ describe("summarizeControlPlaneWorkbench cost", () => {
       budget_id: "policy_2",
       metadata: { execution_id: "execution_1", ...flags },
     });
-    expect(summarize([estimated, higherCharge])).toMatchObject({ costUsd: 0.03, costIsEstimate: true });
+    expect(summarize([estimated, higherCharge])).toMatchObject({ costUsd: "0.03", costIsEstimate: true });
   });
 
   it("flags a full page as potentially incomplete before merging policy rows", () => {
     const rows = Array.from({ length: 50 }, (_, index) => usageRow(String(index)));
-    expect(summarize(rows.slice(1))).toMatchObject({ costUsd: 0.02, costMayBePartial: false });
-    expect(summarize(rows)).toMatchObject({ costUsd: 0.02, costMayBePartial: true });
+    expect(summarize(rows.slice(1))).toMatchObject({ costUsd: "0.02", costMayBePartial: false });
+    expect(summarize(rows)).toMatchObject({ costUsd: "0.02", costMayBePartial: true });
   });
 });

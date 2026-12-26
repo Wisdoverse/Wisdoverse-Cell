@@ -336,7 +336,7 @@ export interface ControlPlaneWorkbenchSummary {
   goalCount: number;
   openWorkCount: number;
   pendingApprovalCount: number;
-  costUsd: number | null;
+  costUsd: `${number}` | null;
   costIsEstimate: boolean;
   costMayBePartial: boolean;
 }
