@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import os
+import signal
 import sys
 from pathlib import Path
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -277,6 +279,45 @@ Path({str(child_effect_path)!r}).touch()
                     await asyncio.sleep(0.01)
 
     assert not child_effect_path.exists(), f"Child survived {stop} after the group leader exited"
+
+
+@pytest.mark.asyncio
+async def test_process_cleanup_waits_for_exit_when_caller_and_waiter_are_cancelled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    waiter_started = asyncio.get_running_loop().create_future()
+    killed = asyncio.Event()
+    process = Mock(
+        returncode=None,
+        stdin=Mock(drain=AsyncMock()),
+        stdout=Mock(read=AsyncMock(return_value=b"")),
+        stderr=Mock(read=AsyncMock(return_value=b"")),
+    )
+    spawn = AsyncMock(return_value=process)
+
+    async def wait_for_exit() -> int:
+        if not waiter_started.done():
+            waiter_started.set_result(asyncio.current_task())
+        await killed.wait()
+        assert Path(spawn.call_args.kwargs["cwd"]).is_dir()
+        process.returncode = -signal.SIGKILL
+        return process.returncode
+
+    process.wait = wait_for_exit
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr(os, "killpg", lambda _pid, _sig: killed.set())
+    runner = ControlPlaneAgentRunner(repo=object())
+    execution = asyncio.create_task(
+        runner._execute_process(_process_config(source="pass"), {"run_id": "run-process-loop-shutdown"})
+    )
+    waiter = await asyncio.wait_for(waiter_started, timeout=4)
+    assert waiter is not None and waiter is not execution
+    execution.cancel()
+    waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(execution, timeout=4)
+    assert process.returncode == -signal.SIGKILL
+    assert not Path(spawn.call_args.kwargs["cwd"]).exists()
 
 
 @pytest.mark.asyncio
