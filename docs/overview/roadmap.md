@@ -232,6 +232,8 @@ company operations as well as software delivery.
   [worker cases](../../tests/integration/test_dev_qa_delivery.py) exercise
   current-source checks, safe retry and unknown provider responses.
   The selected providers are deterministic loopback fixtures.
+- [QA lifecycle tests](../evidence/roadmap-engineering-baseline-2026-12-01.md#qa-completion-and-retry) cover 125 action sequences.
+  A failed evidence copy leaves the run available for retry.
 - The [native evidence tests](../../tests/control_plane/test_parent_delivery.py) check all 24 type and creator combinations on SQLite and PostgreSQL.
   Delivery lookup, review, review replay and closure require the same PJM walkthrough.
 - Dev rejects conflicting intake records or plans when their timestamps cannot establish the selection.
