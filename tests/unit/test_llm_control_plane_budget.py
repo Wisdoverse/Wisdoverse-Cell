@@ -1,8 +1,10 @@
 """Tests for durable control-plane LLM budget enforcement."""
 
 from dataclasses import replace
+from datetime import UTC, datetime
 from functools import partial
-from unittest.mock import ANY, AsyncMock, MagicMock
+from types import SimpleNamespace
+from unittest.mock import ANY, AsyncMock, MagicMock, create_autospec
 
 import pytest
 
@@ -12,17 +14,18 @@ from shared.control_plane.context import (
     reset_current_run_context,
     set_current_run_context,
 )
+from shared.control_plane.domain.budget_hold import BudgetHold
+from shared.control_plane.paid_attempt import PaidAttempt
 from shared.infra import llm_gateway as llm_gateway_module
 from shared.infra.llm_errors import LLMErrorCategory, default_retry_config
-from shared.infra.llm_gateway import ControlPlaneBudgetReservation, LLMGateway
+from shared.infra.llm_gateway import LLMGateway
 
 
 def _mock_response(input_tokens: int = 120, output_tokens: int = 40):
-    response = MagicMock()
-    response.usage.input_tokens = input_tokens
-    response.usage.output_tokens = output_tokens
-    response.content = [MagicMock(text="ok")]
-    return response
+    return SimpleNamespace(
+        usage=SimpleNamespace(input_tokens=input_tokens, output_tokens=output_tokens),
+        content=[SimpleNamespace(type="text", text="ok")],
+    )
 
 
 @pytest.fixture
@@ -42,135 +45,105 @@ def gateway(monkeypatch):
     return gw
 
 
-class TestControlPlaneLLMBudget:
-    @pytest.mark.asyncio
-    async def test_create_messages_checks_budget_before_provider_and_records_usage(
-        self,
-        gateway,
-        monkeypatch,
-    ):
-        reservation = ControlPlaneBudgetReservation(
-            company_id="cmp_test",
-            budget_id="bud_test",
-        )
-        check_budget = AsyncMock(return_value=reservation)
-        record_usage = AsyncMock()
-        monkeypatch.setattr(gateway, "_check_control_plane_budget", check_budget)
-        monkeypatch.setattr(gateway, "_record_control_plane_budget_usage", record_usage)
-        gateway.async_client.messages.create = AsyncMock(return_value=_mock_response())
+@pytest.fixture
+def metering(monkeypatch):
+    reserve = create_autospec(PaidAttempt.reserve, return_value=None)
+    record = create_autospec(PaidAttempt.record)
+    monkeypatch.setattr(PaidAttempt, "reserve", reserve)
+    monkeypatch.setattr(PaidAttempt, "record", record)
+    return reserve, record
 
+
+def _hold(owner, *, model, estimated_cost_usd, attempt_id="attempt-1", **kwargs):
+    return BudgetHold(
+        attempt_id=attempt_id,
+        company_id=owner.company_id,
+        budget_id="bud_test",
+        estimated_cost_usd=estimated_cost_usd,
+        model=model,
+        source_agent_id=owner.source_agent_id,
+        run_id=owner.run_id,
+        trace_id=owner.trace_id,
+        created_at=datetime.now(UTC),
+    )
+
+
+@pytest.mark.asyncio
+async def test_gateway_checks_budget_before_provider_and_records_usage(
+    gateway, metering, retry_request,
+):
+    invoke, callback = retry_request
+    reserve, record = metering
+
+    async def approved(*, model, **kwargs):
+        reserve.assert_awaited_once()
+        assert kwargs["_budget_bound"] is True
+        assert model == "claude-sonnet-4-6"
+        return _mock_response()
+
+    gateway.async_client.messages.create = AsyncMock(side_effect=approved)
+    reserve.side_effect = _hold
+
+    await invoke(model="claude-sonnet-4-6")
+
+    owner = reserve.await_args.args[0]
+    assert (owner.company_id, owner.source_agent_id, owner.run_id, owner.trace_id) == (
+        "cmp_test", "agent-a", "run-1", "trace-1",
+    )
+    assert reserve.await_args.kwargs["estimated_cost_usd"] > 0
+    assert reserve.await_args.kwargs["validate_route"] == gateway.validate_budget_route
+    gateway.async_client.messages.create.assert_awaited_once()
+    record.assert_awaited_once_with(
+        owner, hold=ANY, cost_usd=gateway.estimate_cost(120, 40, "claude-sonnet-4-6"),
+        input_tokens=120, output_tokens=40, publish=llm_gateway_module.publish_budget_usage_recorded,
+    )
+    assert record.await_args.kwargs["hold"].budget_id == "bud_test"
+    if callback is not None:
+        assert callback.call_args.args[0].task_type == "general"
+
+
+@pytest.mark.asyncio
+async def test_create_messages_budget_rejection_skips_provider(gateway, metering):
+    reserve, record = metering
+    reserve.side_effect = BudgetExceededError("budget_exceeded")
+    gateway.async_client.messages.create = AsyncMock(return_value=_mock_response())
+
+    with pytest.raises(BudgetExceededError, match="budget_exceeded"):
         await gateway.create_messages(
             agent_id="agent-a",
             messages=[{"role": "user", "content": "hello"}],
-            trace_id="trace-1",
-            run_id="run-1",
         )
 
-        check_budget.assert_awaited_once()
-        check_kwargs = check_budget.await_args.kwargs
-        assert check_kwargs["agent_id"] == "agent-a"
-        assert check_kwargs["model"] == llm_gateway_module.settings.chat_model
-        assert check_kwargs["estimated_cost_usd"] > 0
-        gateway.async_client.messages.create.assert_awaited_once()
-        record_usage.assert_awaited_once()
-        record_kwargs = record_usage.await_args.kwargs
-        assert record_kwargs["reservation"] == reservation
-        assert record_kwargs["source_agent_id"] == "agent-a"
-        assert record_kwargs["run_id"] == "run-1"
-        assert record_kwargs["trace_id"] == "trace-1"
-        assert record_kwargs["input_tokens"] == 120
-        assert record_kwargs["output_tokens"] == 40
+    reserve.assert_awaited_once()
+    gateway.async_client.messages.create.assert_not_awaited()
+    record.assert_not_awaited()
+    assert gateway.get_circuit_breaker_stats()["failure_count"] == 0
 
-    @pytest.mark.asyncio
-    async def test_create_messages_budget_rejection_skips_provider(
-        self,
-        gateway,
-        monkeypatch,
-    ):
-        check_budget = AsyncMock(side_effect=BudgetExceededError("budget_exceeded"))
-        monkeypatch.setattr(gateway, "_check_control_plane_budget", check_budget)
-        gateway.async_client.messages.create = AsyncMock(return_value=_mock_response())
 
-        with pytest.raises(BudgetExceededError, match="budget_exceeded"):
-            await gateway.create_messages(
-                agent_id="agent-a",
-                messages=[{"role": "user", "content": "hello"}],
-            )
+@pytest.mark.asyncio
+async def test_complete_uses_runtime_context_when_run_id_not_passed(gateway, metering):
+    reserve, record = metering
+    reserve.side_effect = _hold
+    gateway.async_client.messages.create = AsyncMock(return_value=_mock_response())
 
-        check_budget.assert_awaited_once()
-        gateway.async_client.messages.create.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_complete_checks_budget_and_records_usage(
-        self,
-        gateway,
-        monkeypatch,
-    ):
-        reservation = ControlPlaneBudgetReservation(
-            company_id="cmp_test",
-            budget_id="bud_test",
-        )
-        check_budget = AsyncMock(return_value=reservation)
-        record_usage = AsyncMock()
-        monkeypatch.setattr(gateway, "_check_control_plane_budget", check_budget)
-        monkeypatch.setattr(gateway, "_record_control_plane_budget_usage", record_usage)
-        gateway.async_client.messages.create = AsyncMock(return_value=_mock_response())
-
-        result = await gateway.complete(
-            prompt="hello",
-            agent_id="agent-a",
-            trace_id="trace-2",
-            run_id="run-2",
-        )
-
-        assert result == "ok"
-        check_budget.assert_awaited_once()
-        gateway.async_client.messages.create.assert_awaited_once()
-        record_usage.assert_awaited_once()
-        record_kwargs = record_usage.await_args.kwargs
-        assert record_kwargs["reservation"] == reservation
-        assert record_kwargs["source_agent_id"] == "agent-a"
-        assert record_kwargs["run_id"] == "run-2"
-        assert record_kwargs["trace_id"] == "trace-2"
-
-    @pytest.mark.asyncio
-    async def test_complete_uses_runtime_context_when_run_id_not_passed(
-        self,
-        gateway,
-        monkeypatch,
-    ):
-        reservation = ControlPlaneBudgetReservation(
+    token = set_current_run_context(
+        ControlPlaneRunContext(
             company_id="cmp_ctx",
-            budget_id="bud_ctx",
+            run_id="run_ctx",
+            agent_id="agent-a",
+            trace_id="trace-ctx",
         )
-        check_budget = AsyncMock(return_value=reservation)
-        record_usage = AsyncMock()
-        monkeypatch.setattr(gateway, "_check_control_plane_budget", check_budget)
-        monkeypatch.setattr(gateway, "_record_control_plane_budget_usage", record_usage)
-        gateway.async_client.messages.create = AsyncMock(return_value=_mock_response())
+    )
+    try:
+        assert await gateway.complete(prompt="hello", agent_id="agent-a") == "ok"
+    finally:
+        reset_current_run_context(token)
 
-        token = set_current_run_context(
-            ControlPlaneRunContext(
-                company_id="cmp_ctx",
-                run_id="run_ctx",
-                agent_id="agent-a",
-                trace_id="trace-ctx",
-            )
-        )
-        try:
-            await gateway.complete(
-                prompt="hello",
-                agent_id="agent-a",
-                trace_id="trace-ctx",
-            )
-        finally:
-            reset_current_run_context(token)
-
-        check_kwargs = check_budget.await_args.kwargs
-        assert check_kwargs["company_id"] == "cmp_ctx"
-        record_kwargs = record_usage.await_args.kwargs
-        assert record_kwargs["source_agent_id"] == "agent-a"
-        assert record_kwargs["run_id"] == "run_ctx"
+    owner = reserve.await_args.args[0]
+    assert (owner.company_id, owner.source_agent_id, owner.run_id, owner.trace_id) == (
+        "cmp_ctx", "agent-a", "run_ctx", "trace-ctx",
+    )
+    assert record.await_args.args[0] is owner
 
 
 _PRIMARY_MODEL = "claude-sonnet-4-6"
@@ -189,7 +162,6 @@ def retry_provider(gateway, monkeypatch):
         config.strategies[category], base_delay_s=0, max_delay_s=0, use_jitter=False
     )
     monkeypatch.setattr(llm_gateway_module, "default_retry_config", lambda: config)
-    gateway._check_control_plane_budget = AsyncMock(return_value=None)
     gateway.async_client.messages.create = AsyncMock()
     return gateway.async_client.messages.create
 
@@ -202,7 +174,6 @@ def retry_metering(gateway, monkeypatch):
     redis.ttl = AsyncMock(return_value=60)
     redis.pipeline.return_value.execute = AsyncMock()
     gateway._get_redis.return_value = redis
-    gateway._record_control_plane_budget_usage = AsyncMock()
     fallback_total = MagicMock()
     monkeypatch.setattr(llm_gateway_module, "LLM_FALLBACK_TOTAL", fallback_total)
     return redis, fallback_total
@@ -221,7 +192,7 @@ def retry_request(request, gateway):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("at_cap", [False, True], ids=["above-cap", "at-cap"])
 async def test_unbound_create_messages_checks_fallback_model_cost(
-    gateway, monkeypatch, retry_provider, retry_metering, at_cap
+    gateway, monkeypatch, retry_provider, retry_metering, metering, at_cap
 ):
     redis, fallback_total = retry_metering
     settings = llm_gateway_module.settings
@@ -246,15 +217,15 @@ async def test_unbound_create_messages_checks_fallback_model_cost(
     retry_provider.side_effect = overload_requested_model
     invoke = partial(gateway.create_messages, agent_id="agent-a", model=requested_model, messages=messages)
     attempts = [requested_model] * 3
-    record_usage = gateway._record_control_plane_budget_usage
+    reserve, record_usage = metering
     if at_cap:
         assert await invoke() is response
         attempts.append(_FALLBACK_MODEL)
         cost = gateway.estimate_cost(120, 40, _FALLBACK_MODEL)
         record_usage.assert_awaited_once()
         usage = record_usage.await_args.kwargs
-        assert usage["reservation"] is None
-        assert (usage["model"], usage["cost_usd"]) == (_FALLBACK_MODEL, cost)
+        assert usage["hold"] is None
+        assert usage["cost_usd"] == cost
         redis.incrbyfloat.assert_awaited_once_with(ANY, cost)
         fallback_total.labels.assert_called_once_with(
             from_model=requested_model, to_model=_FALLBACK_MODEL
@@ -269,18 +240,20 @@ async def test_unbound_create_messages_checks_fallback_model_cost(
         assert gateway.get_usage_today("agent-a") == {}
 
     assert [attempt.kwargs["model"] for attempt in retry_provider.await_args_list] == attempts
-    gateway._check_control_plane_budget.assert_awaited_once()
+    assert [attempt.kwargs["model"] for attempt in reserve.await_args_list] == attempts
 
 
 @pytest.mark.asyncio
 async def test_active_budget_rejects_model_fallback(
-    gateway, retry_request, retry_provider, retry_metering
+    gateway, retry_request, retry_provider, retry_metering, metering, monkeypatch
 ):
     invoke, callback = retry_request
     redis, fallback_total = retry_metering
-    gateway._check_control_plane_budget.return_value = ControlPlaneBudgetReservation(
-        company_id="cmp_test", budget_id="bud_test"
-    )
+    reserve, record = metering
+    reserve.side_effect = _hold
+    config = llm_gateway_module.default_retry_config()
+    config.persistent_mode = True
+    monkeypatch.setattr(llm_gateway_module, "default_retry_config", lambda: config)
     overload = ProviderOverloaded("provider busy")
     retry_provider.side_effect = [overload] * 3 + [_mock_response()]
 
@@ -292,8 +265,11 @@ async def test_active_budget_rejects_model_fallback(
     assert models == [_PRIMARY_MODEL] * 3
     assert gateway.get_circuit_breaker_stats()["failure_count"] == 1
     assert gateway.get_usage_today("agent-a") == {}
-    gateway._check_control_plane_budget.assert_awaited_once()
-    gateway._record_control_plane_budget_usage.assert_not_awaited()
+    assert [call.kwargs["required_budget_id"] for call in reserve.await_args_list] == [
+        None, "bud_test", "bud_test",
+    ]
+    assert all(call.kwargs["_budget_bound"] for call in retry_provider.await_args_list)
+    record.assert_not_awaited()
     redis.incrbyfloat.assert_not_awaited()
     fallback_total.labels.assert_not_called()
     if callback is not None:
@@ -305,24 +281,22 @@ async def test_active_budget_rejects_model_fallback(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("has_policy", [True, False], ids=["active-policy", "no-active-policy"])
 async def test_retry_success_records_actual_model_usage(
-    gateway, monkeypatch, retry_request, retry_provider, retry_metering, has_policy
+    gateway, monkeypatch, retry_request, retry_provider, retry_metering, metering, has_policy
 ):
     invoke, callback = retry_request
     redis, _ = retry_metering
     response = _mock_response()
-    reservation = (
-        ControlPlaneBudgetReservation(company_id="cmp_test", budget_id="bud_test")
-        if has_policy else None
-    )
+    reserve, record = metering
     attempts = 1 if has_policy else 3
     retry_provider.side_effect = [ProviderOverloaded("provider busy")] * attempts + [response]
 
-    async def approve(*, model, **kwargs):
-        retry_provider.assert_not_awaited()
-        assert model == _PRIMARY_MODEL
-        return reservation
+    async def approve(owner, **kwargs):
+        assert retry_provider.await_count == reserve.await_count - 1
+        if has_policy:
+            return _hold(owner, attempt_id=f"attempt-{reserve.await_count}", **kwargs)
+        return None
 
-    gateway._check_control_plane_budget.side_effect = approve
+    reserve.side_effect = approve
     requested_model = _PRIMARY_MODEL
     if callback is None and has_policy:
         requested_model = "claude-opus-4-6"
@@ -338,17 +312,23 @@ async def test_retry_success_records_actual_model_usage(
         *([_PRIMARY_MODEL] * attempts), charged_model
     ]
     assert gateway.get_circuit_breaker_stats()["failure_count"] == 0
-    gateway._check_control_plane_budget.assert_awaited_once()
-    gateway._record_control_plane_budget_usage.assert_awaited_once_with(
-        reservation=reservation,
-        cost_usd=cost,
-        model=charged_model,
-        source_agent_id="agent-a",
-        input_tokens=120,
-        output_tokens=40,
-        run_id="run-1",
-        trace_id="trace-1",
+    assert [call.kwargs["model"] for call in reserve.await_args_list] == [
+        *([_PRIMARY_MODEL] * attempts), charged_model
+    ]
+    owner = reserve.await_args.args[0]
+    assert all(call.args[0] is owner for call in reserve.await_args_list)
+    assert [call.kwargs.get("_budget_bound") for call in retry_provider.await_args_list] == (
+        [True] * (attempts + 1) if has_policy else [None] * (attempts + 1)
     )
+    record.assert_awaited_once_with(
+        owner, hold=ANY, cost_usd=cost, input_tokens=120, output_tokens=40,
+        publish=llm_gateway_module.publish_budget_usage_recorded,
+    )
+    hold = record.await_args.kwargs["hold"]
+    if has_policy:
+        assert (hold.attempt_id, hold.model) == ("attempt-2", charged_model)
+    else:
+        assert hold is None
     if callback is None:
         assert result is response
         redis.incrbyfloat.assert_awaited_once_with(ANY, cost)
@@ -358,3 +338,46 @@ async def test_retry_success_records_actual_model_usage(
         usage = callback.call_args.args[0]
         assert (usage.success, usage.model, usage.cost_usd) == (True, charged_model, cost)
         assert (usage.input_tokens, usage.output_tokens, usage.trace_id) == (120, 40, "trace-1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reported", [False, True], ids=["unreported", "explicit-zero"])
+async def test_auxiliary_meters_require_reported_usage(
+    gateway, metering, retry_request, retry_metering, monkeypatch, reported,
+):
+    invoke, callback = retry_request
+    reserve, record = metering
+    redis, _ = retry_metering
+    response = _mock_response(0, 0)
+    response.usage.reported = reported
+    reserve.side_effect = _hold
+    gateway.async_client.messages.create = AsyncMock(return_value=response)
+    metrics = MagicMock()
+    audit = MagicMock()
+    monkeypatch.setattr(gateway, "_record_llm_success_metrics", metrics)
+    monkeypatch.setattr(llm_gateway_module, "audit_log", audit)
+
+    gateway._circuit_breaker.record_failure()
+    assert await invoke(model=_PRIMARY_MODEL) == ("ok" if callback is not None else response)
+    assert gateway.get_circuit_breaker_stats()["failure_count"] == 0
+
+    if reported:
+        record.assert_awaited_once()
+        metrics.assert_called_once()
+        audit.assert_called_once()
+        assert gateway.get_usage_today("agent-a") == {
+            "input_tokens": 0, "output_tokens": 0, "calls": 1,
+        }
+        if callback is not None:
+            callback.assert_called_once()
+            assert callback.call_args.args[0].cost_usd == 0
+        else:
+            redis.incrbyfloat.assert_awaited_once_with(ANY, 0.0)
+    else:
+        record.assert_not_awaited()
+        metrics.assert_not_called()
+        audit.assert_not_called()
+        assert gateway.get_usage_today("agent-a") == {}
+        redis.incrbyfloat.assert_not_awaited()
+        if callback is not None:
+            callback.assert_not_called()

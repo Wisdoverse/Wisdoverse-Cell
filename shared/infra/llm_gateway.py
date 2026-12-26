@@ -17,10 +17,9 @@ import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from typing import Any, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from ..config import settings
-from ..control_plane.context import get_current_run_context
 from ..observability.privacy import hash_identifier, redact_sensitive_text
 from ..utils.logger import get_logger
 from .audit_log import AuditAction, audit_log
@@ -41,6 +40,9 @@ from .metrics import (
     LLM_REQUEST_DURATION,
     LLM_TOKEN_TOTAL,
 )
+
+if TYPE_CHECKING:
+    from ..control_plane.paid_attempt import PaidAttempt
 
 logger = get_logger("llm_gateway")
 
@@ -86,14 +88,6 @@ class LLMUsageData:
     success: bool
     error_message: Optional[str] = None
     trace_id: Optional[str] = None
-
-
-@dataclass(frozen=True)
-class ControlPlaneBudgetReservation:
-    """A pre-approved durable budget bucket for one LLM call."""
-
-    company_id: str
-    budget_id: str
 
 
 # Persistence callback type
@@ -462,23 +456,26 @@ class LLMGateway:
         input_tokens = self._response_value(
             usage,
             "prompt_tokens",
-            self._response_value(usage, "input_tokens", 0),
+            self._response_value(usage, "input_tokens"),
         )
         output_tokens = self._response_value(
             usage,
             "completion_tokens",
-            self._response_value(usage, "output_tokens", 0),
+            self._response_value(usage, "output_tokens"),
         )
         stop_reason = "tool_use" if tool_calls else self._response_value(choice, "finish_reason", "stop")
         if stop_reason == "stop":
             stop_reason = "end_turn"
 
+        adapted_usage = SimpleNamespace(
+            input_tokens=input_tokens or 0,
+            output_tokens=output_tokens or 0,
+        )
+        if not self._valid_usage_counts(input_tokens, output_tokens):
+            adapted_usage.reported = False
         return SimpleNamespace(
             content=content_blocks,
-            usage=SimpleNamespace(
-                input_tokens=input_tokens or 0,
-                output_tokens=output_tokens or 0,
-            ),
+            usage=adapted_usage,
             stop_reason=stop_reason,
         )
 
@@ -562,6 +559,10 @@ class LLMGateway:
         prompt = self._sanitize_prompt_payload(prompt)
         system_prompt = self._sanitize_prompt_payload(system_prompt)
         model = model or settings.default_model
+        owner = self._paid_attempt(
+            company_id=company_id, agent_id=agent_id, run_id=run_id, trace_id=trace_id,
+            scope=budget_scope, scope_id=budget_scope_id, period=budget_period,
+        )
         from shared.evolution.config import evolution_settings
         from shared.evolution.skill_execution_contract import (
             SkillSelectionRequest,
@@ -573,7 +574,7 @@ class LLMGateway:
         selection = None
         if evolution_settings.skill_execution_enabled and execution_trace is not None:
             selection = await HttpSkillExecutionGateway().resolve(SkillSelectionRequest(
-                company_id=company_id or settings.control_plane_company_id,
+                company_id=owner.company_id,
                 agent_id=agent_id, skill_id=f"{agent_id}:{task_type.replace('_', '-')}",
                 trace_id=execution_trace.trace_id))
             if selection is not None:
@@ -592,157 +593,43 @@ class LLMGateway:
                 if not 0 <= temperature <= 2 or not 1 <= max_tokens <= 32768:
                     raise ValueError("invalid_frozen_skill_parameters")
         start_time = time.time()
-        run_context = get_current_run_context()
-        resolved_company_id = company_id or (
-            run_context.company_id if run_context is not None else None
-        )
-        resolved_run_id = run_id or (run_context.run_id if run_context is not None else None)
+        trace_id = owner.trace_id
+        create_kwargs = {
+            "model": model,
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+            "system": [{"type": "text", "text": system_prompt or "You are a helpful assistant."}],
+            "messages": [{"role": "user", "content": prompt}],
+        }
         estimated_input_tokens = self._estimate_payload_tokens(
             {
                 "system": system_prompt or "You are a helpful assistant.",
-                "messages": [{"role": "user", "content": prompt}],
+                "messages": create_kwargs["messages"],
             }
         )
-        estimated_cost_usd = self.estimate_cost(estimated_input_tokens, max_tokens, model)
-        budget_reservation = await self._check_control_plane_budget(
-            company_id=resolved_company_id,
-            agent_id=agent_id,
-            scope=budget_scope,
-            scope_id=budget_scope_id,
-            period=budget_period,
-            model=model,
-            estimated_cost_usd=estimated_cost_usd,
-            trace_id=trace_id,
-        )
 
-        # Check circuit breaker state.
-        if not self._circuit_breaker.can_execute():
-            logger.warning(
-                "llm_call_rejected",
-                agent_id=agent_id,
-                reason="circuit_breaker_open"
-            )
-            raise CircuitBreakerError(
-                f"LLM Gateway circuit breaker is open. "
-                f"Will recover after {self._circuit_breaker.recovery_timeout}s."
-            )
-
-        try:
-            create_kwargs = {
-                "model": model,
-                "max_tokens": max_tokens,
-                "temperature": temperature,
-                "system": [{"type": "text", "text": system_prompt or "You are a helpful assistant."}],
-                "messages": [{"role": "user", "content": prompt}],
-            }
+        def attach_selection() -> None:
             if selection is not None and execution_trace is not None:
                 execution_trace.skill_used = selection.skill_id
                 execution_trace.skill_version = selection.version
                 execution_trace.skill_selections[selection.skill_id] = selection
+
+        try:
             response = await self._call_with_recovery(
                 create_kwargs,
                 agent_id=agent_id,
-                allow_model_fallback=selection is None and budget_reservation is None,
+                allow_model_fallback=selection is None,
+                owner=owner,
+                estimated_input_tokens=estimated_input_tokens,
+                on_dispatch=attach_selection if selection is not None else None,
             )
-            model = create_kwargs["model"]
-
-            # Record success.
-            self._circuit_breaker.record_success()
-
-            # Record usage.
-            input_tokens = response.usage.input_tokens
-            output_tokens = response.usage.output_tokens
-            latency_ms = int((time.time() - start_time) * 1000)
-            cost_usd = self.estimate_cost(input_tokens, output_tokens, model)
-
-            self._track_usage(
-                agent_id=agent_id,
-                model=model,
-                input_tokens=input_tokens,
-                output_tokens=output_tokens
-            )
-            await self._record_control_plane_budget_usage(
-                reservation=budget_reservation,
-                cost_usd=cost_usd,
-                model=model,
-                source_agent_id=agent_id,
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-                run_id=resolved_run_id,
-                trace_id=trace_id,
-            )
-
-            self._record_llm_success_metrics(
-                model=model,
-                agent_id=agent_id,
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-                cost_usd=cost_usd,
-                latency_ms=latency_ms,
-            )
-
-            logger.info(
-                "llm_call_completed",
-                agent_id=agent_id,
-                task_type=task_type,
-                model=model,
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-                latency_ms=latency_ms,
-                cost_usd=cost_usd
-            )
-
-            audit_log(
-                action=AuditAction.LLM_CALL,
-                agent_id=agent_id,
-                detail={
-                    "model": model,
-                    "input_tokens": input_tokens,
-                    "output_tokens": output_tokens,
-                    "cost_usd": round(cost_usd, 6),
-                },
-                trace_id=trace_id,
-            )
-
-            # Invoke persistence callback.
-            if persist_callback:
-                usage_data = LLMUsageData(
-                    agent_id=agent_id,
-                    task_type=task_type,
-                    model=model,
-                    input_tokens=input_tokens,
-                    output_tokens=output_tokens,
-                    cost_usd=cost_usd,
-                    latency_ms=latency_ms,
-                    success=True,
-                    trace_id=trace_id
-                )
-                try:
-                    persist_callback(usage_data)
-                except Exception as persist_error:
-                    # Persistence failures must not block the main flow.
-                    logger.warning(
-                        "llm_usage_persist_failed",
-                        error=str(persist_error)
-                    )
-
-            # Extract text response.
-            text_parts = []
-            for block in response.content:
-                block_type = getattr(block, "type", None)
-                if not isinstance(block_type, str) and hasattr(block, "text"):
-                    block_type = "text"
-                if block_type == "text" and getattr(block, "text", None):
-                    text_parts.append(block.text)
-            return "".join(text_parts)
-
-        except ContentSizeError:
-            # Content-size is not a service failure — don't trip breaker
+        except (ContentSizeError, CircuitBreakerError, PermissionError):
             raise
 
         except Exception as e:
-            # All retries+fallback exhausted — record one breaker failure
+            # Count one provider failure after recovery is exhausted.
             self._circuit_breaker.record_failure()
+            model = create_kwargs["model"]
             latency_ms = int((time.time() - start_time) * 1000)
             error_message = self._safe_provider_error_message(e)
             category = classify_error(e)
@@ -779,11 +666,30 @@ class LLMGateway:
                 except Exception as persist_error:
                     logger.warning(
                         "llm_usage_persist_failed",
-                        error=str(persist_error),
+                        error_type=type(persist_error).__name__,
                         context="error_path",
                     )
 
             raise
+
+        usage = await self._record_completed_usage(
+            response, model=create_kwargs["model"], agent_id=agent_id, task_type=task_type,
+            trace_id=trace_id, start_time=start_time,
+        )
+        if persist_callback and usage is not None:
+            try:
+                persist_callback(usage)
+            except Exception as persist_error:
+                logger.warning("llm_usage_persist_failed", error_type=type(persist_error).__name__)
+
+        text_parts = []
+        for block in response.content:
+            block_type = getattr(block, "type", None)
+            if not isinstance(block_type, str) and hasattr(block, "text"):
+                block_type = "text"
+            if block_type == "text" and getattr(block, "text", None):
+                text_parts.append(block.text)
+        return "".join(text_parts)
 
     async def _call_with_recovery(
         self,
@@ -792,6 +698,10 @@ class LLMGateway:
         agent_id: str = "unknown",
         allow_model_fallback: bool = True,
         check_model_cost: Callable[[str], None] | None = None,
+        *,
+        owner: "PaidAttempt | None" = None,
+        estimated_input_tokens: int = 0,
+        on_dispatch: Callable[[], None] | None = None,
     ) -> Any:
         """
         Category-aware retry loop replacing tenacity.
@@ -801,11 +711,12 @@ class LLMGateway:
         Model fallback on consecutive overloaded errors.
         Circuit breaker interaction:
         - record_failure() called once after ALL retries+fallback exhausted
-        - Successful fallback = caller records breaker success
+        - Public calls record breaker success after a provider response
         """
         config = retry_config or default_retry_config()
         last_exc: BaseException | None = None
         fallback_attempted = False
+        required_budget_id = None
         start_time = time.time()
 
         while True:
@@ -823,8 +734,29 @@ class LLMGateway:
             attempt = 0
             while attempt < strategy.max_attempts:
                 attempt += 1
+                hold = None
+                dispatch_kwargs = create_kwargs
+                model = create_kwargs["model"]
+                if owner is not None:
+                    self._check_circuit_breaker(agent_id)
+                    hold = await owner.reserve(
+                        model=model,
+                        estimated_cost_usd=self.estimate_cost(
+                            estimated_input_tokens, create_kwargs["max_tokens"], model
+                        ),
+                        required_budget_id=required_budget_id,
+                        validate_route=self.validate_budget_route,
+                    )
+                    if hold is not None:
+                        if required_budget_id is None:
+                            required_budget_id = hold.budget_id
+                        dispatch_kwargs = {**create_kwargs, "_budget_bound": True}
+                if on_dispatch is not None:
+                    on_dispatch()
+                    on_dispatch = None
+
                 try:
-                    return await self._provider_messages_create(create_kwargs)
+                    response = await self._provider_messages_create(dispatch_kwargs)
                 except Exception as exc:
                     last_exc = exc
                     category = classify_error(exc)
@@ -866,12 +798,27 @@ class LLMGateway:
                         model=create_kwargs.get("model"),
                     )
                     await asyncio.sleep(delay)
+                else:
+                    if owner is not None:
+                        self._circuit_breaker.record_success()
+                        counts = self._reported_usage(response)
+                        if counts is not None:
+                            input_tokens, output_tokens = counts
+                            await owner.record(
+                                hold=hold,
+                                cost_usd=self.estimate_cost(input_tokens, output_tokens, model),
+                                input_tokens=input_tokens,
+                                output_tokens=output_tokens,
+                                publish=publish_budget_usage_recorded,
+                            )
+                    return response
 
             # All attempts for this strategy exhausted.
             # Try fallback model if overloaded and not yet attempted.
             if (
                 category == LLMErrorCategory.OVERLOADED
                 and allow_model_fallback
+                and required_budget_id is None
                 and strategy.fallback_model
                 and not fallback_attempted
             ):
@@ -892,7 +839,7 @@ class LLMGateway:
                 continue
 
             # Persistent mode: keep retrying rate_limit / overloaded (with total time cap)
-            if config.persistent_mode and category in (
+            if config.persistent_mode and required_budget_id is None and category in (
                 LLMErrorCategory.RATE_LIMIT,
                 LLMErrorCategory.OVERLOADED,
             ):
@@ -990,11 +937,11 @@ class LLMGateway:
         messages = self._sanitize_prompt_payload(messages)
         model = model or settings.chat_model
         start_time = time.time()
-        run_context = get_current_run_context()
-        resolved_company_id = company_id or (
-            run_context.company_id if run_context is not None else None
+        owner = self._paid_attempt(
+            company_id=company_id, agent_id=agent_id, run_id=run_id, trace_id=trace_id,
+            scope=budget_scope, scope_id=budget_scope_id, period=budget_period,
         )
-        resolved_run_id = run_id or (run_context.run_id if run_context is not None else None)
+        cost_cap_usd = settings.llm_per_request_cost_cap_usd
 
         # Budget check: downgrade model if over daily budget
         model = await self._maybe_downgrade_model(model)
@@ -1007,7 +954,6 @@ class LLMGateway:
                 "tools": tools or [],
             }
         )
-        cost_cap_usd = settings.llm_per_request_cost_cap_usd
 
         def check_model_cost(model: str) -> None:
             self.preflight_cost_check(
@@ -1018,29 +964,6 @@ class LLMGateway:
             )
 
         check_model_cost(model)
-        budget_reservation = await self._check_control_plane_budget(
-            company_id=resolved_company_id,
-            agent_id=agent_id,
-            scope=budget_scope,
-            scope_id=budget_scope_id,
-            period=budget_period,
-            model=model,
-            estimated_cost_usd=self.estimate_cost(estimated_input_tokens, max_tokens, model),
-            trace_id=trace_id,
-        )
-
-        # Circuit breaker check
-        if not self._circuit_breaker.can_execute():
-            logger.warning(
-                "llm_call_rejected",
-                agent_id=agent_id,
-                reason="circuit_breaker_open",
-            )
-            raise CircuitBreakerError(
-                f"LLM Gateway circuit breaker is open. "
-                f"Will recover after {self._circuit_breaker.recovery_timeout}s."
-            )
-
         kwargs = {
             "model": model,
             "max_tokens": max_tokens,
@@ -1056,78 +979,16 @@ class LLMGateway:
             response = await self._call_with_recovery(
                 kwargs,
                 agent_id=agent_id,
-                allow_model_fallback=budget_reservation is None,
                 check_model_cost=check_model_cost,
+                owner=owner,
+                estimated_input_tokens=estimated_input_tokens,
             )
-            model = kwargs["model"]
-
-            self._circuit_breaker.record_success()
-
-            # Cost tracking
-            input_tokens = response.usage.input_tokens
-            output_tokens = response.usage.output_tokens
-            latency_ms = int((time.time() - start_time) * 1000)
-            cost_usd = self.estimate_cost(input_tokens, output_tokens, model)
-
-            self._track_usage(
-                agent_id=agent_id,
-                model=model,
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-            )
-
-            # Redis-based daily cost tracking
-            await self._track_redis_cost(cost_usd)
-            await self._record_control_plane_budget_usage(
-                reservation=budget_reservation,
-                cost_usd=cost_usd,
-                model=model,
-                source_agent_id=agent_id,
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-                run_id=resolved_run_id,
-                trace_id=trace_id,
-            )
-
-            self._record_llm_success_metrics(
-                model=model,
-                agent_id=agent_id,
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-                cost_usd=cost_usd,
-                latency_ms=latency_ms,
-            )
-
-            logger.info(
-                "llm_call_completed",
-                agent_id=agent_id,
-                task_type=task_type,
-                model=model,
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-                latency_ms=latency_ms,
-                cost_usd=round(cost_usd, 6),
-            )
-
-            audit_log(
-                action=AuditAction.LLM_CALL,
-                agent_id=agent_id,
-                detail={
-                    "model": model,
-                    "input_tokens": input_tokens,
-                    "output_tokens": output_tokens,
-                    "cost_usd": round(cost_usd, 6),
-                },
-                trace_id=trace_id,
-            )
-
-            return response
-
-        except ContentSizeError:
+        except (ContentSizeError, CircuitBreakerError, PermissionError):
             raise
 
         except Exception as e:
             self._circuit_breaker.record_failure()
+            model = kwargs["model"]
             latency_ms = int((time.time() - start_time) * 1000)
             category = classify_error(e)
             logger.error(
@@ -1144,181 +1005,121 @@ class LLMGateway:
             )
             raise
 
-    # ------------------------------------------------------------------ #
-    # Durable control-plane budget enforcement
-    # ------------------------------------------------------------------ #
+        await self._record_completed_usage(
+            response, model=kwargs["model"], agent_id=agent_id, task_type=task_type,
+            trace_id=owner.trace_id, start_time=start_time, track_daily_cost=True,
+        )
+        return response
+
+    def _check_circuit_breaker(self, agent_id: str) -> None:
+        if not self._circuit_breaker.can_execute():
+            logger.warning("llm_call_rejected", agent_id=agent_id, reason="circuit_breaker_open")
+            raise CircuitBreakerError(
+                f"LLM Gateway circuit breaker is open. "
+                f"Will recover after {self._circuit_breaker.recovery_timeout}s."
+            )
 
     def _estimate_payload_tokens(self, payload: Any) -> int:
-        """Cheap, deterministic estimate for preflight budget checks."""
-        import json as _json
+        """Estimate input tokens for a preflight budget check."""
+        return max(1, len(json.dumps(payload, ensure_ascii=False, default=str)) // 4)
 
-        return max(1, len(_json.dumps(payload, ensure_ascii=False, default=str)) // 4)
-
-    def _control_plane_llm_budget_enforced(self) -> bool:
-        return getattr(settings, "control_plane_llm_budget_enforced", False) is True
-
-    async def _check_control_plane_budget(
+    def _paid_attempt(
         self,
         *,
         company_id: str | None,
         agent_id: str,
+        run_id: str | None,
+        trace_id: str | None,
         scope: str | None,
         scope_id: str | None,
         period: str | None,
-        model: str,
-        estimated_cost_usd: float,
-        trace_id: str | None = None,
-    ) -> ControlPlaneBudgetReservation | None:
-        """Check the durable control-plane budget before spending on the provider."""
-        if not self._control_plane_llm_budget_enforced():
-            return None
+    ) -> "PaidAttempt":
+        from ..control_plane.paid_attempt import PaidAttempt
 
-        from shared.control_plane.budget_guard import BudgetExceededError, BudgetGuard
-        from shared.control_plane.budget_guard_store import (
-            SqlAlchemyControlPlaneBudgetGuardStore,
+        return PaidAttempt(
+            company_id=company_id,
+            source_agent_id=agent_id,
+            run_id=run_id,
+            trace_id=trace_id,
+            scope=scope if scope is not None else settings.control_plane_llm_budget_scope,
+            scope_id=scope_id,
+            period=period if period is not None else settings.control_plane_llm_budget_period,
+            enforced=getattr(settings, "control_plane_llm_budget_enforced", False) is True,
         )
-        from shared.control_plane.database import control_plane_db_manager
-        from shared.control_plane.models import BudgetPeriod, BudgetScope
 
-        resolved_company_id = (company_id or settings.control_plane_company_id).strip()
-        if not resolved_company_id:
-            raise ValueError("control_plane_company_id_required_for_llm_budget")
+    @staticmethod
+    def _valid_usage_counts(input_tokens: Any, output_tokens: Any) -> bool:
+        return all(type(count) is int and 0 <= count < 2**31 for count in (input_tokens, output_tokens))
 
-        scope_value = scope or settings.control_plane_llm_budget_scope
-        period_value = period or settings.control_plane_llm_budget_period
-        scope_member = BudgetScope(scope_value)
-        period_member = BudgetPeriod(period_value)
-        resolved_scope_id = scope_id
-        if resolved_scope_id is None and scope_member == BudgetScope.AGENT:
-            resolved_scope_id = agent_id
-
-        async with control_plane_db_manager.session() as session:
-            guard = BudgetGuard(SqlAlchemyControlPlaneBudgetGuardStore(session))
-            decision = await guard.check(
-                company_id=resolved_company_id,
-                scope=scope_member,
-                period=period_member,
-                scope_id=resolved_scope_id,
-                model=model,
-                estimated_cost_usd=estimated_cost_usd,
-            )
-
-        if not decision.allowed:
-            logger.warning(
-                "llm_control_plane_budget_rejected",
-                agent_id=agent_id,
-                company_id=resolved_company_id,
-                scope=scope_member.value,
-                scope_id=resolved_scope_id,
-                period=period_member.value,
-                model=model,
-                estimated_cost_usd=round(estimated_cost_usd, 6),
-                current_cost_usd=round(decision.current_cost_usd, 6),
-                limit_usd=decision.limit_usd,
-                reason=decision.reason,
-                trace_id=trace_id,
-            )
-            limit_text = (
-                "unlimited" if decision.limit_usd is None else f"${decision.limit_usd:.4f}"
-            )
-            raise BudgetExceededError(
-                f"{decision.reason}: estimated_total=${decision.estimated_total_usd:.4f}, "
-                f"limit={limit_text}"
-            )
-
-        if decision.budget_id is None:
+    def _reported_usage(self, response: Any) -> tuple[int, int] | None:
+        usage = self._response_value(response, "usage")
+        input_tokens = self._response_value(usage, "input_tokens")
+        output_tokens = self._response_value(usage, "output_tokens")
+        if self._response_value(usage, "reported") is False:
             return None
+        if not self._valid_usage_counts(input_tokens, output_tokens):
+            return None
+        return input_tokens, output_tokens
 
+    async def _record_completed_usage(
+        self,
+        response: Any,
+        *,
+        model: str,
+        agent_id: str,
+        task_type: str,
+        trace_id: str | None,
+        start_time: float,
+        track_daily_cost: bool = False,
+    ) -> LLMUsageData | None:
+        counts = self._reported_usage(response)
+        if counts is None:
+            return None
+        input_tokens, output_tokens = counts
+        latency_ms = int((time.time() - start_time) * 1000)
+        cost_usd = self.estimate_cost(input_tokens, output_tokens, model)
+
+        self._track_usage(
+            agent_id=agent_id, model=model, input_tokens=input_tokens, output_tokens=output_tokens
+        )
+        if track_daily_cost:
+            await self._track_redis_cost(cost_usd)
+        self._record_llm_success_metrics(
+            model=model, agent_id=agent_id, input_tokens=input_tokens,
+            output_tokens=output_tokens, cost_usd=cost_usd, latency_ms=latency_ms,
+        )
         logger.info(
-            "llm_control_plane_budget_allowed",
+            "llm_call_completed",
             agent_id=agent_id,
-            company_id=resolved_company_id,
-            budget_id=decision.budget_id,
-            scope=scope_member.value,
-            scope_id=resolved_scope_id,
-            period=period_member.value,
-            estimated_cost_usd=round(estimated_cost_usd, 6),
+            task_type=task_type,
+            model=model,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            latency_ms=latency_ms,
+            cost_usd=cost_usd,
+        )
+        audit_log(
+            action=AuditAction.LLM_CALL,
+            agent_id=agent_id,
+            detail={
+                "model": model,
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+                "cost_usd": round(cost_usd, 6),
+            },
             trace_id=trace_id,
         )
-        return ControlPlaneBudgetReservation(
-            company_id=resolved_company_id,
-            budget_id=decision.budget_id,
+        return LLMUsageData(
+            agent_id=agent_id,
+            task_type=task_type,
+            model=model,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cost_usd=cost_usd,
+            latency_ms=latency_ms,
+            success=True,
+            trace_id=trace_id,
         )
-
-    async def _record_control_plane_budget_usage(
-        self,
-        *,
-        reservation: ControlPlaneBudgetReservation | None,
-        cost_usd: float,
-        model: str,
-        source_agent_id: str,
-        input_tokens: int,
-        output_tokens: int,
-        run_id: str | None,
-        trace_id: str | None,
-    ) -> None:
-        if reservation is None and run_id is None:
-            return
-
-        try:
-            from shared.control_plane.budget_guard import BudgetGuard
-            from shared.control_plane.budget_guard_store import (
-                SqlAlchemyControlPlaneBudgetGuardStore,
-            )
-            from shared.control_plane.database import control_plane_db_manager
-
-            budget_event: dict[str, Any] | None = None
-            async with control_plane_db_manager.session() as session:
-                store = SqlAlchemyControlPlaneBudgetGuardStore(session)
-                if reservation is not None:
-                    guard = BudgetGuard(store)
-                    usage = await guard.record_usage(
-                        company_id=reservation.company_id,
-                        budget_id=reservation.budget_id,
-                        cost_usd=cost_usd,
-                        model=model,
-                        input_tokens=input_tokens,
-                        output_tokens=output_tokens,
-                        run_id=run_id,
-                        trace_id=trace_id,
-                    )
-                    budget_event = {
-                        "company_id": reservation.company_id,
-                        "usage_id": usage.usage_id,
-                        "budget_id": reservation.budget_id,
-                        "cost_usd": cost_usd,
-                        "model": model,
-                        "source_agent_id": source_agent_id,
-                        "input_tokens": input_tokens,
-                        "output_tokens": output_tokens,
-                        "run_id": run_id,
-                        "trace_id": trace_id,
-                    }
-                if run_id is not None:
-                    run = await store.add_agent_run_usage(
-                        run_id,
-                        cost_usd=cost_usd,
-                        input_tokens=input_tokens,
-                        output_tokens=output_tokens,
-                    )
-                    if run is None:
-                        logger.warning(
-                            "llm_control_plane_run_missing_for_usage",
-                            run_id=run_id,
-                            trace_id=trace_id,
-                        )
-            if budget_event is not None:
-                await publish_budget_usage_recorded(**budget_event)
-        except Exception as exc:
-            logger.warning(
-                "llm_control_plane_usage_record_failed",
-                budget_id=reservation.budget_id if reservation is not None else None,
-                run_id=run_id,
-                cost_usd=round(cost_usd, 6),
-                error=str(exc),
-                error_type=type(exc).__name__,
-                trace_id=trace_id,
-            )
 
     # ------------------------------------------------------------------ #
     # Redis-based daily budget metering (COST-C02/C03)
@@ -1334,7 +1135,7 @@ class LLMGateway:
                     decode_responses=True,
                 )
             except Exception as exc:
-                logger.warning("redis_cost_tracking_unavailable", error=str(exc))
+                logger.warning("redis_cost_tracking_unavailable", error_type=type(exc).__name__)
                 return None
         return self._redis
 
@@ -1364,7 +1165,7 @@ class LLMGateway:
                     budget=budget,
                 )
         except Exception as exc:
-            logger.warning("redis_cost_increment_failed", error=str(exc))
+            logger.warning("redis_cost_increment_failed", error_type=type(exc).__name__)
 
     async def get_daily_cost(self) -> float:
         """Return the accumulated LLM cost for today from Redis."""
@@ -1377,11 +1178,13 @@ class LLMGateway:
             val = await r.get(key)
             return float(val) if val else 0.0
         except Exception as exc:
-            logger.warning("redis_daily_cost_read_failed", error=str(exc))
+            logger.warning("redis_daily_cost_read_failed", error_type=type(exc).__name__)
             return 0.0
 
     async def _maybe_downgrade_model(self, requested_model: str) -> str:
         """If daily budget is exceeded, downgrade to summary_model to save costs."""
+        daily_budget_usd = settings.llm_daily_budget_usd
+        summary_model = settings.summary_model
         r = await self._get_redis()
         if r is None:
             return requested_model
@@ -1392,20 +1195,19 @@ class LLMGateway:
             val = await r.get(key)
             current_cost = float(val) if val else 0.0
         except Exception as exc:
-            logger.warning("redis_budget_check_failed", error=str(exc))
+            logger.warning("redis_budget_check_failed", error_type=type(exc).__name__)
             return requested_model
 
-        if current_cost > settings.llm_daily_budget_usd:
-            downgraded = settings.summary_model
-            if downgraded != requested_model:
+        if current_cost > daily_budget_usd:
+            if summary_model != requested_model:
                 logger.warning(
                     "llm_model_downgraded",
                     requested=requested_model,
-                    downgraded_to=downgraded,
+                    downgraded_to=summary_model,
                     daily_cost=round(current_cost, 4),
-                    budget=settings.llm_daily_budget_usd,
+                    budget=daily_budget_usd,
                 )
-            return downgraded
+            return summary_model
         return requested_model
 
     def _track_usage(self, agent_id: str, model: str, input_tokens: int, output_tokens: int):
@@ -1447,7 +1249,7 @@ class LLMGateway:
             pipe.expire(key, 172_800)  # 48h TTL
             await pipe.execute()
         except Exception as exc:
-            logger.warning("redis_usage_tracking_failed", error=str(exc))
+            logger.warning("redis_usage_tracking_failed", error_type=type(exc).__name__)
 
     def get_usage_today(self, agent_id: Optional[str] = None) -> dict:
         """Return today's usage."""

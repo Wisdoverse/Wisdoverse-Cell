@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from shared.config import settings
+from shared.control_plane.paid_attempt import PaidAttempt
 from shared.evolution.config import evolution_settings
 from shared.evolution.release_contract import canonical_hash
 from shared.evolution.skill_execution_contract import (
@@ -59,6 +60,8 @@ async def test_complete_uses_frozen_skill_and_records_selection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     selection = _selection()
+    reserve = AsyncMock(return_value=None)
+    monkeypatch.setattr(PaidAttempt, "reserve", reserve)
     monkeypatch.setattr(evolution_settings, "skill_execution_enabled", True)
     monkeypatch.setattr(settings, "control_plane_company_id", "company-1")
     resolve = AsyncMock(return_value=selection)
@@ -67,8 +70,7 @@ async def test_complete_uses_frozen_skill_and_records_selection(
     )
 
     gateway = LLMGateway(api_key="unit-test-key")
-    gateway._check_control_plane_budget = AsyncMock(return_value=None)
-    gateway._record_control_plane_budget_usage = AsyncMock()
+    monkeypatch.setattr(gateway, "_get_redis", AsyncMock(return_value=None))
     provider_call = AsyncMock(return_value=_response())
     gateway._provider_messages_create = provider_call
     gateway._record_llm_success_metrics = lambda **kwargs: None
@@ -103,8 +105,8 @@ async def test_complete_uses_frozen_skill_and_records_selection(
     assert trace.skill_used == selection.skill_id
     assert trace.skill_version == selection.version
     assert trace.skill_selections == {selection.skill_id: selection}
-    gateway._check_control_plane_budget.assert_awaited_once()
-    assert gateway._check_control_plane_budget.await_args.kwargs["model"] == "openai/frozen-model"
+    reserve.assert_awaited_once()
+    assert reserve.await_args.kwargs["model"] == "openai/frozen-model"
 
 
 @pytest.mark.asyncio
@@ -117,8 +119,7 @@ async def test_disabled_skill_execution_does_not_resolve_http(
         "shared.evolution.skill_execution_gateway.HttpSkillExecutionGateway.resolve", resolve
     )
     gateway = LLMGateway(api_key="unit-test-key")
-    gateway._check_control_plane_budget = AsyncMock(return_value=None)
-    gateway._record_control_plane_budget_usage = AsyncMock()
+    monkeypatch.setattr(gateway, "_get_redis", AsyncMock(return_value=None))
     gateway._provider_messages_create = AsyncMock(return_value=_response())
     gateway._record_llm_success_metrics = lambda **kwargs: None
     trace = SimpleNamespace(
@@ -148,7 +149,8 @@ async def test_budget_denial_does_not_call_provider_or_attach_skill(
     )
     provider_call = AsyncMock(return_value=_response())
     gateway = LLMGateway(api_key="unit-test-key")
-    gateway._check_control_plane_budget = AsyncMock(side_effect=PermissionError("budget denied"))
+    monkeypatch.setattr(gateway, "_get_redis", AsyncMock(return_value=None))
+    monkeypatch.setattr(PaidAttempt, "reserve", AsyncMock(side_effect=PermissionError("budget denied")))
     gateway._provider_messages_create = provider_call
     trace = SimpleNamespace(
         trace_id="trace-1", skill_used=None, skill_version=None, skill_selections={}
@@ -195,7 +197,7 @@ async def test_frozen_model_overload_never_falls_back_to_another_model(
         raise ProviderOverloaded("provider busy")
 
     gateway = LLMGateway(api_key="unit-test-key")
-    gateway._check_control_plane_budget = AsyncMock(return_value=None)
+    monkeypatch.setattr(gateway, "_get_redis", AsyncMock(return_value=None))
     gateway._provider_messages_create = overloaded
     trace = SimpleNamespace(
         trace_id="trace-1", skill_used=None, skill_version=None, skill_selections={}
@@ -230,8 +232,7 @@ async def test_concurrent_execution_contexts_keep_skill_selections_isolated(
         "shared.evolution.skill_execution_gateway.HttpSkillExecutionGateway.resolve", resolve
     )
     gateway = LLMGateway(api_key="unit-test-key")
-    gateway._check_control_plane_budget = AsyncMock(return_value=None)
-    gateway._record_control_plane_budget_usage = AsyncMock()
+    monkeypatch.setattr(gateway, "_get_redis", AsyncMock(return_value=None))
     provider_call = AsyncMock(return_value=_response())
     gateway._provider_messages_create = provider_call
     gateway._record_llm_success_metrics = lambda **kwargs: None
