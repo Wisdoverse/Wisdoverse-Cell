@@ -3,11 +3,13 @@
 import hashlib
 import json
 import sys
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 import pytest
+import pytest_asyncio
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,6 +17,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from shared.api import ERROR_CODE_HEADER
 from shared.config import settings
 from shared.control_plane.api import create_control_plane_router
+from shared.control_plane.approval_gate import ApprovalGate, ApprovalRequiredError
+from shared.control_plane.domain.agent_wakeup_adapter import canonical_heartbeat_slot
 from shared.control_plane.models import (
     AgentRole,
     AgentRun,
@@ -30,6 +34,7 @@ from shared.control_plane.models import (
     WorkItem,
 )
 from shared.control_plane.store_factory import ControlPlaneStores
+from shared.control_plane.tables import ApprovalRequestTable
 from shared.middleware import internal_auth as _internal_auth_mod
 from shared.schemas.event import EventTypes
 
@@ -2056,6 +2061,233 @@ async def test_control_plane_api_runs_due_heartbeat_scheduler(
     audit_details = {item["action"]: item["detail"] for item in audits.json()["audit_events"]}
     assert audit_details[EventTypes.AGENT_RUN_STARTED]["trigger"] == ("scheduled_heartbeat")
     assert audit_details[EventTypes.AGENT_RUN_SUCCEEDED]["trigger"] == ("scheduled_heartbeat")
+
+
+_HEARTBEAT_REVIEW_COMPANY = "cmp_heartbeat_review"
+_HEARTBEAT_REVIEW_AGENT = "reviewed-http-role"
+_HEARTBEAT_REVIEW_ACTOR = "test-review-operator"
+_HEARTBEAT_REVIEW_ROLE = {
+    "company_id": _HEARTBEAT_REVIEW_COMPANY,
+    "agent_id": _HEARTBEAT_REVIEW_AGENT,
+    "display_name": "Reviewed HTTP role",
+    "adapter_type": "http",
+    "adapter_config": {
+        "base_url": "http://executor.invalid",
+        "heartbeat_enabled": True,
+        "heartbeat_interval_seconds": 300,
+        "max_cost_usd": "0.125000",
+    },
+    "permissions": ["work.execute", "adapter:http", "tool:wakeup"],
+    "escalation_policy": {"approval_required": True},
+}
+
+
+async def _request_heartbeat_review(client: AsyncClient) -> dict:
+    scheduled = await client.post("scheduler/heartbeats/run-once", json={})
+    assert scheduled.status_code == 200
+    result, = scheduled.json()["results"]
+    assert result["error"] == "execution_approval_required"
+    listed = await client.get("approvals", params={"status": "pending"})
+    assert listed.status_code == 200
+    review, = listed.json()["approvals"]
+    return review
+
+
+@pytest_asyncio.fixture
+async def scheduled_http_review(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+) -> AsyncIterator[tuple[AsyncClient, dict]]:
+    stores = ControlPlaneStores(db_session)
+    await stores.companies.create_company(
+        CompanyContext(company_id=_HEARTBEAT_REVIEW_COMPANY, name="Heartbeat review")
+    )
+    token = "synthetic-heartbeat-review-operator"
+    monkeypatch.setattr(settings, "control_plane_company_id", _HEARTBEAT_REVIEW_COMPANY)
+    monkeypatch.setattr(settings, "control_plane_operators_json", json.dumps([{
+        "actor_id": _HEARTBEAT_REVIEW_ACTOR,
+        "token_sha256": hashlib.sha256(token.encode()).hexdigest(),
+        "companies": [_HEARTBEAT_REVIEW_COMPANY],
+        "scopes": ["control-plane:read", "approval:resolve", "work:execute", "agent:write"],
+    }]))
+    monkeypatch.setattr(settings, "internal_service_key", "synthetic-heartbeat-review-internal")
+    monkeypatch.setattr(settings, "control_plane_http_adapter_allowlist", "")
+    app = FastAPI()
+    app.include_router(create_control_plane_router(session_provider=_session_provider(db_session)))
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test/api/v1/control-plane/",
+        headers={
+            "X-Control-Plane-Operator-Token": token,
+            "X-Internal-Key": settings.internal_service_key,
+        },
+    ) as client:
+        created = await client.post("agents", json=_HEARTBEAT_REVIEW_ROLE)
+        assert created.status_code == 201
+        yield client, await _request_heartbeat_review(client)
+
+
+async def _heartbeat_approval_audits(client: AsyncClient, approval_id: str) -> list[dict]:
+    response = await client.get(
+        "audit-events", params={"target_type": "approval", "target_id": approval_id}
+    )
+    assert response.status_code == 200
+    return response.json()["audit_events"]
+
+
+async def _set_heartbeat_review_metadata(
+    db_session: AsyncSession, approval_id: str, **overrides: object,
+) -> None:
+    row = await db_session.get(ApprovalRequestTable, approval_id)
+    assert row is not None
+    row.metadata_json = {
+        **row.metadata_json,
+        "heartbeat_review_version": 1,
+        "reviewed_action": "wakeup",
+        **overrides,
+    }
+    await db_session.commit()
+
+
+@pytest.mark.asyncio
+async def test_operator_confirms_scheduled_http_wakeup_approval(
+    scheduled_http_review: tuple[AsyncClient, dict], db_session: AsyncSession,
+):
+    client, review = scheduled_http_review
+    approval_id = review["approval_id"]
+    metadata = review["metadata"]
+    digest = metadata["execution_intent_hash"]
+    assert len(digest) == 64 and set(digest) <= set("0123456789abcdef")
+    assert review["company_id"] == _HEARTBEAT_REVIEW_COMPANY
+    assert review["source_agent_id"] == _HEARTBEAT_REVIEW_AGENT
+    decision = {"reviewed_intent_hash": digest, "resolved_by": "other-actor"}
+    approved = await client.post(f"approvals/{approval_id}/approve", json=decision)
+    assert approved.status_code == 200
+    assert approved.json() == {"approval_id": approval_id, "status": "approved", "approved": True}
+    persisted, = (await client.get("approvals")).json()["approvals"]
+    assert persisted["resolved_by"] == _HEARTBEAT_REVIEW_ACTOR
+    assert persisted["metadata"]["reviewed_intent_hash"] == digest
+    assert metadata == {
+        "heartbeat_review_version": 1,
+        "reviewed_action": "wakeup",
+        "reviewed_adapter_type": "http",
+        "execution_namespace": "scheduled_heartbeat",
+        "execution_intent_hash": digest,
+        "execution_key": metadata["execution_key"],
+        "reviewed_parameters": metadata["reviewed_parameters"],
+        "cost_ceiling_usd": "0.125000",
+    }
+    slot = metadata["reviewed_parameters"]
+    assert slot["heartbeat_interval_seconds"] == 300
+    assert canonical_heartbeat_slot(_HEARTBEAT_REVIEW_AGENT, slot) == (metadata["execution_key"], slot)
+
+    replay = await client.post(f"approvals/{approval_id}/approve", json=decision)
+    assert replay.status_code == 400
+    assert replay.json()["detail"] == "invalid_approval_transition"
+    audit, = await _heartbeat_approval_audits(client, approval_id)
+    assert audit["action"] == EventTypes.APPROVAL_GRANTED
+    assert audit["actor_id"] == _HEARTBEAT_REVIEW_ACTOR
+    assert audit["detail"]["reviewed_intent_hash"] == digest
+
+    with pytest.raises(ApprovalRequiredError):
+        await ApprovalGate(ControlPlaneStores(db_session).approvals).ensure_approved(approval_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["missing", "empty", "wrong", "prior", "version", "slot", "incomplete"])
+async def test_scheduled_http_wakeup_approval_denies_invalid_confirmation(
+    scheduled_http_review: tuple[AsyncClient, dict], db_session: AsyncSession, case: str,
+):
+    client, review = scheduled_http_review
+    metadata = review["metadata"]
+    digest = metadata["execution_intent_hash"]
+    if case == "prior":
+        revised = {**_HEARTBEAT_REVIEW_ROLE, "adapter_config": {
+            **_HEARTBEAT_REVIEW_ROLE["adapter_config"], "path": "/revised-request",
+        }}
+        updated = await client.put(f"agents/{_HEARTBEAT_REVIEW_AGENT}", json=revised)
+        assert updated.status_code == 200
+        review = await _request_heartbeat_review(client)
+        assert review["metadata"]["execution_intent_hash"] != digest
+    approval_id = review["approval_id"]
+    overrides = {
+        "version": {"heartbeat_review_version": 2},
+        "slot": {"execution_key": metadata["execution_key"] + "-invalid"},
+        "incomplete": {"reviewed_action": None},
+    }
+    await _set_heartbeat_review_metadata(db_session, approval_id, **overrides.get(case, {}))
+    body = {"resolved_by": "other-actor"}
+    if case != "missing":
+        body["reviewed_intent_hash"] = {"empty": "", "wrong": "f" * 64}.get(case, digest)
+    denied = await client.post(f"approvals/{approval_id}/approve", json=body)
+    assert denied.status_code == 409
+    assert denied.json()["detail"] == "heartbeat_review_mismatch"
+    pending, = (await client.get("approvals", params={"status": "pending"})).json()["approvals"]
+    assert pending["approval_id"] == approval_id
+    assert pending["resolved_by"] is None
+    assert "reviewed_intent_hash" not in pending["metadata"]
+    audit, = await _heartbeat_approval_audits(client, approval_id)
+    assert audit["action"] == "approval.review_denied"
+    assert audit["actor_id"] == _HEARTBEAT_REVIEW_ACTOR
+    assert audit["detail"] == {"reason": "heartbeat_review_mismatch"}
+
+    rejected = await client.post(f"approvals/{approval_id}/reject", json={})
+    assert rejected.status_code == 200
+    assert rejected.json()["status"] == "rejected"
+    runs = await client.get("runs", params={"agent_id": _HEARTBEAT_REVIEW_AGENT})
+    assert runs.json()["runs"] == []
+
+
+@pytest.mark.asyncio
+async def test_scheduled_http_wakeup_approval_preserves_expiry(
+    scheduled_http_review: tuple[AsyncClient, dict], db_session: AsyncSession,
+):
+    client, review = scheduled_http_review
+    approval_id = review["approval_id"]
+    row = await db_session.get(ApprovalRequestTable, approval_id)
+    assert row is not None
+    row.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+    await _set_heartbeat_review_metadata(db_session, approval_id)
+    expired = await client.post(
+        f"approvals/{approval_id}/approve",
+        json={"reviewed_intent_hash": review["metadata"]["execution_intent_hash"]},
+    )
+    assert expired.status_code == 404
+    assert expired.json()["detail"] == "approval_expired"
+    pending, = (await client.get("approvals", params={"status": "pending"})).json()["approvals"]
+    assert pending["approval_id"] == approval_id
+    assert not await _heartbeat_approval_audits(client, approval_id)
+
+
+@pytest.mark.asyncio
+async def test_development_board_cannot_confirm_scheduled_http_wakeup_approval(
+    scheduled_http_review: tuple[AsyncClient, dict], db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    client, review = scheduled_http_review
+    approval_id = review["approval_id"]
+    await _set_heartbeat_review_metadata(db_session, approval_id)
+    monkeypatch.setattr(settings, "control_plane_operators_json", "")
+    monkeypatch.setattr(settings, "app_env", "test")
+    denied = await client.post(
+        f"approvals/{approval_id}/approve",
+        json={"reviewed_intent_hash": review["metadata"]["execution_intent_hash"]},
+    )
+    assert 400 <= denied.status_code < 500
+    pending, = (await client.get("approvals", params={"status": "pending"})).json()["approvals"]
+    assert pending["approval_id"] == approval_id
+
+
+@pytest.mark.asyncio
+async def test_status_only_approval_gate_cannot_resolve_scheduled_http_wakeup(
+    scheduled_http_review: tuple[AsyncClient, dict], db_session: AsyncSession,
+):
+    client, review = scheduled_http_review
+    approval_id = review["approval_id"]
+    await _set_heartbeat_review_metadata(db_session, approval_id)
+    gate = ApprovalGate(ControlPlaneStores(db_session).approvals)
+    with pytest.raises(ApprovalRequiredError):
+        await gate.approve(approval_id, resolved_by=_HEARTBEAT_REVIEW_ACTOR)
+    pending, = (await client.get("approvals", params={"status": "pending"})).json()["approvals"]
+    assert pending["approval_id"] == approval_id
 
 
 @pytest.mark.asyncio
