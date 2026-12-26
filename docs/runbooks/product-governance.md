@@ -405,6 +405,17 @@ Stop old Sync writers before applying the migration.
 Reconcile historical uncertain writes that have no local mapping before enabling the new writer.
 Resolve outstanding create reservations before rolling back to an older writer.
 
+## Resolve a native plan mismatch
+
+The workbench and approval inbox show the [native plan](../guides/api-reference.md#review-a-native-openproject-plan).
+The home page provides a read-only preview.
+After `native_wbs_review_mismatch`, reload the request.
+Check its company, work item, intake run, expiry and project destination.
+Review the current plan again before confirming.
+Reject an incorrect plan through the existing approval command.
+Keep delivery paused if the plan cannot be verified.
+Never edit a stored digest or copy a decision from another workflow.
+
 ## Recover an approved PJM write
 
 This procedure covers OpenProject work outside the [native delivery flow](native-executor.md).
