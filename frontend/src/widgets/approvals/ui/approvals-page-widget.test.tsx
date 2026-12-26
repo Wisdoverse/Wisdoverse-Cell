@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { SWRConfig } from "swr";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -170,6 +170,48 @@ describe("ApprovalsPageWidget", () => {
     expect(reject).toBeEnabled();
     await act(async () => fireEvent.click(reject));
     expect(decisionBody(scheduledApproval, "reject")).not.toHaveProperty("reviewed_intent_hash");
+  });
+
+  it("keeps incomplete scheduled reviews identifiable and rejectable", async () => {
+    const legacy: ControlPlaneApproval = {
+      ...scheduledApproval,
+      approval_id: "apr_01nkenpq800000000000000003",
+      company_id: "cmp_legacy_scheduled_review",
+      source_agent_id: "legacy-agent",
+      artifact_links: ["https://example.test/legacy-evidence"],
+      metadata: {
+        execution_namespace: "scheduled_heartbeat",
+        reviewed_adapter_type: "http",
+        reviewed_parameters: { arbitrary_metadata: "must not be shown" },
+      },
+    };
+    const unsupported: ControlPlaneApproval = {
+      ...scheduledApproval,
+      approval_id: "apr_01nkenpq800000000000000004",
+      company_id: "cmp_unsupported_scheduled_review",
+      source_agent_id: "unsupported-agent",
+      artifact_links: ["https://example.test/unsupported-evidence"],
+      metadata: { ...scheduledApproval.metadata, heartbeat_review_version: 2 },
+    };
+    pending = [legacy, unsupported];
+    renderInbox();
+
+    for (const approval of [legacy, unsupported]) {
+      const id = await screen.findByText(approval.approval_id);
+      expect(id).toBeVisible();
+      const article = id.closest("article");
+      if (!article) throw new Error("Missing scheduled review card");
+      const card = within(article);
+      expect(card.getByText(approval.company_id)).toBeVisible();
+      expect(card.getByText(approval.source_agent_id)).toBeVisible();
+      expect(card.getByRole("button", { name: /approve/i })).toBeDisabled();
+      expect(card.queryByRole("link")).not.toBeInTheDocument();
+      expect(card.queryByText("must not be shown")).not.toBeInTheDocument();
+      if (approval === unsupported) {
+        await act(async () => fireEvent.click(card.getByRole("button", { name: /reject/i })));
+      }
+    }
+    expect(decisionBody(unsupported, "reject")).not.toHaveProperty("reviewed_intent_hash");
   });
 
   it("preserves the generic approval card and decision request", async () => {

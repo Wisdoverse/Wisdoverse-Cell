@@ -2442,6 +2442,56 @@ async def test_scheduled_http_wakeup_approval_denies_invalid_confirmation(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("confirm", [False, True])
+async def test_legacy_scheduled_http_wakeup_requires_a_new_review(
+    scheduled_http_review: tuple[AsyncClient, dict], db_session: AsyncSession, confirm: bool,
+) -> None:
+    client, review = scheduled_http_review
+    approval_id = review["approval_id"]
+    row = await db_session.get(ApprovalRequestTable, approval_id)
+    assert row is not None
+    legacy_metadata = dict(review["metadata"])
+    del legacy_metadata["heartbeat_review_version"], legacy_metadata["reviewed_action"]
+    row.metadata_json = legacy_metadata
+    await db_session.commit()
+
+    uri = f"approvals/{approval_id}/approve"
+    body = {"reviewed_intent_hash": legacy_metadata["execution_intent_hash"]} if confirm else {}
+    denied = await client.post(uri, json=body)
+    assert denied.status_code == 409
+    assert denied.json()["detail"] == "heartbeat_review_mismatch"
+    pending, = (await client.get("approvals", params={"status": "pending"})).json()["approvals"]
+    assert pending == {**review, "metadata": legacy_metadata}
+    audit, = await _heartbeat_approval_audits(client, approval_id)
+    assert audit["action"] == "approval.review_denied"
+    assert audit["actor_id"] == _HEARTBEAT_REVIEW_ACTOR
+    assert audit["detail"] == {"reason": "heartbeat_review_mismatch"}
+    outbox = ControlPlaneStores(db_session).event_outbox
+    assert all(
+        event.event_type != EventTypes.APPROVAL_GRANTED for event in await outbox.list_pending()
+    )
+
+    replacement = await _request_heartbeat_review(client)
+    replacement_id = replacement["approval_id"]
+    assert replacement_id != approval_id
+    assert replacement["requested_by"] == review["requested_by"]
+    metadata = replacement["metadata"]
+    assert metadata["heartbeat_review_version"] == 1
+    assert metadata["reviewed_action"] == "wakeup"
+    assert "reviewed_intent_hash" not in metadata
+
+    replay = await client.post(uri, json=body)
+    assert replay.status_code == 400
+    assert replay.json()["detail"] == "invalid_approval_transition"
+    approvals = (await client.get("approvals")).json()["approvals"]
+    assert {item["approval_id"]: item["status"] for item in approvals} == {
+        approval_id: "cancelled", replacement_id: "pending",
+    }
+    runs = await client.get("runs", params={"agent_id": _HEARTBEAT_REVIEW_AGENT})
+    assert runs.json()["runs"] == []
+
+
+@pytest.mark.asyncio
 async def test_scheduled_http_wakeup_approval_preserves_expiry(
     scheduled_http_review: tuple[AsyncClient, dict], db_session: AsyncSession,
 ):
