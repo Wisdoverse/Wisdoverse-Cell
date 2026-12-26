@@ -487,29 +487,76 @@ async def test_user_assistant_replies_when_daily_context_is_unavailable(
     assert not chat_svc._llm.create_messages.call_args.kwargs.get("tools")
 
 
+_DELIVERED_PROPOSAL = '{"success": true, "card_sent": true, "message": "fixture result detail"}'
+_FAILED_PROPOSAL = '{"error": "fixture delivery error"}'
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("result", "card_sent"),
+    ("results", "delivered"),
     [
-        ('{"success": false, "card_sent": false}', False),
-        ('{"success": false, "card_sent": true}', False),
-        ('{"success": true}', False),
-        ('{"success": true, "card_sent": true}', True),
+        pytest.param((_FAILED_PROPOSAL,), (False,), id="error"),
+        pytest.param(('{"success": false, "card_sent": false}',), (False,), id="failed"),
+        pytest.param(('{"success": false, "card_sent": true}',), (False,), id="failed-after-card"),
+        pytest.param(('{"success": true}',), (False,), id="missing-card"),
+        pytest.param(('{"success": 1, "card_sent": true}',), (False,), id="numeric-success"),
+        pytest.param(('{"success": true, "card_sent": "true"}',), (False,), id="string-card"),
+        pytest.param(('["success", "card_sent"]',), (False,), id="non-object"),
+        pytest.param(("malformed fixture result",), (False,), id="invalid-json"),
+        pytest.param((_DELIVERED_PROPOSAL,), (True,), id="delivered"),
+        pytest.param((_DELIVERED_PROPOSAL, _FAILED_PROPOSAL), (True, False), id="delivery-first"),
+        pytest.param((_FAILED_PROPOSAL, _DELIVERED_PROPOSAL), (False, True), id="failure-first"),
+        pytest.param((_DELIVERED_PROPOSAL, _DELIVERED_PROPOSAL), (True, True), id="both-deliver"),
     ],
 )
-async def test_internal_chat_suppresses_reply_only_after_card_delivery(chat_svc, result, card_sent):
-    chat_svc._llm.create_messages.side_effect = [
-        _make_tool_response("propose_bitable_update"),
-        _make_text_response("visible reply"),
+async def test_internal_chat_suppresses_reply_only_after_card_delivery(chat_svc, results, delivered):
+    calls = _make_tool_response("propose_bitable_update")
+    if len(results) == 2:
+        calls.content.extend(_make_tool_response("propose_bitable_create", "tu_2").content)
+    chat_svc._llm.create_messages.side_effect = [calls, _make_text_response("proposal summary")]
+    with (
+        patch(
+            "agents.chat_agent.core.chat_service.ToolExecutor.execute",
+            new_callable=AsyncMock,
+            side_effect=results,
+        ) as execute,
+        patch("agents.chat_agent.core.chat_service.audit_log") as audit,
+    ):
+        reply = await chat_svc.chat("change the tasks", user_id="u1")
+
+    assert execute.await_count == len(results)
+    assert reply == ("" if all(delivered) else "proposal summary")
+    history = await chat_svc._history_store.get_by_user("u1")
+    assert history[-1]["content"] == ("[card_sent]" if all(delivered) else "proposal summary")
+    details = [entry.kwargs["detail"] for entry in audit.call_args_list]
+    assert details == [
+        {"tool": block.name, "success": sent}
+        for block, sent in zip(calls.content, delivered, strict=True)
     ]
+    assert all(isinstance(detail["success"], bool) for detail in details)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("blocked_by", ["denial", "validator"])
+async def test_internal_chat_preserves_reply_for_blocked_proposal(chat_svc, blocked_by):
+    calls = _make_tool_response("propose_bitable_create", tool_input={"fields": {"Status": "Ready"}})
+    update = {"record_id": "rec_fixture", "fields": {"Status": "Ready"}}
+    if blocked_by == "denial":
+        chat_svc._denial_tracker.is_denied.side_effect = [None, {"denied_at": "2026-12-25T09:00:00Z"}]
+    else:
+        update["fields"]["Status"] = "x" * 100_001
+    calls.content.extend(_make_tool_response("propose_bitable_update", "tu_2", update).content)
+    reply_text = "The update could not be proposed."
+    chat_svc._llm.create_messages.side_effect = [calls, _make_text_response(reply_text)]
     with patch(
         "agents.chat_agent.core.chat_service.ToolExecutor.execute",
         new_callable=AsyncMock,
-        return_value=result,
+        return_value=_DELIVERED_PROPOSAL,
     ) as execute:
-        reply = await chat_svc.chat("update the task", user_id="u1")
+        reply = await chat_svc.chat("change two tasks", user_id="u1")
 
     execute.assert_awaited_once()
-    assert reply == ("" if card_sent else "visible reply")
+    assert execute.call_args.args[0] == "propose_bitable_create"
+    assert reply == reply_text
     history = await chat_svc._history_store.get_by_user("u1")
-    assert history[-1]["content"] == ("[card_sent]" if card_sent else "visible reply")
+    assert history[-1]["content"] == reply_text
