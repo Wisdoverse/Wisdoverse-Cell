@@ -1,6 +1,7 @@
 """Business outcome review stays bound to intact, latest-run evidence."""
 
 import asyncio
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from itertools import groupby, product
 
@@ -338,6 +339,62 @@ async def test_new_execution_claim_revokes_prior_acceptance_and_prevents_close(
     assert rerun.run_id != artifact.run_id
     with pytest.raises(ExecutionDenied, match="accepted_artifact_required"):
         await stores.work_items.update_work_item_status(work.work_item_id, status="completed")
+
+
+@pytest.mark.parametrize("close", [False, True], ids=["review", "close"])
+@pytest.mark.parametrize(
+    "tied_run_id, supersedes",
+    [
+        pytest.param("run_tie_z", True, id="higher-id"),
+        pytest.param("run_tie_a", False, id="lower-id"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_outcome_decisions_use_higher_run_id_when_start_times_tie(
+    db_session: AsyncSession, close: bool, tied_run_id: str, supersedes: bool
+) -> None:
+    work, run, artifact = await _seed_reviewable(
+        db_session, output={"report": "ready"}, run_id="run_tie_m"
+    )
+    stores = ControlPlaneStores(db_session)
+    scope = {
+        "company_id": work.company_id,
+        "work_item_id": work.work_item_id,
+        "actor_id": "reviewer",
+    }
+    review_request = {
+        **scope,
+        "artifact_id": artifact.artifact_id,
+        "verdict": "accepted",
+        "reason": "Reviewed the original report.",
+    }
+    if close:
+        await stores.outcomes.review(**review_request)
+
+    await stores.agent_runs.create_agent_run(
+        AgentRun(
+            run_id=tied_run_id,
+            company_id=run.company_id,
+            agent_id=run.agent_id,
+            status=AgentRunStatus.SUCCEEDED,
+            work_item_id=work.work_item_id,
+            started_at=run.started_at,
+            output_events=run.output_events,
+        )
+    )
+
+    denial = "accepted_artifact_required" if close else "acceptance_evidence_link_mismatch"
+    expected = pytest.raises(ExecutionDenied, match=denial) if supersedes else nullcontext()
+    with expected:
+        if close:
+            closed = await close_work_item(
+                stores.work_items, **scope, status=WorkItemStatus.COMPLETED
+            )
+            assert closed.status == WorkItemStatus.COMPLETED
+        else:
+            review = await stores.outcomes.review(**review_request)
+            assert review["acceptance"]["verdict"] == "accepted"
+            assert review["acceptance"]["run_id"] == run.run_id
 
 
 @pytest.mark.asyncio
