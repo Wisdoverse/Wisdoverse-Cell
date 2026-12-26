@@ -21,6 +21,7 @@ from shared.control_plane.models import (
 from shared.control_plane.store_factory import ControlPlaneStores
 from shared.control_plane.tables import AgentRunTable, CompanyContextTable
 from shared.infra.tool_registry import ToolContext, ToolResult, build_tool
+from tests.control_plane.test_execution_governance import _postgres_schema_factory
 
 
 def _session_provider(db_session: AsyncSession):
@@ -179,6 +180,103 @@ async def test_expensive_tool_uses_primary_factory_when_enforcement_is_disabled(
     assert result.success is True
     assert updated is not None
     assert updated.cost_usd == pytest.approx(1.25)
+
+
+@pytest.mark.asyncio
+async def test_postgres_borrowed_tool_usage_allows_same_company_funding(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    enforced = "shared.infra.tool_registry.settings.control_plane_tool_budget_enforced"
+    monkeypatch.setattr(enforced, False)
+    monkeypatch.setattr("shared.infra.tool_registry.publish_budget_usage_recorded", AsyncMock())
+    handler = AsyncMock(return_value=ToolResult(success=True))
+    tool = build_tool(
+        name="agentforge_apply",
+        description="Apply an AgentForge workflow",
+        handler=handler,
+        estimated_cost_usd=0.75,
+    )
+
+    options = {"server_settings": {"lock_timeout": "1s"}}
+    async with _postgres_schema_factory("borrowed_usage", connect_args=options) as factory, factory() as caller:
+        monkeypatch.setattr(control_plane_db_manager, "async_session", factory)
+        stores = ControlPlaneStores(caller)
+        company = await stores.companies.create_company(
+            CompanyContext(company_id="cmp_borrowed_usage", name="Tool Usage Test")
+        )
+        budget = await stores.budgets.create_budget_policy(
+            BudgetPolicy(
+                company_id=company.company_id,
+                scope=BudgetScope.COMPANY,
+                period=BudgetPeriod.DAILY,
+                limit_usd=1.0,
+            )
+        )
+        await caller.commit()
+
+        caller_write = CompanyContext(company_id="cmp_caller_write", name="Caller Write")
+        await stores.companies.create_company(caller_write)
+        run_a = await stores.agent_runs.create_agent_run(
+            AgentRun(
+                company_id=company.company_id,
+                agent_id="dev-agent",
+                status=AgentRunStatus.RUNNING,
+            )
+        )
+        transaction = caller.get_transaction()
+        assert transaction is not None
+        optional_result = await tool.execute(
+            {},
+            ToolContext(
+                agent_id=run_a.agent_id,
+                company_id=company.company_id,
+                run_id=run_a.run_id,
+                control_plane_session_provider=_session_provider(caller),
+            ),
+        )
+        assert optional_result.success
+        optional_run = await stores.agent_runs.get_agent_run(run_a.run_id)
+        assert optional_run is not None
+        assert optional_run.cost_usd == 0.75
+        assert caller.get_transaction() is transaction and transaction.is_active
+
+        monkeypatch.setattr(enforced, True)
+        async with factory.begin() as independent:
+            run_b = await ControlPlaneStores(independent).agent_runs.create_agent_run(
+                AgentRun(
+                    company_id=company.company_id,
+                    agent_id="qa-agent",
+                    status=AgentRunStatus.RUNNING,
+                )
+            )
+        enforced_result = await tool.execute(
+            {},
+            ToolContext(
+                agent_id=run_b.agent_id,
+                company_id=company.company_id,
+                run_id=run_b.run_id,
+                budget_scope=BudgetScope.COMPANY.value,
+                budget_period=BudgetPeriod.DAILY.value,
+            ),
+        )
+        assert enforced_result.success
+        assert [call.args[1].run_id for call in handler.await_args_list] == [run_a.run_id, run_b.run_id]
+
+        async with factory() as reader:
+            charges = await ControlPlaneStores(reader).budgets.list_budget_usage(
+                company_id=company.company_id,
+                budget_id=budget.budget_id,
+            )
+            assert [(charge.run_id, charge.cost_usd) for charge in charges] == [(run_b.run_id, 0.75)]
+
+        await caller.rollback()
+        async with factory() as reader:
+            persisted = ControlPlaneStores(reader)
+            assert await persisted.companies.get_company(caller_write.company_id) is None
+            assert await persisted.agent_runs.get_agent_run(run_a.run_id) is None
+            settled_run = await persisted.agent_runs.get_agent_run(run_b.run_id)
+            assert settled_run is not None
+            assert settled_run.cost_usd == 0.75
 
 
 @pytest.mark.asyncio
