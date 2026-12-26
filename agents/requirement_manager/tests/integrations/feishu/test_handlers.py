@@ -491,6 +491,14 @@ class TestSignedCardDecisions:
             pytest.param({"open_id": " ou_Padded "}, id="padded_legacy"),
             pytest.param({"operator": {"open_id": "anonymous"}}, id="anonymous"),
             pytest.param({"operator": {"open_id": "Unknown"}}, id="unknown"),
+            pytest.param(
+                {"operator": {"open_id": "ou_Reviewer"}, "open_id": "ou_reviewer"},
+                id="conflicting_copies",
+            ),
+            pytest.param(
+                {"operator": {"open_id": 12}, "open_id": "ou_Reviewer"},
+                id="malformed_operator_with_legacy_id",
+            ),
         ],
     )
     def test_signed_decisions_require_open_id_before_dispatch(
@@ -542,6 +550,55 @@ class TestSignedCardDecisions:
         pm_client.approve_decomposition.assert_awaited_once_with(
             wp_id=123, operator="ou_MixedCase", proposal_id="Proposal-Mixed_Case"
         )
+
+
+    @pytest.mark.parametrize(
+        "action, command, actor_key, toast",
+        [
+            ("confirm_requirement", "confirm_requirement", "confirmed_by", "需求已确认"),
+            ("reject_requirement", "reject_requirement", "rejected_by", "需求已拒绝"),
+            (
+                "list_confirm_requirement", "confirm_requirement", "confirmed_by",
+                "已确认: Test Requirement",
+            ),
+            (
+                "list_reject_requirement", "reject_requirement", "rejected_by",
+                "已拒绝: Test Requirement",
+            ),
+            ("batch_confirm_all", "batch_confirm_requirements", "confirmed_by", "已确认 3 个需求"),
+            ("batch_reject_all", "batch_reject_requirements", "rejected_by", "已拒绝 2 个需求"),
+        ],
+    )
+    @pytest.mark.parametrize("lookup_fails", [False, True], ids=["display_name", "directory_outage"])
+    def test_signed_requirements_use_open_id_for_mutations(
+        self, post_signed_card, mock_feishu_client, mock_requirement_agent,
+        action, command, actor_key, toast, lookup_fails,
+    ):
+        open_id = "ou_SignedReviewer"
+        if lookup_fails:
+            mock_feishu_client.get_user_info.side_effect = RuntimeError("Directory unavailable")
+        payload = make_card_action(
+            action_type=action,
+            operator_open_id=open_id,
+            extra={"req_ids": ["req_1", "req_2", "req_3"], "open_id": "ou_ActionValue"},
+        )
+
+        response = post_signed_card(payload)
+
+        assert response.status_code == 200
+        result = response.json()
+        assert result["toast"] == {"type": "success", "content": toast}
+        assert result["card"]["type"] == "raw"
+        assert open_id not in response.text
+        card = json.dumps(result["card"]["data"], ensure_ascii=False)
+        if action.startswith("list_"):
+            assert "Req 1" in card
+        else:
+            assert ("Unknown" if lookup_fails else "TestUser") in card
+
+        mutation = getattr(mock_requirement_agent, command)
+        mutation.assert_awaited_once()
+        assert mutation.await_args.kwargs[actor_key] == open_id
 
 
 # ──────────────────────────────────────────────
