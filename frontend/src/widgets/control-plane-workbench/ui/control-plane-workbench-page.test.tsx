@@ -761,12 +761,17 @@ describe("ControlPlaneWorkbenchPage", () => {
     const state = buildWorkbenchState();
     state.selectedWorkItem!.status = "awaiting_approval";
     state.approvals[0].status = "pending";
+    state.workItemError = "execution_approval_required";
     useControlPlaneWorkbenchMock.mockReturnValue(state);
     const { rerender } = render(<ControlPlaneWorkbenchPage />);
+    expect(screen.getByText("approvalRequiredState")).toBeVisible();
+    expect(screen.queryByText("execution_approval_required")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "runWork" })).not.toBeInTheDocument();
     state.approvals[0].status = "approved";
     state.approvals[0].metadata = { execution_key: "approved-execution-key" };
     rerender(<ControlPlaneWorkbenchPage />);
+    expect(screen.getByText("approvedExecutionBound")).toBeVisible();
+    expect(screen.queryByText("execution_approval_required")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "runWork" }));
     expect(state.runWorkItem).toHaveBeenCalledWith("work_alpha", { company_id: "company_1", actor_id: "human:operator" }, "approved-execution-key");
   });
