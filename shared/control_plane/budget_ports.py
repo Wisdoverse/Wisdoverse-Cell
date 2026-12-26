@@ -28,11 +28,22 @@ class ControlPlaneBudgetStore(Protocol):
     async def get_company(self, company_id: CompanyId) -> CompanyContext | None:
         """Return a company context if it exists."""
 
+    async def lock_company(self, company_id: CompanyId) -> bool:
+        """Lock an existing company for a budget write until the transaction ends."""
+
+    async def lock_or_create_company(self, company: CompanyContext) -> None:
+        """Lock the company for a budget write, creating it from defaults if absent."""
+
     async def create_budget_policy(self, budget: BudgetPolicy) -> BudgetPolicy:
         """Create a budget policy."""
 
     async def get_budget_policy(self, budget_id: BudgetPolicyId) -> BudgetPolicy | None:
         """Return one budget policy by typed identifier."""
+
+    async def get_budget_policy_for_update(
+        self, budget_id: BudgetPolicyId, *, company_id: CompanyId
+    ) -> BudgetPolicy | None:
+        """Lock and read a policy after locking its company."""
 
     async def list_budget_policies(
         self,

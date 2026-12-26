@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from shared.core.identifiers import BudgetPolicyId, CompanyId
+
 from .budget_ports import ControlPlaneBudgetStore
 from .domain.budget_policy import (
     BudgetPolicy as BudgetPolicyAggregate,
@@ -46,7 +48,7 @@ async def list_budget_policies(
 ) -> list[BudgetPolicy]:
     """List budget policies for one company."""
     return await store.list_budget_policies(
-        company_id=company_id,
+        company_id=CompanyId(company_id),
         scope=scope,
         scope_id=scope_id,
         period=period,
@@ -62,7 +64,7 @@ async def get_budget_policy(
     budget_id: str,
 ) -> BudgetPolicy:
     """Return one budget policy in a company or raise not found."""
-    policy = await store.get_budget_policy(budget_id)
+    policy = await store.get_budget_policy(BudgetPolicyId(budget_id))
     if policy is None or policy.company_id != company_id:
         raise BudgetPolicyNotFoundError(budget_id)
     return policy
@@ -77,12 +79,19 @@ async def create_budget_policy_with_audit(
     """Create a budget policy and record its audit event."""
     aggregate = BudgetPolicyAggregate.for_creation(budget)
     conflict_policy = BudgetPolicyConflictPolicy()
-    await _ensure_company(store, aggregate.record.company_id)
+    company_id = CompanyId(aggregate.record.company_id)
+    await store.lock_or_create_company(
+        CompanyContext(
+            company_id=company_id,
+            name="Wisdoverse Cell",
+            mission="AI-native company operations",
+        )
+    )
     if conflict_policy.requires_unique_active_policy(aggregate.status):
         await _ensure_no_active_policy_conflict(
             store,
             conflict_policy,
-            company_id=aggregate.record.company_id,
+            company_id=company_id,
             scope=aggregate.record.scope,
             scope_id=aggregate.record.scope_id,
             period=aggregate.record.period,
@@ -113,8 +122,14 @@ async def update_budget_policy_with_audit(
     changed_fields: list[str],
 ) -> BudgetPolicy:
     """Update a budget policy and record its audit event."""
-    existing = await store.get_budget_policy(budget_id)
-    if existing is None or existing.company_id != company_id:
+    target_company_id = CompanyId(company_id)
+    target_budget_id = BudgetPolicyId(budget_id)
+    if not await store.lock_company(target_company_id):
+        raise BudgetPolicyNotFoundError(budget_id)
+    existing = await store.get_budget_policy_for_update(
+        target_budget_id, company_id=target_company_id
+    )
+    if existing is None:
         raise BudgetPolicyNotFoundError(budget_id)
 
     aggregate = BudgetPolicyAggregate.from_record(existing)
@@ -123,7 +138,7 @@ async def update_budget_policy_with_audit(
         await _ensure_no_active_policy_conflict(
             store,
             conflict_policy,
-            company_id=company_id,
+            company_id=target_company_id,
             scope=existing.scope,
             scope_id=existing.scope_id,
             period=existing.period,
@@ -139,7 +154,7 @@ async def update_budget_policy_with_audit(
     )
 
     updated = await store.update_budget_policy(
-        budget_id,
+        target_budget_id,
         limit_usd=aggregate.record.limit_usd if limit_usd is not None else None,
         warning_threshold=(
             aggregate.record.warning_threshold if warning_threshold is not None else None
@@ -171,23 +186,11 @@ async def list_budget_usage(
 ) -> list[BudgetUsage]:
     """List budget usage for one company."""
     return await store.list_budget_usage(
-        company_id=company_id,
-        budget_id=budget_id,
+        company_id=CompanyId(company_id),
+        budget_id=BudgetPolicyId(budget_id) if budget_id is not None else None,
         run_id=run_id,
         trace_id=trace_id,
         limit=limit,
-    )
-
-
-async def _ensure_company(store: ControlPlaneBudgetStore, company_id: str) -> None:
-    if await store.get_company(company_id) is not None:
-        return
-    await store.create_company(
-        CompanyContext(
-            company_id=company_id,
-            name="Wisdoverse Cell",
-            mission="AI-native company operations",
-        )
     )
 
 
@@ -195,7 +198,7 @@ async def _ensure_no_active_policy_conflict(
     store: ControlPlaneBudgetStore,
     conflict_policy: BudgetPolicyConflictPolicy,
     *,
-    company_id: str,
+    company_id: CompanyId,
     scope: BudgetScope | str,
     period: BudgetPeriod | str,
     scope_id: str | None,

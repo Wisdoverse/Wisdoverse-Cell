@@ -6,6 +6,7 @@ from decimal import Decimal, InvalidOperation, localcontext
 from typing import Any
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.selectable import ExecutableReturnsRows
 
@@ -26,7 +27,7 @@ from .models import (
     CompanyContext,
 )
 from .store_utils import model_values, now_utc, to_db_value
-from .tables import BudgetPolicyTable, BudgetUsageTable
+from .tables import BudgetPolicyTable, BudgetUsageTable, CompanyContextTable
 
 
 async def accumulate_budget_groups(
@@ -66,6 +67,35 @@ class SqlAlchemyControlPlaneBudgetStore(ControlPlaneBudgetStore):
     async def get_company(self, company_id: CompanyId) -> CompanyContext | None:
         return await self._companies.get_company(company_id)
 
+    async def lock_company(self, company_id: CompanyId) -> bool:
+        # FOR NO KEY UPDATE serializes writers and allows foreign-key checks.
+        locked_id = await self._session.scalar(
+            select(CompanyContextTable.company_id)
+            .where(CompanyContextTable.company_id == company_id)
+            .with_for_update(key_share=True)
+        )
+        return locked_id is not None
+
+    async def lock_or_create_company(self, company: CompanyContext) -> None:
+        company_id = CompanyId(company.company_id)
+        if await self.lock_company(company_id):
+            return
+        if self._session.get_bind().dialect.name != "postgresql":
+            # SQLite can commit the transaction when releasing a first-write savepoint.
+            await self.create_company(company)
+            return
+        try:
+            async with self._session.begin_nested():
+                await self.create_company(company)
+        except IntegrityError as exc:
+            driver_error = getattr(exc.orig, "__cause__", None)
+            if (
+                getattr(driver_error, "sqlstate", None) != "23505"
+                or getattr(driver_error, "constraint_name", None) != "control_plane_companies_pkey"
+                or not await self.lock_company(company_id)
+            ):
+                raise
+
     async def create_budget_policy(self, budget: BudgetPolicy) -> BudgetPolicy:
         row = BudgetPolicyTable(**model_values(budget))
         self._session.add(row)
@@ -74,6 +104,20 @@ class SqlAlchemyControlPlaneBudgetStore(ControlPlaneBudgetStore):
 
     async def get_budget_policy(self, budget_id: BudgetPolicyId) -> BudgetPolicy | None:
         row = await self._get_budget_policy_row(budget_id)
+        return budget_policy_record(row) if row is not None else None
+
+    async def get_budget_policy_for_update(
+        self, budget_id: BudgetPolicyId, *, company_id: CompanyId
+    ) -> BudgetPolicy | None:
+        row = await self._session.scalar(
+            select(BudgetPolicyTable)
+            .where(
+                BudgetPolicyTable.budget_id == budget_id,
+                BudgetPolicyTable.company_id == company_id,
+            )
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
         return budget_policy_record(row) if row is not None else None
 
     async def _get_budget_policy_row(self, budget_id: BudgetPolicyId) -> BudgetPolicyTable | None:
@@ -156,7 +200,9 @@ class SqlAlchemyControlPlaneBudgetStore(ControlPlaneBudgetStore):
             query = query.where(BudgetPolicyTable.scope_id == scope_id)
 
         result = await self._session.execute(
-            query.order_by(BudgetPolicyTable.created_at.desc()).limit(1)
+            query.order_by(BudgetPolicyTable.created_at.desc())
+            .limit(1)
+            .execution_options(populate_existing=True)
         )
         row = result.scalar_one_or_none()
         return budget_policy_record(row) if row is not None else None
