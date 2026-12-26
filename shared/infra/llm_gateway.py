@@ -620,10 +620,11 @@ class LLMGateway:
                 execution_trace.skill_used = selection.skill_id
                 execution_trace.skill_version = selection.version
                 execution_trace.skill_selections[selection.skill_id] = selection
-                response = await self._call_with_recovery(
-                    create_kwargs, agent_id=agent_id, allow_model_fallback=False)
-            else:
-                response = await self._call_with_recovery(create_kwargs, agent_id=agent_id)
+            response = await self._call_with_recovery(
+                create_kwargs,
+                agent_id=agent_id,
+                allow_model_fallback=selection is None and budget_reservation is None,
+            )
             model = create_kwargs["model"]
 
             # Record success.
@@ -771,6 +772,7 @@ class LLMGateway:
         retry_config: LLMRetryConfig | None = None,
         agent_id: str = "unknown",
         allow_model_fallback: bool = True,
+        check_model_cost: Callable[[str], None] | None = None,
     ) -> Any:
         """
         Category-aware retry loop replacing tenacity.
@@ -854,6 +856,8 @@ class LLMGateway:
                 and strategy.fallback_model
                 and not fallback_attempted
             ):
+                if check_model_cost is not None:
+                    check_model_cost(strategy.fallback_model)
                 fallback_attempted = True
                 LLM_FALLBACK_TOTAL.labels(
                     from_model=create_kwargs.get("model", "unknown"),
@@ -984,12 +988,17 @@ class LLMGateway:
                 "tools": tools or [],
             }
         )
-        self.preflight_cost_check(
-            max_tokens=max_tokens,
-            model=model,
-            estimated_input_tokens=estimated_input_tokens,
-            cost_cap_usd=settings.llm_per_request_cost_cap_usd,
-        )
+        cost_cap_usd = settings.llm_per_request_cost_cap_usd
+
+        def check_model_cost(model: str) -> None:
+            self.preflight_cost_check(
+                max_tokens=max_tokens,
+                model=model,
+                estimated_input_tokens=estimated_input_tokens,
+                cost_cap_usd=cost_cap_usd,
+            )
+
+        check_model_cost(model)
         budget_reservation = await self._check_control_plane_budget(
             company_id=resolved_company_id,
             agent_id=agent_id,
@@ -1025,7 +1034,12 @@ class LLMGateway:
             kwargs["tools"] = tools
 
         try:
-            response = await self._call_messages_with_retry(kwargs, _agent_id=agent_id)
+            response = await self._call_with_recovery(
+                kwargs,
+                agent_id=agent_id,
+                allow_model_fallback=budget_reservation is None,
+                check_model_cost=check_model_cost,
+            )
             model = kwargs["model"]
 
             self._circuit_breaker.record_success()
@@ -1110,10 +1124,6 @@ class LLMGateway:
                 error_fingerprint=hash_identifier(str(e), length=16),
             )
             raise
-
-    async def _call_messages_with_retry(self, kwargs: dict, _agent_id: str = "unknown"):
-        """messages.create call with retry; delegates to _call_with_recovery."""
-        return await self._call_with_recovery(kwargs, agent_id=_agent_id)
 
     # ------------------------------------------------------------------ #
     # Durable control-plane budget enforcement
