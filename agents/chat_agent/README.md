@@ -49,7 +49,10 @@ The sender's identity grants no project permissions.
 Each request starts a separate turn without access to stored conversations, tool discovery or tool execution.
 The turn writes no conversation history.
 
-Only a private message with `chat_type=p2p` can include the sender's pending tasks for the current day in Shanghai.
+The assistant rejects missing, padded or reserved user and chat IDs before reading progress or calling the model.
+The reserved values are `unknown` and `anonymous`, regardless of case.
+Only a private message with `chat_type=p2p` can include the sender's daily progress records for the current day in Shanghai.
+These records can include completed tasks.
 The model receives progress record IDs, task titles and status labels as untrusted context.
 Group messages and messages with an unknown chat type omit these tasks.
 The assistant can still reply when the task lookup fails.

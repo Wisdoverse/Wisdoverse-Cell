@@ -530,7 +530,8 @@ Follow the [recovery procedure](../runbooks/product-governance.md#recover-an-app
 
 Use the `chat_user_assistant` action for a gateway message.
 Supply `message`, `user_id`, `chat_id` and `chat_type` from the verified event.
-An empty, anonymous or whitespace-padded user or chat ID produces an empty reply without a model call.
+An empty or whitespace-padded user or chat ID produces an empty reply without a model call.
+The same rule applies to `anonymous` and `unknown` in any letter case.
 Only `chat_type=p2p` allows the sender's daily progress in the model context.
 The [assistant](../../agents/chat_agent/README.md#gateway-assistant) cannot run tools or read stored conversations.
 Never forward an external action name to this internal endpoint.
