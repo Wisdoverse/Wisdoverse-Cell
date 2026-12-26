@@ -274,7 +274,9 @@ It preserves the original cancellation for the caller even when recording fails.
 4. Check external effects and provider receipts before retrying the work.
 
 A recording failure can leave the run marked `running`.
-Check the recorder logs for `control_plane_run_cancel_record_failed`.
+A second cancellation can interrupt recording before commit.
+Find the run ID in the `control_plane_run_cancel_record_failed` log entry.
+The recorder logs the exception type and omits the cancellation message.
 Keep unresolved charges open until the owner reconciles them.
 The cancellation record cannot confirm that an external action stopped.
 

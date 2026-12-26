@@ -145,10 +145,11 @@ class ControlPlaneRecorder:
                     event=event,
                 )
                 if not cancelled:
-                    logger.warning("control_plane_run_missing_on_cancel")
+                    logger.warning("control_plane_run_missing_on_cancel", run_id=run_id)
         except (Exception, asyncio.CancelledError) as exc:
             logger.error(
                 "control_plane_run_cancel_record_failed",
+                run_id=run_id,
                 error_type=type(exc).__name__,
             )
 
