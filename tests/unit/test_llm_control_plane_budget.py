@@ -173,29 +173,102 @@ class TestControlPlaneLLMBudget:
         assert record_kwargs["run_id"] == "run_ctx"
 
 
-
 _PRIMARY_MODEL = "claude-sonnet-4-6"
 _FALLBACK_MODEL = "claude-haiku-4-5-20251001"
+_REQUESTED_HAIKU_MODEL = "claude-3-haiku-20240307"
 
 
 class ProviderOverloaded(Exception):
     status_code = 503
 
 
-@pytest.fixture(params=["complete", "create_messages"])
-def retry_request(request, gateway, monkeypatch):
+@pytest.fixture
+def retry_config(monkeypatch):
     config = default_retry_config()
     category = LLMErrorCategory.OVERLOADED
     config.strategies[category] = replace(
         config.strategies[category], base_delay_s=0, max_delay_s=0, use_jitter=False
     )
     monkeypatch.setattr(llm_gateway_module, "default_retry_config", lambda: config)
+    return config
+
+
+@pytest.fixture(params=["complete", "create_messages"])
+def retry_request(request, gateway, retry_config):
     options = dict(agent_id="agent-a", trace_id="trace-1", run_id="run-1")
     if request.param == "complete":
         callback = MagicMock()
         return partial(gateway.complete, prompt="hello", persist_callback=callback, **options), callback
     messages = [{"role": "user", "content": "hello"}]
     return partial(gateway.create_messages, messages=messages, **options), None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cap_mode", ["between-model-estimates", "fallback-estimate"])
+async def test_unbound_create_messages_checks_fallback_model_cost(
+    gateway, monkeypatch, retry_config, cap_mode
+):
+    messages = [{"role": "user", "content": "hello"}]
+    requested_model = _REQUESTED_HAIKU_MODEL
+    input_tokens = gateway._estimate_payload_tokens({"system": [], "messages": messages, "tools": []})
+    requested_cost = gateway.estimate_cost(input_tokens, 4096, requested_model)
+    fallback_cost = gateway.estimate_cost(input_tokens, 4096, _FALLBACK_MODEL)
+    cost_cap = fallback_cost if cap_mode == "fallback-estimate" else (requested_cost + fallback_cost) / 2
+    monkeypatch.setattr(llm_gateway_module.settings, "llm_per_request_cost_cap_usd", cost_cap)
+
+    check_budget = AsyncMock(return_value=None)
+    preflight_cost_check = MagicMock(wraps=gateway.preflight_cost_check)
+    record_usage = AsyncMock()
+    charge_daily_cost = AsyncMock()
+    fallback_total = MagicMock()
+    monkeypatch.setattr(gateway, "_check_control_plane_budget", check_budget)
+    monkeypatch.setattr(gateway, "preflight_cost_check", preflight_cost_check)
+    monkeypatch.setattr(gateway, "_record_control_plane_budget_usage", record_usage)
+    monkeypatch.setattr(gateway, "_track_redis_cost", charge_daily_cost)
+    monkeypatch.setattr(llm_gateway_module, "LLM_FALLBACK_TOTAL", fallback_total)
+    response = _mock_response()
+    provider = AsyncMock(
+        side_effect=[ProviderOverloaded("provider busy")] * 3 + [response]
+    )
+    gateway.async_client.messages.create = provider
+
+    if cap_mode == "between-model-estimates":
+        with pytest.raises(ValueError, match="estimated_cost_exceeds_cap"):
+            await gateway.create_messages(
+                agent_id="agent-a", model=requested_model, messages=messages
+            )
+
+        assert [attempt.kwargs["model"] for attempt in provider.await_args_list] == [requested_model] * 3
+        record_usage.assert_not_awaited()
+        charge_daily_cost.assert_not_awaited()
+        fallback_total.labels.assert_not_called()
+        assert gateway.get_usage_today("agent-a") == {}
+        assert [call.kwargs["model"] for call in preflight_cost_check.call_args_list] == [
+            requested_model, _FALLBACK_MODEL
+        ]
+    else:
+        result = await gateway.create_messages(
+            agent_id="agent-a", model=requested_model, messages=messages
+        )
+
+        assert result is response
+        assert [attempt.kwargs["model"] for attempt in provider.await_args_list] == [
+            *([requested_model] * 3), _FALLBACK_MODEL
+        ]
+        record_usage.assert_awaited_once()
+        assert record_usage.await_args.kwargs["model"] == _FALLBACK_MODEL
+        assert record_usage.await_args.kwargs["cost_usd"] == gateway.estimate_cost(120, 40, _FALLBACK_MODEL)
+        charge_daily_cost.assert_awaited_once_with(
+            gateway.estimate_cost(120, 40, _FALLBACK_MODEL)
+        )
+        fallback_total.labels.assert_called_once_with(
+            from_model=requested_model, to_model=_FALLBACK_MODEL
+        )
+        assert [call.kwargs["model"] for call in preflight_cost_check.call_args_list] == [
+            requested_model, _FALLBACK_MODEL
+        ]
+
+    check_budget.assert_awaited_once()
 
 
 @pytest.mark.asyncio
