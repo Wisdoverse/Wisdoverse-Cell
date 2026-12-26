@@ -34,7 +34,12 @@ def _session_provider(db_session: AsyncSession):
 @pytest.mark.asyncio
 async def test_expensive_tool_merges_cost_into_agent_run(
     db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
 ):
+    monkeypatch.setattr(
+        "shared.infra.tool_registry.settings.control_plane_tool_budget_enforced",
+        False,
+    )
     stores = ControlPlaneStores(db_session)
     company = await stores.companies.create_company(
         CompanyContext(company_id="cmp_tool_cost", name="Tool Cost Test")
@@ -47,6 +52,13 @@ async def test_expensive_tool_merges_cost_into_agent_run(
             trace_id="trace-tool-cost",
         )
     )
+    pending_write = CompanyContextTable(
+        company_id="cmp_tool_cost_pending",
+        name="Pending Caller Write",
+    )
+    db_session.add(pending_write)
+    await db_session.flush()
+    caller_transaction = db_session.get_transaction()
 
     async def handler(_input: dict, _context: ToolContext) -> ToolResult:
         return ToolResult(success=True, data={"ok": True})
@@ -73,6 +85,18 @@ async def test_expensive_tool_merges_cost_into_agent_run(
     assert result.success is True
     assert updated is not None
     assert updated.cost_usd == pytest.approx(1.25)
+    caller_transaction_active = caller_transaction is not None and caller_transaction.is_active
+    caller_transaction_preserved = db_session.get_transaction() is caller_transaction
+
+    await db_session.rollback()
+    pending_write_rolled_back = (
+        await db_session.get(CompanyContextTable, "cmp_tool_cost_pending") is None
+    )
+    assert (
+        caller_transaction_active,
+        caller_transaction_preserved,
+        pending_write_rolled_back,
+    ) == (True, True, True)
 
 
 @pytest.mark.asyncio
