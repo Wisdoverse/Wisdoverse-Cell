@@ -1,6 +1,7 @@
 """Check durable outbox delivery transitions on PostgreSQL."""
 
 import asyncio
+import json
 import os
 from contextlib import nullcontext
 from datetime import UTC, datetime
@@ -99,21 +100,23 @@ async def outbox_sessions(model):
 async def test_published_outbox_is_terminal(model, repository, outbox_sessions, late_results):
     event_id = "evt_outbox_subject"
     sibling_id = "evt_outbox_sibling"
-    async with outbox_sessions.begin() as session:
-        for staged_id in (event_id, sibling_id):
-            await repository(session).add(
-                Event(
-                    event_id=staged_id,
-                    event_type="outbox.test",
-                    source_agent="outbox-test",
-                    payload={"staged_id": staged_id},
-                    timestamp=datetime(2026, 1, 1, tzinfo=UTC),
-                    schema_version="1.1",
-                    metadata=EventMetadata(
-                        trace_id="trace-test", correlation_id="correlation-test", retry_count=2
-                    ),
-                )
-            )
+    metadata = {"trace_id": "trace-test", "correlation_id": "correlation-test", "retry_count": 2}
+    subject = Event(
+        event_id=event_id,
+        event_type="outbox.test",
+        source_agent="outbox-test",
+        payload={"details": {"label": "测试", "values": [1, True]}},
+        timestamp=datetime(2020, 1, 1, tzinfo=UTC),
+        schema_version="1.1",
+        metadata=EventMetadata(**metadata),
+    )
+    sibling = Event(
+        event_id=sibling_id,
+        event_type="outbox.sibling",
+        source_agent="outbox-sibling",
+        payload={"details": {"label": "確認", "values": [False, 0]}},
+        timestamp=datetime(2020, 1, 2, tzinfo=UTC),
+    )
 
     async def snapshot():
         async with outbox_sessions() as session:
@@ -123,11 +126,49 @@ async def test_published_outbox_is_terminal(model, repository, outbox_sessions, 
                 row.event_id for row in pending
             )
 
-    expected, pending_ids = await snapshot()
+    async with outbox_sessions() as session:
+        await repository(session).add(subject)
+        assert await session.scalar(select(model.event_id)) == event_id
+        await session.rollback()
+    assert await snapshot() == ({}, [])
+
+    before_staging = datetime.now(UTC)
+    async with outbox_sessions.begin() as session:
+        await repository(session).add(subject)
+        await repository(session).add(sibling)
+    after_staging = datetime.now(UTC)
+
+    rows, pending_ids = await snapshot()
     assert pending_ids == [sibling_id, event_id]
-    assert expected[event_id]["attempts"] == 0
-    assert expected[event_id]["published_at"] is None
-    assert expected[event_id]["last_error"] is None
+    expected = {}
+    for event, expected_metadata in (
+        (subject, metadata),
+        (sibling, {"trace_id": None, "correlation_id": None, "retry_count": 0}),
+    ):
+        row = rows[event.event_id]
+        created_at = row["created_at"]
+        if model in (ControlPlaneEventOutboxTable, IdentityEventOutbox):
+            assert created_at == event.timestamp
+        else:
+            assert before_staging <= created_at <= after_staging
+        # JSON comparison distinguishes booleans from integers.
+        assert json.dumps(row["payload"], sort_keys=True) == json.dumps(
+            event.payload, sort_keys=True
+        )
+        expected[event.event_id] = dict(
+            event_id=event.event_id,
+            event_type=event.event_type,
+            source_agent=event.source_agent,
+            payload=event.payload,
+            schema_version=event.schema_version,
+            status="pending",
+            attempts=0,
+            last_error=None,
+            created_at=created_at,
+            published_at=None,
+            **expected_metadata,
+        )
+    assert rows == expected
 
     async with outbox_sessions() as session:
         await repository(session).mark_failed(event_id, "rolled back failure")
