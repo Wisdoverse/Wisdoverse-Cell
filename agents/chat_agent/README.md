@@ -56,6 +56,10 @@ The assistant can still reply when the task lookup fails.
 
 Keep the internal `chat` action behind the service boundary.
 It retains its conversation and tool permissions.
+For each completed proposal call, the audit records the tool name and its delivery result.
+Delivery requires both `success` and `card_sent` to be true.
+A turn with proposals suppresses the text reply only when every proposal reports delivery.
+If any proposal fails or is refused, the operator can still see the assistant's explanation.
 The [gateway tests](../../services/gateways/user_interaction/tests/unit/test_chat_service.py) exercise both paths with a shared service instance.
 
 ## Context-Map Relationships
