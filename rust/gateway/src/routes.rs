@@ -2101,6 +2101,104 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn feishu_chat_bridge_keeps_command_text_out_of_private_chat() {
+        let cases = [
+            ("mention_confirm", "@_user_1 /confirm req_blocked"),
+            ("mention_confirm_zh", "@_user_1 确认 req_blocked"),
+            ("mention_reject_zh", "@_user_1 拒绝 req_blocked"),
+            ("mention_list_zh", "@_user_1 查看需求"),
+            (
+                "multiple_mention_confirm",
+                "@_user_1 @_user_2 /confirm req_blocked",
+            ),
+            ("mention_only", "@_user_1"),
+            ("multiple_mentions_only", " @_user_1\t@_user_2 "),
+            ("unknown_command", "/unregistered"),
+            ("mention_unknown_command", "@_user_1 /unregistered"),
+        ];
+        let mut forwarded = Vec::new();
+        let mut deliveries = 0;
+        for path in ["/api/feishu/webhook", "/webhook/feishu"] {
+            let (requirement_addr, calls) = spawn_recording_requirement_server().await;
+            let client = RequirementClient::connect_lazy(
+                &requirement_addr.to_string(),
+                Duration::from_secs(5),
+            )
+            .expect("build requirement client");
+            let bitable = Arc::new(RecordingBitableForwarder::default());
+            let pjm = Arc::new(RecordingPjmForwarder::default());
+            let ChatBridgeFixture {
+                app,
+                messenger,
+                mut requests,
+                chat_turns,
+                ..
+            } = feishu_chat_bridge_with_components(
+                "Unexpected reply".into(),
+                None,
+                GatewayComponents {
+                    requirement_client: Some(client),
+                    bitable_forwarder: bitable.clone(),
+                    pjm_forwarder: pjm.clone(),
+                    ..GatewayComponents::default()
+                },
+            )
+            .await;
+
+            for (id, command) in [
+                ("plain_confirm", "/confirm req_confirmed"),
+                ("plain_reject", "拒绝 req_rejected"),
+            ] {
+                acknowledge_chat_callback(&app, path, &feishu_chat_event(id, command)).await;
+            }
+            for (id, message) in cases {
+                acknowledge_chat_callback(&app, path, &feishu_chat_event(id, message)).await;
+                let _drained = timeout(
+                    Duration::from_secs(2),
+                    chat_turns.acquire_many(MAX_CHAT_TURNS),
+                )
+                .await
+                .expect("finish all private chat tasks")
+                .unwrap();
+                if requests.try_recv().is_ok() {
+                    forwarded.push((path, id));
+                }
+            }
+
+            let calls = calls.lock().unwrap();
+            assert_eq!(
+                calls.confirm,
+                [("req_confirmed".to_owned(), "ou_chat_user".to_owned())]
+            );
+            assert_eq!(
+                calls.reject,
+                [(
+                    "req_rejected".to_owned(),
+                    String::new(),
+                    "ou_chat_user".to_owned()
+                )]
+            );
+            assert!(calls.list.is_empty());
+            assert!(bitable.calls.lock().unwrap().is_empty());
+            assert!(pjm.calls.lock().unwrap().is_empty());
+            let replies = messenger.replies.lock().unwrap();
+            assert_eq!(
+                replies
+                    .iter()
+                    .map(|(id, _)| id.as_str())
+                    .collect::<Vec<_>>(),
+                ["msg_plain_confirm", "msg_plain_reject"]
+            );
+            deliveries += messenger.sent.lock().unwrap().len();
+        }
+
+        assert!(
+            forwarded.is_empty() && deliveries == 0,
+            "Blocked cases reached Chat Agent {forwarded:?} and produced {deliveries} deliveries"
+        );
+    }
+
+    #[tokio::test]
     async fn feishu_chat_bridge_skips_send_for_empty_tool_reply() {
         let ChatBridgeFixture {
             app,
@@ -3216,6 +3314,14 @@ mod tests {
         reply: Value,
         finish_reply: Option<Arc<Notify>>,
     ) -> ChatBridgeFixture {
+        feishu_chat_bridge_with_components(reply, finish_reply, GatewayComponents::default()).await
+    }
+
+    async fn feishu_chat_bridge_with_components(
+        reply: Value,
+        finish_reply: Option<Arc<Notify>>,
+        components: GatewayComponents,
+    ) -> ChatBridgeFixture {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (sender, receiver) = mpsc::unbounded_channel();
@@ -3247,7 +3353,6 @@ mod tests {
         });
 
         let messenger = Arc::new(RecordingFeishuMessenger::default());
-        let components = GatewayComponents::default();
         let chat_turns = components.chat_turns.clone();
         let store = Arc::new(InMemoryStateStore::new());
         let app = router_with_components(

@@ -602,9 +602,22 @@ impl ApiResponse {
 #[cfg(test)]
 mod tests {
     use super::{
-        build_help_card, build_operation_result_card, build_requirements_list_card,
-        build_requirements_search_card, CardRequirement,
+        build_help_card, build_operation_result_card, build_private_chat_reply_card,
+        build_requirements_list_card, build_requirements_search_card, CardRequirement,
+        FeishuApiClient, FeishuMessenger,
     };
+    use axum::{
+        http::{header::LOCATION, HeaderValue, StatusCode},
+        response::IntoResponse,
+        routing::post,
+        Json, Router,
+    };
+    use serde_json::{json, Value};
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    use tokio::{net::TcpListener, sync::mpsc};
 
     fn requirement(id: &str, status: &str) -> CardRequirement {
         CardRequirement {
@@ -651,5 +664,90 @@ mod tests {
         let json = serde_json::to_value(card).unwrap();
 
         assert!(json["elements"].to_string().contains("/confirm"));
+    }
+
+    #[tokio::test]
+    async fn api_client_refuses_redirects_and_requires_successful_http_status() {
+        const TOKEN_PATH: &str = "/auth/v3/tenant_access_token/internal";
+        const SEND_PATH: &str = "/im/v1/messages";
+        const REPLY_PATH: &str = "/im/v1/messages/test-message/reply";
+
+        let destination_visits = Arc::new(AtomicUsize::new(0));
+        let visits = destination_visits.clone();
+        let destination = serve_test_api(Router::new().fallback(move || async move {
+            visits.fetch_add(1, Ordering::Relaxed);
+            feishu_api_success()
+        }))
+        .await;
+        let redirect_location = HeaderValue::from_str(&destination).unwrap();
+        let card = build_private_chat_reply_card("Test reply");
+        let mut failures = Vec::new();
+
+        for path in [TOKEN_PATH, SEND_PATH, REPLY_PATH] {
+            for status in [
+                StatusCode::OK,
+                StatusCode::FOUND,
+                StatusCode::TEMPORARY_REDIRECT,
+                StatusCode::PERMANENT_REDIRECT,
+                StatusCode::BAD_REQUEST,
+                StatusCode::BAD_GATEWAY,
+            ] {
+                let location = redirect_location.clone();
+                let (requested, mut requests) = mpsc::unbounded_channel();
+                let app = Router::new().route(
+                    path,
+                    post(move || async move {
+                        requested.send(()).unwrap();
+                        let mut response = (status, feishu_api_success()).into_response();
+                        if status.is_redirection() {
+                            response.headers_mut().insert(LOCATION, location);
+                        }
+                        response
+                    }),
+                );
+                let app = if path == TOKEN_PATH {
+                    app
+                } else {
+                    app.route(TOKEN_PATH, post(|| async { feishu_api_success() }))
+                };
+                let base_url = serve_test_api(app).await;
+                let client = FeishuApiClient::new("test-app-id", "test-app-secret", base_url);
+                let success = match path {
+                    TOKEN_PATH => client.tenant_access_token().await.is_ok(),
+                    SEND_PATH => client
+                        .send_card("open_id", "test-user", &card)
+                        .await
+                        .is_ok(),
+                    REPLY_PATH => client.reply_card("test-message", &card).await.is_ok(),
+                    _ => unreachable!(),
+                };
+                let redirect_visits = destination_visits.swap(0, Ordering::Relaxed);
+                assert!(requests.try_recv().is_ok(), "Missing request to {path}");
+                if redirect_visits != 0 || success != status.is_success() {
+                    failures.push((path, status.as_u16(), redirect_visits, success));
+                }
+            }
+        }
+
+        assert!(
+            failures.is_empty(),
+            "Unexpected endpoint, status, redirect count and success results: {failures:?}"
+        );
+    }
+
+    async fn serve_test_api(app: Router) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        format!("http://{address}")
+    }
+
+    fn feishu_api_success() -> Json<Value> {
+        Json(json!({
+            "code": 0,
+            "msg": "ok",
+            "tenant_access_token": "test-token",
+            "expire": 3600,
+        }))
     }
 }
