@@ -24,6 +24,7 @@ from shared.control_plane.models import (
     BudgetPeriod,
     BudgetPolicy,
     BudgetScope,
+    BudgetUsage,
     CompanyContext,
 )
 from shared.schemas.event import EventTypes, event_from_outbox_row
@@ -117,16 +118,18 @@ async def test_budget_domain_events_stage_v1_receipts(
         store, company_id=company_id, budget_id=original.budget_id, actor_id="human:finance",
         metadata={"internal": [_PRIVATE_NOTE]}, changed_fields=["metadata"],
     )
-    changes = {"limit_usd": 24.75, "warning_threshold": 0.9, "status": "paused", "model_allowlist": []}
+    changes = ("limit_usd", "model_allowlist", "status", "warning_threshold")
     paused = await update_budget_policy_with_audit(
         store, company_id=company_id, budget_id=original.budget_id, actor_id="human:finance",
-        changed_fields=list(changes), **changes,
+        limit_usd=24.75, warning_threshold=0.9, status="paused", model_allowlist=[],
+        changed_fields=list(changes),
     )
-    expected_receipts = {
+    receipt_history: dict[str, dict[tuple[str, ...], BudgetPolicy | BudgetUsage]] = {
         EventTypes.BUDGET_POLICY_CREATED: {(): original},
-        EventTypes.BUDGET_POLICY_UPDATED: {("metadata",): metadata_only, tuple(sorted(changes)): paused},
+        EventTypes.BUDGET_POLICY_UPDATED: {("metadata",): metadata_only, changes: paused},
         EventTypes.BUDGET_USAGE_RECORDED: {(): usage},
-    }[event_type]
+    }
+    expected_receipts = receipt_history[event_type]
     audits = await SqlAlchemyControlPlaneAuditEventStore(db_session).list_audit_events(
         company_id=company_id,
     )
@@ -169,7 +172,7 @@ async def test_budget_domain_events_stage_v1_receipts(
 
         nested_fields = fields
         if event_type == EventTypes.BUDGET_POLICY_UPDATED:
-            nested_fields = fields - changes.keys()
+            nested_fields = fields.difference(changes)
             assert detail["changed_fields"] == audit.detail["changed_fields"]
             assert detail["from_status"] == original.status
             assert detail["to_status"] == expected["status"]
