@@ -260,6 +260,9 @@ verify accumulated costs and tokens when a competing writer commits or rolls bac
   compare recorded charges and estimates exactly. Concurrent calls can still spend the same remaining budget.
   The [gateway retry tests](../../tests/unit/test_llm_control_plane_budget.py)
   keep the selected model under an active budget and check the message request cap before fallback.
+- The [call hold ledger](../runbooks/product-governance.md#recover-an-open-call-hold) serializes admission and settlement for a company.
+  Execution claims include unsettled calls. One hold can produce at most one charge.
+  The model and tool wrappers still need to acquire holds before dispatch.
 - Prove pause/terminate and safe recovery on each supported adapter before
   advertising those controls. Preserve pending human decisions across restart.
   The [local process check](../evidence/control-plane-command-connections.md#operator-control-between-process-polls)

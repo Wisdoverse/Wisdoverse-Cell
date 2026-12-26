@@ -98,6 +98,67 @@ termination on timeout or cancellation. External HTTP execution has redirect
 handling disabled and bounded request/response behavior. These controls reduce
 exposure but do not establish native executor conformance or certify a runtime.
 
+## Recover an open call hold
+
+A hold reserves one estimate before a model or tool attempt. It has no automatic expiry.
+A settlement records a charge or an operator release.
+An executor reservation belongs to its execution lease and follows the separate recovery procedure above.
+
+### Upgrade and rollback
+
+1. Apply migration `20261226_budget_holds` before updating claimants.
+2. Upgrade every process that reads or writes the shared budget ledger.
+3. Use the same primary PostgreSQL database at `READ COMMITTED` for every writer.
+4. Drain older writers before enabling call admission.
+
+This release adds the ledger and recovery commands. The model and tool wrappers still use advisory checks.
+Those checks can count both a hold and its charge during settlement.
+An advisory result does not authorize a new call.
+A policy change can move later admissions to another budget. A charge stays with its original policy.
+
+For rollback, pause affected dispatchers first.
+Resolve outstanding calls before returning to readers that ignore holds.
+Keep the ledger and its evidence. Downgrade refuses to drop a populated table, including terminal rows.
+
+### Investigate and reconcile
+
+Assign a budget owner to monitor the oldest open attempt for each company.
+Review holds older than the configured call timeout and expected provider reporting delay.
+A timeout alone cannot establish that the call cost nothing.
+
+1. List open attempts with `GET /api/v1/control-plane/budgets/holds?company_id=cmp_example`.
+2. Stop the original dispatcher and any automatic restarts.
+3. Confirm that the attempt cannot resume.
+4. Match its attempt ID, run, source and model to the provider receipt.
+5. Keep the hold open while delivery or billing remains unknown.
+6. Obtain the required human approval before reconciling the attempt.
+7. Submit the decision with an attributable operator authorized for `budget:write` in that company.
+8. Check the returned state and the `budget_hold.reconciled` audit entry.
+9. For a charge, verify the usage ID and matching amount in the original policy ledger.
+
+Use `charge` for verified spend, including explicit zero or an amount above the estimate.
+Use `release` only with evidence that no charge occurred.
+Store an opaque evidence reference. Keep private details, prompts and credentials out of the reason.
+After a lost response, repeat the same request as the same operator.
+A conflicting receipt returns HTTP 409. Inspect the first decision before any further action.
+
+The charge, run counters, usage audit and staged usage event commit together.
+The API attempts one direct notification after committing a new charge.
+A failed notification leaves the charge intact. Replay does not resend it.
+Reconcile by usage ID before replaying staged events. No dispatcher is enabled by this change.
+
+### Local recovery evidence
+
+The [hold tests](../../tests/control_plane/test_budget_holds.py) cover competing model, tool and executor claims.
+The [operator cases](../../tests/control_plane/test_budget_hold_api.py) check scope, invalid input, replay and notification failure.
+A separate PostgreSQL exercise paired automatic charges, verified zero charges and releases in both orders.
+Each first writer committed or rolled back. All 18 histories preserved the winning receipt and run counters.
+
+A local HTTP exercise used two successive API servers, PostgreSQL and Redis Streams.
+Eight concurrent submissions of one receipt created one charge. Two conflicting releases returned HTTP 200 and 409.
+After restart, three charges still had three direct messages and three staged events.
+These synthetic checks exclude provider invoices, Redis failover and production recovery.
+
 ## Verify Feishu decisions
 
 1. Route external callbacks through the Rust gateway in the bundled deployment.
