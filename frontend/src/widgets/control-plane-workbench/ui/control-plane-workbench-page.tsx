@@ -1174,14 +1174,16 @@ function WorkItemActions({ workbench, openDeliveryEvidence }: { workbench: Workb
   const busy = workbench.workItemAction === item.work_item_id;
   const acceptedArtifactId = item.metadata.accepted_artifact_id;
   const canClose = typeof acceptedArtifactId === "string" && acceptedArtifactId.length > 0;
-  const approvedForItem = workbench.approvals.some(
-    (approval) => approval.work_item_id === item.work_item_id && approval.status === "approved" &&
-      approval.source_agent_id === item.owner_agent_id,
-  );
-  const approvedExecutionKey = workbench.approvals.find(
-    (approval) => approval.work_item_id === item.work_item_id && approval.status === "approved" &&
+  const availableApprovals = workbench.approvals.filter(
+    (approval) => approval.status === "approved" &&
+      approval.company_id === item.company_id &&
+      approval.work_item_id === item.work_item_id &&
       approval.source_agent_id === item.owner_agent_id &&
-      typeof approval.metadata.execution_key === "string" && approval.metadata.execution_key.length > 0,
+      !Object.hasOwn(approval.metadata, "consumed_execution_id"),
+  );
+  const approvedForItem = availableApprovals.length > 0;
+  const approvedExecutionKey = availableApprovals.find(
+    (approval) => typeof approval.metadata.execution_key === "string" && approval.metadata.execution_key.length > 0,
   )?.metadata.execution_key as string | undefined;
   const canRun = item.status === "ready" || item.status === "queued" || (item.status === "awaiting_approval" && Boolean(approvedExecutionKey));
   const canRetry = item.status === "failed";

@@ -50,6 +50,7 @@ import type {
   ControlPlaneWorkItemListResponse,
   WorkItemStatus,
 } from "@/entities/control-plane";
+import { ApiClientError } from "@/lib/api/client";
 
 import { resolveApproval } from "./resolve-approval";
 
@@ -279,6 +280,7 @@ export function useControlPlaneWorkbench() {
   }, [refreshAll]);
 
   const refreshApprovals = approvalsQuery.mutate;
+  const refreshWorkItems = workItemsQuery.mutate;
   const approveApproval = useCallback(
     async (approvalId: string, reviewedIntentHash?: string) => {
       setApprovalActionId(approvalId);
@@ -382,6 +384,13 @@ export function useControlPlaneWorkbench() {
       return result;
     } catch (error) {
       errorMessage = error instanceof Error ? error.message : String(error);
+      if (
+        error instanceof ApiClientError &&
+        error.status === 403 &&
+        error.detail === "execution_approval_required"
+      ) {
+        await Promise.allSettled([refreshWorkItems(), refreshApprovals()]);
+      }
       throw error;
     } finally {
       setWorkItemActions((actions) => {
@@ -399,7 +408,7 @@ export function useControlPlaneWorkbench() {
         return next;
       });
     }
-  }, [refreshAll]);
+  }, [refreshAll, refreshApprovals, refreshWorkItems]);
 
   const runWorkItem = useCallback((id: string, payload: ControlPlaneWorkItemRunRequest, approvedExecutionKey?: string) => {
     const request = withIdempotencyKey(payload, approvedExecutionKey);
