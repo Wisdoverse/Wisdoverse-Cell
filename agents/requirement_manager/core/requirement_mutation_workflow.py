@@ -133,7 +133,7 @@ class RequirementMutationWorkflow:
             logger.warning(
                 "feedback_recording_failed",
                 requirement_id=str(requirement_id),
-                error=str(exc),
+                error_type=type(exc).__name__,
             )
 
         event = create_requirement_rejected_event(requirement, reason)
@@ -206,7 +206,7 @@ class RequirementMutationWorkflow:
                 logger.warning(
                     "feedback_recording_failed",
                     requirement_id=str(requirement_id),
-                    error=str(exc),
+                    error_type=type(exc).__name__,
                 )
 
         event = create_requirement_changed_event(
@@ -326,13 +326,13 @@ class RequirementMutationWorkflow:
                     {
                         "requirement_id": str(req_id),
                         "success": False,
-                        "error": str(exc),
+                        "error": "处理确认请求时出错",
                     }
                 )
                 logger.error(
                     "batch_confirm_error",
                     requirement_id=str(req_id),
-                    error=str(exc),
+                    error_type=type(exc).__name__,
                 )
 
         return results, mutation_results
@@ -394,13 +394,13 @@ class RequirementMutationWorkflow:
                     {
                         "requirement_id": str(req_id),
                         "success": False,
-                        "error": str(exc),
+                        "error": "处理拒绝请求时出错",
                     }
                 )
                 logger.error(
                     "batch_reject_error",
                     requirement_id=str(req_id),
-                    error=str(exc),
+                    error_type=type(exc).__name__,
                 )
 
         return results, mutation_results
