@@ -26,6 +26,7 @@ def redis_pipeline():
     pipeline.__aenter__.return_value = pipeline
     pipeline.get = AsyncMock()
     pipeline.watch = AsyncMock()
+    pipeline.execute = AsyncMock(return_value=[1])
     return RedisPendingBitableStore(client), pipeline
 
 
@@ -40,6 +41,9 @@ def redis_pipeline():
         json.dumps({**REVIEWED, "record_id": ""}),
         json.dumps({**REVIEWED, "approved_fields": {}}),
         json.dumps({**REVIEWED, "approved_fields": {"Status": None}}),
+        json.dumps({**REVIEWED, "approved_fields": {"Link": {"text": None}}}),
+        json.dumps({**REVIEWED, "approved_fields": {"Tags": ["Ready", None]}}),
+        json.dumps({**REVIEWED, "approved_fields": {"Details": [{"Tags": [None]}]}}),
         json.dumps({
             **{key: value for key, value in REVIEWED.items() if key != "approved_fields"},
             "fields": {"Status": "Done"},
@@ -47,7 +51,8 @@ def redis_pipeline():
     ],
     ids=[
         "invalid-json", "legacy", "blank-owner", "blank-table", "blank-record",
-        "empty-fields", "null-only-fields", "unreviewed-fields",
+        "empty-fields", "null-only-fields", "null-in-object", "null-in-array",
+        "null-in-mixed-containers", "unreviewed-fields",
     ],
 )
 async def test_invalid_stored_proposal_cannot_be_claimed(redis_pipeline, raw):
@@ -56,6 +61,19 @@ async def test_invalid_stored_proposal_cannot_be_claimed(redis_pipeline, raw):
 
     assert await store.claim(ACTION_ID, "ou_owner", "update") is None
     pipeline.delete.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_pending_proposal_claim_preserves_reviewed_fields(redis_pipeline):
+    store, pipeline = redis_pipeline
+    fields = {"Status": "Done", "Details": {"Tags": [False, 0, "null", []]}}
+    pipeline.get.return_value = json.dumps({**REVIEWED, "approved_fields": fields})
+
+    proposal = await store.claim(ACTION_ID, "ou_owner", "update")
+
+    assert proposal is not None
+    assert json.dumps(proposal.approved_fields, sort_keys=True) == json.dumps(fields, sort_keys=True)
+    pipeline.delete.assert_called_once_with(f"pending_op:{ACTION_ID}")
 
 
 @pytest.mark.asyncio

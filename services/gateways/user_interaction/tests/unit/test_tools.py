@@ -577,29 +577,46 @@ async def test_bitable_proposals_show_distinct_reviewed_values(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("operation", ["create", "update"])
 @pytest.mark.parametrize(
-    "fields, expect_card",
+    "fields, approved_fields",
     [
-        ({"Note": None}, False),
-        ({"Link": [{"record_ids": []}]}, False),
-        ({"Note": None, "Active": False, "Rank": 0, "Watchers": []}, True),
+        pytest.param({"Note": None}, None, id="null-only"),
+        pytest.param({"Link": [{"record_ids": []}]}, None, id="discarded-link-only"),
+        pytest.param(
+            {"Link": {"link": "https://example.test/task", "text": None}},
+            None,
+            id="null-in-object",
+        ),
+        pytest.param({"Tags": ["Ready", None]}, None, id="null-in-array"),
+        pytest.param({"Details": [{"Tags": [None]}]}, None, id="null-in-mixed-containers"),
+        pytest.param(
+            {"Note": None, "Active": False, "Rank": 0, "Watchers": [], "Text": "null"},
+            {"Active": False, "Rank": 0, "Watchers": [], "Text": "null"},
+            id="effective-falsy-values",
+        ),
     ],
-    ids=["null-only", "discarded-link-only", "effective-falsy-values"],
 )
-async def test_bitable_proposals_require_effective_fields(
-    bitable_proposal, operation, fields, expect_card
+async def test_bitable_proposals_require_valid_effective_fields(
+    bitable_proposal, operation, fields, approved_fields
 ):
     propose, send_message, save = bitable_proposal
 
     result = await propose(operation, fields)
 
-    if expect_card:
-        assert result["card_sent"] is True
-        send_message.assert_awaited_once()
-        save.assert_awaited_once()
-    else:
+    if approved_fields is None:
         assert (send_message.await_count, save.await_count) == (0, 0)
         assert "error" in result
         assert not result.get("card_sent")
+    else:
+        assert result["card_sent"] is True
+        send_message.assert_awaited_once()
+        save.assert_awaited_once()
+        card = json.loads(send_message.await_args.kwargs["content"])
+        visible = json.loads(card["elements"][1]["text"]["content"].split("\n", 1)[1])
+        proposal = save.await_args.args[1]
+        for reviewed_fields in (visible, proposal.approved_fields):
+            assert json.dumps(reviewed_fields, sort_keys=True) == json.dumps(
+                approved_fields, sort_keys=True
+            )
 
 
 @pytest.mark.asyncio
