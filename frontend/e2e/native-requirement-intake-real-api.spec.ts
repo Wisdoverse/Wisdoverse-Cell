@@ -47,7 +47,7 @@ test("delivers a native requirement through WBS approval, verified QA, artifact 
   const { run, output } = await runResponse.json();
   expect(run).toMatchObject({
     company_id: companyId, goal_id: goalId, work_item_id: workItemId,
-    agent_id: "requirement-manager", status: "succeeded",
+    agent_id: "requirement-manager", status: "succeeded", trace_id: expect.stringMatching(/\S/),
   });
   expect(output).toMatchObject({ adapter: "http", status: "recorded", native_request_hash: expect.stringMatching(/^[a-f0-9]{64}$/) });
   const [requirementId] = output.response.native_result.requirement_ids as string[];
@@ -114,7 +114,8 @@ test("delivers a native requirement through WBS approval, verified QA, artifact 
   expect(linkedApprovals).toHaveLength(1);
   expect(linkedApprovals[0]).toMatchObject({
     approval_id: approvalId, company_id: companyId, goal_id: goalId, work_item_id: workItemId,
-    run_id: run.run_id, status: "pending", proposed_action: "Write approved decomposition for OP WP#902",
+    run_id: run.run_id, trace_id: run.trace_id, status: "pending",
+    proposed_action: "Write approved decomposition for OP WP#902",
   });
   expect(linkedApprovals[0].affected_resources).toEqual([
     "openproject:project:71", "openproject:wp:902", expect.stringMatching(/^pjm:wbs:sha256:[a-f0-9]{64}$/),

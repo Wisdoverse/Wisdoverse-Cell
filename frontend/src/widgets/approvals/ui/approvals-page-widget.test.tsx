@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { NextIntlClientProvider } from "next-intl";
 import { SWRConfig } from "swr";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -84,6 +84,7 @@ const nativeApproval: ControlPlaneApproval = {
   affected_resources: ["openproject:project:71", "openproject:wp:902", `pjm:wbs:sha256:${firstHash}`],
   artifact_links: ["https://example.test/unverified"],
   run_id: "run_01nkenpq800000000000000001",
+  trace_id: "trace_reqmgr_intake_completed_01",
   work_item_id: "wrk_01nkenpq800000000000000001",
   goal_id: "gol_01nkenpq800000000000000001",
   metadata: { native_wbs_review: nativePlan },
@@ -367,6 +368,19 @@ describe("ApprovalsPageWidget", () => {
     });
   });
 
+  it("clears native consent when only the intake trace changes", async () => {
+    pending = [nativeApproval];
+    renderInbox();
+    fireEvent.click(await screen.findByRole("checkbox"));
+    expect(approveButton()).toBeEnabled();
+
+    pending = [{ ...nativeApproval, trace_id: "trace_other_intake" }];
+    fireEvent.focus(window);
+    await waitFor(() => expect(screen.getByRole("checkbox")).not.toBeChecked());
+    expect(approveButton()).toBeDisabled();
+    expect(decisionRequests()).toHaveLength(0);
+  });
+
   it("requires another review when a native plan or its digest changes", async () => {
     pending = [nativeApproval];
     renderInbox();
@@ -431,6 +445,8 @@ describe("ApprovalsPageWidget", () => {
 
   it.each([
     { name: "missing snapshot", metadata: { native_wbs_review: null } },
+    { name: "missing intake trace", trace_id: null },
+    { name: "blank intake trace", trace_id: " \t " },
     {
       name: "execution intent marker",
       metadata: { ...nativeApproval.metadata, execution_intent_hash: null },
@@ -450,8 +466,10 @@ describe("ApprovalsPageWidget", () => {
     },
     { name: "mismatched digest", metadata: { native_wbs_review: { ...nativePlan, intent_hash: nextHash } } },
     { name: "mixed markers", metadata: { ...nativeApproval.metadata, heartbeat_review_version: 1 } },
-  ])("keeps rejection available for a native review with $name", async ({ metadata }) => {
-    pending = [{ ...nativeApproval, metadata }];
+  ])("keeps rejection available for a native review with $name", async ({
+    metadata = nativeApproval.metadata, trace_id = nativeApproval.trace_id,
+  }) => {
+    pending = [{ ...nativeApproval, trace_id, metadata }];
     renderInbox();
     expect.soft(await screen.findByRole("button", { name: /\bapprove\b/i })).toBeDisabled();
     expect.soft(screen.queryByRole("checkbox")).not.toBeInTheDocument();
