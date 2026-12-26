@@ -227,6 +227,14 @@ async def test_outcome_rate_counts_current_reviews_on_the_latest_run(
         "approval_blocked": 0,
     }
 
+    latest = work_row.metadata_json
+    work_row.metadata_json = {**latest, "last_outcome_review_id": "unrelated"}
+    await cost_session.flush()
+    assert (await store.get_metrics(COMPANY))["work_items"]["accepted"] == 0
+    work_row.metadata_json = {key: value for key, value in latest.items() if key != "last_outcome_review_id"}
+    await cost_session.flush()
+    assert (await store.get_metrics(COMPANY))["work_items"] == accepted
+    work_row.metadata_json = latest
     work_row.status = "failed"
     await cost_session.flush()
     assert (await store.get_metrics(COMPANY))["work_items"] == (

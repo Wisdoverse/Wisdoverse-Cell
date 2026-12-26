@@ -75,6 +75,7 @@ test("recovers a failed run and closes work only after a persisted artifact acce
   const artifactsPath = `/api/operator/control-plane/artifacts?work_item_id=${encodeURIComponent(workItemId)}`;
   const approvalsPath = "/api/operator/control-plane/approvals";
   const workApprovalsPath = `${approvalsPath}?company_id=${encodeURIComponent(companyId)}&work_item_id=${encodeURIComponent(workItemId)}`;
+  const metricsPath = `/api/operator/control-plane/operating-metrics?company_id=${encodeURIComponent(companyId)}`;
   const readRuns = async () => {
     const response = await page.request.get(runsPath);
     expect(response.status(), await response.text()).toBe(200);
@@ -123,6 +124,16 @@ test("recovers a failed run and closes work only after a persisted artifact acce
     expect(intentHash).toMatch(/^[a-f0-9]{64}$/);
     expect(denied.request().postDataJSON().idempotency_key).toBe(executionKey);
     expect(await runIds()).toEqual(existingRunIds);
+    const pendingMetrics = await page.request.get(metricsPath);
+    expect(pendingMetrics.status(), await pendingMetrics.text()).toBe(200);
+    expect(await pendingMetrics.json()).toMatchObject({
+      work_items: {
+        attempted: action === "run" ? 0 : 1,
+        accepted: 0,
+        acceptance_rate: action === "run" ? null : 0,
+        approval_blocked: 1,
+      },
+    });
 
     await page.getByRole("tab", { name: "Approvals" }).click();
     const approveButton = page.getByRole("tabpanel", { name: "Approvals" })
@@ -152,6 +163,11 @@ test("recovers a failed run and closes work only after a persisted artifact acce
   expect(otherRuns).toHaveLength(0);
   expect(failedRun).toMatchObject({ ...runScope, agent_id: failingAgentId, status: "failed" });
   expect(failedRun.run_id).toBeTruthy();
+  const failedMetrics = await page.request.get(metricsPath);
+  expect(failedMetrics.status(), await failedMetrics.text()).toBe(200);
+  expect(await failedMetrics.json()).toMatchObject({
+    work_items: { attempted: 1, accepted: 0, acceptance_rate: 0, rejected: 0, failed: 1, cancelled: 0, approval_blocked: 0 },
+  });
 
   const failedArtifactsResponse = await page.request.get(artifactsPath);
   expect(failedArtifactsResponse.status()).toBe(200);
@@ -309,6 +325,10 @@ test("recovers a failed run and closes work only after a persisted artifact acce
   expect(rejected.work_item.status).toBe("blocked");
   expect(rejected.work_item.metadata).not.toHaveProperty("acceptance_id");
   expect(rejected.work_item.metadata).not.toHaveProperty("accepted_artifact_id");
+  const metrics = page.getByRole("region", { name: "Operating metrics", exact: true });
+  const goalAcceptance = metrics.getByText("Goal-linked acceptance", { exact: true }).locator("..");
+  await expect(goalAcceptance.getByText("Accepted 0 of 1 attempted work items", { exact: true })).toBeVisible();
+  await expect(goalAcceptance.getByText("Failed 0 · Rejected 1", { exact: true })).toBeVisible();
   const reviewEvent = (verdict: string, reason: string, reviewId: string) => expect.objectContaining({
     type: "audit_event",
     data: expect.objectContaining({
@@ -347,9 +367,12 @@ test("recovers a failed run and closes work only after a persisted artifact acce
   }).check();
   await expect(closeButton).toBeEnabled();
 
-  const acceptedOutcomes = page.getByRole("region", { name: "Operating metrics", exact: true })
-    .getByText("Accepted outcomes", { exact: true })
-    .locator("..");
+  await expect(goalAcceptance.getByText("100%", { exact: true })).toBeVisible();
+  await expect(goalAcceptance.getByText("Accepted 1 of 1 attempted work items", { exact: true })).toBeVisible();
+  await expect(goalAcceptance.getByText("Failed 0 · Rejected 0", { exact: true })).toBeVisible();
+  const runSuccess = metrics.getByText("Terminal run success rate", { exact: true }).locator("..");
+  await expect(runSuccess.getByText("50%", { exact: true })).toBeVisible();
+  const acceptedOutcomes = metrics.getByText("Accepted outcomes", { exact: true }).locator("..");
   await expect(acceptedOutcomes.getByText("1", { exact: true })).toBeVisible();
   await expect(acceptedOutcomes.getByText(/All-attempt cost.*\$0\.12\b/)).toBeVisible();
   await expect(acceptedOutcomes.getByText(/Estimated ceiling charges \(1\) \$0\.10\b/)).toBeVisible();

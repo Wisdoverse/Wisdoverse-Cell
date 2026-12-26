@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const metricsHook = vi.hoisted(() => vi.fn());
@@ -56,6 +56,7 @@ describe("OperatingMetricsPanel", () => {
         queue_delay: { ...metrics.queue_delay, p95_seconds: null },
         approvals: { pending: 0, oldest_pending_age_seconds: null },
         runs: { ...metrics.runs, total: 0, success_rate: null },
+        work_items: { attempted: 0, accepted: 0, acceptance_rate: null, rejected: 0, failed: 0, cancelled: 0, approval_blocked: 0 },
         unresolved_execution_leases: { count: 0, oldest_age_seconds: null },
         pending_outbox: { count: 0, oldest_age_seconds: null },
       },
@@ -64,6 +65,17 @@ describe("OperatingMetricsPanel", () => {
     render(<OperatingMetricsPanel />);
     expect((document.body.textContent?.match(/unknown/g) ?? []).length).toBeGreaterThanOrEqual(5);
     expect(screen.getByText(/queueSample.*"size":8.*"cap":1000/)).toBeInTheDocument();
+    const goalAcceptance = within(screen.getByText("goalAcceptance").parentElement!);
+    expect(goalAcceptance.getByText("unknown", { exact: true })).toBeInTheDocument();
+    expect(goalAcceptance.getByText('attemptedWork {"accepted":"0","attempted":"0"}')).toBeInTheDocument();
+    expect(goalAcceptance.getByText('failedAndRejected {"failed":"0","rejected":"0"}')).toBeInTheDocument();
+    expect(goalAcceptance.getByText('cancelledAndBlocked {"cancelled":"0","blocked":"0"}')).toBeInTheDocument();
+  });
+
+  it("omits the acceptance rate on legacy responses without work item metrics", () => {
+    render(<OperatingMetricsPanel />);
+    expect(screen.queryByText("goalAcceptance")).not.toBeInTheDocument();
+    expect(screen.getByText("acceptedOutcomes")).toBeInTheDocument();
   });
 
   it("reports unknown charges when the legacy response omits charge fields", () => {
