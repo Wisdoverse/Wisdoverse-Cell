@@ -47,8 +47,9 @@ class TestMigrationUsesEngine:
 
     @pytest.mark.asyncio
     async def test_card_detection_still_works(self, chat_svc):
-        """propose_* tools should suppress text response."""
+        """Suppress text after a proposal sends a card."""
         chat_svc._get_history = AsyncMock(return_value=[])
+        chat_svc._denial_tracker.is_denied = AsyncMock(return_value=None)
         saved = {}
 
         async def capture_save(user_id, messages):
@@ -71,7 +72,7 @@ class TestMigrationUsesEngine:
         with patch(
             "agents.chat_agent.core.chat_service.ToolExecutor.execute",
             new_callable=AsyncMock,
-            return_value='{"ok": true}',
+            return_value='{"success": true, "card_sent": true}',
         ):
             result = await chat_svc.chat("create task", user_id="u1")
 

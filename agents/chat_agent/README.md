@@ -42,6 +42,29 @@ leading assistant or tool-result messages that would break replay. The byte-size
 and replay-safety trims emit separate events. A remaining single message can
 exceed the byte target.
 
+## Gateway assistant
+
+The gateway sends `chat_user_assistant` for a Feishu message.
+The sender's identity grants no project permissions.
+Each request starts a separate turn without access to stored conversations, tool discovery or tool execution.
+The turn writes no conversation history.
+
+The assistant rejects missing, padded or reserved user and chat IDs before reading progress or calling the model.
+The reserved values are `unknown` and `anonymous`, regardless of case.
+Only a private message with `chat_type=p2p` can include the sender's daily progress records for the current day in Shanghai.
+These records can include completed tasks.
+The model receives progress record IDs, task titles and status labels as untrusted context.
+Group messages and messages with an unknown chat type omit these tasks.
+The assistant can still reply when the task lookup fails.
+
+Keep the internal `chat` action behind the service boundary.
+It retains its conversation and tool permissions.
+For each completed proposal call, the audit records the tool name and its delivery result.
+Delivery requires both `success` and `card_sent` to be true.
+A turn with proposals suppresses the text reply only when every proposal reports delivery.
+If any proposal fails or is refused, the operator can still see the assistant's explanation.
+The [gateway tests](../../services/gateways/user_interaction/tests/unit/test_chat_service.py) exercise both paths with a shared service instance.
+
 ## Context-Map Relationships
 
 Per [`module-boundaries.md`](../../docs/architecture/module-boundaries.md):

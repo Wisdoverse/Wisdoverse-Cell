@@ -42,6 +42,9 @@ PYTEST_PUBLIC_PATHS = \
 	tests/control_plane/test_evolution_proposal_store.py \
 	tests/control_plane/test_runtime_projection_stores.py \
 	tests/integration/test_runtime_error_contract.py \
+	services/gateways/user_interaction/tests/unit/test_chat_service.py \
+	services/gateways/user_interaction/tests/unit/test_deferred_tools_and_denial.py \
+	services/gateways/user_interaction/tests/unit/test_engine_migration.py \
 	agents/qa_agent/tests/unit/test_acceptance_runner.py \
 	agents/qa_agent/tests/unit/test_acceptance_execution_use_cases.py \
 	agents/pjm_agent/tests/test_decomposition_approval.py \

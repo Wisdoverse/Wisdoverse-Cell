@@ -64,13 +64,13 @@ class ChatAgentRequestUseCase:
             return {"reply": reply}
         if action == "chat_user_assistant":
             message = request.get("message", "")
-            user_id = request.get("user_id", "anonymous")
+            user_id = request.get("user_id", "")
             user_name = request.get("user_name", "")
             context = {
                 "user_id": user_id,
                 "user_name": user_name,
                 "chat_id": request.get("chat_id", ""),
-                "chat_type": request.get("chat_type", "p2p"),
+                "chat_type": request.get("chat_type", ""),
             }
             reply = await self._require_chat().chat_with_user_assistant(
                 message=message,

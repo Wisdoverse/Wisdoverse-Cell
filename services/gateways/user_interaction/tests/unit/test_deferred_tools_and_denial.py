@@ -273,7 +273,11 @@ class TestDenialChecking:
             patch("agents.chat_agent.core.chat_service.audit_log"),
         ):
             mock_exec.execute = AsyncMock()
-            await chat_service.chat("update the task", user_id="u1")
+            reply = await chat_service.chat("update the task", user_id="u1")
+
+            assert reply == "OK, will try another way."
+            history = await chat_service._history_store.get_by_user("u1")
+            assert history[-1]["content"] == reply
 
             # Tool should NOT have been executed
             mock_exec.execute.assert_not_awaited()
@@ -400,22 +404,16 @@ class TestDenialChecking:
 
 
 # ===========================================================================
-# E3+E4: user assistant prompt includes tool_search guidance
+# The gateway assistant does not advertise tools
 # ===========================================================================
 
 
-class TestUserAssistantPromptToolSearch:
-    """USER_ASSISTANT_PROMPT should include tool_search guidance."""
+def test_user_assistant_prompt_omits_tool_names():
+    from agents.chat_agent.core.chat_service import USER_ASSISTANT_PROMPT
+    from agents.chat_agent.core.tools import TOOLS
 
-    def test_prompt_mentions_tool_search(self):
-        from agents.chat_agent.core.chat_service import USER_ASSISTANT_PROMPT
-        assert "tool_search" in USER_ASSISTANT_PROMPT
-
-    def test_prompt_teaches_search_strategy_without_tool_inventory(self):
-        from agents.chat_agent.core.chat_service import USER_ASSISTANT_PROMPT
-        assert "call `tool_search` with a keyword" in USER_ASSISTANT_PROMPT
-        assert "sync_now" not in USER_ASSISTANT_PROMPT
-        assert "add_bitable_field" not in USER_ASSISTANT_PROMPT
+    assert "tool_search" not in USER_ASSISTANT_PROMPT
+    assert all(tool["name"] not in USER_ASSISTANT_PROMPT for tool in TOOLS)
 
 
 # ===========================================================================
