@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shared.control_plane.budget_guard import BudgetExceededError
@@ -22,6 +22,7 @@ pytestmark = pytest.mark.asyncio
 COMPANY = "cmp_llm_event"
 AGENT = "agent-a"
 MODEL = "anthropic/claude-sonnet-4-20250514"
+GPT5_MODEL = "openai/gpt-5-mini"
 TRACE = "trace-llm-budget"
 COST_USD = 0.00075
 
@@ -97,7 +98,7 @@ def _response(input_tokens: int = 100, output_tokens: int = 30, *, reported: boo
     )
 
 
-async def _call(gateway: LLMGateway, method: str):
+async def _call(gateway: LLMGateway, method: str, **overrides):
     kwargs = dict(
         agent_id=AGENT,
         company_id=COMPANY,
@@ -107,6 +108,7 @@ async def _call(gateway: LLMGateway, method: str):
         budget_period=BudgetPeriod.DAILY.value,
         trace_id=TRACE,
     )
+    kwargs.update(overrides)
     if method == "complete":
         return await gateway.complete("hello", **kwargs)
     return await gateway.create_messages(messages=[{"role": "user", "content": "hello"}], **kwargs)
@@ -140,6 +142,82 @@ async def test_llm_budget_usage_recording_publishes_event(
     assert publish_kwargs["input_tokens"] == 100
     assert publish_kwargs["output_tokens"] == 30
     assert publish_kwargs["trace_id"] == TRACE
+
+
+@pytest.mark.parametrize("method", ["complete", "create_messages"])
+@pytest.mark.parametrize(
+    ("temperature", "api_key", "timeout"),
+    [
+        (0, "synthetic-test", 60),
+        (1, "", 60),
+        (1, "synthetic-test", 0),
+        (1, "synthetic-test", float("inf")),
+    ],
+    ids=["unsupported-temperature", "missing-credential", "zero-timeout", "infinite-timeout"],
+)
+async def test_llm_rejects_invalid_funded_request_before_commit(
+    db_session,
+    primary_sessions,
+    gateway,
+    publish_budget,
+    monkeypatch,
+    method,
+    temperature,
+    api_key,
+    timeout,
+):
+    await _seed_budget(db_session)
+    monkeypatch.setenv("OPENAI_API_KEY", "")
+    monkeypatch.setattr(gateway, "_explicit_api_key", api_key)
+    monkeypatch.setattr(gateway, "_provider_api_keys", {"openai": ""})
+    gateway.timeout = timeout
+    provider = AsyncMock(return_value=_response())
+    monkeypatch.setattr(gateway, "_litellm_messages_create", provider)
+    failure_count = gateway.get_circuit_breaker_stats()["failure_count"]
+    commits = []
+
+    def record_commit(connection):
+        commits.append(connection)
+
+    engine = db_session.bind.sync_engine
+    event.listen(engine, "commit", record_commit)
+    try:
+        with pytest.raises(PermissionError):
+            await _call(gateway, method, model=GPT5_MODEL, temperature=temperature)
+    finally:
+        event.remove(engine, "commit", record_commit)
+
+    assert commits == []
+    provider.assert_not_called()
+    publish_budget.assert_not_called()
+    assert gateway.get_circuit_breaker_stats()["failure_count"] == failure_count
+    async with primary_sessions() as reader:
+        stores = ControlPlaneStores(reader)
+        assert (await reader.scalars(select(BudgetHoldTable))).all() == []
+        assert await stores.budgets.list_budget_usage(company_id=COMPANY) == []
+        assert await stores.event_outbox.list_pending() == []
+
+
+@pytest.mark.parametrize("method", ["complete", "create_messages"])
+async def test_llm_dispatches_funded_gpt5_with_temperature_one(
+    db_session,
+    primary_sessions,
+    gateway,
+    publish_budget,
+    monkeypatch,
+    method,
+):
+    await _seed_budget(db_session)
+    response = _response()
+    provider = AsyncMock(return_value=response)
+    monkeypatch.setattr(gateway, "_litellm_messages_create", provider)
+
+    result = await _call(gateway, method, model=GPT5_MODEL, temperature=1)
+
+    assert result == ("ok" if method == "complete" else response)
+    provider.assert_awaited_once()
+    request = provider.await_args.args[0]
+    assert (request["model"], request["temperature"]) == (GPT5_MODEL, 1)
 
 
 @pytest.mark.parametrize("method", ["complete", "create_messages"])
