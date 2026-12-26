@@ -435,11 +435,9 @@ async fn feishu_webhook(
     }
 
     if let Some(header) = payload.header.as_ref() {
-        if header.event_type == "im.message.receive_v1" {
+        if header.event_type == "im.message.receive_v1" && state.config.feishu_verify_signature {
             handle_feishu_message_event(&state, header, &payload.event, context).await;
-            return Json(json!({ "code": 0 })).into_response();
-        }
-        if header.event_type == "card.action.trigger" {
+        } else if header.event_type == "card.action.trigger" {
             return handle_feishu_card_action_trigger(&state, &payload.event).await;
         }
         return Json(json!({ "code": 0 })).into_response();
@@ -463,22 +461,27 @@ async fn handle_feishu_message_event(
     context: RequestContext,
 ) {
     let Ok(event) = serde_json::from_value::<feishu::MessageEvent>(payload.clone()) else {
-        if !header.event_id.is_empty() {
-            let _ = state.deduplicator.is_duplicate(&header.event_id).await;
-        }
         return;
     };
     let content =
         feishu::parse_message_content(&event.message.message_type, &event.message.content);
     let skill_match = state.matcher.match_message(&content);
+    let has_user_actor = payload["sender"]["sender_type"] == "user"
+        && is_valid_feishu_id(&event.sender.sender_id.open_id);
+    if !has_user_actor
+        && skill_match
+            .as_ref()
+            .is_some_and(|skill| matches!(skill.skill_name.as_str(), "confirm" | "reject"))
+    {
+        return;
+    }
+
     if skill_match.is_none()
-        && state.config.feishu_verify_signature
-        && payload["sender"]["sender_type"] == "user"
+        && has_user_actor
         && payload["message"]["chat_type"] == "p2p"
         && event.message.message_type == "text"
-        && is_valid_private_chat_id(&event.sender.sender_id.open_id)
-        && is_valid_private_chat_id(&event.message.chat_id)
-        && is_valid_private_chat_id(&event.message.message_id)
+        && is_valid_feishu_id(&event.message.chat_id)
+        && is_valid_feishu_id(&event.message.message_id)
     {
         if let (Some(chat_agent), Some(message)) = (
             state.chat_agent.clone(),
@@ -524,7 +527,7 @@ async fn handle_feishu_message_event(
     }
 }
 
-fn is_valid_private_chat_id(id: &str) -> bool {
+fn is_valid_feishu_id(id: &str) -> bool {
     !id.is_empty()
         && id == id.trim()
         && !id.eq_ignore_ascii_case("anonymous")
@@ -668,17 +671,31 @@ async fn dispatch_feishu_card_action(
     state: &AppState,
     action_context: &FeishuCardActionContext,
 ) -> Option<crate::feishu_outbound::Card> {
+    if !state.config.feishu_verify_signature {
+        return Some(build_bitable_error_card("无法验证操作请求。"));
+    }
+
+    let operator = action_context.operator_id.as_str();
     match action_context.action_type.as_str() {
+        "confirm"
+        | "reject"
+        | "approve_decomposition"
+        | "reject_decomposition"
+        | "confirm_bitable_update"
+        | "confirm_bitable_create"
+        | "reject_bitable_update"
+        | "reject_bitable_create"
+            if !is_valid_feishu_id(operator) =>
+        {
+            Some(build_decomposition_error_card("缺少操作人标识"))
+        }
         "confirm" => {
             if action_context.requirement_id.is_empty() {
                 return None;
             }
             let card = match state.requirement_client.as_ref() {
                 Some(client) => match client
-                    .confirm_requirement(
-                        &action_context.requirement_id,
-                        &action_context.operator_id,
-                    )
+                    .confirm_requirement(&action_context.requirement_id, operator)
                     .await
                 {
                     Ok(response) if response.success => {
@@ -710,11 +727,7 @@ async fn dispatch_feishu_card_action(
                 .unwrap_or_default();
             let card = match state.requirement_client.as_ref() {
                 Some(client) => match client
-                    .reject_requirement(
-                        &action_context.requirement_id,
-                        reason,
-                        &action_context.operator_id,
-                    )
+                    .reject_requirement(&action_context.requirement_id, reason, operator)
                     .await
                 {
                     Ok(response) if response.success => {
@@ -757,16 +770,12 @@ async fn dispatch_feishu_card_action(
         | "confirm_bitable_create"
         | "reject_bitable_update"
         | "reject_bitable_create") => {
-            if !state.config.feishu_verify_signature {
-                return Some(build_bitable_error_card("无法验证操作请求。"));
-            }
-            let operator = action_context.operator_id.as_str();
             let action_id = action_context
                 .action_value
                 .get("action_id")
                 .and_then(Value::as_str)
                 .filter(|value| !value.trim().is_empty());
-            let Some(action_id) = action_id.filter(|_| !operator.trim().is_empty()) else {
+            let Some(action_id) = action_id else {
                 return Some(build_bitable_error_card("缺少审批标识或操作人标识。"));
             };
             if matches!(action, "confirm_bitable_update" | "confirm_bitable_create")
@@ -803,9 +812,6 @@ async fn dispatch_feishu_card_action(
         }
         "approve_decomposition" | "reject_decomposition" => {
             let wp_id = parse_i64_action_value(action_context.action_value.get("wp_id"))?;
-            if action_context.operator_id.trim().is_empty() {
-                return Some(build_decomposition_error_card("缺少操作人标识"));
-            }
             let proposal_id = match action_context.action_value.get("proposal_id") {
                 None | Some(Value::Null) => None,
                 Some(Value::String(proposal_id)) => Some(proposal_id.as_str()),
@@ -828,13 +834,7 @@ async fn dispatch_feishu_card_action(
             };
             let card = match state
                 .pjm_forwarder
-                .forward_decomposition_action(
-                    wp_id,
-                    action,
-                    &action_context.operator_id,
-                    proposal_id,
-                    reason,
-                )
+                .forward_decomposition_action(wp_id, action, operator, proposal_id, reason)
                 .await
             {
                 Ok(result)
