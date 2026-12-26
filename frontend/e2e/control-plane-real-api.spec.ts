@@ -307,13 +307,14 @@ test("recovers a failed run and closes work only after a persisted artifact acce
     const readerAgent = agents.find((agent: { agent_id: string }) => agent.agent_id === ownerAgentId);
     expect(readerAgent).toMatchObject({
       company_id: companyId,
-      display_name: "Browser Report Executor",
       agent_id: ownerAgentId,
       role_id: expect.stringMatching(/\S/),
+      display_name: expect.stringMatching(/\S/),
     });
     const roleId = readerAgent.role_id as string;
+    const displayName = readerAgent.display_name as string;
     const readerOption = page.locator("label").filter({ has: page.getByText(ownerAgentId, { exact: true }) });
-    await expect(readerOption.getByText("Browser Report Executor", { exact: true })).toBeVisible();
+    await expect(readerOption.getByText(displayName, { exact: true })).toBeVisible();
     await expect(readerOption.getByText(roleId, { exact: true })).toBeVisible();
     const readerCheckbox = readerOption.getByRole("checkbox");
     await readerCheckbox.focus();

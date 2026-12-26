@@ -153,6 +153,14 @@ describe("CompanyGovernancePage knowledge", () => {
     const create = screen.getByRole("button", { name: "create" });
     const revise = screen.getByRole("button", { name: "reviseAccess" });
 
+    const user = userEvent.setup();
+    removable.focus();
+    await user.keyboard("[Space]");
+    expect(roles).toHaveValue(roleIds.slice(1, 100).join(", "));
+    expect(removable).not.toBeChecked();
+    expect(removable).toBeEnabled();
+    expect(removable).toHaveFocus();
+
     fireEvent.change(roles, { target: { value: `${roleIds.slice(0, 100).join(", ")}, reader-0, reader-1` } });
     expect(roles).toHaveValue(`${roleIds.slice(0, 100).join(", ")}, reader-0, reader-1`);
     expect(removable).toBeChecked();
@@ -167,9 +175,11 @@ describe("CompanyGovernancePage knowledge", () => {
     expect(revise).toBeDisabled();
     expect(screen.getByRole("alert")).toHaveTextContent("readerRoleLimitExceeded");
 
-    fireEvent.click(removable);
+    removable.focus();
+    await user.keyboard("[Space]");
     expect(removable).not.toBeChecked();
     expect(removable).toBeDisabled();
+    expect(roles).toHaveFocus();
     fireEvent.click(screen.getByRole("checkbox", { name: /reader-1$/ }));
     expect(roles).toHaveValue(roleIds.slice(2).join(", "));
     expect(removable).toBeEnabled();
