@@ -1664,6 +1664,8 @@ mod tests {
 
     const FEISHU_ENCRYPT_KEY: &str = "test-feishu-encrypt-key";
     const FEISHU_PATHS: [&str; 2] = ["/api/feishu/webhook", "/webhook/feishu"];
+    const FAILED_RECEIPT_DETAIL: &str = "synthetic_requirement_receipt_failure";
+    const BACKEND_STATUS_DETAIL: &str = "synthetic_requirement_backend_status";
     const INVALID_FEISHU_ACTORS: [Option<&str>; 7] = [
         None,
         Some(""),
@@ -1895,6 +1897,33 @@ mod tests {
         assert_eq!(replies.len(), 1);
         assert_eq!(replies[0].0, "msg_confirm_1");
         assert_eq!(replies[0].1["header"]["template"], "green");
+    }
+
+    #[tokio::test]
+    async fn feishu_signed_text_command_hides_failed_receipt() {
+        let (requirement_addr, calls) = spawn_recording_requirement_server().await;
+        let messenger = Arc::new(RecordingFeishuMessenger::default());
+        let app = router_with_components(
+            feishu_test_config(true),
+            Arc::new(InMemoryStateStore::new()),
+            GatewayComponents {
+                requirement_client: Some(test_requirement_client(requirement_addr)),
+                feishu_messenger: messenger.clone(),
+                ..GatewayComponents::default()
+            },
+        );
+        let callback = feishu_chat_event("receipt_failure", "/confirm req_failed_receipt");
+        acknowledge_chat_callback(&app, FEISHU_PATHS[0], &callback).await;
+
+        assert_eq!(
+            calls.lock().unwrap().confirm,
+            [("req_failed_receipt".to_owned(), "ou_chat_user".to_owned())]
+        );
+        let replies = messenger.replies.lock().unwrap();
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].0, "msg_receipt_failure");
+        assert_eq!(replies[0].1["header"]["template"], "red");
+        assert!(!replies[0].1.to_string().contains(FAILED_RECEIPT_DETAIL));
     }
 
     #[tokio::test]
@@ -2367,6 +2396,43 @@ mod tests {
                 "ou_Reviewer_1".to_owned()
             )]
         );
+    }
+
+    #[tokio::test]
+    async fn feishu_signed_requirement_card_hides_backend_status() {
+        let (requirement_addr, calls) = spawn_recording_requirement_server().await;
+        let app = router_with_components(
+            feishu_test_config(true),
+            Arc::new(InMemoryStateStore::new()),
+            GatewayComponents {
+                requirement_client: Some(test_requirement_client(requirement_addr)),
+                ..GatewayComponents::default()
+            },
+        );
+        let callback = feishu_card_callback(
+            false,
+            Some("ou_Reviewer_1"),
+            serde_json::json!({"value": {
+                "action": "reject",
+                "requirement_id": "req_backend_error",
+                "reason": "needs more detail"
+            }}),
+        );
+        let (status, response) =
+            feishu_callback_response(&app, FEISHU_PATHS[0], &callback, true).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            calls.lock().unwrap().reject,
+            [(
+                "req_backend_error".to_owned(),
+                "needs more detail".to_owned(),
+                "ou_Reviewer_1".to_owned()
+            )]
+        );
+        let card = feishu_response_card(&response, false);
+        assert_eq!(card["header"]["template"], "red");
+        assert!(!card.to_string().contains(BACKEND_STATUS_DETAIL));
     }
 
     #[tokio::test]
@@ -3781,6 +3847,13 @@ mod tests {
                 .unwrap()
                 .confirm
                 .push((request.id.clone(), request.confirmed_by.clone()));
+            if request.id == "req_failed_receipt" {
+                return Ok(TonicResponse::new(OperationResponse {
+                    success: false,
+                    requirement: None,
+                    error: FAILED_RECEIPT_DETAIL.to_owned(),
+                }));
+            }
             Ok(TonicResponse::new(OperationResponse {
                 success: true,
                 requirement: Some(test_requirement(&request.id)),
@@ -3798,6 +3871,9 @@ mod tests {
                 request.reason.clone(),
                 request.rejected_by.clone(),
             ));
+            if request.id == "req_backend_error" {
+                return Err(Status::internal(BACKEND_STATUS_DETAIL));
+            }
             Ok(TonicResponse::new(OperationResponse {
                 success: true,
                 requirement: Some(test_requirement(&request.id)),

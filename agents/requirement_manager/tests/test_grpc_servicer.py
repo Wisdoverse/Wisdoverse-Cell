@@ -6,6 +6,7 @@ Tests the gRPC servicer implementation.
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import grpc
 import pytest
 
 from agents.requirement_manager.grpc import requirement_pb2 as pb2
@@ -221,6 +222,55 @@ class TestRequirementServicer:
 
         assert response.success is True
         servicer_with_agent.agent.reject_requirement.assert_called_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("use_agent", [True, False], ids=["agent", "store"])
+    @pytest.mark.parametrize(
+        ("rpc", "operation", "request_type", "actor_field"),
+        [
+            ("ConfirmRequirement", "confirm", pb2.ConfirmRequest, "confirmed_by"),
+            ("RejectRequirement", "reject", pb2.RejectRequest, "rejected_by"),
+        ],
+    )
+    async def test_decision_exception_hides_backend_and_actor(
+        self,
+        use_agent,
+        rpc,
+        operation,
+        request_type,
+        actor_field,
+        servicer,
+        servicer_with_agent,
+        requirement_store,
+        mock_context,
+    ):
+        actor = "ou_SyntheticErrorReviewer"
+        backend_error = "synthetic_backend_failure"
+        handler = servicer_with_agent if use_agent else servicer
+        dependency = (
+            getattr(handler.agent, f"{operation}_requirement")
+            if use_agent
+            else getattr(requirement_store, operation)
+        )
+        dependency.side_effect = RuntimeError(f"{backend_error} for {actor}")
+        request = request_type(id="req_test123", **{actor_field: actor})
+
+        with patch("agents.requirement_manager.grpc.servicer.logger") as logger:
+            response = await getattr(handler, rpc)(request, mock_context)
+
+        dependency.assert_awaited_once()
+        mock_context.set_code.assert_called_once_with(grpc.StatusCode.INTERNAL)
+        mock_context.set_details.assert_called_once()
+        assert response.success is False
+        assert response.error
+        outputs = {
+            "gRPC details": str(mock_context.set_details.call_args),
+            "response error": response.error,
+            "logger arguments": str(logger.mock_calls),
+        }
+        assert [
+            name for name, value in outputs.items() if actor in value or backend_error in value
+        ] == []
 
     @pytest.mark.asyncio
     async def test_extract_requirements_without_agent(self, servicer, mock_context):
