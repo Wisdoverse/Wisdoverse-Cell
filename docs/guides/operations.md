@@ -511,6 +511,14 @@ Inspect maximum-delivery advisories for entries that exhaust their attempts.
 Use the [JetStream recovery tests](../../tests/integration/test_nats_event_recovery.py)
 to verify that healthy messages still reach the listener after such a failure.
 
+JetStream reports two counts across all subjects on the configured durable.
+The event type and group arguments do not narrow either count.
+
+- `get_queue_length` and the `pending` entry in `get_all_queue_lengths` count messages awaiting first delivery.
+- `get_pending_count` counts delivered messages awaiting acknowledgment. It returns `-1` when the durable or counter is unavailable.
+
+For example, after one acknowledgment and one interrupted delivery from four messages, two await delivery and one awaits acknowledgment.
+
 `NATS_STREAM_REPLICAS` controls the JetStream stream replica count. Use `1` for
 single-node local NATS and `3` for the bundled three-node Compose cluster.
 
