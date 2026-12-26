@@ -163,9 +163,11 @@ company operations as well as software delivery.
   A local PostgreSQL check restarted the API after acceptance and after closure.
   Each completed replay read the same receipt without another write.
 - The [isolated real-browser recovery case](../../frontend/e2e/control-plane-real-api.spec.ts)
-  creates work, runs a subprocess that exits unsuccessfully, reassigns the
-  work and retries with the report executor. It confirms two distinct runs
-  and evidence for each. The operator checks the sample period, three amounts,
+  creates work that requires approval before each run. The first approved subprocess fails.
+  The operator reassigns the work and requests a retry. Execution by the new owner requires a separate approval.
+  The test links both decisions to their audits, executions and budget charges.
+  It checks the failed run's $0.10 estimated ceiling and the report's $0.02 measured charge.
+  The operator checks the sample period, three amounts,
   two work counts, artifact ID and hash before review. Failed diagnostics
   have no review actions. The API refuses to accept them.
   The test reads the review reasons and artifact hashes after browser reload.

@@ -19,8 +19,11 @@ deployment. `live-stack.spec.ts` checks only a configured backend health URL.
 Neither spec creates work or validates the full operator lifecycle.
 
 `control-plane-real-api.spec.ts` is an opt-in operator recovery acceptance
-case. It uses browser controls to create work, trigger a subprocess failure,
-reassign and retry. The failed artifact remains visible without review controls.
+case. The operator requires approval when creating work.
+The first approved subprocess fails. Reassignment and retry require a separate approval.
+Neither approval launches work. The operator resubmits each approved request through **Run work**.
+The test links both decisions to their audit entries, execution keys, runs and budget charges.
+The failed artifact remains visible without review controls.
 The test checks the synthetic period, five metrics, artifact ID and hash.
 It rejects the successful output, reloads the review, accepts the output and closes the work.
 It uses the displayed artifact ID to create a knowledge reference in the company panel.

@@ -42,6 +42,8 @@ Check executor response types before rollout. A v1 result requires a numeric cos
 For `executor_contract_invalid` after an HTTP handoff, reconcile the reserved amount before retrying.
 The effect remains uncertain. A zero-exit process with an invalid result records a terminal failure at the estimated ceiling.
 
+To require a decision before each execution, select **Require human approval for all executions** in **New Work**.
+Leaving it unchecked preserves the assigned role's approval policy.
 When a run or retry requires approval, the workbench refreshes work items and approvals.
 Open Approvals. Check the company, work item and owner before approving.
 Return to the work item. Select Run work to submit the approved request.
