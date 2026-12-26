@@ -137,9 +137,48 @@ def validate_budget_route(
     return route, api_key
 
 
-def _wire_usage(provider: str, body: Any) -> tuple[int, int] | None:
-    if not isinstance(body, dict):
-        return None
+def _has_completed_reply(provider: str, body: dict) -> bool:
+    if body.get("error") is not None:
+        return False
+    if provider == "anthropic":
+        return (
+            body.get("type") == "message"
+            and body.get("role") == "assistant"
+            and isinstance(body.get("content"), list)
+            and body.get("stop_reason") in (
+                "end_turn", "max_tokens", "stop_sequence", "tool_use", "refusal",
+                "pause_turn", "model_context_window_exceeded",
+            )
+        )
+
+    choices = body.get("candidates" if provider == "gemini" else "choices")
+    if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
+        return False
+    choice = choices[0]
+    if choice.get("error") is not None:
+        return False
+    if provider == "gemini":
+        feedback = body.get("promptFeedback", {})
+        content = choice.get("content")
+        return (
+            isinstance(feedback, dict)
+            and "blockReason" not in feedback
+            and choice.get("finishReason") in ("STOP", "MAX_TOKENS")
+            and isinstance(content, dict)
+            and isinstance(content.get("parts"), list)
+        )
+
+    message = choice.get("message")
+    return (
+        isinstance(message, dict)
+        and message.get("role") == "assistant"
+        and choice.get("finish_reason") in (
+            "stop", "length", "tool_calls", "function_call", "content_filter",
+        )
+    )
+
+
+def _wire_usage(provider: str, body: dict) -> tuple[int, int] | None:
     key, primary, optional = _USAGE_FIELDS.get(provider, _CHAT_USAGE_FIELDS)
     usage = body.get(key)
     if not isinstance(usage, dict):
@@ -235,12 +274,14 @@ async def budget_completion(
                 body = response.json(object_pairs_hook=decode_object)
             except ValueError:
                 return response
-            usage = None if duplicate_keys else _wire_usage(route.provider, body)
-            if (
-                usage is not None
-                or not isinstance(body, dict)
-                or route.provider not in _USAGE_FIELDS
-            ):
+            if not isinstance(body, dict):
+                return response
+            counts = None if duplicate_keys else _wire_usage(route.provider, body)
+            if counts is not None:
+                if _has_completed_reply(route.provider, body):
+                    usage = counts
+                return response
+            if route.provider not in _USAGE_FIELDS:
                 return response
 
             # The native parsers require usage fields even when the response contains valid content.
