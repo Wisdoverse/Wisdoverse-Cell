@@ -1,6 +1,7 @@
 """PII-safe helpers for logs, metrics, traces, and LLM boundaries."""
 
 import hashlib
+import logging
 import re
 from collections.abc import Mapping
 from typing import Any
@@ -53,6 +54,38 @@ _SENSITIVE_KEY_NAMES = {
     "signature",
     "token",
 }
+
+
+def _filter_httpx_request(record: logging.LogRecord) -> bool:
+    return not (isinstance(record.msg, str) and record.msg.startswith("HTTP Request:"))
+
+
+def _filter_http_wire_log(record: logging.LogRecord) -> bool:
+    return record.levelno > logging.DEBUG
+
+
+def _filter_urllib3_retry(record: logging.LogRecord) -> bool:
+    if record.msg == "Retrying (%r) after connection broken by '%r': %s":
+        record.msg = "Retrying HTTP request after a connection failure"
+        record.args = ()
+    return True
+
+
+def configure_http_client_logging() -> None:
+    """Keep request and connection details out of HTTP client logs."""
+    logging.getLogger("httpx").addFilter(_filter_httpx_request)
+    # Logger filters only apply on the logger that emits the record.
+    for name in (
+        "httpcore.connection",
+        "httpcore.http11",
+        "httpcore.http2",
+        "httpcore.proxy",
+        "httpcore.socks",
+        "urllib3.connectionpool",
+        "urllib3.util.retry",
+    ):
+        logging.getLogger(name).addFilter(_filter_http_wire_log)
+    logging.getLogger("urllib3.connectionpool").addFilter(_filter_urllib3_retry)
 
 
 def _is_sensitive_key(key: Any) -> bool:

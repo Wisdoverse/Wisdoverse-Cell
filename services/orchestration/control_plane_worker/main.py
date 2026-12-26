@@ -16,6 +16,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from shared.observability.privacy import configure_http_client_logging
+
 LOGGER = logging.getLogger("control_plane_worker")
 ENDPOINT = "/api/v1/control-plane/scheduler/heartbeats/run-once"
 DEFAULT_HEALTH_FILE = Path("/tmp/control-plane-worker.health")
@@ -195,6 +197,7 @@ def main() -> int:
     if args.check_health:
         return _healthcheck()
     logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"))
+    configure_http_client_logging()
     try:
         asyncio.run(serve(WorkerConfig.from_env()))
     except ValueError as error:
