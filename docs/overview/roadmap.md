@@ -290,6 +290,10 @@ Replaying either key preserves the current work item, audit history, process eff
 After human acceptance, changed review metadata causes an intent conflict.
 The [operator guide](../runbooks/product-governance.md#check-a-previous-work-item-execution) covers older records and missing proof IDs.
 
+The [dependency checks](../evidence/control-plane-command-connections.md#dependency-checks-at-creation-and-claim)
+read the current company’s dependency statuses at creation and again at claim.
+The local 100-dependency workflow used two dependency queries across both steps.
+
 - Atomically claim the selected work item/due execution; bound leases,
   concurrency, timeout, retry/backoff and abandoned-run reconciliation.
   Concurrent ticks, redelivery and worker restarts must not duplicate the
