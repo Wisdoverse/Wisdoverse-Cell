@@ -23,6 +23,8 @@ case. It uses browser controls to create work, trigger a subprocess failure,
 reassign and retry. The failed artifact remains visible without review controls.
 The test checks the synthetic period, five metrics, artifact ID and hash.
 It rejects the successful output, reloads the review, accepts the output and closes the work.
+It uses the displayed artifact ID to create a knowledge reference in the company panel.
+It reads the reference and repeats deletion review after a competing access change.
 Its browser requests pass
 through the authenticated Next.js operator proxy to a separately prepared,
 isolated Control Plane and PostgreSQL fixture. Start that backend and the Next

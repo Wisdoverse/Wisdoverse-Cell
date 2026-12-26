@@ -463,7 +463,8 @@ retention and deletion path. Test retrieval under allow/deny cases and keep
 private evaluation data separate from public synthetic examples. Reuse the
 existing artifact/vector boundaries before proposing another memory service.
 
-The [browser case](../../frontend/e2e/control-plane-real-api.spec.ts) changes access after the owner reviews a knowledge record.
+The [browser case](../../frontend/e2e/control-plane-real-api.spec.ts) uses the displayed artifact ID to create a knowledge reference after report acceptance.
+The operator verifies the source artifact and reader role before a competing access change.
 Deletion requires a new read and review after a version conflict.
 The [company tests](../../tests/integration/test_company_reuse_acceptance.py) verify the stored reference and tombstone on PostgreSQL.
 
