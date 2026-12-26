@@ -1,14 +1,18 @@
 """Budget HTTP routes for the Control Plane API."""
 
-from typing import Any
+import json
+from collections.abc import Awaitable, Callable
+from decimal import Decimal, InvalidOperation
+from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi import status as http_status
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from shared.api import raise_control_plane_api_error
 
 from ..api_serialization import row_to_dict
+from ..budget_guard import BudgetGuard, BudgetHold, BudgetHoldConflict, BudgetHoldNotFound
 from ..budget_use_cases import (
     ActiveBudgetPolicyConflictError,
     BudgetPolicyNotFoundError,
@@ -18,6 +22,7 @@ from ..budget_use_cases import (
 from ..budget_use_cases import get_budget_policy as get_budget_policy_from_store
 from ..budget_use_cases import list_budget_policies as list_budget_policies_from_store
 from ..budget_use_cases import list_budget_usage as list_budget_usage_from_store
+from ..domain.budget_amount import BudgetAmount
 from ..domain.budget_policy import (
     BUDGET_POLICY_STATUS_ACTIVE,
     InvalidBudgetPolicyError,
@@ -25,7 +30,8 @@ from ..domain.budget_policy import (
     is_budget_policy_status,
     normalize_budget_policy_status,
 )
-from ..models import BudgetPeriod, BudgetPolicy, BudgetScope
+from ..models import BudgetPeriod, BudgetPolicy, BudgetScope, BudgetUsage
+from ..operator_auth import OperatorPrincipal, require_operator
 from ..store_factory import ControlPlaneStores
 from ..unit_of_work import ControlPlaneUnitOfWork
 from .dependencies import (
@@ -135,13 +141,168 @@ class BudgetPolicyUpdateRequest(BaseModel):
         return self
 
 
+class BudgetHoldReconcileRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    company_id: str = Field(min_length=1, max_length=48)
+    action: Literal["charge", "release"]
+    reason: str = Field(min_length=1)
+    evidence_ref: str = Field(min_length=1)
+    dispatcher_stopped: Literal[True]
+    cost_usd: float | None = Field(default=None, ge=0)
+    input_tokens: int = Field(default=0, ge=0, lt=2**31)
+    output_tokens: int = Field(default=0, ge=0, lt=2**31)
+
+    @field_validator("company_id", "reason", "evidence_ref")
+    @classmethod
+    def _validate_text(cls, value: str) -> str:
+        if not value.strip() or "\x00" in value:
+            raise ValueError("invalid reconciliation text")
+        value.encode("utf-8")
+        return value
+
+    @field_validator("dispatcher_stopped", mode="before")
+    @classmethod
+    def _require_stopped_dispatcher(cls, value: object) -> Literal[True]:
+        if value is not True:
+            raise ValueError("dispatcher must be stopped")
+        return True
+
+    @field_validator("cost_usd", mode="before")
+    @classmethod
+    def _exact_cost(cls, value: object) -> float:
+        if isinstance(value, bool) or not isinstance(value, (int, Decimal)):
+            raise ValueError("cost must be a JSON number")
+        amount = BudgetAmount.non_negative_usd(value)
+        cost = amount.as_float()
+        if BudgetAmount.non_negative_usd(cost) != amount:
+            raise ValueError("cost must round-trip through the ledger")
+        return cost
+
+    @model_validator(mode="after")
+    def _validate_usage(self) -> "BudgetHoldReconcileRequest":
+        if self.action == "charge":
+            if self.cost_usd is None:
+                raise ValueError("charge requires a verified cost")
+        elif self.model_fields_set & {"cost_usd", "input_tokens", "output_tokens"}:
+            raise ValueError("release cannot include usage fields")
+        return self
+
+
+class BudgetHoldListResponse(BaseModel):
+    items: list[BudgetHold]
+
+
+class BudgetHoldReceipt(BaseModel):
+    attempt_id: str
+    state: Literal["charged", "released"]
+    usage_id: str | None
+
+
 def create_budget_router(
     *,
     get_stores: StoresDependency,
     get_uow: UnitOfWorkDependency,
     resolve_company: CompanyResolver,
+    publish_usage: Callable[[BudgetUsage, str], Awaitable[None]],
 ) -> APIRouter:
     router = APIRouter()
+
+    @router.get("/budgets/holds")
+    async def list_budget_holds(
+        company_id: str | None = Query(
+            default=None, min_length=1, max_length=48, pattern=r"^[^\x00]+$",
+        ),
+        limit: int = Query(default=50, ge=1, le=100),
+        stores: ControlPlaneStores = Depends(get_stores),
+        principal: OperatorPrincipal = Depends(require_operator),
+    ) -> BudgetHoldListResponse:
+        company = resolve_company(company_id)
+        principal.require("control-plane:read", company)
+        holds = await BudgetGuard(stores.budget_guard).list_open_holds(
+            company_id=company, limit=limit,
+        )
+        return BudgetHoldListResponse(items=holds)
+
+    @router.post(
+        "/budgets/holds/{attempt_id}/reconcile",
+        openapi_extra={
+            "requestBody": {
+                "required": True,
+                "content": {
+                    "application/json": {"schema": BudgetHoldReconcileRequest.model_json_schema()},
+                },
+            },
+        },
+    )
+    async def reconcile_budget_hold(
+        request: Request,
+        attempt_id: str,
+        company_id: str | None = None,
+        uow: ControlPlaneUnitOfWork = Depends(get_uow),
+        principal: OperatorPrincipal = Depends(require_operator),
+    ) -> BudgetHoldReceipt:
+        actor_id = principal.actor_id
+        if not actor_id or actor_id != actor_id.strip() or actor_id == "development:board":
+            raise_control_plane_api_error(status_code=403, detail="budget_hold_operator_required")
+
+        # Validate locally to keep private input out of automatic validation errors.
+        try:
+            raw = await request.json()
+        except ValueError:
+            raw = None
+        if not isinstance(raw, dict):
+            raise_control_plane_api_error(
+                status_code=422, detail="budget_hold_invalid_reconciliation",
+            )
+        body_company = raw.get("company_id")
+        if isinstance(body_company, str) and body_company:
+            principal.require("budget:write", body_company)
+        if company_id is not None:
+            query_companies = request.query_params.getlist("company_id")
+            for selector in query_companies:
+                principal.require("budget:write", selector)
+            if any(selector != body_company for selector in query_companies):
+                raise_control_plane_api_error(
+                    status_code=422, detail="budget_hold_company_mismatch",
+                )
+        body: BudgetHoldReconcileRequest | None
+        try:
+            # Preserve the JSON amount until its precision has been checked.
+            body = BudgetHoldReconcileRequest.model_validate(
+                json.loads(await request.body(), parse_float=Decimal),
+            )
+        except (ValueError, InvalidOperation):
+            body = None
+        if body is None:
+            raise_control_plane_api_error(
+                status_code=422, detail="budget_hold_invalid_reconciliation",
+            )
+
+        try:
+            settlement = await BudgetGuard(uow.stores.budget_guard).settle(
+                company_id=body.company_id,
+                attempt_id=attempt_id,
+                cost_usd=body.cost_usd,
+                input_tokens=body.input_tokens,
+                output_tokens=body.output_tokens,
+                operator_id=actor_id,
+                reason=body.reason,
+                evidence_ref=body.evidence_ref,
+                dispatcher_stopped=body.dispatcher_stopped,
+            )
+        except BudgetHoldNotFound:
+            raise_control_plane_api_error(status_code=404, detail="budget_hold_not_found")
+        except BudgetHoldConflict:
+            raise_control_plane_api_error(status_code=409, detail="budget_hold_settlement_conflict")
+        except ValueError:
+            raise_control_plane_api_error(
+                status_code=422, detail="budget_hold_invalid_reconciliation",
+            )
+        await uow.commit()
+        if settlement.applied and settlement.usage is not None:
+            await publish_usage(settlement.usage, settlement.hold.source_agent_id)
+        return BudgetHoldReceipt.model_validate(settlement.hold, from_attributes=True)
 
     @router.get("/budgets/policies")
     async def list_budget_policies(
