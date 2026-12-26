@@ -116,7 +116,6 @@ async def test_published_outbox_is_terminal(model, repository, outbox_sessions, 
         source_agent="outbox-sibling",
         payload={"details": {"label": "確認", "values": [False, 0]}},
         timestamp=datetime(2020, 1, 2, tzinfo=UTC),
-        schema_version="1.1",
     )
 
     async def snapshot():
