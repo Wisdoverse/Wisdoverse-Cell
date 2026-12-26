@@ -1,10 +1,12 @@
 """Tests for BitableService — feishu multi-dimensional table operations."""
-from unittest.mock import AsyncMock, MagicMock, patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch, sentinel
 
 import pytest
 
 from shared.integrations.feishu import bitable as _bitable_mod
 from shared.integrations.feishu.bitable import BitableService, get_bitable_service
+from shared.integrations.feishu.client import FeishuClient
 
 # ──────────────────────────────────────────────
 # Helpers
@@ -27,6 +29,10 @@ def _make_table(table_id: str, name: str) -> MagicMock:
     return tbl
 
 
+def _sdk_response(code: int = 0) -> MagicMock:
+    return MagicMock(code=code, raw=SimpleNamespace(status_code=200))
+
+
 @pytest.fixture
 def mock_sdk():
     """Mock the lark_oapi SDK on a BitableService instance."""
@@ -35,15 +41,18 @@ def mock_sdk():
 
 
 @pytest.fixture
-def service(mock_sdk):
-    """BitableService with patched _sdk property and settings."""
+def service(mock_sdk, monkeypatch):
+    """BitableService with a stubbed Feishu SDK and settings."""
     with patch.object(_bitable_mod, "settings") as mock_settings:
         mock_settings.feishu_bitable_app_token = "app_token_test"
         mock_settings.feishu_bitable_table_id = "tbl_test"
         svc = BitableService()
 
-    with patch.object(BitableService, "_sdk", mock_sdk):
-        yield svc
+    client = FeishuClient(app_id="app_id_test", app_secret="app_secret_test")
+    client._sdk = mock_sdk
+    monkeypatch.setattr(client, "_request_option", AsyncMock(return_value=sentinel.request_option))
+    monkeypatch.setattr(_bitable_mod, "get_feishu_client", lambda: client)
+    return svc
 
 
 # ──────────────────────────────────────────────
@@ -56,8 +65,7 @@ class TestListTables:
 
     @pytest.mark.asyncio
     async def test_list_tables__success__returns_table_list(self, service, mock_sdk):
-        resp = MagicMock()
-        resp.success.return_value = True
+        resp = _sdk_response()
         resp.data.items = [
             _make_table("tbl_001", "Members"),
             _make_table("tbl_002", "Tasks"),
@@ -72,8 +80,7 @@ class TestListTables:
 
     @pytest.mark.asyncio
     async def test_list_tables__failure__raises_exception(self, service, mock_sdk):
-        resp = MagicMock()
-        resp.success.return_value = False
+        resp = _sdk_response(10003)
         resp.msg = "permission denied"
         mock_sdk.bitable.v1.app_table.alist = AsyncMock(return_value=resp)
 
@@ -82,8 +89,7 @@ class TestListTables:
 
     @pytest.mark.asyncio
     async def test_list_tables__empty_items__returns_empty_list(self, service, mock_sdk):
-        resp = MagicMock()
-        resp.success.return_value = True
+        resp = _sdk_response()
         resp.data.items = None
         mock_sdk.bitable.v1.app_table.alist = AsyncMock(return_value=resp)
 
@@ -102,8 +108,7 @@ class TestListRecords:
 
     @pytest.mark.asyncio
     async def test_list_records__basic_query__returns_items(self, service, mock_sdk):
-        resp = MagicMock()
-        resp.success.return_value = True
+        resp = _sdk_response()
         resp.data.items = [_make_record("rec_001"), _make_record("rec_002")]
         resp.data.page_token = None
         resp.data.has_more = False
@@ -119,8 +124,7 @@ class TestListRecords:
 
     @pytest.mark.asyncio
     async def test_list_records__with_filter__passes_filter_to_builder(self, service, mock_sdk):
-        resp = MagicMock()
-        resp.success.return_value = True
+        resp = _sdk_response()
         resp.data.items = []
         resp.data.page_token = None
         resp.data.has_more = False
@@ -135,8 +139,7 @@ class TestListRecords:
 
     @pytest.mark.asyncio
     async def test_list_records__with_page_token__returns_pagination_info(self, service, mock_sdk):
-        resp = MagicMock()
-        resp.success.return_value = True
+        resp = _sdk_response()
         resp.data.items = [_make_record("rec_010")]
         resp.data.page_token = "pt_next_page"
         resp.data.has_more = True
@@ -151,8 +154,7 @@ class TestListRecords:
 
     @pytest.mark.asyncio
     async def test_list_records__failure__raises_exception(self, service, mock_sdk):
-        resp = MagicMock()
-        resp.success.return_value = False
+        resp = _sdk_response(10003)
         resp.msg = "table not found"
         mock_sdk.bitable.v1.app_table_record.alist = AsyncMock(return_value=resp)
 
@@ -170,8 +172,7 @@ class TestCreateRecord:
 
     @pytest.mark.asyncio
     async def test_create_record__success__returns_record_id(self, service, mock_sdk):
-        resp = MagicMock()
-        resp.success.return_value = True
+        resp = _sdk_response()
         resp.data.record.record_id = "rec_new_001"
         mock_sdk.bitable.v1.app_table_record.acreate = AsyncMock(return_value=resp)
 
@@ -182,8 +183,7 @@ class TestCreateRecord:
 
     @pytest.mark.asyncio
     async def test_create_record__failure__raises_exception(self, service, mock_sdk):
-        resp = MagicMock()
-        resp.success.return_value = False
+        resp = _sdk_response(10003)
         resp.msg = "invalid fields"
         mock_sdk.bitable.v1.app_table_record.acreate = AsyncMock(return_value=resp)
 
@@ -202,8 +202,7 @@ class TestUpdateRecord:
 
     @pytest.mark.asyncio
     async def test_update_record__success__returns_true(self, service, mock_sdk):
-        resp = MagicMock()
-        resp.success.return_value = True
+        resp = _sdk_response()
         mock_sdk.bitable.v1.app_table_record.aupdate = AsyncMock(return_value=resp)
 
         with patch.object(_bitable_mod, "AppTableRecord", create=True):
@@ -213,8 +212,7 @@ class TestUpdateRecord:
 
     @pytest.mark.asyncio
     async def test_update_record__failure__raises_exception(self, service, mock_sdk):
-        resp = MagicMock()
-        resp.success.return_value = False
+        resp = _sdk_response(10003)
         resp.msg = "record not found"
         mock_sdk.bitable.v1.app_table_record.aupdate = AsyncMock(return_value=resp)
 

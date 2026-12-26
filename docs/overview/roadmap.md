@@ -342,6 +342,14 @@ They verify one authenticated Chat Agent request and a private reply for duplica
 They also check sender identity, group isolation and admission limits.
 The [operator checks](../runbooks/product-governance.md#verify-private-feishu-replies) still need a configured live provider and an authorized user.
 
+### Feishu SDK receipts
+
+The [Python adapter tests](../../shared/integrations/feishu/tests/test_sdk_transport.py)
+cover credential refresh, redirect handling and Bitable create outcomes.
+Loopback checks exercised 13 authenticated SDK methods on versions 1.5.3
+and 1.6.2. The [operator checks](../runbooks/product-governance.md#verify-feishu-sdk-receipts)
+still require a live tenant and approved test records.
+
 ### PJM approval and recovery
 
 The operator reviews a specific plan before PJM can create children.

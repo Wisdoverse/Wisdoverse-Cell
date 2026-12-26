@@ -6,7 +6,8 @@ Covers: verify_signature, get_access_token, send_card, send_message,
 import hashlib
 import json
 from threading import get_ident
-from unittest.mock import AsyncMock, MagicMock, patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch, sentinel
 
 import pytest
 
@@ -17,9 +18,11 @@ from shared.integrations.feishu.errors import FeishuAPIError
 
 
 @pytest.fixture
-def client():
+def client(monkeypatch):
     """FeishuClient with dummy credentials."""
-    return FeishuClient(app_id="cli_test", app_secret="secret_test")
+    client = FeishuClient(app_id="cli_test", app_secret="secret_test")
+    monkeypatch.setattr(client, "_request_option", AsyncMock(return_value=sentinel.request_option))
+    return client
 
 
 # ── Helpers ─────────────────────────────────────────────────────
@@ -33,8 +36,7 @@ def _sha256_sig(timestamp: str, nonce: str, encrypt_key: str, body: bytes) -> st
 
 def _ok_msg_response(message_id: str = "msg_001") -> MagicMock:
     """Build a successful SDK message response."""
-    resp = MagicMock()
-    resp.success.return_value = True
+    resp = _sdk_response()
     resp.data = MagicMock()
     resp.data.message_id = message_id
     return resp
@@ -42,11 +44,13 @@ def _ok_msg_response(message_id: str = "msg_001") -> MagicMock:
 
 def _fail_response(code: int = 99999, msg: str = "some error") -> MagicMock:
     """Build a failed SDK response."""
-    resp = MagicMock()
-    resp.success.return_value = False
-    resp.code = code
+    resp = _sdk_response(code)
     resp.msg = msg
     return resp
+
+
+def _sdk_response(code: int = 0) -> MagicMock:
+    return MagicMock(code=code, raw=SimpleNamespace(status_code=200), expire=None)
 
 
 # ================================================================
@@ -134,8 +138,7 @@ class TestGetAccessToken:
         loop_thread = get_ident()
         import_sdk = client_module.import_module
         import_attempts = []
-        token_response = MagicMock()
-        token_response.success.return_value = True
+        token_response = _sdk_response()
         token_response.tenant_access_token = "offline-token"
 
         async def offline_token_request(self, request):
@@ -164,8 +167,7 @@ class TestGetAccessToken:
 
     @pytest.mark.asyncio
     async def test_get_access_token__success__returns_token(self, client):
-        mock_resp = MagicMock()
-        mock_resp.success.return_value = True
+        mock_resp = _sdk_response()
         mock_resp.tenant_access_token = "t-abcdef123456"
 
         with patch.object(
@@ -391,8 +393,7 @@ class TestUpdateCard:
 
     @pytest.mark.asyncio
     async def test_update_card__success__returns_true(self, client):
-        mock_resp = MagicMock()
-        mock_resp.success.return_value = True
+        mock_resp = _sdk_response()
 
         with patch.object(
             client._sdk.im.v1.message,
@@ -515,8 +516,7 @@ class TestGetUserInfo:
 
     @pytest.mark.asyncio
     async def test_get_user_info__success__returns_user_dict(self, client):
-        mock_resp = MagicMock()
-        mock_resp.success.return_value = True
+        mock_resp = _sdk_response()
         mock_resp.data = MagicMock()
         mock_resp.data.user = MagicMock()
         mock_resp.data.user.name = "Alice"
@@ -556,8 +556,7 @@ class TestGetUserInfo:
         self, client
     ):
         """When the user object has no email attribute, getattr fallback gives ''."""
-        mock_resp = MagicMock()
-        mock_resp.success.return_value = True
+        mock_resp = _sdk_response()
         mock_resp.data = MagicMock()
         user_obj = MagicMock(spec=["name"])  # spec excludes 'email'
         user_obj.name = "NoEmail"

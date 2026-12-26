@@ -27,7 +27,6 @@ class FeishuWebhookClient:
         except Exception as exc:
             logger.error(
                 "feishu_webhook_failed",
-                error=str(exc),
                 error_type=type(exc).__name__,
             )
             return False

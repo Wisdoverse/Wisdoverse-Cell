@@ -156,6 +156,30 @@ Check the route, status and elapsed time in the gateway completion record.
 Caller-supplied request and trace IDs pass through HTTP. The gateway logs its own ID for each request.
 The Rust subscriber excludes dependency logs, including when you enable debug logging.
 
+## Verify Feishu SDK receipts
+
+The Python adapter requests its tenant token asynchronously at the
+configured Feishu endpoint. It keeps tokens in memory per client.
+Concurrent sends share a refresh. Each request gets a separate SDK option.
+The client refreshes ten minutes before expiration. Tokens with less time
+remaining serve only the current request. The health check requests a
+fresh token each time.
+
+1. Configure the final Feishu API address without a redirect.
+2. Verify the tenant with the integration health check.
+3. Send a test message to an approved private destination.
+4. Confirm the returned message ID against the delivered message.
+5. Check one approved Bitable write against the target record.
+
+Success requires an HTTP 2xx response and integer platform code zero.
+Message creation and Bitable record creation also require an identifier.
+A redirect or ambiguous response can leave the outcome unknown.
+Check the destination before retrying a write. Follow the [Bitable recovery
+procedure](#recover-a-bitable-decision) for a consumed approval.
+
+The incoming webhook adapter reports HTTP success separately from SDK receipts.
+It logs the exception type on failure. Keep the webhook URL private.
+
 ## Recover requirement intake
 
 1. Check the original meeting source, identifier and recorded outcome in the authorized system.
