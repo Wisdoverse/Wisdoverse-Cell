@@ -162,9 +162,6 @@ company operations as well as software delivery.
   A restart can distinguish a pending review from accepted work awaiting closure.
   A local PostgreSQL check restarted the API after acceptance and after closure.
   Each completed replay read the same receipt without another write.
-- Provide a minimal first-success guide and synthetic company/work fixtures.
-  Record setup time and time to accepted output separately. A fixture is not
-  general company-template export/import.
 - The [operator navigation checks](../../frontend/README.md#navigation-and-review)
   cover mobile drawer dismissal and keyboard focus after canceling a requirement review.
   The homepage checks distinguish an enabled role from an agent with a running task.
