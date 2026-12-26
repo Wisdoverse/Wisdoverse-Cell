@@ -156,8 +156,11 @@ For a matching policy, `complete` and `create_messages` use the following nonstr
 | OpenRouter | `openrouter/{provider}/{model}` | `openrouter.ai/api/v1/chat/completions` |
 
 Use the provider's own credential and a positive finite timeout.
+Choose a finite temperature.
 Set the temperature to `1` for the two GPT-5 models. The gateway default of `0` is incompatible.
 Check frozen skill settings before enabling enforcement.
+The gateway converts tool definitions before committing a hold.
+A local conversion error stops the request without reserving funds.
 Each attempt permits one POST to the selected endpoint. SDK retries and redirect following are disabled.
 Custom proxies, routing overrides and unqualified models can cause admission refusal.
 Only isolated tests should use the HTTP loopback exception. Use synthetic credentials in those tests.

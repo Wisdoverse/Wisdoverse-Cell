@@ -139,8 +139,10 @@ Keep the ledger and its evidence. Downgrade refuses to drop a populated table, i
 Assign a budget owner to monitor the oldest open attempt for each company.
 Review holds older than the configured call timeout and expected provider reporting delay.
 
-A successful tool records its declared estimate. A model charge uses complete, consistent token counts and estimated rates.
-An explicit zero reading can settle a hold. Missing, partial or ambiguous readings leave it open.
+A successful tool records its declared estimate.
+Automatic model charges require a completed reply and matching token counts from the provider and the SDK.
+The gateway applies estimated rates. An explicit zero reading can settle a hold.
+Missing or partial counts, duplicate JSON keys and provider errors leave the hold open, even on HTTP 200.
 Cancellation, failed dispatch or a failed settlement can also leave an open hold.
 A successful response can reach the caller before an operator resolves the accounting gap.
 An estimate can understate actual charges. Admission cannot cap a provider invoice.
