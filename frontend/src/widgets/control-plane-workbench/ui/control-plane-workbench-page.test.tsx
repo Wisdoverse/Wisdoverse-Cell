@@ -588,6 +588,7 @@ describe("ControlPlaneWorkbenchPage", () => {
     state.artifacts = [runEvidence(run, "process", { output_summary: summary })];
     const { user } = await openArtifacts(state);
     expect(screen.queryByRole("region", { name: "Executor evidence" })).not.toBeInTheDocument();
+    expect(screen.getByText("Inspect the original artifact before accepting it.")).toBeVisible();
     expect(screen.queryByRole("button", { name: "Show summary" })).not.toBeInTheDocument();
     expect(screen.getByRole("tabpanel", { name: "Artifacts" })).not.toHaveTextContent(/private-executor-/);
     await user.type(screen.getByRole("textbox", { name: "Reviewer reason" }), "Reviewed work output");
@@ -603,6 +604,7 @@ describe("ControlPlaneWorkbenchPage", () => {
     const privateOutput = /example\.test|nested_sample|raw_output|executor_receipt|private-|420,?171/;
     const output = {
       status: "ok", adapter: adapterType === "http" ? "http" : "process", cost_usd: 0.02, cost_is_estimate: false, summary,
+      stdout: "private-stdout", stderr: "private-stderr",
       artifact_references: [reference, externalUrl],
       response: {
         discrepancies: 0,
