@@ -366,6 +366,12 @@ class SqlAlchemyEvolutionDeploymentStore:
             **(proposal.metadata_json or {}),
             "deployment_id": command.deployment_id,
             "evaluation_report_id": command.evaluation_report_id,
+            "skill_id": stored.skill_id,
+            "agent_id": stored.agent_id,
+            "baseline_version": stored.baseline_version,
+            "candidate_version": stored.candidate_version,
+            "baseline_config_hash": stored.baseline_config_hash,
+            "candidate_config_hash": stored.candidate_config_hash,
             "experiment_id": response.get("experiment_id"),
             "deployed_skill_version": command.candidate_version
             if expected == "active"
