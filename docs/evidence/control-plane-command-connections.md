@@ -215,7 +215,7 @@ A waiter cannot hold the lease or budget lock needed by that owner.
 This rules out the cycle above for these paths. It also serializes finalization until commit.
 Other writers, mixed versions and external effects fall outside this argument.
 
-The claim still locks the budget policy. It sums usage and active reservations in separate statements.
+The claim still locks the budget policy. It reads usage and active reservations in separate statements.
 Without serialization, a settlement could move a reservation to usage between those reads.
 The first read would miss the charge and the second would miss the reservation.
 
@@ -287,3 +287,73 @@ The HTTP cases retained both reservations for reconciliation. The zero-exit proc
 An independent local run repeated all 18 cases on PostgreSQL with loopback HTTP and real subprocesses.
 Each HTTP case received one request. These checks cover successful transport and zero-exit processes.
 The fixture reports synthetic amounts. Provider invoices and historical corrections require separate owner review.
+
+## Execution budget totals
+
+The [claim tests](../../tests/control_plane/test_execution_governance.py) cover the UTC day, month, quarter and total periods.
+Each period includes its start. Every open reservation counts, regardless of age.
+A policy permits a claim when spend, open reservations and the proposed ceiling sum to at most its limit.
+
+### Why the decision is order independent
+
+Consider a fixed ledger while the company and policy locks hold.
+Interpret each finite stored floating-point price and limit using its shortest round-trip decimal string.
+Keep the fixed-point reservations and ceiling in dollars. Preserve smaller tool charges.
+
+Each charge belongs to exactly one group for its policy and price.
+For a price `v` appearing `n` times, the contribution is `n × v`.
+The separate reservation query has the same partition property.
+This keeps a charge from repeating once per reservation.
+
+A binary64 decimal string requires at most 309 integer places and 324 fractional places.
+A signed 64-bit row count adds at most 19 integer places.
+One more covers carry across the two totals and the bounded ceiling.
+The 660-digit context covers all 653 places and traps inexact arithmetic.
+Every partial sum of nonnegative contributions fits the same bound.
+By induction, adding each group gives the exact sum of its rows and the preceding groups.
+Any ordering therefore yields the same comparison.
+This argument covers stored values. It cannot restore precision lost before storage.
+
+The old floating-point sum sometimes denied $0.10 after charges of $0.10 and $0.20 against $0.40.
+It also allowed $0.10 after thirteen $0.01 charges against $0.22999999999999998.
+Across 36 selected SQLite and PostgreSQL boundary cases, the old checks gave 11 false denials and two false allowances.
+All updated decisions matched a per-row rational reference.
+The 513-policy case checks denial order, approval preservation and one launch after correction.
+
+### Local measurements
+
+Compare the claim store from `61d71ea` with the grouped implementation on PostgreSQL 18.7.
+Both used the same authenticated ASGI workflow and a local process.
+The fixture issued real commands through closure in fresh schemas created from table metadata.
+Each case used four blocks in ABBA or BAAB order.
+Each block ran one warmup and four measured workflows.
+Four concurrent clients shared one company. The pool had eight connections.
+
+Empty fixtures start before the warmup with no usage.
+Populated fixtures start with 256 charges, 256 settled reservations and one active reservation per policy.
+The two populated cases have equal spend.
+The table gives before and after values. Times are milliseconds.
+Claim time includes fetching the groups. Acceptance time starts at work creation.
+Each sample has eight measurements per version. Nearest-rank p95 is the observed maximum.
+
+| Fixture, policies | Clients | Budget reads | Median claim | Median acceptance | p95 acceptance |
+|---|---:|---:|---:|---:|---:|
+| Empty, 0 | 1 | 0 → 0 | 33.3 → 23.4 | 342.8 → 323.2 | 486.6 → 562.3 |
+| Empty, 1 | 1 | 2 → 2 | 111.4 → 94.0 | 838.5 → 736.5 | 1321.5 → 1161.6 |
+| Empty, 1 | 4 | 2 → 2 | 937.6 → 889.2 | 2696.0 → 3970.6 | 5097.4 → 4722.3 |
+| Empty, 4 | 1 | 8 → 2 | 58.9 → 34.2 | 398.7 → 354.5 | 697.7 → 500.1 |
+| Approval, 4 | 1 | 8 → 2 | 210.8 → 165.5 | 1285.4 → 1236.6 | 1593.4 → 1870.2 |
+| Empty, 32 | 1 | 64 → 2 | 208.3 → 74.4 | 919.9 → 613.7 | 1073.8 → 848.7 |
+| Empty, 32 | 4 | 64 → 2 | 1528.2 → 836.5 | 4967.6 → 3681.1 | 5457.3 → 4691.0 |
+| Repeated price, 32 | 1 | 64 → 2 | 922.6 → 207.9 | 2385.8 → 1246.1 | 3102.8 → 2079.7 |
+| Distinct prices, 32 | 1 | 64 → 2 | 771.1 → 644.5 | 1662.2 → 1387.3 | 2556.3 → 1843.4 |
+
+All 144 measured workflows and 36 warmups completed.
+The 2,208 measured charge rows include charges shared by several policies. Count each execution once for cost reporting.
+The approval cases consumed 20 approvals including warmups. No approval denial launched a process.
+Two separate checks kept the approval available when an old reservation blocked the claim.
+
+The single-policy median rose with four clients despite a lower median claim time.
+The shared host and small samples limit timing comparisons.
+Up to 512 policies share two budget reads. Distinct prices can still produce one result per charge.
+These checks omit network sockets, remote providers, migrated production data and deployment acceptance.
