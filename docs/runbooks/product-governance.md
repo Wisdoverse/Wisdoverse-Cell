@@ -638,6 +638,7 @@ Enter missing role IDs manually if the lookup fails or the list is incomplete.
 Grant access to at most 100 distinct reader roles per reference.
 Remove a role before adding another at the limit.
 The form preserves longer pasted lists for correction.
+Removing a selected role from an over-limit list returns keyboard focus to **Reader role IDs**.
 The server checks each submitted role against the selected company.
 
 Deploy the version-aware API before upgrading the operator console.

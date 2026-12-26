@@ -56,6 +56,7 @@ function retentionInputValue(value: string | null): string {
 export function CompanyKnowledgePanel({ companyId }: { companyId: string }) {
   const t = useTranslations("companyKnowledge");
   const readerRolesHintId = useId();
+  const readerRolesInputRef = useRef<HTMLTextAreaElement>(null);
   const retentionInputRef = useRef<HTMLInputElement>(null);
   const [artifactId, setArtifactId] = useState("");
   const [roleIds, setRoleIds] = useState("");
@@ -142,6 +143,7 @@ export function CompanyKnowledgePanel({ companyId }: { companyId: string }) {
         <div className="col-span-full min-w-0 space-y-2">
           <label className="text-sm font-medium" htmlFor="knowledge-reader-roles">{t("readerRoles")}</label>
           <Textarea
+            ref={readerRolesInputRef}
             id="knowledge-reader-roles"
             className="max-h-32 overflow-y-auto"
             aria-describedby={readerRoleLimitReached ? "knowledge-reader-role-limit" : undefined}
@@ -185,7 +187,13 @@ export function CompanyKnowledgePanel({ companyId }: { companyId: string }) {
                           aria-describedby={readerRolesHintId}
                           checked={checked}
                           disabled={busy || (readerRoleLimitReached && !checked)}
-                          onChange={(event) => toggleReaderRole(role_id, event.target.checked)}
+                          onChange={(event) => {
+                            const checkbox = event.currentTarget;
+                            if (!checkbox.checked && readerRoleLimitExceeded && checkbox.ownerDocument.activeElement === checkbox) {
+                              readerRolesInputRef.current?.focus();
+                            }
+                            toggleReaderRole(role_id, checkbox.checked);
+                          }}
                           onKeyDown={(event) => {
                             if (event.key !== "Escape") return;
                             event.preventDefault();
