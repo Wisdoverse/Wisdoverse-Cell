@@ -694,6 +694,157 @@
         "title": "ArtifactType",
         "type": "string"
       },
+      "BudgetHold": {
+        "properties": {
+          "attempt_id": {
+            "title": "Attempt Id",
+            "type": "string"
+          },
+          "budget_id": {
+            "title": "Budget Id",
+            "type": "string"
+          },
+          "company_id": {
+            "title": "Company Id",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "estimated_cost_usd": {
+            "title": "Estimated Cost Usd",
+            "type": "number"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "source_agent_id": {
+            "title": "Source Agent Id",
+            "type": "string"
+          },
+          "state": {
+            "default": "open",
+            "enum": [
+              "open",
+              "charged",
+              "released"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "trace_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trace Id"
+          },
+          "usage_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usage Id"
+          }
+        },
+        "required": [
+          "attempt_id",
+          "company_id",
+          "budget_id",
+          "estimated_cost_usd",
+          "model",
+          "source_agent_id",
+          "run_id",
+          "trace_id",
+          "created_at"
+        ],
+        "title": "BudgetHold",
+        "type": "object"
+      },
+      "BudgetHoldListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/BudgetHold"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "BudgetHoldListResponse",
+        "type": "object"
+      },
+      "BudgetHoldReceipt": {
+        "properties": {
+          "attempt_id": {
+            "title": "Attempt Id",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "charged",
+              "released"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "usage_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usage Id"
+          }
+        },
+        "required": [
+          "attempt_id",
+          "state",
+          "usage_id"
+        ],
+        "title": "BudgetHoldReceipt",
+        "type": "object"
+      },
       "BudgetPeriod": {
         "enum": [
           "daily",
@@ -3880,6 +4031,223 @@
           }
         },
         "summary": "Export Audit",
+        "tags": [
+          "control-plane"
+        ]
+      }
+    },
+    "/api/v1/control-plane/budgets/holds": {
+      "get": {
+        "operationId": "list_budget_holds_api_v1_control_plane_budgets_holds_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "company_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 48,
+                  "minLength": 1,
+                  "pattern": "^[^\\x00]+$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Company Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "pattern": "^[^\\x00]+$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetHoldListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Budget Holds",
+        "tags": [
+          "control-plane"
+        ]
+      }
+    },
+    "/api/v1/control-plane/budgets/holds/{attempt_id}/reconcile": {
+      "post": {
+        "operationId": "reconcile_budget_hold_api_v1_control_plane_budgets_holds__attempt_id__reconcile_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "attempt_id",
+            "required": true,
+            "schema": {
+              "title": "Attempt Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "company_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Company Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "action": {
+                    "enum": [
+                      "charge",
+                      "release"
+                    ],
+                    "title": "Action",
+                    "type": "string"
+                  },
+                  "company_id": {
+                    "maxLength": 48,
+                    "minLength": 1,
+                    "title": "Company Id",
+                    "type": "string"
+                  },
+                  "cost_usd": {
+                    "anyOf": [
+                      {
+                        "minimum": 0,
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Cost Usd"
+                  },
+                  "dispatcher_stopped": {
+                    "const": true,
+                    "title": "Dispatcher Stopped",
+                    "type": "boolean"
+                  },
+                  "evidence_ref": {
+                    "minLength": 1,
+                    "title": "Evidence Ref",
+                    "type": "string"
+                  },
+                  "input_tokens": {
+                    "default": 0,
+                    "exclusiveMaximum": 2147483648,
+                    "minimum": 0,
+                    "title": "Input Tokens",
+                    "type": "integer"
+                  },
+                  "output_tokens": {
+                    "default": 0,
+                    "exclusiveMaximum": 2147483648,
+                    "minimum": 0,
+                    "title": "Output Tokens",
+                    "type": "integer"
+                  },
+                  "reason": {
+                    "minLength": 1,
+                    "title": "Reason",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "company_id",
+                  "action",
+                  "reason",
+                  "evidence_ref",
+                  "dispatcher_stopped"
+                ],
+                "title": "BudgetHoldReconcileRequest",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetHoldReceipt"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Reconcile Budget Hold",
         "tags": [
           "control-plane"
         ]

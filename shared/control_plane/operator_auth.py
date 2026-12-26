@@ -91,6 +91,11 @@ async def require_operator(request: Request) -> OperatorPrincipal:
     return principal
 
 
+def _route_path(request: Request) -> str:
+    path = getattr(request.scope.get("route"), "path", None)
+    return path if isinstance(path, str) else request.url.path
+
+
 def _action(method: str, path: str) -> str:
     if path.endswith("/retention"):
         return "audit:retention"
@@ -132,9 +137,10 @@ async def authorize_control_plane_request(request: Request) -> AsyncGenerator[No
         or body.get("company_id")
         or settings.control_plane_company_id
     )
-    principal.require(_action(request.method, request.url.path), str(company_id))
+    path = _route_path(request)
+    principal.require(_action(request.method, path), str(company_id))
     # Cross-company directory and new-company creation are board capabilities.
-    if request.url.path.endswith("/companies") or "/company-templates/import" in request.url.path:
+    if path.endswith("/companies") or "/company-templates/import" in path:
         principal.require("company:directory", "*")
     token = _current_operator.set(principal)
     try:

@@ -239,7 +239,7 @@ A waiter cannot hold the lease or budget lock needed by that owner.
 This rules out the cycle above for these paths. It also serializes finalization until commit.
 Other writers, mixed versions and external effects fall outside this argument.
 
-The claim still locks the budget policy. It reads usage and active reservations in separate statements.
+The claim still locks the budget policy. It reads charges and open call holds together, then reads active execution reservations separately.
 Without serialization, a settlement could move a reservation to usage between those reads.
 The first read would miss the charge and the second would miss the reservation.
 
@@ -286,9 +286,9 @@ They verify that the original reservation remains available for reconciliation a
 
 ## Model and tool budget decisions
 
-The optional model and tool guards compare the estimated cost with all recorded charges for the selected policy ID.
+Model and tool guards count recorded charges, open call holds and active execution reservations for the selected policy ID.
 The configured period selects the policy. It does not filter historical charges on this path.
-Execution claims use their own period window and include outstanding execution reservations.
+Execution claims apply their period window to charges. Both paths count outstanding reservations and holds until settlement or release.
 
 The [guard tests](../../tests/control_plane/test_budget_guard.py) cover exact limits, charge order, old charges, model restrictions and missing policies.
 For example, $0.10 plus $0.20 fits a $0.30 limit.
@@ -298,12 +298,18 @@ Both SQL adapters group equal prices and multiply their decimal values by the ro
 The guard adds the estimate before comparing the total with the limit.
 Use the decision and reason for enforcement. The reported floating-point amounts can round to the same value.
 
-Custom Python guard stores must implement `get_budget_usage_amount` and return a `BudgetAmount`.
+Custom guard stores must return a `BudgetAmount` from both `get_budget_usage_amount` and `get_outstanding_budget_amount`.
+Implement the [guard store protocol](../../shared/control_plane/budget_guard_ports.py) before enabling call reservations.
 Its `usd` field now holds a `Decimal`. Use `as_float()` at existing float boundaries.
 Conversion rejects infinity and positive amounts that would become zero.
 The SQL adapters retain `get_budget_usage_total` for callers that need a float.
 
 ### Local checks
+
+The [admission tests](../../tests/control_plane/test_budget_holds.py) queue two $0.10 calls behind one company lock.
+Both callers first read the $0.40 limit. A writer settles the $0.40 hold for $0.20 and lowers the limit to $0.30.
+After commit, exactly one call fits. After rollback, the original hold remains and neither call fits.
+Removing the policy refresh allowed both calls after commit.
 
 A rational arithmetic reference checked twelve charge histories in both orders against three adjacent limits on SQLite and PostgreSQL.
 Of 144 decisions, the previous implementation refused 13 valid calls and allowed 20 over budget.

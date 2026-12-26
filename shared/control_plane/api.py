@@ -7,6 +7,8 @@ from fastapi import APIRouter, Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.config import settings
+from shared.infra.budget_events import publish_budget_usage_recorded
+from shared.utils.logger import get_logger
 
 from .api_routes.agents import create_agent_router
 from .api_routes.approvals import create_approval_router
@@ -29,11 +31,31 @@ from .api_routes.retention import create_retention_router
 from .api_routes.runs import create_run_router
 from .api_routes.work_items import create_work_item_router
 from .database import control_plane_db_manager
-from .operator_auth import _action, authorize_control_plane_request, require_operator
+from .models import BudgetUsage
+from .operator_auth import _action, _route_path, authorize_control_plane_request, require_operator
 from .store_factory import ControlPlaneStores
 from .unit_of_work import ControlPlaneUnitOfWork
 
 SessionProvider = Callable[[], AbstractAsyncContextManager[AsyncSession]]
+logger = get_logger("control_plane.api")
+
+
+async def _publish_reconciled_budget_usage(usage: BudgetUsage, source_agent_id: str) -> None:
+    try:
+        await publish_budget_usage_recorded(
+            company_id=usage.company_id,
+            usage_id=usage.usage_id,
+            budget_id=usage.budget_id,
+            cost_usd=usage.cost_usd,
+            model=usage.model,
+            source_agent_id=source_agent_id,
+            input_tokens=usage.input_tokens,
+            output_tokens=usage.output_tokens,
+            run_id=usage.run_id,
+            trace_id=usage.trace_id,
+        )
+    except Exception:
+        logger.warning("budget_reconciliation_notification_failed", usage_id=usage.usage_id)
 
 
 def create_control_plane_router(
@@ -91,7 +113,7 @@ def create_control_plane_router(
             if identifier:
                 record = await lookup(identifier)
                 if record is not None:
-                    principal.require(_action(request.method, request.url.path), record.company_id)
+                    principal.require(_action(request.method, _route_path(request)), record.company_id)
 
     router.dependencies.append(Depends(authorize_resource))
 
@@ -190,6 +212,7 @@ def create_control_plane_router(
             get_stores=get_stores,
             get_uow=get_uow,
             resolve_company=resolve_company,
+            publish_usage=_publish_reconciled_budget_usage,
         )
     )
 

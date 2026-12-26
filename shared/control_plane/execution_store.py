@@ -8,7 +8,7 @@ from decimal import Decimal, localcontext
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.expression import ScalarSelect
 
@@ -16,7 +16,13 @@ from shared.schemas.event import EventTypes
 
 from .approval_store import SqlAlchemyControlPlaneApprovalStore
 from .audit_event_store import SqlAlchemyControlPlaneAuditEventStore
-from .budget_store import SqlAlchemyControlPlaneBudgetStore, accumulate_budget_groups
+from .budget_store import (
+    SqlAlchemyControlPlaneBudgetStore,
+    accumulate_budget_groups,
+    accumulate_execution_reservations,
+    budget_charge_groups,
+    open_call_hold_groups,
+)
 from .domain.agent_wakeup_adapter import (
     SCHEDULED_HEARTBEAT,
     AgentWakeupAdapterConfig,
@@ -492,29 +498,19 @@ class SqlAlchemyExecutionGovernanceStore:
         self, policies: list[BudgetPolicyTable], windows: dict[datetime, list[str]]
     ) -> dict[str, Decimal | None]:
         usage = BudgetUsageTable
-        reservation = ExecutionReservationTable
         totals: dict[str, Decimal | None] = dict.fromkeys(
             (policy.budget_id for policy in policies), Decimal(0)
         )
-        charges = (
-            select(usage.budget_id, usage.cost_usd, func.count())
-            .where(
-                or_(
-                    *(
-                        and_(usage.budget_id.in_(ids), usage.created_at >= start)
-                        for start, ids in windows.items()
-                    )
+        charges = budget_charge_groups(
+            or_(
+                *(
+                    and_(usage.budget_id.in_(ids), usage.created_at >= start)
+                    for start, ids in windows.items()
                 )
             )
-            .group_by(usage.budget_id, usage.cost_usd)
         )
-        held = (
-            select(reservation.budget_id, reservation.amount_usd, func.count())
-            .where(reservation.budget_id.in_(totals), reservation.state == "reserved")
-            .group_by(reservation.budget_id, reservation.amount_usd)
-        )
-        for statement in (charges, held):
-            await accumulate_budget_groups(self._session, statement, totals)
+        await accumulate_budget_groups(self._session, charges.union_all(open_call_hold_groups(totals)), totals)
+        await accumulate_execution_reservations(self._session, totals)
         return totals
 
     async def _heartbeat_review(

@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from decimal import Decimal, InvalidOperation, localcontext
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, Select, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.selectable import ExecutableReturnsRows
@@ -18,6 +19,7 @@ from .domain.budget_amount import BUDGET_AMOUNT_CONTEXT, BudgetAmount
 from .domain.budget_policy import BUDGET_POLICY_STATUS_ACTIVE
 from .domain.budget_usage import BudgetUsage as BudgetUsageAggregate
 from .domain_records import budget_policy_record, budget_usage_record
+from .execution_models import ExecutionReservationTable
 from .models import (
     AuditEvent,
     BudgetPeriod,
@@ -27,7 +29,25 @@ from .models import (
     CompanyContext,
 )
 from .store_utils import model_values, now_utc, to_db_value
-from .tables import BudgetPolicyTable, BudgetUsageTable, CompanyContextTable
+from .tables import BudgetHoldTable, BudgetPolicyTable, BudgetUsageTable, CompanyContextTable
+
+
+def budget_charge_groups(predicate: ColumnElement[bool]) -> Select:
+    usage = BudgetUsageTable
+    return (
+        select(usage.budget_id, usage.cost_usd, func.count())
+        .where(predicate)
+        .group_by(usage.budget_id, usage.cost_usd)
+    )
+
+
+def open_call_hold_groups(budget_ids: Iterable[str]) -> Select:
+    hold = BudgetHoldTable
+    return (
+        select(hold.budget_id, hold.estimated_cost_usd, func.count())
+        .where(hold.budget_id.in_(budget_ids), hold.state == "open")
+        .group_by(hold.budget_id, hold.estimated_cost_usd)
+    )
 
 
 async def accumulate_budget_groups(
@@ -38,7 +58,7 @@ async def accumulate_budget_groups(
     result = await session.stream(statement.execution_options(yield_per=512))
     try:
         with localcontext(BUDGET_AMOUNT_CONTEXT):
-            async for budget_id, amount, count in result.tuples():
+            async for budget_id, amount, count in result:
                 total = totals[budget_id]
                 if total is None:
                     continue
@@ -52,6 +72,25 @@ async def accumulate_budget_groups(
                 )
     finally:
         await result.close()
+
+
+async def accumulate_execution_reservations(
+    session: AsyncSession, totals: dict[str, Decimal | None]
+) -> None:
+    reservation = ExecutionReservationTable
+    held = (
+        select(reservation.budget_id, reservation.amount_usd, func.count())
+        .where(reservation.budget_id.in_(totals), reservation.state == "reserved")
+        .group_by(reservation.budget_id, reservation.amount_usd)
+    )
+    await accumulate_budget_groups(session, held, totals)
+
+
+async def accumulate_outstanding_budget_amounts(
+    session: AsyncSession, totals: dict[str, Decimal | None]
+) -> None:
+    await accumulate_execution_reservations(session, totals)
+    await accumulate_budget_groups(session, open_call_hold_groups(totals), totals)
 
 
 class SqlAlchemyControlPlaneBudgetStore(ControlPlaneBudgetStore):
@@ -188,6 +227,20 @@ class SqlAlchemyControlPlaneBudgetStore(ControlPlaneBudgetStore):
         period: BudgetPeriod | str,
         scope_id: str | None = None,
     ) -> BudgetPolicy | None:
+        policies = await self.find_active_budget_policies(
+            company_id=company_id, scope=scope, scope_id=scope_id, period=period, limit=1
+        )
+        return policies[0] if policies else None
+
+    async def find_active_budget_policies(
+        self,
+        *,
+        company_id: CompanyId,
+        scope: BudgetScope | str,
+        period: BudgetPeriod | str,
+        scope_id: str | None,
+        limit: int,
+    ) -> list[BudgetPolicy]:
         query = select(BudgetPolicyTable).where(
             BudgetPolicyTable.company_id == company_id,
             BudgetPolicyTable.scope == to_db_value(scope),
@@ -201,11 +254,10 @@ class SqlAlchemyControlPlaneBudgetStore(ControlPlaneBudgetStore):
 
         result = await self._session.execute(
             query.order_by(BudgetPolicyTable.created_at.desc())
-            .limit(1)
+            .limit(limit)
             .execution_options(populate_existing=True)
         )
-        row = result.scalar_one_or_none()
-        return budget_policy_record(row) if row is not None else None
+        return [budget_policy_record(row) for row in result.scalars().all()]
 
     async def record_budget_usage(self, usage: BudgetUsage) -> BudgetUsage:
         aggregate = BudgetUsageAggregate.for_recording(usage)
@@ -237,12 +289,7 @@ class SqlAlchemyControlPlaneBudgetStore(ControlPlaneBudgetStore):
         return [budget_usage_record(row) for row in result.scalars().all()]
 
     async def get_budget_usage_amount(self, budget_id: str) -> BudgetAmount:
-        usage = BudgetUsageTable
-        charges = (
-            select(usage.budget_id, usage.cost_usd, func.count())
-            .where(usage.budget_id == budget_id)
-            .group_by(usage.budget_id, usage.cost_usd)
-        )
+        charges = budget_charge_groups(BudgetUsageTable.budget_id == budget_id)
         totals: dict[str, Decimal | None] = {budget_id: Decimal(0)}
         await accumulate_budget_groups(self._session, charges, totals)
         total = totals[budget_id]

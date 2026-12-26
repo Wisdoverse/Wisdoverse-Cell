@@ -251,6 +251,8 @@ Mounted at `/api/v1/control-plane` when `CONTROL_PLANE_ENABLED=true`.
 | `GET` | `/budgets/policies/{budget_id}` | Read one budget policy |
 | `PATCH` | `/budgets/policies/{budget_id}` | Update budget limit, threshold, status, model allowlist, or metadata |
 | `GET` | `/budgets/usage` | List budget usage records |
+| `GET` | `/budgets/holds` | List open call holds for a company |
+| `POST` | `/budgets/holds/{attempt_id}/reconcile` | Record a verified charge or release |
 | `POST` | `/executions/{run_id}/recover` | Close an expired execution after [operator reconciliation](../runbooks/product-governance.md#execution-decisions-and-recovery). Requires `execution:recover` in the same company. |
 | `GET` | `/audit-events` | List append-only audit events |
 | `GET` | `/timeline` | Merge audit, approval, and budget evidence |
@@ -435,6 +437,44 @@ Forbidden lifecycle transitions return `400 invalid_agent_status_transition`.
 runtime agents are deployed root agents such as requirement manager, PJM, QA,
 and Dev. Capability modules are support boundaries such as sync, analysis, and
 evolution.
+
+### Budget hold recovery
+
+A call hold reserves a model or tool estimate. The [recovery procedure](../runbooks/product-governance.md#recover-an-open-call-hold) covers operator evidence and rollout.
+`GET /budgets/holds` requires `control-plane:read` for the selected company.
+It returns `items` ordered by creation time and attempt ID, oldest first.
+`limit` defaults to 50 and accepts 1 through 100. Only open holds appear.
+Each full page returns the last attempt ID as `next_cursor`. A shorter page returns `null`.
+Pass the value as `cursor` to continue after that entry, even after settlement.
+An unknown cursor or one from another company returns HTTP 400 with `budget_hold_cursor_invalid`.
+Restart from the first page to find new holds created during a scan.
+
+`POST /budgets/holds/{attempt_id}/reconcile` requires an identified operator with `budget:write`.
+Reservation IDs use 1 to 64 ASCII letters, digits or characters from `-._~`.
+A single dot or double dot cannot identify a reservation.
+The matched route determines the required permission. Words inside the attempt ID do not change it.
+The development board fallback cannot reconcile a hold.
+The following synthetic request records a verified charge.
+
+```json
+{
+  "company_id": "cmp_example",
+  "action": "charge",
+  "cost_usd": 0.125,
+  "input_tokens": 64,
+  "output_tokens": 32,
+  "dispatcher_stopped": true,
+  "reason": "Matched the final invoice",
+  "evidence_ref": "receipt-42"
+}
+```
+
+A charge requires a nonnegative JSON amount that round-trips through the ledger.
+Optional token counts default to zero. A release must omit the amount and both counts.
+Both decisions require a nonblank reason and evidence reference. Set `dispatcher_stopped` to the literal `true`.
+The response includes `attempt_id`, `state` and `usage_id`. A release has no usage ID.
+An exact replay returns the same receipt. Changed settlement facts or a different actor return HTTP 409.
+Unknown attempts within the authorized company return HTTP 404. Invalid decisions and duplicate JSON fields return HTTP 422.
 
 ## Requirement Manager API
 
