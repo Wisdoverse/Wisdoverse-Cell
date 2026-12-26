@@ -3,7 +3,7 @@
 import asyncio
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.control_plane.audit_event_store import SqlAlchemyControlPlaneAuditEventStore
@@ -18,6 +18,7 @@ from shared.control_plane.domain.budget_policy import (
     BUDGET_POLICY_STATUS_PAUSED,
 )
 from shared.control_plane.models import BudgetPeriod, BudgetPolicy, BudgetScope, CompanyContext
+from shared.control_plane.tables import BudgetPolicyTable
 from shared.schemas.event import EventTypes
 from tests.control_plane.test_execution_governance import _postgres_schema_factory
 
@@ -123,6 +124,71 @@ async def test_postgres_budget_policy_writes_allow_only_one_active_policy(
         actual_audits = [(audit.action, audit.target_id) for audit in audits]
         assert sorted(actual_audits) == sorted(expected_audits)
         assert conflicted is commit_first
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pause_commits", [True, False], ids=["pause-commits", "pause-rolls-back"])
+async def test_postgres_budget_policy_limit_update_uses_committed_status(
+    pause_commits: bool,
+) -> None:
+    company_id = "cmp_budget_policy_stale_owner"
+    actor = "human:finance"
+    async with _postgres_schema_factory("test_budget_policy_stale_owner") as factory:
+        async with factory() as first, factory() as second:
+            store = SqlAlchemyControlPlaneBudgetStore(first)
+            policy = await create_budget_policy_with_audit(
+                store,
+                BudgetPolicy(
+                    company_id=company_id,
+                    scope=BudgetScope.COMPANY,
+                    period=BudgetPeriod.DAILY,
+                    limit_usd=20,
+                    status=BUDGET_POLICY_STATUS_ACTIVE,
+                ),
+                created_by=actor,
+            )
+            await first.commit()
+
+            pinned = await second.scalar(
+                select(BudgetPolicyTable).where(BudgetPolicyTable.budget_id == policy.budget_id)
+            )
+            assert pinned is not None
+            assert pinned.status == BUDGET_POLICY_STATUS_ACTIVE
+
+            await update_budget_policy_with_audit(
+                SqlAlchemyControlPlaneBudgetStore(first),
+                company_id=company_id,
+                budget_id=policy.budget_id,
+                status=BUDGET_POLICY_STATUS_PAUSED,
+                actor_id=actor,
+                changed_fields=["status"],
+            )
+            if pause_commits:
+                await first.commit()
+            else:
+                await first.rollback()
+
+            updated = await update_budget_policy_with_audit(
+                SqlAlchemyControlPlaneBudgetStore(second),
+                company_id=company_id,
+                budget_id=policy.budget_id,
+                limit_usd=35,
+                actor_id=actor,
+                changed_fields=["limit_usd"],
+            )
+            await second.commit()
+
+        async with factory() as reader:
+            durable = await SqlAlchemyControlPlaneBudgetStore(reader).get_budget_policy(
+                policy.budget_id
+            )
+
+    expected_status = BUDGET_POLICY_STATUS_PAUSED if pause_commits else BUDGET_POLICY_STATUS_ACTIVE
+    assert updated.status == expected_status
+    assert updated.limit_usd == 35
+    assert durable is not None
+    assert durable.status == expected_status
+    assert durable.limit_usd == 35
 
 
 @pytest.mark.asyncio
