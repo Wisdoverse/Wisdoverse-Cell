@@ -6,6 +6,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from pydantic import Field
+
 from shared.schemas.event import EventTypes
 
 from .domain.agent_prompt_config import AgentPromptConfigUpdated
@@ -51,6 +53,15 @@ class _AuditTarget:
     target_id: str
 
 
+class BudgetDomainAudit(AuditEvent):
+    """Audit record that carries a budget domain event until append."""
+
+    budget_event: BudgetPolicyCreated | BudgetPolicyUpdated | BudgetUsageRecorded = Field(
+        exclude=True,
+        repr=False,
+    )
+
+
 def audit_event_from_domain_event(
     event: ControlPlaneDomainEvent,
     context: DomainEventAuditContext,
@@ -59,8 +70,22 @@ def audit_event_from_domain_event(
     target = _audit_target_for(event)
     detail = clean_audit_detail(event.to_payload())
     detail["domain_event"] = event.event_name
-    detail.update(clean_audit_detail(context.detail))
-    return AuditEvent(
+    context_detail = clean_audit_detail(context.detail)
+    budget_event = (
+        event
+        if isinstance(event, BudgetPolicyCreated | BudgetPolicyUpdated | BudgetUsageRecorded)
+        else None
+    )
+    if budget_event is not None:
+        detail = context_detail | detail
+        if isinstance(budget_event, BudgetPolicyUpdated):
+            # Keep the resulting policy snapshot on the in-memory event.
+            for key in ("limit_usd", "warning_threshold", "model_allowlist"):
+                del detail[key]
+    else:
+        detail.update(context_detail)
+
+    audit_fields: dict[str, Any] = dict(
         company_id=detail["company_id"],
         action=target.action,
         target_type=target.target_type,
@@ -72,6 +97,9 @@ def audit_event_from_domain_event(
         work_item_id=context.work_item_id,
         detail=detail,
     )
+    if budget_event is not None:
+        return BudgetDomainAudit(budget_event=budget_event, **audit_fields)
+    return AuditEvent(**audit_fields)
 
 
 async def append_control_plane_domain_event_audits(
@@ -197,6 +225,7 @@ def _approval_action(status: ApprovalStatus) -> str:
 
 
 __all__ = [
+    "BudgetDomainAudit",
     "ControlPlaneDomainEventAuditStore",
     "DomainEventAuditContext",
     "append_control_plane_domain_event_audits",

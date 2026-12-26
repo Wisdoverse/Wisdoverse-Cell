@@ -182,6 +182,9 @@ class BudgetPolicyUpdated(ControlPlaneDomainEvent):
     scope: str
     scope_id: str | None
     period: str
+    limit_usd: float
+    warning_threshold: float
+    model_allowlist: tuple[str, ...]
     from_status: BudgetPolicyStatus
     to_status: BudgetPolicyStatus
     changed_fields: tuple[str, ...]
@@ -261,6 +264,9 @@ class BudgetPolicy:
                 scope=_record_value(self.record.scope),
                 scope_id=self.record.scope_id,
                 period=_record_value(self.record.period),
+                limit_usd=self.record.limit_usd,
+                warning_threshold=self.record.warning_threshold,
+                model_allowlist=tuple(self.record.model_allowlist),
                 from_status=previous_status,
                 to_status=self.status,
                 changed_fields=tuple(sorted(changed_fields)),
