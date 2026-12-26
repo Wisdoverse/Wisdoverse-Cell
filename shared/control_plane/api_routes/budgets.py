@@ -141,6 +141,13 @@ class BudgetPolicyUpdateRequest(BaseModel):
         return self
 
 
+def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    values = dict(pairs)
+    if len(values) != len(pairs):
+        raise ValueError("duplicate JSON key")
+    return values
+
+
 class BudgetHoldReconcileRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -246,10 +253,14 @@ def create_budget_router(
         if not actor_id or actor_id != actor_id.strip() or actor_id == "development:board":
             raise_control_plane_api_error(status_code=403, detail="budget_hold_operator_required")
 
-        # Validate locally to keep private input out of automatic validation errors.
+        # Preserve exact amounts and keep private input out of automatic validation errors.
         try:
-            raw = await request.json()
-        except ValueError:
+            raw = json.loads(
+                await request.body(),
+                parse_float=Decimal,
+                object_pairs_hook=_reject_duplicate_json_keys,
+            )
+        except (ValueError, InvalidOperation):
             raw = None
         if not isinstance(raw, dict):
             raise_control_plane_api_error(
@@ -268,10 +279,7 @@ def create_budget_router(
                 )
         body: BudgetHoldReconcileRequest | None
         try:
-            # Preserve the JSON amount until its precision has been checked.
-            body = BudgetHoldReconcileRequest.model_validate(
-                json.loads(await request.body(), parse_float=Decimal),
-            )
+            body = BudgetHoldReconcileRequest.model_validate(raw)
         except (ValueError, InvalidOperation):
             body = None
         if body is None:
