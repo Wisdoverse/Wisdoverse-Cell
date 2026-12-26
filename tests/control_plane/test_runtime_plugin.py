@@ -12,7 +12,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.app.plugins.control_plane import ControlPlanePlugin
 from shared.control_plane.agent_catalog import ORGANIZATION_ROLE_TEMPLATES, RUNTIME_MODULES
-from shared.control_plane.context import get_current_run_context
+from shared.control_plane.context import (
+    ControlPlaneRunContext,
+    get_current_run_context,
+    reset_current_run_context,
+    set_current_run_context,
+)
 from shared.control_plane.tables import (
     AgentRoleTable,
     AgentRunTable,
@@ -188,7 +193,8 @@ async def test_records_failed_event_run_and_reraises(db_session: AsyncSession):
 
 
 @pytest.mark.asyncio
-async def test_control_plane_failure_is_fail_open_by_default(db_session: AsyncSession):
+@pytest.mark.parametrize("nested", [False, True])
+async def test_control_plane_failure_is_fail_open_by_default(db_session: AsyncSession, nested):
     @asynccontextmanager
     async def broken_provider():
         raise RuntimeError("db unavailable")
@@ -206,9 +212,18 @@ async def test_control_plane_failure_is_fail_open_by_default(db_session: AsyncSe
         trace_id="trace_fail_open",
     )
 
-    output_events = await wrapped.handle_event(event)
+    outer = ControlPlaneRunContext("cmp_test", "run_outer", wrapped.agent_id)
+    token = set_current_run_context(outer) if nested else None
+    try:
+        output_events = await wrapped.handle_event(event)
+        if nested:
+            assert get_current_run_context() is outer
+    finally:
+        if token is not None:
+            reset_current_run_context(token)
 
     assert len(output_events) == 1
+    assert output_events[0].payload["run_id"] is None
     assert await _runs(db_session) == []
 
 
