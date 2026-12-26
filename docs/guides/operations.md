@@ -662,6 +662,26 @@ The per-runtime cutover described in
 will replace this single round-trip with per-runtime
 `make migrate-<runtime>` targets.
 
+### 9.2 Run evidence indexes
+
+Revision `20261226_run_evidence_indexes` builds three partial indexes in
+one transaction. On PostgreSQL, the builds block writers until commit.
+Dropping the indexes can block readers too.
+
+1. Rehearse the upgrade and downgrade on a representative backup.
+2. Check free space and long-running transactions.
+3. Drain writers during a maintenance window.
+4. Set session lock and statement timeouts for the approved window.
+5. Apply the migration through the existing Alembic job.
+6. Check the revision and all three [index definitions](../../migrations/versions/20261226_run_evidence_indexes.py).
+7. Verify a run with known approvals, charges and audit events before resuming traffic.
+
+After an error, check the active revision and index names before retrying.
+An interrupted upgrade should leave the previous revision intact.
+Resolve any conflicting index through the database owner.
+The immediate predecessor is `20261225_sync_projection_target`.
+The downgrade removes the three indexes and keeps the evidence rows.
+
 ## 10. Control Plane Operations
 
 The control-plane ledger is opt-in until migrations are applied and the operator
