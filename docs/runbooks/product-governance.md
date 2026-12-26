@@ -45,6 +45,8 @@ The effect remains uncertain. A zero-exit process with an invalid result records
 When a run or retry requires approval, the workbench refreshes work items and approvals.
 Open Approvals. Check the company, work item and owner before approving.
 Return to the work item. Select Run work to submit the approved request.
+An executor configuration change can require a replacement review for the same key.
+Check the latest request before resubmitting.
 The workbench excludes approvals already used by an execution.
 
 For a heartbeat that requires review, open the current scheduler request in Approvals.

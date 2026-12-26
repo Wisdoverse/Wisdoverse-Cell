@@ -1174,17 +1174,31 @@ function WorkItemActions({ workbench, openDeliveryEvidence }: { workbench: Workb
   const busy = workbench.workItemAction === item.work_item_id;
   const acceptedArtifactId = item.metadata.accepted_artifact_id;
   const canClose = typeof acceptedArtifactId === "string" && acceptedArtifactId.length > 0;
-  const availableApprovals = workbench.approvals.filter(
-    (approval) => approval.status === "approved" &&
-      approval.company_id === item.company_id &&
-      approval.work_item_id === item.work_item_id &&
-      approval.source_agent_id === item.owner_agent_id &&
-      !Object.hasOwn(approval.metadata, "consumed_execution_id"),
-  );
-  const approvedForItem = availableApprovals.length > 0;
-  const approvedExecutionKey = availableApprovals.find(
-    (approval) => typeof approval.metadata.execution_key === "string" && approval.metadata.execution_key.length > 0,
-  )?.metadata.execution_key as string | undefined;
+  const consumedKeys = new Set<string>();
+  const latestReviews = new Map<string, ControlPlaneApproval>();
+  let approvedWithoutKey = false;
+  for (const approval of workbench.approvals) {
+    if (
+      approval.company_id !== item.company_id ||
+      approval.work_item_id !== item.work_item_id ||
+      approval.source_agent_id !== item.owner_agent_id
+    ) continue;
+
+    const key = approval.metadata.execution_key;
+    const consumed = Object.hasOwn(approval.metadata, "consumed_execution_id");
+    if (typeof key !== "string" || !key) {
+      approvedWithoutKey ||= approval.status === "approved" && !consumed;
+      continue;
+    }
+    if (consumed) consumedKeys.add(key);
+    const latest = latestReviews.get(key);
+    if (!latest || Date.parse(approval.created_at) > Date.parse(latest.created_at)) {
+      latestReviews.set(key, approval);
+    }
+  }
+  const approvedExecutionKey = [...latestReviews].find(
+    ([key, review]) => review.status === "approved" && !consumedKeys.has(key),
+  )?.[0];
   const approvalPending = item.status === "awaiting_approval";
   const canRun = item.status === "ready" || item.status === "queued" || (approvalPending && Boolean(approvedExecutionKey));
   const canRetry = item.status === "failed";
@@ -1213,7 +1227,7 @@ function WorkItemActions({ workbench, openDeliveryEvidence }: { workbench: Workb
         {canClose && item.status !== "completed" && <Button variant="outline" size="sm" disabled={busy} onClick={() => void workbench.closeWorkItem(item.work_item_id, { company_id: item.company_id, actor_id: "human:operator", reason: t("acceptedArtifactCloseReason") }).catch(() => undefined)}><Check className="size-4" />{t("closeWork")}</Button>}
       </div>
       {item.status !== "blocked" && item.status !== "completed" && <Input aria-label={t("actionReason")} value={reason} onChange={(event) => setReason(event.target.value)} placeholder={t("blockReasonPlaceholder")} />}
-      {approvalPending && <p role="status" className="text-sm text-amber-700">{approvedExecutionKey ? t("approvedExecutionBound") : approvedForItem ? t("approvedExecutionKeyMissing") : t("approvalRequiredState")}</p>}
+      {approvalPending && <p role="status" className="text-sm text-amber-700">{approvedExecutionKey ? t("approvedExecutionBound") : approvedWithoutKey ? t("approvedExecutionKeyMissing") : t("approvalRequiredState")}</p>}
       {parentScope && <ParentDeliveryReview key={[parentScope.work_item_id, parentScope.intake_run_id, parentScope.parent_wp_id].join(":")}
         scope={parentScope} onSelectEvidence={openDeliveryEvidence} />}
       {nativeScope && showIntake && (
