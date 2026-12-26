@@ -205,11 +205,14 @@ async def test_outcome_rate_counts_current_reviews_on_the_latest_run(
     ])
     await cost_session.flush()
     work_row.goal_id = run_row.goal_id = goal.goal_id
+    earlier = _run(
+        COMPANY, "run-reviewed-older", run.started_at - timedelta(seconds=1), cost=0,
+        work_item_id=work.work_item_id,
+    )
     cost_session.add_all([
         _run(COMPANY, "run-in-progress", run.started_at, cost=0, status="running",
              work_item_id="work-in-progress"),
-        _run(COMPANY, "run-reviewed-older", run.started_at - timedelta(seconds=1), cost=0,
-             work_item_id=work.work_item_id),
+        earlier,
     ])
     await cost_session.flush()
     assert (await store.get_metrics(COMPANY))["work_items"]["accepted"] == 0
@@ -245,11 +248,21 @@ async def test_outcome_rate_counts_current_reviews_on_the_latest_run(
     await cost_session.flush()
     await review("rejected")
     rejected = accepted | {"accepted": 0, "acceptance_rate": 0, "rejected": 1}
+    unreviewed = rejected | {"rejected": 0}
     assert (await store.get_metrics(COMPANY))["work_items"] == rejected
 
+    review_metadata = work_row.metadata_json
+    work_row.metadata_json = {}
+    await cost_session.flush()
+    assert (await store.get_metrics(COMPANY))["work_items"] == rejected
+    for pointer in ("last_outcome_review_id", "acceptance_id"):
+        work_row.metadata_json = {pointer: "unrelated"}
+        await cost_session.flush()
+        assert (await store.get_metrics(COMPANY))["work_items"] == unreviewed, pointer
+    work_row.metadata_json = review_metadata
     artifact_row.content_hash = "changed-after-review"
     await cost_session.flush()
-    assert (await store.get_metrics(COMPANY))["work_items"] == (rejected | {"rejected": 0})
+    assert (await store.get_metrics(COMPANY))["work_items"] == unreviewed
 
     artifact_row.content_hash = artifact.content_hash
     work_row.status = "cancelled"
@@ -260,14 +273,28 @@ async def test_outcome_rate_counts_current_reviews_on_the_latest_run(
 
     work_row.status = "blocked"
     retry = _run(
-        COMPANY, "run-reviewed-retry", run.started_at, cost=0, status="running",
+        COMPANY, "run-retry", run.started_at, cost=0, status="running",
         work_item_id=work.work_item_id,
     )
     retry.goal_id = goal.goal_id
     retry.completed_at = None
     cost_session.add(retry)
     await cost_session.flush()
-    assert (await store.get_metrics(COMPANY))["work_items"] == (rejected | {"rejected": 0})
+    assert (await store.get_metrics(COMPANY))["work_items"] == rejected
+
+    earlier.started_at = run.started_at
+    await cost_session.flush()
+    assert (await store.get_metrics(COMPANY))["work_items"] == unreviewed
+
+    earlier.started_at = run.started_at - timedelta(seconds=1)
+    retry.started_at = run.started_at + timedelta(seconds=1)
+    await cost_session.flush()
+    assert (await store.get_metrics(COMPANY))["work_items"] == unreviewed
+    retry.status = "succeeded"
+    retry.completed_at = retry.started_at + timedelta(seconds=5)
+    work_row.metadata_json = {}
+    await cost_session.flush()
+    assert (await store.get_metrics(COMPANY))["work_items"] == unreviewed
 
 
 @pytest.mark.asyncio
@@ -302,16 +329,45 @@ async def test_approval_blocks_count_distinct_work_before_dispatch(cost_session:
         assert counts["attempted"] == 0 and counts["acceptance_rate"] is None
         return counts["approval_blocked"]
 
-    assert await blocked() == 2
+    assert await blocked() == 1
     first.status = "approved"
     second.expires_at = now
-    assert await blocked() == 1
-    wbs.status = "rejected"
     assert await blocked() == 0
+    wbs.status = "rejected"
     second.expires_at = now + timedelta(hours=1)
     execution.owner_agent_id = "replacement"
     assert await blocked() == 0
-    execution.owner_agent_id = "agent-test"
+
+    legacy = second.metadata_json
+    identity = {"company_id": COMPANY, "work_item_id": execution.work_item_id}
+    for owner in ("replacement", None):
+        execution.owner_agent_id = owner
+        second.metadata_json = legacy | {
+            "reviewed_parameters": {"work_item": identity | {"owner_agent_id": owner}},
+        }
+        assert await blocked() == 1, owner
+        execution.owner_agent_id = second.source_agent_id
+        assert await blocked() == 0, owner
+
+    snapshot = identity | {"owner_agent_id": execution.owner_agent_id}
+    for key, value in (("company_id", OTHER_COMPANY), ("work_item_id", plan.work_item_id)):
+        second.metadata_json = legacy | {
+            "reviewed_parameters": {"work_item": snapshot | {key: value}},
+        }
+        assert await blocked() == 0, key
+
+    reviewed = legacy | {"reviewed_parameters": {"work_item": snapshot}}
+    second.metadata_json = reviewed
+    assert await blocked() == 1
+    for marker in (
+        {"consumed_execution_id": "exec-prior"},
+        {"execution_namespace": "scheduled_heartbeat"},
+        {"heartbeat_review_version": 1},
+        wbs.metadata_json,
+    ):
+        second.metadata_json = reviewed | marker
+        assert await blocked() == 0, marker
+    second.metadata_json = reviewed
     execution.status = "cancelled"
     assert await blocked() == 0
 

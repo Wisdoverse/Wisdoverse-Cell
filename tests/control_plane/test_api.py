@@ -2833,6 +2833,7 @@ async def test_operator_confirms_native_wbs_review(
 ):
     client, review = native_wbs_review
     uri = f"approvals/{review.approval_id}/approve"
+    company = {"company_id": review.company_id}
     confirmation = {"reviewed_intent_hash": _WBS_INTENT_HASH, "resolved_by": _WBS_SUBMITTED_VALUE}
     grants = json.loads(settings.control_plane_operators_json)
     grants[0]["scopes"] = ["control-plane:read"]
@@ -2846,10 +2847,16 @@ async def test_operator_confirms_native_wbs_review(
         forbidden = await client.post(uri, json=confirmation)
         assert forbidden.status_code == 403
         assert forbidden.json()["detail"] == "operator_scope_denied"
+        metrics = await client.get("operating-metrics", params=company)
+        assert metrics.status_code == 200
+        assert metrics.json()["work_items"]["approval_blocked"] == 1
 
     approved = await client.post(uri, json=confirmation)
     assert approved.status_code == 200
     assert approved.json() == {"approval_id": review.approval_id, "status": "approved", "approved": True}
+    metrics = await client.get("operating-metrics", params=company)
+    assert metrics.status_code == 200
+    assert metrics.json()["work_items"]["approval_blocked"] == 0
 
     duplicate = await client.post(uri, json=confirmation)
     assert duplicate.status_code == 400
@@ -2987,6 +2994,13 @@ async def test_native_wbs_review_denies_invalid_confirmation(
     assert audit["detail"] == {"reason": "native_wbs_review_mismatch"}
     assert _WBS_SUBMITTED_VALUE not in json.dumps(audit)
     assert _WBS_STORY_SUBJECT not in json.dumps(audit)
+    if case in {
+        "missing_lineage", "wrong_trace", "wrong_work_item", "wrong_run_owner", "failed_intake",
+        "consumed", "mixed", "missing_snapshot", "wrong_source", "wrong_requester", "wrong_category", "expired",
+    }:
+        metrics = await client.get("operating-metrics", params={"company_id": review.company_id})
+        assert metrics.status_code == 200
+        assert metrics.json()["work_items"]["approval_blocked"] == 0
     if case == "expired":
         rejected = await client.post(f"approvals/{approval_id}/reject", json={})
         assert rejected.status_code == 200
