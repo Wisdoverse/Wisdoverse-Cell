@@ -4,6 +4,7 @@ import hashlib
 import json
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime
+from itertools import product
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,7 @@ import pytest_asyncio
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from httpx import ASGITransport, AsyncClient
+from jsonschema import Draft202012Validator
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from starlette.exceptions import HTTPException
@@ -159,6 +161,36 @@ async def test_budget_hold_list_is_available(client: AsyncClient) -> None:
     missing = await client.post(RECONCILE, json=RELEASE)
     assert missing.status_code == 404
     assert missing.json()["detail"] == "budget_hold_not_found"
+
+
+@pytest.mark.asyncio
+async def test_budget_hold_reconcile_openapi_usage_rules(client: AsyncClient) -> None:
+    response = await client.get("/openapi.json")
+    assert response.status_code == 200
+    openapi = response.json()
+    operation = openapi["paths"][f"{HOLDS}/{{attempt_id}}/reconcile"]["post"]
+    schema = operation["requestBody"]["content"]["application/json"]["schema"]
+    validator = Draft202012Validator({"components": openapi["components"], **schema})
+
+    costs = {
+        "absent": {},
+        "zero": {"cost_usd": 0},
+        "positive": {"cost_usd": 0.25},
+        "null": {"cost_usd": None},
+    }
+    token_cases = (
+        {}, {"input_tokens": 0}, {"output_tokens": 0}, {"input_tokens": 0, "output_tokens": 0},
+    )
+    accepted = set()
+    for action, (cost, cost_fields), tokens in product(
+        ("release", "charge"), costs.items(), token_cases,
+    ):
+        if validator.is_valid(RELEASE | {"action": action} | cost_fields | tokens):
+            accepted.add((action, cost, tuple(tokens)))
+
+    assert accepted == {("release", "absent", ())} | {
+        ("charge", cost, tuple(tokens)) for cost, tokens in product(("zero", "positive"), token_cases)
+    }
 
 
 @pytest.mark.asyncio

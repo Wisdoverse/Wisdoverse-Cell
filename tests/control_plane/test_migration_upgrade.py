@@ -1,8 +1,10 @@
 """SQLite migration and schema smoke tests for the control-plane ledger."""
 
+from datetime import datetime
 from importlib import import_module
 from unittest.mock import patch
 
+import pytest
 from alembic.operations import Operations
 from alembic.runtime.migration import MigrationContext
 from sqlalchemy import create_engine, inspect, select
@@ -146,6 +148,40 @@ def test_budget_holds_migration_preserves_ledger_and_matches_metadata():
             and foreign_key["referred_table"] == "control_plane_budget_usage"
             for foreign_key in inspector.get_foreign_keys(holds.name)
         )
+
+        policies = control_plane_metadata.tables["control_plane_budget_policies"]
+        connection.execute(
+            policies.insert(),
+            {
+                "budget_id": "b1",
+                "company_id": "c1",
+                "scope": "company",
+                "period": "monthly",
+                "limit_usd": 100,
+                "created_at": datetime(2026, 1, 1),
+                "updated_at": datetime(2026, 1, 1),
+            },
+        )
+        connection.execute(
+            holds.insert(),
+            {
+                "attempt_id": "h1",
+                "company_id": "c1",
+                "budget_id": "b1",
+                "estimated_cost_usd": 1,
+                "model": "model",
+                "source_agent_id": "agent",
+                "state": "open",
+                "created_at": datetime(2026, 1, 1),
+            },
+        )
+        hold_rows = connection.execute(select(holds)).all()
+        with patch.object(migration, "op", operations), pytest.raises(
+            RuntimeError, match="Cannot remove the populated budget hold ledger"
+        ):
+            migration.downgrade()
+        assert connection.execute(select(holds)).all() == hold_rows
+        assert connection.execute(select(companies)).all() == company_rows
 
 
 def test_control_plane_migration_upgrades_clean_database():

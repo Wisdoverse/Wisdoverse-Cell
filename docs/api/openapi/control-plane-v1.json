@@ -4154,6 +4154,31 @@
             "application/json": {
               "schema": {
                 "additionalProperties": false,
+                "oneOf": [
+                  {
+                    "properties": {
+                      "action": {
+                        "const": "charge"
+                      },
+                      "cost_usd": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "cost_usd"
+                    ]
+                  },
+                  {
+                    "properties": {
+                      "action": {
+                        "const": "release"
+                      },
+                      "cost_usd": false,
+                      "input_tokens": false,
+                      "output_tokens": false
+                    }
+                  }
+                ],
                 "properties": {
                   "action": {
                     "enum": [
