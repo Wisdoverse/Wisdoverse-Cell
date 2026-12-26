@@ -45,7 +45,9 @@ export function readNativeWbsReview(
   if (
     Object.hasOwn(metadata, "heartbeat_review_version") ||
     metadata.execution_namespace === "scheduled_heartbeat" ||
+    Object.hasOwn(metadata, "execution_intent_hash") ||
     Object.hasOwn(metadata, "consumed_execution_id") ||
+    Object.hasOwn(metadata, "reviewed_intent_hash") ||
     approval.status !== "pending" ||
     approval.category !== "customer" ||
     approval.requested_by !== "agent:pjm-agent" ||
