@@ -264,9 +264,7 @@ class PaidAttempt:
 
         async with self._command(provider) as uow:
             store = uow.stores.budget_guard
-            if await store.lock_company(company) and await store.get_budget_hold_run(
-                company, self.source_agent_id, run_id
-            ):
+            if await store.get_budget_hold_run(company, self.source_agent_id, run_id):
                 await store.add_agent_run_usage(
                     run_id, cost_usd=amount, input_tokens=input_tokens, output_tokens=output_tokens
                 )
