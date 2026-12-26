@@ -4,16 +4,17 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use tracing::{info, warn};
-use tracing_subscriber::{fmt, EnvFilter};
+use tracing_subscriber::{filter::filter_fn, fmt, prelude::*, EnvFilter};
 use wisdoverse_cell_rust_gateway::{
     bitable_forward::{
         BitableActionForwarder, HttpBitableActionForwarder, NoopBitableActionForwarder,
     },
-    feishu_forward::{FeishuEventForwarder, HttpFeishuEventForwarder, NoopFeishuEventForwarder},
+    feishu_forward::{ChatAgent, HttpChatAgent},
     feishu_outbound::{FeishuApiClient, FeishuMessenger, NoopFeishuMessenger},
     pjm_forward::{HttpPjmActionForwarder, NoopPjmActionForwarder, PjmActionForwarder},
     requirement_client::RequirementClient,
     router_with_components,
+    routes::MAX_CHAT_TURNS,
     state::{GatewayStateStore, InMemoryStateStore, RedisStateStore},
     wecom_outbound::{NoopWecomMessenger, WecomApiClient, WecomMessenger},
     GatewayComponents, GatewayConfig,
@@ -28,51 +29,50 @@ async fn main() {
     let state_store = build_state_store(&config).await;
     let requirement_client = build_requirement_client(&config);
     let bitable_forwarder = build_bitable_forwarder(&config);
-    let feishu_forwarder = build_feishu_forwarder(&config);
+    let chat_agent = build_chat_agent(&config);
     let feishu_messenger = build_feishu_messenger(&config);
     let pjm_forwarder = build_pjm_forwarder(&config);
     let wecom_messenger = build_wecom_messenger(&config);
-    let app = router_with_components(
-        config.clone(),
-        state_store,
-        GatewayComponents {
-            requirement_client,
-            bitable_forwarder,
-            feishu_forwarder,
-            feishu_messenger,
-            pjm_forwarder,
-            wecom_messenger,
-        },
-    );
+    let components = GatewayComponents {
+        requirement_client,
+        bitable_forwarder,
+        chat_agent,
+        feishu_messenger,
+        pjm_forwarder,
+        wecom_messenger,
+        ..GatewayComponents::default()
+    };
+    let chat_turns = components.chat_turns.clone();
+    let app = router_with_components(config.clone(), state_store, components);
     let listener = tokio::net::TcpListener::bind(addr)
         .await
-        .expect("bind rust gateway listener");
+        .unwrap_or_else(|_| panic!("bind rust gateway listener"));
 
-    info!(
-        port = config.server_port,
-        ai_service_addr = %config.grpc_ai_service_addr,
-        "starting rust gateway"
-    );
+    info!(port = config.server_port, "starting rust gateway");
 
-    axum::serve(listener, app)
+    let server = axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
+        .await;
+    let _drained = chat_turns
+        .acquire_many(MAX_CHAT_TURNS)
         .await
-        .expect("run rust gateway");
+        .expect("drain Feishu private chat tasks");
+    server.unwrap_or_else(|_| panic!("run rust gateway"));
 }
 
 async fn build_state_store(config: &GatewayConfig) -> Arc<dyn GatewayStateStore> {
     match RedisStateStore::from_addr(&config.redis_addr) {
         Ok(store) => {
-            if let Err(err) = store.ping().await {
-                warn!(error = %err, redis_addr = %config.redis_addr, "redis unavailable, using in-memory gateway state");
+            if store.ping().await.is_err() {
+                warn!("redis unavailable, using in-memory gateway state");
                 Arc::new(InMemoryStateStore::new())
             } else {
-                info!(redis_addr = %config.redis_addr, "redis state store connected");
+                info!("redis state store connected");
                 Arc::new(store)
             }
         }
-        Err(err) => {
-            warn!(error = %err, redis_addr = %config.redis_addr, "redis configuration invalid, using in-memory gateway state");
+        Err(_) => {
+            warn!("redis configuration invalid, using in-memory gateway state");
             Arc::new(InMemoryStateStore::new())
         }
     }
@@ -82,19 +82,15 @@ fn build_requirement_client(config: &GatewayConfig) -> Option<RequirementClient>
     let timeout = config.grpc_timeout_duration();
     match RequirementClient::connect_lazy(&config.grpc_ai_service_addr, timeout) {
         Ok(client) => Some(client),
-        Err(err) => {
-            warn!(
-                error = %err,
-                ai_service_addr = %config.grpc_ai_service_addr,
-                "requirement gRPC client configuration invalid"
-            );
+        Err(_) => {
+            warn!("requirement gRPC client configuration invalid");
             None
         }
     }
 }
 
 fn build_feishu_messenger(config: &GatewayConfig) -> Arc<dyn FeishuMessenger> {
-    if config.feishu_app_id.is_empty() || config.feishu_app_secret.is_empty() {
+    if !has_feishu_app_credentials(config) {
         warn!("feishu outbound client is not configured");
         return Arc::new(NoopFeishuMessenger);
     }
@@ -106,16 +102,24 @@ fn build_feishu_messenger(config: &GatewayConfig) -> Arc<dyn FeishuMessenger> {
     ))
 }
 
-fn build_feishu_forwarder(config: &GatewayConfig) -> Arc<dyn FeishuEventForwarder> {
-    if config.feishu_chat_agent_addr.is_empty() {
-        warn!("feishu chat-agent forwarder is not configured");
-        return Arc::new(NoopFeishuEventForwarder);
+fn has_feishu_app_credentials(config: &GatewayConfig) -> bool {
+    !config.feishu_app_id.trim().is_empty() && !config.feishu_app_secret.trim().is_empty()
+}
+
+fn build_chat_agent(config: &GatewayConfig) -> Option<Arc<dyn ChatAgent>> {
+    if config.feishu_chat_agent_addr.trim().is_empty() {
+        warn!("Feishu Chat Agent is not configured");
+        return None;
+    }
+    if !has_feishu_app_credentials(config) {
+        return None;
     }
 
-    Arc::new(HttpFeishuEventForwarder::new(
-        config.feishu_chat_agent_addr.clone(),
+    Some(Arc::new(HttpChatAgent::new(
+        &config.feishu_chat_agent_addr,
         config.feishu_internal_service_key.clone(),
-    ))
+        env::var("PM_API_KEY").unwrap_or_default(),
+    )))
 }
 
 fn build_bitable_forwarder(config: &GatewayConfig) -> Arc<dyn BitableActionForwarder> {
@@ -154,10 +158,7 @@ fn build_wecom_messenger(config: &GatewayConfig) -> Arc<dyn WecomMessenger> {
     }
 
     let Ok(agent_id) = config.wecom_agent_id.parse::<u64>() else {
-        warn!(
-            agent_id = %config.wecom_agent_id,
-            "wecom outbound client has invalid agent id"
-        );
+        warn!("wecom outbound client has invalid agent id");
         return Arc::new(NoopWecomMessenger);
     };
 
@@ -174,18 +175,27 @@ fn init_tracing(config: &GatewayConfig) {
         .or_else(|_| EnvFilter::try_new(&config.log_level))
         .unwrap_or_else(|_| EnvFilter::new("info"));
 
-    let subscriber = fmt().with_env_filter(filter);
+    // Dependency events may contain request data or credentials.
+    let gateway_targets = filter_fn(|metadata| {
+        metadata
+            .target()
+            .strip_prefix(env!("CARGO_CRATE_NAME"))
+            .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with("::"))
+    });
+    let subscriber = tracing_subscriber::registry()
+        .with(gateway_targets)
+        .with(filter);
     if config.log_format.eq_ignore_ascii_case("json") {
-        subscriber.json().init();
+        subscriber.with(fmt::layer().json()).init();
     } else {
-        subscriber.init();
+        subscriber.with(fmt::layer()).init();
     }
 }
 
 async fn shutdown_signal() {
     let ctrl_c = async {
-        if let Err(err) = tokio::signal::ctrl_c().await {
-            warn!(error = %err, "failed to install ctrl-c handler");
+        if tokio::signal::ctrl_c().await.is_err() {
+            warn!("failed to install ctrl-c handler");
         }
     };
 
@@ -195,7 +205,7 @@ async fn shutdown_signal() {
             Ok(mut signal) => {
                 signal.recv().await;
             }
-            Err(err) => warn!(error = %err, "failed to install terminate handler"),
+            Err(_) => warn!("failed to install terminate handler"),
         }
     };
 
@@ -208,4 +218,22 @@ async fn shutdown_signal() {
     }
 
     info!("shutting down rust gateway");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{build_chat_agent, GatewayConfig};
+
+    #[test]
+    fn chat_agent_requires_feishu_app_credentials() {
+        let mut config = GatewayConfig::from_lookup(|_| None);
+        config.feishu_chat_agent_addr = "127.0.0.1:8013".to_owned();
+        assert!(build_chat_agent(&config).is_none());
+
+        config.feishu_app_id = "test-app".to_owned();
+        assert!(build_chat_agent(&config).is_none());
+
+        config.feishu_app_secret = "test-secret".to_owned();
+        assert!(build_chat_agent(&config).is_some());
+    }
 }

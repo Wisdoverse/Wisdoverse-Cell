@@ -2,8 +2,7 @@
 
 ## Status
 
-Accepted. Rust gateway is the only gateway runtime; the Go rollback path has
-been removed.
+Accepted. Rust owns the default edge routes. The Go rollback path has been removed.
 
 ## Context
 
@@ -73,12 +72,15 @@ text and markdown responses are also rendered in Rust and delivered through
 the WeCom `message/send` API with access-token caching. Feishu requirement
 card callbacks for confirm, reject, and list pagination now execute against
 the Python requirement gRPC service and preserve the gateway response shape for
-both v2 `card.action.trigger` and legacy `card_action` callbacks. Feishu
-messages that do not match a gateway-owned requirement command are forwarded
-to the Python chat gateway through the existing `/webhook/feishu` boundary
-with the internal service key header when configured; downstream non-2xx
-responses are surfaced as forwarding errors and logged on the Rust webhook
-path. Feishu PJM decomposition
+both v2 `card.action.trigger` and legacy `card_action` callbacks.
+
+The Rust gateway owns both Feishu webhook aliases.
+It sends signed private text outside requirement commands to `POST /api/v1/chat-agent/requests` on the configured Chat Agent.
+The normalized request uses `chat_user_assistant`, the original user and chat IDs, trace headers and both configured service credentials.
+The gateway sends a nonempty reply to that user's `open_id` as a plain text card with forwarding disabled.
+The [operator guide](../runbooks/product-governance.md#verify-private-feishu-replies) describes bounded delivery and recovery.
+
+Feishu PJM decomposition
 approval and rejection card callbacks now forward to the Python PJM agent
 through `/api/v1/pm/decompose/{wp_id}/{action}` with the same internal service
 key contract and return Rust-rendered result cards.
@@ -88,15 +90,15 @@ It passes the operator ID, proposal ID and both configured service credentials.
 It suppresses repeated confirmations from the same operator for 30 seconds when its cache is available.
 The [Chat Agent](../runbooks/product-governance.md#recover-a-bitable-decision) owns the pending proposal and consumes it before the decision takes effect.
 
-The Rust gateway now also propagates `X-Request-ID` and `X-Trace-ID`, generates
-missing IDs, and logs completed requests with `request_id`, `trace_id`, method,
-path, status, and latency fields. WeCom `template_card_event` callbacks now
-parse the Python adapter-compatible `EventKey` contract and execute
-requirement confirm, reject, list, and help actions through the Rust gateway;
-confirm and reject callbacks update the original WeCom template card through
-`message/update_template_card` when `ResponseCode` is present.
+The Rust gateway propagates `X-Request-ID` and `X-Trace-ID` and generates missing IDs.
+Its access log uses a gateway-generated ID for both `request_id` and `trace_id`.
+When the caller omits its request ID, the response uses that generated ID.
+Completion records include the route template, method, status, response size and elapsed time.
+Unknown routes and methods use `unmatched` and `OTHER`.
+The subscriber accepts only gateway events. Connection addresses and raw callback values stay out of these records.
 
-The Rust gateway is now the only gateway runtime.
+WeCom `template_card_event` callbacks parse the existing `EventKey` contract for requirement confirmation, rejection, listing and help.
+Confirmation and rejection update the original card through `message/update_template_card` when `ResponseCode` is present.
 
 The migration slice is verified by:
 

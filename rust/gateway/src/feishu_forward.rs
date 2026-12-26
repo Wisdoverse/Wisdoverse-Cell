@@ -1,190 +1,171 @@
 use async_trait::async_trait;
-use std::{error::Error, fmt, time::Duration};
+use serde::Serialize;
+use serde_json::Value;
+use std::time::Duration;
+
+use crate::RequestContext;
+
+const CHAT_REQUEST_PATH: &str = "/api/v1/chat-agent/requests";
+const MAX_RESPONSE_BYTES: usize = 32 * 1024;
+const MAX_REPLY_BYTES: usize = 4 * 1024;
 
 #[async_trait]
-pub trait FeishuEventForwarder: Send + Sync {
-    async fn forward(&self, body: &[u8]) -> Result<(), FeishuForwardError>;
+pub trait ChatAgent: Send + Sync {
+    async fn reply(
+        &self,
+        message: &str,
+        user_id: &str,
+        chat_id: &str,
+        context: &RequestContext,
+    ) -> Result<String, ChatError>;
 }
 
-#[derive(Clone, Default)]
-pub struct NoopFeishuEventForwarder;
-
-#[async_trait]
-impl FeishuEventForwarder for NoopFeishuEventForwarder {
-    async fn forward(&self, _body: &[u8]) -> Result<(), FeishuForwardError> {
-        Ok(())
-    }
-}
-
-#[derive(Clone)]
-pub struct HttpFeishuEventForwarder {
+pub struct HttpChatAgent {
     url: String,
     internal_key: String,
+    api_key: String,
     http: reqwest::Client,
 }
 
-impl HttpFeishuEventForwarder {
-    pub fn new(chat_agent_addr: impl Into<String>, internal_key: impl Into<String>) -> Self {
-        let chat_agent_addr = chat_agent_addr.into();
-        let base_url =
-            if chat_agent_addr.starts_with("http://") || chat_agent_addr.starts_with("https://") {
-                chat_agent_addr.trim_end_matches('/').to_string()
-            } else {
-                format!("http://{}", chat_agent_addr.trim_end_matches('/'))
-            };
+impl HttpChatAgent {
+    pub fn new(chat_agent_addr: &str, internal_key: String, api_key: String) -> Self {
+        let address = chat_agent_addr.trim_end_matches('/');
+        let scheme = if address.starts_with("http://") || address.starts_with("https://") {
+            ""
+        } else {
+            "http://"
+        };
 
         Self {
-            url: format!("{base_url}/webhook/feishu"),
-            internal_key: internal_key.into(),
+            url: format!("{scheme}{address}{CHAT_REQUEST_PATH}"),
+            internal_key,
+            api_key,
             http: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
                 .timeout(Duration::from_secs(30))
                 .build()
-                .expect("build Feishu forward HTTP client"),
+                .expect("build Chat Agent HTTP client"),
         }
     }
 }
 
 #[async_trait]
-impl FeishuEventForwarder for HttpFeishuEventForwarder {
-    async fn forward(&self, body: &[u8]) -> Result<(), FeishuForwardError> {
+impl ChatAgent for HttpChatAgent {
+    async fn reply(
+        &self,
+        message: &str,
+        user_id: &str,
+        chat_id: &str,
+        context: &RequestContext,
+    ) -> Result<String, ChatError> {
         let mut request = self
             .http
             .post(&self.url)
-            .header("content-type", "application/json")
-            .body(body.to_vec());
+            .header("x-request-id", &context.request_id)
+            .header("x-trace-id", &context.trace_id)
+            .json(&ChatRequest {
+                action: "chat_user_assistant",
+                message,
+                user_id,
+                user_name: "",
+                chat_id,
+                chat_type: "p2p",
+            });
 
-        if !self.internal_key.is_empty() {
-            request = request.header("x-internal-key", self.internal_key.as_str());
+        for (name, value) in [
+            ("x-internal-key", &self.internal_key),
+            ("x-api-key", &self.api_key),
+        ] {
+            if !value.is_empty() {
+                let mut header = reqwest::header::HeaderValue::from_str(value)
+                    .map_err(|_| ChatError::InvalidCredentials)?;
+                header.set_sensitive(true);
+                request = request.header(name, header);
+            }
         }
 
-        let response = request.send().await?;
+        let mut response = request.send().await.map_err(|_| ChatError::Http)?;
         let status = response.status();
         if !status.is_success() {
-            return Err(FeishuForwardError::Status(status.as_u16()));
+            return Err(ChatError::Status(status.as_u16()));
         }
-        Ok(())
+
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| ChatError::Http)? {
+            if chunk.len() > MAX_RESPONSE_BYTES - body.len() {
+                return Err(ChatError::ResponseTooLarge);
+            }
+            body.extend_from_slice(&chunk);
+        }
+        let payload: Value = serde_json::from_slice(&body).map_err(|_| ChatError::InvalidReply)?;
+        let reply = payload["reply"].as_str().ok_or(ChatError::InvalidReply)?;
+        let reply = reply.trim();
+        let mut end = reply.len().min(MAX_REPLY_BYTES);
+        while !reply.is_char_boundary(end) {
+            end -= 1;
+        }
+        Ok(reply[..end].to_owned())
     }
 }
 
-#[derive(Debug)]
-pub enum FeishuForwardError {
-    Http(reqwest::Error),
+#[derive(Serialize)]
+struct ChatRequest<'a> {
+    action: &'static str,
+    message: &'a str,
+    user_id: &'a str,
+    user_name: &'static str,
+    chat_id: &'a str,
+    chat_type: &'static str,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum ChatError {
+    InvalidCredentials,
+    Http,
     Status(u16),
-}
-
-impl fmt::Display for FeishuForwardError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Http(err) => write!(f, "feishu forward http error: {err}"),
-            Self::Status(status) => write!(f, "feishu forward returned HTTP {status}"),
-        }
-    }
-}
-
-impl Error for FeishuForwardError {}
-
-impl From<reqwest::Error> for FeishuForwardError {
-    fn from(value: reqwest::Error) -> Self {
-        Self::Http(value)
-    }
+    ResponseTooLarge,
+    InvalidReply,
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{FeishuEventForwarder, HttpFeishuEventForwarder};
-    use axum::{
-        body::Bytes,
-        extract::State,
-        http::{HeaderMap, StatusCode},
-        routing::post,
-        Router,
-    };
-    use std::{
-        net::SocketAddr,
-        sync::{Arc, Mutex},
-    };
-    use tokio::net::TcpListener;
+    use super::{ChatAgent, ChatError, HttpChatAgent, RequestContext, CHAT_REQUEST_PATH};
+    use axum::{response::Redirect, routing::post, Router};
+    use tokio::{net::TcpListener, sync::mpsc};
 
     #[tokio::test]
-    async fn forwards_raw_body_with_internal_key_header() {
-        let recorder = Arc::new(Mutex::new(RecordedForward::default()));
-        let addr = spawn_forward_recorder(recorder.clone()).await;
-        let forwarder = HttpFeishuEventForwarder::new(addr.to_string(), "secret-key");
-
-        forwarder
-            .forward(br#"{"type":"event_callback"}"#)
-            .await
-            .expect("forward event");
-
-        let recorded = recorder.lock().unwrap();
-        assert_eq!(recorded.internal_key, "secret-key");
-        assert_eq!(recorded.content_type, "application/json");
-        assert_eq!(recorded.body, br#"{"type":"event_callback"}"#);
-    }
-
-    #[tokio::test]
-    async fn returns_error_for_failed_downstream_status() {
+    async fn chat_request_rejects_temporary_redirect() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let app = Router::new().route(
-            "/webhook/feishu",
-            post(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
-        );
-
-        tokio::spawn(async move {
-            axum::serve(listener, app)
-                .await
-                .expect("recording forward server");
-        });
-
-        let forwarder = HttpFeishuEventForwarder::new(addr.to_string(), "");
-        let err = forwarder
-            .forward(br#"{"type":"event_callback"}"#)
-            .await
-            .expect_err("downstream HTTP 500 should fail");
-
-        assert_eq!(err.to_string(), "feishu forward returned HTTP 500");
-    }
-
-    #[derive(Default)]
-    struct RecordedForward {
-        internal_key: String,
-        content_type: String,
-        body: Vec<u8>,
-    }
-
-    async fn spawn_forward_recorder(recorder: Arc<Mutex<RecordedForward>>) -> SocketAddr {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
+        let address = listener.local_addr().unwrap();
+        let (visited, mut visits) = mpsc::unbounded_channel();
         let app = Router::new()
-            .route("/webhook/feishu", post(record_forward))
-            .with_state(recorder);
+            .route(
+                CHAT_REQUEST_PATH,
+                post(|| async { Redirect::temporary("/unexpected") }),
+            )
+            .route(
+                "/unexpected",
+                post(move || async move {
+                    visited.send(()).unwrap();
+                    "{}"
+                }),
+            );
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
-        tokio::spawn(async move {
-            axum::serve(listener, app)
-                .await
-                .expect("recording forward server");
-        });
-        addr
-    }
-
-    async fn record_forward(
-        State(recorder): State<Arc<Mutex<RecordedForward>>>,
-        headers: HeaderMap,
-        body: Bytes,
-    ) -> &'static str {
-        let mut recorded = recorder.lock().unwrap();
-        recorded.internal_key = headers
-            .get("x-internal-key")
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or_default()
-            .to_string();
-        recorded.content_type = headers
-            .get("content-type")
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or_default()
-            .to_string();
-        recorded.body = body.to_vec();
-        "ok"
+        let agent = HttpChatAgent::new(
+            &address.to_string(),
+            "test-internal-key".into(),
+            "test-api-key".into(),
+        );
+        let context = RequestContext {
+            request_id: "request".into(),
+            trace_id: "trace".into(),
+        };
+        assert_eq!(
+            agent.reply("hello", "user", "chat", &context).await,
+            Err(ChatError::Status(307))
+        );
+        assert!(visits.try_recv().is_err());
     }
 }

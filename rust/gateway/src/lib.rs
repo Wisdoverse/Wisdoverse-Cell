@@ -17,3 +17,9 @@ pub use routes::{
     router, router_with_components, router_with_services, router_with_state_store,
     GatewayComponents,
 };
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RequestContext {
+    pub request_id: String,
+    pub trace_id: String,
+}

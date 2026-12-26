@@ -319,6 +319,13 @@ The combined read misses ID 3. OpenProject offset pagination provides no snapsho
 The [operator API reference](../guides/api-reference.md#openproject-sync-results) describes the reported outcomes.
 The [recovery runbook](../runbooks/product-governance.md#recover-an-openproject-projection) explains how to inspect pending creates.
 
+### Feishu private replies
+
+The [gateway tests](../../rust/gateway/src/routes.rs) send signed Feishu messages through both webhook aliases.
+They verify one authenticated Chat Agent request and a private reply for duplicate deliveries.
+They also check sender identity, group isolation and admission limits.
+The [operator checks](../runbooks/product-governance.md#verify-private-feishu-replies) still need a configured live provider and an authorized user.
+
 ### PJM approval and recovery
 
 The operator reviews a specific plan before PJM can create children.

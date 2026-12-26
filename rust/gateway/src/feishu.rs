@@ -2,6 +2,7 @@ use aes::Aes256;
 use base64::{engine::general_purpose, Engine as _};
 use cbc::cipher::{block_padding::NoPadding, BlockModeDecrypt, KeyIvInit};
 use serde::Deserialize;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{error::Error, fmt};
 use subtle::ConstantTimeEq;
@@ -121,6 +122,19 @@ pub struct Message {
 struct TextContent {
     #[serde(default)]
     text: String,
+}
+
+pub fn private_chat_text(content: &str) -> Option<String> {
+    let content: Value = serde_json::from_str(content).ok()?;
+    let mut text = content.get("text")?.as_str()?.trim();
+    for mention in text.split_whitespace().take_while(|word| {
+        word.strip_prefix("@_user_").is_some_and(|index| {
+            !index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit())
+        })
+    }) {
+        text = text[mention.len()..].trim_start();
+    }
+    (!text.is_empty()).then(|| text.to_owned())
 }
 
 pub fn parse_message_content(message_type: &str, content: &str) -> String {
