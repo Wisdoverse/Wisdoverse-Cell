@@ -316,7 +316,16 @@ test("recovers a failed run and closes work only after a persisted artifact acce
     await expect(readerOption.getByText("Browser Report Executor", { exact: true })).toBeVisible();
     await expect(readerOption.getByText(roleId, { exact: true })).toBeVisible();
     await readerOption.getByRole("checkbox").check();
-    await expect(page.getByLabel("Reader role IDs")).toHaveValue(roleId);
+    const readers = page.getByLabel("Reader role IDs");
+    await expect(readers).toHaveValue(roleId);
+    for (const width of [320, 1280]) {
+      await page.setViewportSize({ width, height: 720 });
+      const overflow = await readers.evaluate((field) => Math.max(
+        field.scrollWidth - field.clientWidth,
+        document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      ));
+      expect.soft(overflow).toBeLessThanOrEqual(1);
+    }
     const creation = page.waitForResponse((response) =>
       response.request().method() === "POST" && new URL(response.url()).pathname === path,
     );
