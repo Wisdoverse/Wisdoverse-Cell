@@ -1,5 +1,6 @@
 """B11: Event schema_version field tests."""
 
+from copy import deepcopy
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
@@ -9,37 +10,52 @@ from pydantic import ValidationError
 from shared.schemas.event import Event, EventMetadata, event_from_outbox_row
 
 
-def test_event_from_outbox_row_preserves_the_persisted_envelope() -> None:
-    payload = {"steps": [{"status": "ready"}]}
+@pytest.mark.parametrize("trace_id", [None, "trace-persisted"])
+@pytest.mark.parametrize("correlation_id", [None, "correlation-persisted"])
+@pytest.mark.parametrize("retry_count", [0, 3])
+@pytest.mark.parametrize("schema_version", ["1.0", "2.0"])
+def test_event_from_outbox_row_preserves_the_persisted_envelope(
+    trace_id: str | None,
+    correlation_id: str | None,
+    retry_count: int,
+    schema_version: str,
+) -> None:
+    payload = {"steps": [{"status": "ready"}], "labels": ["persisted", None]}
     row = SimpleNamespace(
         event_id="evt_persisted",
         event_type="test.created",
         created_at=datetime(2026, 12, 1, tzinfo=UTC),
         source_agent="test-agent",
         payload=payload,
-        schema_version="2.0",
-        trace_id="trace-persisted",
-        correlation_id="correlation-persisted",
-        retry_count=3,
+        schema_version=schema_version,
+        trace_id=trace_id,
+        correlation_id=correlation_id,
+        retry_count=retry_count,
     )
+    expected = {
+        "event_id": row.event_id,
+        "event_type": row.event_type,
+        "timestamp": row.created_at,
+        "source_agent": row.source_agent,
+        "payload": deepcopy(payload),
+        "schema_version": schema_version,
+        "metadata": {
+            "trace_id": trace_id,
+            "correlation_id": correlation_id,
+            "retry_count": retry_count,
+        },
+    }
 
     event = event_from_outbox_row(row)
-
-    assert event == Event(
-        event_id="evt_persisted",
-        event_type="test.created",
-        timestamp=datetime(2026, 12, 1, tzinfo=UTC),
-        source_agent="test-agent",
-        payload=payload,
-        schema_version="2.0",
-        metadata=EventMetadata(
-            trace_id="trace-persisted", correlation_id="correlation-persisted", retry_count=3
-        ),
-    )
     payload["steps"][0]["status"] = "changed"
-    assert event.payload["steps"][0]["status"] == "ready"
+    payload["labels"].append("changed")
+
+    assert event.model_dump() == expected
+    assert Event.model_validate_json(event.model_dump_json()).model_dump() == expected
     with pytest.raises(TypeError, match="immutable"):
         event.payload["steps"][0]["status"] = "changed"
+    with pytest.raises(TypeError, match="immutable"):
+        event.payload["labels"].append("changed")
 
 
 class TestEventSchemaVersion:
