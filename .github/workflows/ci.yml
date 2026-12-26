@@ -175,6 +175,7 @@ jobs:
             tests/control_plane/test_budget_use_cases.py \
             tests/control_plane/test_tool_budget_registry.py \
             tests/control_plane/test_agent_run_store.py \
+            tests/control_plane/test_operating_metrics.py \
             tests/control_plane/test_outcome_acceptance.py \
             tests/control_plane/test_parent_delivery.py \
             tests/control_plane/test_runtime_plugin.py \
@@ -187,7 +188,7 @@ jobs:
           import xml.etree.ElementTree as ET
 
           cases = ET.parse('/tmp/execution-concurrency.xml').findall('.//testcase')
-          if len(cases) != 80 or any(case.find('skipped') is not None for case in cases):
+          if len(cases) != 83 or any(case.find('skipped') is not None for case in cases):
               sys.exit('PostgreSQL execution concurrency test was skipped or not collected')
           if any(case.find('failure') is not None or case.find('error') is not None for case in cases):
               sys.exit('PostgreSQL execution concurrency test failed')

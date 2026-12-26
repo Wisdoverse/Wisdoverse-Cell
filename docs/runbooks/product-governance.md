@@ -33,7 +33,8 @@ An uncertain effect needs reconciliation.
 
 Review the failed run and its policy charges together.
 Check the estimate flag before comparing charges with the provider invoice.
-Each applicable policy records the same run cost. Count the run once when calculating company spend.
+Each applicable policy records the same execution charge.
+Count each execution once when calculating company spend.
 Investigate `executor_cost_ceiling_exceeded` before authorizing a new attempt.
 Reconcile historical estimates with provider records. This change leaves past entries intact.
 
@@ -121,6 +122,21 @@ restricted environment, bounded execution time/output, and process-group
 termination on timeout or cancellation. External HTTP execution has redirect
 handling disabled and bounded request/response behavior. These controls reduce
 exposure but do not establish native executor conformance or certify a runtime.
+
+## Check selected run budget usage
+
+Select a run in the workbench.
+Read **Selected run budget usage** separately from company operating metrics.
+The workbench reads up to 50 usage rows for the selected run.
+A full page can omit charges.
+Use **Refresh** after a read failure or a new settlement.
+
+The summary counts the largest charge for each execution across overlapping policies.
+Two policies can each record $0.02 for one execution. The summary shows $0.02.
+Rows without an execution ID remain separate by usage ID, even under the same trace.
+An estimate or ceiling charge marks the summary as estimated.
+An explicit zero appears as $0.00. Missing usage shows **No data**.
+Check the full ledger and provider receipts before reconciling costs.
 
 ## Recover an open call hold
 
