@@ -123,6 +123,9 @@ If Redis is unavailable at startup, duplicate suppression applies only within on
 A failed claim during a turn stops that reply.
 Allow in-flight turns to drain during shutdown. Forced termination can interrupt delivery.
 Review the gateway and provider status before sending a new message.
+Check the route, status and elapsed time in the gateway completion record.
+Caller-supplied request and trace IDs pass through HTTP. The gateway logs its own ID for each request.
+The Rust subscriber excludes dependency logs, including when you enable debug logging.
 
 ## Recover requirement intake
 
