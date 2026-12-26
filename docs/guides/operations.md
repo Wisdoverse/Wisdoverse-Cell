@@ -169,6 +169,14 @@ The [transport tests](../../tests/unit/test_llm_budget_transport.py) use the pin
 Repeat them before upgrading LiteLLM or its provider clients.
 They establish request counts and response handling. They do not measure provider billing or model availability.
 
+Automatic evolution makes separate background calls for reflection and candidate generation.
+For agent budgets, configure policies for `evolution-reflector` and `evolution-optimizer`.
+Both actors use the deployment company and retain the triggering trace ID when available.
+Goal and work item budgets require a matching scope from the triggering run.
+An enforced call without that scope stops before dispatch.
+Background charges omit the foreground run ID. They never increase the completed run's cost.
+Native execution still blocks nested paid calls.
+
 ## 4. Service Topology
 
 | Service | Internal port | Purpose |

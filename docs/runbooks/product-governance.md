@@ -121,6 +121,8 @@ An advisory check can count a hold and its charge during settlement. It does not
 Retries need fresh admission under the original policy once a call acquires a hold.
 A paused or replaced policy stops those retries. A successful retry settles only its own hold.
 An enforced paid call inside a native handler cannot reuse the parent execution's reservation.
+Check background evolution charges by actor and trace ID.
+The [gateway guide](../guides/operations.md#32-model-calls-with-budget-holds) lists the two actors and their supported scopes.
 Use the configured primary session factory for enforced tool calls.
 The wrapper refuses an alternate session provider before dispatch.
 
