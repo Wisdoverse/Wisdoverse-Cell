@@ -90,6 +90,15 @@ async def lifespan(app):
             await stores.budgets.create_budget_policy(
                 BudgetPolicy(company_id=COMPANY_ID, scope="company", period="total", limit_usd=10)
             )
+            await stores.budgets.create_budget_policy(
+                BudgetPolicy(
+                    company_id=COMPANY_ID,
+                    scope="goal",
+                    scope_id="g_browser",
+                    period="total",
+                    limit_usd=10,
+                )
+            )
             output = {
                 "schema_version": "1.0",
                 "status": "succeeded",
