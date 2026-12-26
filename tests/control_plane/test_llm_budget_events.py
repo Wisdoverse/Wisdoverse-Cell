@@ -88,18 +88,6 @@ async def _seed_budget(db_session: AsyncSession, limit_usd: float = 5.0) -> Budg
     return budget
 
 
-async def _assert_no_funded_attempt(primary_sessions, gateway, publish_budget, dispatch, failure_count, commits):
-    assert commits == []
-    dispatch.assert_not_awaited()
-    publish_budget.assert_not_called()
-    assert gateway.get_circuit_breaker_stats()["failure_count"] == failure_count
-    async with primary_sessions() as reader:
-        stores = ControlPlaneStores(reader)
-        assert (await reader.scalars(select(BudgetHoldTable))).all() == []
-        assert await stores.budgets.list_budget_usage(company_id=COMPANY) == []
-        assert await stores.event_outbox.list_pending() == []
-
-
 def _response(input_tokens: int = 100, output_tokens: int = 30, *, reported: bool = True):
     return SimpleNamespace(
         content=[SimpleNamespace(type="text", text="ok")],
@@ -156,16 +144,32 @@ async def test_llm_budget_usage_recording_publishes_event(
     assert publish_kwargs["trace_id"] == TRACE
 
 
-@pytest.mark.parametrize("method", ["complete", "create_messages"])
 @pytest.mark.parametrize(
-    ("temperature", "api_key", "timeout"),
+    ("method", "model", "temperature", "api_key", "timeout", "extra_kwargs"),
     [
-        (0, "synthetic-test", 60),
-        (1, "", 60),
-        (1, "synthetic-test", 0),
-        (1, "synthetic-test", float("inf")),
+        pytest.param(method, GPT5_MODEL, temperature, api_key, timeout, {}, id=f"{case}-{method}")
+        for method in ("complete", "create_messages")
+        for case, temperature, api_key, timeout in (
+            ("unsupported-temperature", 0, "synthetic-test", 60),
+            ("missing-credential", 1, "", 60),
+            ("zero-timeout", 1, "synthetic-test", 0),
+            ("infinite-timeout", 1, "synthetic-test", float("inf")),
+        )
+    ]
+    + [
+        pytest.param(
+            "create_messages", GPT5_MODEL, 1, "synthetic-test", 60,
+            {"tools": [{"description": "malformed"}]}, id="malformed-tools",
+        ),
+        pytest.param(
+            "create_messages", "gemini/gemini-2.5-flash", float("inf"), "synthetic-test", 60, {},
+            id="gemini-infinite-temperature",
+        ),
+        pytest.param(
+            "create_messages", MODEL, float("nan"), "synthetic-test", 60, {},
+            id="claude-nan-temperature",
+        ),
     ],
-    ids=["unsupported-temperature", "missing-credential", "zero-timeout", "infinite-timeout"],
 )
 async def test_llm_rejects_invalid_funded_request_before_commit(
     db_session,
@@ -174,64 +178,26 @@ async def test_llm_rejects_invalid_funded_request_before_commit(
     publish_budget,
     monkeypatch,
     method,
+    model,
     temperature,
     api_key,
     timeout,
+    extra_kwargs,
 ):
     await _seed_budget(db_session)
     monkeypatch.setenv("OPENAI_API_KEY", "")
     monkeypatch.setattr(gateway, "_explicit_api_key", api_key)
     monkeypatch.setattr(gateway, "_provider_api_keys", {"openai": ""})
     gateway.timeout = timeout
-    provider = AsyncMock(return_value=_response())
-    monkeypatch.setattr(gateway, "_litellm_messages_create", provider)
-    failure_count = gateway.get_circuit_breaker_stats()["failure_count"]
-    commits = []
 
-    def record_commit(connection):
-        commits.append(connection)
-
-    engine = db_session.bind.sync_engine
-    event.listen(engine, "commit", record_commit)
-    try:
-        with pytest.raises(PermissionError):
-            await _call(gateway, method, model=GPT5_MODEL, temperature=temperature)
-    finally:
-        event.remove(engine, "commit", record_commit)
-
-    await _assert_no_funded_attempt(
-        primary_sessions, gateway, publish_budget, provider, failure_count, commits
-    )
-
-
-@pytest.mark.parametrize(
-    ("model", "temperature", "tools"),
-    [
-        (GPT5_MODEL, 1, [{"description": "malformed"}]),
-        ("gemini/gemini-2.5-flash", float("inf"), None),
-        (MODEL, float("nan"), None),
-    ],
-    ids=["malformed-tools", "gemini-infinite-temperature", "claude-nan-temperature"],
-)
-async def test_llm_rejects_funded_conversion_errors_before_hold(
-    db_session,
-    primary_sessions,
-    gateway,
-    publish_budget,
-    monkeypatch,
-    model,
-    temperature,
-    tools,
-):
-    await _seed_budget(db_session)
-    async def dispatch_without_network(create_kwargs):
-        # Exercise the real local LiteLLM request conversion without provider I/O.
+    def dispatch_without_network(create_kwargs):
+        # Keep local request conversion active if dispatch occurs.
         gateway._litellm_kwargs(create_kwargs)
         return _response()
 
     dispatch = AsyncMock(side_effect=dispatch_without_network)
     monkeypatch.setattr(gateway, "_litellm_messages_create", dispatch)
-    failure_count = gateway.get_circuit_breaker_stats()["failure_count"]
+    circuit_stats = gateway.get_circuit_breaker_stats()
     commits = []
 
     def record_commit(connection):
@@ -241,19 +207,19 @@ async def test_llm_rejects_funded_conversion_errors_before_hold(
     event.listen(engine, "commit", record_commit)
     try:
         with pytest.raises(PermissionError):
-            await _call(
-                gateway,
-                "create_messages",
-                model=model,
-                temperature=temperature,
-                tools=tools,
-            )
+            await _call(gateway, method, model=model, temperature=temperature, **extra_kwargs)
     finally:
         event.remove(engine, "commit", record_commit)
 
-    await _assert_no_funded_attempt(
-        primary_sessions, gateway, publish_budget, dispatch, failure_count, commits
-    )
+    assert commits == []
+    dispatch.assert_not_called()
+    publish_budget.assert_not_called()
+    assert gateway.get_circuit_breaker_stats() == circuit_stats
+    async with primary_sessions() as reader:
+        stores = ControlPlaneStores(reader)
+        assert (await reader.scalars(select(BudgetHoldTable))).all() == []
+        assert await stores.budgets.list_budget_usage(company_id=COMPANY) == []
+        assert await stores.event_outbox.list_pending() == []
 
 
 @pytest.mark.parametrize("method", ["complete", "create_messages"])
