@@ -19,6 +19,8 @@ from shared.control_plane.models import (
     BudgetPolicy,
     BudgetScope,
     CompanyContext,
+    Goal,
+    WorkItem,
 )
 from shared.control_plane.store_factory import ControlPlaneStores
 from shared.control_plane.tables import BudgetHoldTable
@@ -158,8 +160,9 @@ async def test_llm_budget_usage_recording_publishes_event(
 
 
 @pytest.mark.parametrize("native", [False, True], ids=["funded", "native-denied"])
+@pytest.mark.parametrize("scope", ["agent", "goal", "work_item"])
 async def test_evolution_background_reflector_budget(
-    primary_sessions, gateway, publish_budget, monkeypatch, native
+    primary_sessions, gateway, publish_budget, monkeypatch, scope, native
 ):
     default_company = "cmp_reflector_default"
     reflector = "evolution-reflector"
@@ -167,7 +170,7 @@ async def test_evolution_background_reflector_budget(
     monkeypatch.setattr(settings, "control_plane_company_id", COMPANY)
     monkeypatch.setattr(settings, "default_model", MODEL)
     monkeypatch.setattr(settings, "llm_per_request_cost_cap_usd", 1.0)
-    monkeypatch.setattr(settings, "control_plane_llm_budget_scope", "agent")
+    monkeypatch.setattr(settings, "control_plane_llm_budget_scope", scope)
     monkeypatch.setattr(settings, "control_plane_llm_budget_period", "daily")
     monkeypatch.setattr(llm_gateway_module, "llm_gateway", gateway)
     monkeypatch.setattr(evolution_settings, "enabled", True)
@@ -178,11 +181,31 @@ async def test_evolution_background_reflector_budget(
     monkeypatch.setattr(gateway, "_litellm_messages_create", provider)
 
     budget_ids = {}
+    context_ids = {}
     async with primary_sessions.begin() as writer:
         stores = ControlPlaneStores(writer)
         for company in (COMPANY, default_company):
             await stores.companies.create_company(CompanyContext(company_id=company, name=company))
-            policy = _policy(5.0).model_copy(update={"company_id": company, "scope_id": reflector})
+            scope_id = reflector
+            if scope == "goal":
+                goal = await stores.goals.create_goal(Goal(company_id=company, title="Reflect"))
+                scope_id = goal.goal_id
+                if company == COMPANY:
+                    context_ids["goal_id"] = goal.goal_id
+            elif scope == "work_item":
+                work_item = await stores.work_items.create_work_item(
+                    WorkItem(company_id=company, title="Reflect")
+                )
+                scope_id = work_item.work_item_id
+                if company == COMPANY:
+                    context_ids["work_item_id"] = work_item.work_item_id
+            policy = _policy(5.0).model_copy(
+                update={
+                    "company_id": company,
+                    "scope": BudgetScope(scope),
+                    "scope_id": scope_id,
+                }
+            )
             budget_ids[company] = (await stores.budgets.create_budget_policy(policy)).budget_id
 
     class ForegroundAgent(BaseAgent):
@@ -217,7 +240,9 @@ async def test_evolution_background_reflector_budget(
     wrapped = ControlPlanePlugin(default_company_id=default_company, fail_closed=True).wrap_agent(
         evolved
     )
-    event = Event.create("work.execute", "test", {"company_id": COMPANY}, trace_id=TRACE)
+    event = Event.create(
+        "work.execute", "test", {"company_id": COMPANY, **context_ids}, trace_id=TRACE
+    )
     caller_context = get_current_run_context()
     native_token = native_paid_attempt_active.set(native)
     try:
@@ -255,6 +280,7 @@ async def test_evolution_background_reflector_budget(
     assert charge.budget_id == hold.budget_id == budget_ids[COMPANY]
     assert charge.run_id is hold.run_id is None
     assert charge.cost_usd == pytest.approx(COST_USD)
+    assert charge.trace_id == TRACE
     assert hold.source_agent_id == reflector
     assert hold.trace_id == TRACE
     assert (hold.state, hold.usage_id) == ("charged", charge.usage_id)
