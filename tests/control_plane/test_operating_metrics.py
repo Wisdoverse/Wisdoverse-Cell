@@ -16,6 +16,7 @@ from shared.control_plane.execution_models import ExecutionLeaseTable, Execution
 from shared.control_plane.operating_metrics_store import SqlAlchemyOperatingMetricsStore
 from shared.control_plane.operator_auth import OperatorPrincipal, require_operator
 from shared.control_plane.outcome_models import OutcomeAcceptanceTable
+from shared.control_plane.outcome_store import SqlAlchemyOutcomeStore
 from shared.control_plane.tables import (
     AgentRunTable,
     ApprovalRequestTable,
@@ -27,6 +28,7 @@ from shared.control_plane.tables import (
     WorkItemTable,
 )
 from tests.control_plane.test_execution_governance import _postgres_schema_factory
+from tests.control_plane.test_outcome_acceptance import _seed_reviewable, _versioned_output
 
 COMPANY = "cmp_metrics_test"
 OTHER_COMPANY = "cmp_metrics_other"
@@ -436,13 +438,24 @@ async def test_distinct_usage_rows_with_same_trace_are_both_counted(
 async def test_postgres_metrics_keep_related_values_consistent_during_commits(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    now = datetime(2025, 1, 1, 12, tzinfo=UTC)
+    now = datetime.now(UTC)
     async with (
         _postgres_schema_factory("metrics_snapshot", isolation_level="READ COMMITTED") as factory,
         factory() as reader,
         factory() as writer,
     ):
-        await _add_company(writer, COMPANY)
+        work, _, artifact = await _seed_reviewable(
+            writer, company_id=COMPANY,
+            output=_versioned_output("process", cost_usd=0, response={"report": "ready"}),
+        )
+
+        async def review(verdict: str) -> None:
+            await SqlAlchemyOutcomeStore(writer).review(
+                company_id=COMPANY, work_item_id=work.work_item_id, artifact_id=artifact.artifact_id,
+                actor_id="reviewer", verdict=verdict, reason="Reviewed the report.",
+            )
+
+        await review("accepted")
         run = _run(COMPANY, "run-a", now - timedelta(minutes=1), cost=0, status="running")
         run.completed_at = None
         writer.add_all(
@@ -459,7 +472,13 @@ async def test_postgres_metrics_keep_related_values_consistent_during_commits(
         )
         await writer.commit()
 
-        pending = {AgentRunTable, ApprovalRequestTable, ExecutionReservationTable, BudgetUsageTable}
+        pending = {
+            AgentRunTable: (AgentRunTable,),
+            ApprovalRequestTable: (ApprovalRequestTable,),
+            OutcomeAcceptanceTable: (
+                OutcomeAcceptanceTable, BudgetUsageTable, ExecutionReservationTable,
+            ),
+        }
 
         async def change(table):
             if table is AgentRunTable:
@@ -468,15 +487,20 @@ async def test_postgres_metrics_keep_related_values_consistent_during_commits(
                 run.completed_at = now
             elif table is ApprovalRequestTable:
                 writer.add(_pending_approval(now - timedelta(seconds=30)))
-            elif table is ExecutionReservationTable:
-                writer.add(_lease("a", now, state="failed"))
+            else:
+                await review("rejected")
+                await writer.commit()
+
+                lease = _lease("a", now, state="failed")
+                lease.resource_id = f"agent:{run.agent_id}"
+                writer.add(lease)
                 await writer.flush()
                 writer.add(_reservation("a", "budget-a", 0.125, now))
-            else:
                 writer.add(BudgetUsageTable(
                     usage_id="usage-a", company_id=COMPANY, budget_id="budget-a",
                     cost_usd=0.125, model="m", run_id=run.run_id,
-                    metadata_json={"charged_ceiling": True}, created_at=now,
+                    metadata_json={"execution_id": lease.execution_id, "charged_ceiling": True},
+                    created_at=now,
                 ))
             await writer.commit()
 
@@ -484,10 +508,10 @@ async def test_postgres_metrics_keep_related_values_consistent_during_commits(
             async def wrapped(statement, *args, **kwargs):
                 result = await query(statement, *args, **kwargs)
                 sql = str(statement)
-                for table in tuple(pending):
-                    if table.__tablename__ in sql:
+                for table, inputs in tuple(pending.items()):
+                    if any(input_table.__tablename__ in sql for input_table in inputs):
                         await change(table)
-                        pending.remove(table)
+                        del pending[table]
                 return result
 
             return wrapped
@@ -499,32 +523,36 @@ async def test_postgres_metrics_keep_related_values_consistent_during_commits(
         assert not pending
         second = await store.get_metrics(COMPANY, now=now)
 
-        for metrics, cost, metered in ((first, 0, 0), (second, 0.125, 1)):
+        for metrics, cost, metered, outcomes in ((first, 0, 0, 1), (second, 0.125, 1, 0)):
+            per_outcome = cost / outcomes if outcomes else None
             expected = {
+                "accepted_outcome_count": outcomes,
                 "deduplicated_budget_usage_usd_total": cost,
                 "full_cost_usd_total": cost,
+                "full_cost_usd_per_accepted_outcome": per_outcome,
                 "charged_ceiling_usd_total": cost,
                 "charged_ceiling_charge_count": metered,
                 "failed_run_budget_charges_usd": cost,
                 "budget_usage_run_coverage": metered,
                 "run_cost_coverage": 0,
-                "unmetered_run_count": 1 - metered,
+                "unmetered_run_count": 2 - metered,
                 "estimated_ceiling_usd_total": cost,
+                "estimated_ceiling_usd_per_accepted_outcome": per_outcome,
                 "estimated_execution_count": metered,
                 "unestimated_execution_count": 0,
             }
             assert {field: metrics["costs"][field] for field in expected} == expected
 
         assert first["runs"] == {
-            "total": 1,
-            "by_status": {"running": 1},
-            "success_rate": None,
+            "total": 2,
+            "by_status": {"running": 1, "succeeded": 1},
+            "success_rate": 1,
             "adapter_errors": 0,
         }
         assert second["runs"] == {
-            "total": 1,
-            "by_status": {"failed": 1},
-            "success_rate": 0,
+            "total": 2,
+            "by_status": {"failed": 1, "succeeded": 1},
+            "success_rate": 0.5,
             "adapter_errors": 1,
         }
         assert first["approvals"] == {"pending": 0, "oldest_pending_age_seconds": None}
