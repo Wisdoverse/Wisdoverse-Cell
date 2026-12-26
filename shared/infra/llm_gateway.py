@@ -16,6 +16,7 @@ import random
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
@@ -242,11 +243,11 @@ class LLMGateway:
             return "gemini"
         return "generic"
 
-    def _api_key_for_model(self, model: str) -> str:
+    def _api_key_for_model(self, model: str, *, funded: bool = False) -> str:
         """Choose the API key that matches the selected LiteLLM route."""
         if self._explicit_api_key:
             return self._explicit_api_key
-        if self._litellm_api_base and self._provider_api_keys["openai"]:
+        if not funded and self._litellm_api_base and self._provider_api_keys["openai"]:
             return self._provider_api_keys["openai"]
         provider = self._provider_for_model(model)
         return self._provider_api_keys.get(provider, "")
@@ -414,7 +415,7 @@ class LLMGateway:
         api_base = self._litellm_api_base
         if api_base:
             kwargs["api_base"] = api_base
-        api_key = self._api_key_for_model(model)
+        api_key = self._api_key_for_model(model, funded=create_kwargs.get("_budget_bound") is True)
         if api_key:
             kwargs["api_key"] = api_key
         return {key: value for key, value in kwargs.items() if value is not None}
@@ -479,11 +480,20 @@ class LLMGateway:
             stop_reason=stop_reason,
         )
 
-    def validate_budget_route(self, model: str) -> None:
+    def validate_budget_route(self, model: str, *, temperature: float | None) -> None:
         """Check that the configured model route supports a funded call."""
         from .llm_budget_transport import validate_budget_route
 
-        validate_budget_route(model, self._litellm_api_base)
+        try:
+            validate_budget_route(
+                self._normalize_litellm_model(model),
+                api_base=self._litellm_api_base,
+                api_key=self._api_key_for_model(model, funded=True),
+                timeout=self.timeout,
+                temperature=temperature,
+            )
+        except ValueError:
+            raise PermissionError("budget_route_unsupported") from None
 
     async def _litellm_messages_create(self, create_kwargs: dict) -> Any:
         try:
@@ -498,8 +508,6 @@ class LLMGateway:
         if create_kwargs.get("_budget_bound") is True:
             from .llm_budget_transport import budget_completion
 
-            provider = self._provider_for_model(kwargs["model"])
-            kwargs["api_key"] = self._explicit_api_key or self._provider_api_keys.get(provider)
             response, raw_counts = await budget_completion(acompletion, kwargs, self.timeout)
             adapted = self._adapt_litellm_response(response)
             usage = self._response_value(response, "usage")
@@ -745,7 +753,9 @@ class LLMGateway:
                             estimated_input_tokens, create_kwargs["max_tokens"], model
                         ),
                         required_budget_id=required_budget_id,
-                        validate_route=self.validate_budget_route,
+                        validate_route=partial(
+                            self.validate_budget_route, temperature=create_kwargs.get("temperature")
+                        ),
                     )
                     if hold is not None:
                         if required_budget_id is None:

@@ -63,8 +63,10 @@ class _Route:
     url: httpx.URL
 
 
-def validate_budget_route(model: str, api_base: str = "") -> _Route:
-    """Resolve a funded model to its qualified provider and endpoint."""
+def validate_budget_route(
+    model: str, *, api_base: str, api_key: str | None, timeout: float, temperature: float | None
+) -> tuple[_Route, str]:
+    """Validate local funded request settings and resolve the route and credential."""
     # Importing LiteLLM can fetch its cost map during budget admission.
     litellm = sys.modules.get("litellm")
     if model.startswith("claude-"):
@@ -84,6 +86,15 @@ def validate_budget_route(model: str, api_base: str = "") -> _Route:
     )
     if not qualified:
         raise ValueError("The model route does not support funded calls.")
+    if provider == "openai" and name in {"gpt-5", "gpt-5-mini"} and temperature not in (None, 1):
+        raise ValueError("The funded model route requires a temperature of 1 or omission.")
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("The funded request requires a positive finite timeout.")
+    api_key = api_key or next(
+        (value for key in _KEY_NAMES[provider] if (value := os.getenv(key))), None
+    )
+    if not isinstance(api_key, str) or not api_key.strip() or api_key.startswith(("os.environ/", "oidc/")):
+        raise ValueError("The funded model route requires a provider credential.")
     if (
         model in (getattr(litellm, "model_alias_map", None) or {})
         or getattr(litellm, "model_fallbacks", None) is not None
@@ -120,9 +131,10 @@ def validate_budget_route(model: str, api_base: str = "") -> _Route:
     if effective_base != default_base and not loopback:
         raise ValueError("The API endpoint does not support funded calls.")
 
-    return _Route(
+    route = _Route(
         provider, name, effective_base, httpx.URL(effective_base + suffix.format(model=name))
     )
+    return route, api_key
 
 
 def _wire_usage(provider: str, body: Any) -> tuple[int, int] | None:
@@ -162,25 +174,24 @@ async def budget_completion(
     acompletion: Any, kwargs: dict, timeout: float
 ) -> tuple[Any, tuple[int, int] | None]:
     """Run LiteLLM with one request guard and capture the provider counters."""
+    route, api_key = validate_budget_route(
+        kwargs["model"],
+        api_base=kwargs.get("api_base", ""),
+        api_key=kwargs.get("api_key"),
+        timeout=timeout,
+        temperature=kwargs.get("temperature"),
+    )
+
     from litellm import get_llm_provider
     from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
     from litellm.llms.openai.openai import AsyncOpenAI
 
-    route = validate_budget_route(kwargs["model"], kwargs.get("api_base", ""))
     model = f"{route.provider}/{route.model}"
     wire_model, wire_provider, _, wire_base = get_llm_provider(
         model=model, custom_llm_provider=route.provider, api_base=route.api_base
     )
     if (wire_model, wire_provider, wire_base) != (route.model, route.provider, route.api_base):
         raise ValueError("LiteLLM changed the funded model route.")
-
-    api_key = kwargs.get("api_key") or next(
-        (value for key in _KEY_NAMES[route.provider] if (value := os.getenv(key))), None
-    )
-    if not api_key or api_key.startswith(("os.environ/", "oidc/")):
-        raise ValueError("The funded model route requires a provider credential.")
-    if not math.isfinite(timeout) or timeout <= 0:
-        raise ValueError("The funded request requires a positive finite timeout.")
 
     sent = False
     success = False

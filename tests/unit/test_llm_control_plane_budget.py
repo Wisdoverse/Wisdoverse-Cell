@@ -91,7 +91,10 @@ async def test_gateway_checks_budget_before_provider_and_records_usage(
         "cmp_test", "agent-a", "run-1", "trace-1",
     )
     assert reserve.await_args.kwargs["estimated_cost_usd"] > 0
-    assert reserve.await_args.kwargs["validate_route"] == gateway.validate_budget_route
+    validate_route = reserve.await_args.kwargs["validate_route"]
+    validate_route("claude-sonnet-4-6")
+    with pytest.raises(PermissionError, match="budget_route_unsupported"):
+        validate_route("openai/gpt-5-mini")
     gateway.async_client.messages.create.assert_awaited_once()
     record.assert_awaited_once_with(
         owner, hold=ANY, cost_usd=gateway.estimate_cost(120, 40, "claude-sonnet-4-6"),
