@@ -121,7 +121,7 @@ async def append_control_plane_domain_event_audits(
 def _audit_target_for(event: ControlPlaneDomainEvent) -> _AuditTarget:
     if isinstance(event, AgentRunStatusChanged):
         return _AuditTarget(
-            action=_agent_run_action(event.to_status),
+            action=agent_run_action(event.to_status),
             target_type="agent_run",
             target_id=event.run_id,
         )
@@ -206,7 +206,8 @@ def _audit_target_for(event: ControlPlaneDomainEvent) -> _AuditTarget:
     raise TypeError(f"unsupported control-plane domain event: {type(event).__name__}")
 
 
-def _agent_run_action(status: AgentRunStatus) -> str:
+def agent_run_action(status: AgentRunStatus) -> str:
+    """Return the audit action for an agent run status."""
     if status == AgentRunStatus.RUNNING:
         return EventTypes.AGENT_RUN_STARTED
     if status == AgentRunStatus.SUCCEEDED:
@@ -228,6 +229,7 @@ __all__ = [
     "BudgetDomainAudit",
     "ControlPlaneDomainEventAuditStore",
     "DomainEventAuditContext",
+    "agent_run_action",
     "append_control_plane_domain_event_audits",
     "audit_event_from_domain_event",
 ]
