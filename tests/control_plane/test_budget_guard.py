@@ -7,12 +7,15 @@ from math import nextafter
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from shared.control_plane.agent_run_store import SqlAlchemyControlPlaneAgentRunStore
 from shared.control_plane.audit_event_store import SqlAlchemyControlPlaneAuditEventStore
 from shared.control_plane.budget_guard import BudgetExceededError, BudgetGuard
 from shared.control_plane.budget_guard_store import SqlAlchemyControlPlaneBudgetGuardStore
 from shared.control_plane.budget_store import SqlAlchemyControlPlaneBudgetStore
 from shared.control_plane.company_store import SqlAlchemyControlPlaneCompanyStore
 from shared.control_plane.models import (
+    AgentRun,
+    AgentRunStatus,
     BudgetPeriod,
     BudgetPolicy,
     BudgetScope,
@@ -226,6 +229,15 @@ async def test_budget_guard_records_usage_domain_event_audit(db_session: AsyncSe
         )
     )
     guard = BudgetGuard(guard_store)
+    await SqlAlchemyControlPlaneAgentRunStore(db_session).create_agent_run(
+        AgentRun(
+            run_id="run_budget_usage_domain",
+            company_id=company.company_id,
+            agent_id="dev-agent",
+            status=AgentRunStatus.RUNNING,
+            trace_id="trace_budget_usage_domain",
+        )
+    )
 
     usage = await guard.record_usage(
         company_id=company.company_id,
