@@ -44,7 +44,7 @@ from shared.control_plane.models import (
 from shared.control_plane.store_factory import ControlPlaneStores
 from shared.control_plane.tables import ApprovalRequestTable
 from shared.middleware import internal_auth as _internal_auth_mod
-from shared.schemas.event import Event, EventTypes
+from shared.schemas.event import EventTypes, event_from_outbox_row
 
 
 def _session_provider(db_session: AsyncSession):
@@ -2273,12 +2273,9 @@ async def test_scheduled_approval_decision_preserves_linked_evolution_proposal(
             event for event in await stores.event_outbox.list_pending()
             if event.event_type == event_type and event.payload["target_id"] == approval_id
         ]
-        await apply_approval_resolution_event_to_linked_proposal(store, Event(
-            event_id=event.event_id,
-            event_type=event.event_type,
-            source_agent=event.source_agent,
-            payload=event.payload,
-        ))
+        await apply_approval_resolution_event_to_linked_proposal(
+            store, event_from_outbox_row(event)
+        )
 
     assert (await client.get(uri)).json() == before
     assert await _proposal_audits(client) == []
@@ -2290,6 +2287,7 @@ async def test_scheduled_approval_decision_preserves_linked_evolution_proposal(
     [
         ("proposed", "canary", False, "approval_required"),
         ("canary", "active", False, "approval_required"),
+        (None, None, False, "approval_required"),
         ("proposed", "rejected", False, None),
         ("canary", "rolled_back", False, None),
         ("proposed", "canary", True, None),
@@ -2298,8 +2296,8 @@ async def test_scheduled_approval_decision_preserves_linked_evolution_proposal(
 async def test_evolution_rollout_with_persisted_scheduled_approval(
     scheduled_http_review: tuple[AsyncClient, dict],
     db_session: AsyncSession,
-    current: str,
-    target: str,
+    current: str | None,
+    target: str | None,
     replacement: bool,
     error: str | None,
 ):
@@ -2316,14 +2314,14 @@ async def test_evolution_rollout_with_persisted_scheduled_approval(
         company_id=_HEARTBEAT_REVIEW_COMPANY,
         approval_id=approval_id,
         approval_state="approved",
-        rollout_state=current,
+        **({} if current is None else {"rollout_state": current}),
         **_PROPOSAL_REVIEW,
     ))
     await db_session.commit()
     uri = f"evolution-proposals/{proposal.proposal_id}"
     before = (await client.get(uri)).json()
 
-    body = {"rollout_state": target}
+    body = {"approval_state": "approved"} if target is None else {"rollout_state": target}
     if replacement:
         generic = await ApprovalGate(stores.approvals).request_approval(
             company_id=_HEARTBEAT_REVIEW_COMPANY,
