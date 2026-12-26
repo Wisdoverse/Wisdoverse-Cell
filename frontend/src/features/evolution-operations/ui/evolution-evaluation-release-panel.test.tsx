@@ -62,10 +62,11 @@ describe("EvolutionEvaluationReleasePanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "evaluate" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("invalidBatch");
     expect(api.createEvolutionEvaluation).not.toHaveBeenCalled();
-    fireEvent.change(screen.getByPlaceholderText("batchPlaceholder"), { target: { value: JSON.stringify(input) } });
+    const pastedInput = { ...input, company_id: "stale-company", actor_id: "stale-actor" };
+    fireEvent.change(screen.getByPlaceholderText("batchPlaceholder"), { target: { value: JSON.stringify(pastedInput) } });
     fireEvent.click(screen.getByRole("button", { name: "evaluate" }));
     await waitFor(() => expect(api.createEvolutionEvaluation).toHaveBeenCalledWith("proposal-1", {
-      company_id: "company-1", ...input, actor_id: "human:operator",
+      company_id: "company-1", baseline: input.baseline, candidate: input.candidate, policy: input.policy, actor_id: "human:operator",
     }));
     expect((await screen.findAllByText(/fixed_evaluation_case_comparison/)).length).toBeGreaterThan(0);
     expect(screen.getByText(/liveSampleInsufficient/)).toBeInTheDocument();
