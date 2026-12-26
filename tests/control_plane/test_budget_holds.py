@@ -88,21 +88,31 @@ def _guard(session: AsyncSession) -> BudgetGuard:
     return BudgetGuard(SqlAlchemyControlPlaneBudgetGuardStore(session))
 
 
-def _policy(company_id: CompanyId, limit: float) -> BudgetPolicy:
+def _policy(
+    company_id: CompanyId, limit: float, *, period: BudgetPeriod = PERIOD
+) -> BudgetPolicy:
     return BudgetPolicy(
-        company_id=company_id, scope=BudgetScope.COMPANY, period=PERIOD, limit_usd=limit
+        company_id=company_id, scope=BudgetScope.COMPANY, period=period, limit_usd=limit
     )
 
 
-async def _seed(session: AsyncSession, *, limit: float, other_limit: float | None = None):
+async def _seed(
+    session: AsyncSession,
+    *,
+    limit: float,
+    other_limit: float | None = None,
+    period: BudgetPeriod = PERIOD,
+):
     stores = ControlPlaneStores(session)
     await stores.companies.create_company(CompanyContext(company_id=COMPANY, name="Hold Company"))
     await stores.companies.create_company(
         CompanyContext(company_id=OTHER_COMPANY, name="Other Hold Company")
     )
     if other_limit is not None:
-        await stores.budgets.create_budget_policy(_policy(OTHER_COMPANY, other_limit))
-    return await stores.budgets.create_budget_policy(_policy(COMPANY, limit))
+        await stores.budgets.create_budget_policy(
+            _policy(OTHER_COMPANY, other_limit, period=period)
+        )
+    return await stores.budgets.create_budget_policy(_policy(COMPANY, limit, period=period))
 
 
 async def _reserve(guard: BudgetGuard, attempt_id: str, estimate: float = 0.1, **overrides):
@@ -465,11 +475,12 @@ async def test_postgres_executor_claim_after_independent_policy_and_settlement_t
     postgres_sessions, commit_limit: bool, commit_settlement: bool
 ) -> None:
     async with postgres_sessions.begin() as session:
-        policy = await _seed(session, limit=1.25)
+        policy = await _seed(session, limit=1.25, period=BudgetPeriod.TOTAL)
         agent, run = await _seed_executor(session)
         guard = _guard(session)
-        assert await _reserve(guard, "first", 0.125, run_id=run.run_id) is not None
-        assert await _reserve(guard, "second", 0.25) is not None
+        first = await _reserve(guard, "first", 0.125, run_id=run.run_id, period=policy.period)
+        assert first is not None
+        assert await _reserve(guard, "second", 0.25, period=policy.period) is not None
 
     budget_id = BudgetPolicyId(policy.budget_id)
     facts = {"company_id": COMPANY, "attempt_id": "first", "cost_usd": 0.25}
