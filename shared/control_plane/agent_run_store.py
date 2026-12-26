@@ -69,7 +69,7 @@ class SqlAlchemyControlPlaneAgentRunStore(ControlPlaneAgentRunStore):
         if work_item_id:
             query = query.where(AgentRunTable.work_item_id == work_item_id)
         result = await self._session.execute(
-            query.order_by(AgentRunTable.started_at.desc()).limit(limit)
+            query.order_by(AgentRunTable.started_at.desc(), AgentRunTable.run_id.desc()).limit(limit)
         )
         return [agent_run_record(row) for row in result.scalars().all()]
 
