@@ -70,7 +70,6 @@ async def publish_budget_usage_recorded(
             usage_id=usage_id,
             budget_id=budget_id,
             source_agent_id=source_agent_id,
-            error=str(exc),
             error_type=type(exc).__name__,
             trace_id=trace_id,
         )
