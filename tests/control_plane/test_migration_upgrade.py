@@ -99,6 +99,55 @@ def test_run_evidence_index_migration_preserves_existing_indexes_and_rows():
                 assert connection.execute(audit_query).all() == audit_rows
 
 
+def test_budget_holds_migration_preserves_ledger_and_matches_metadata():
+    ledger_migration = import_module("migrations.versions.20260501_control_plane_ledger")
+    parent_migration = import_module("migrations.versions.20261226_run_evidence_indexes")
+    migration = import_module("migrations.versions.20261226_budget_holds")
+    assert migration.down_revision == "20261226_run_evidence_indexes"
+    engine = create_engine("sqlite:///:memory:")
+
+    with engine.begin() as connection:
+        connection.exec_driver_sql("PRAGMA foreign_keys = ON")
+        operations = Operations(MigrationContext.configure(connection))
+        with patch.object(ledger_migration, "op", operations):
+            ledger_migration.upgrade()
+        with patch.object(parent_migration, "op", operations):
+            parent_migration.upgrade()
+
+        companies = control_plane_metadata.tables["control_plane_companies"]
+        connection.execute(companies.insert(), {"company_id": "c1", "name": "Company"})
+        company_rows = connection.execute(select(companies)).all()
+        holds = control_plane_metadata.tables["control_plane_budget_holds"]
+
+        for apply, table_exists in (
+            (migration.upgrade, True),
+            (migration.downgrade, False),
+            (migration.upgrade, True),
+        ):
+            with patch.object(migration, "op", operations):
+                apply()
+            assert connection.execute(select(companies)).all() == company_rows
+            assert (holds.name in inspect(connection).get_table_names()) is table_exists
+
+        inspector = inspect(connection)
+        columns = inspector.get_columns(holds.name)
+        assert {column["name"] for column in columns} == {column.name for column in holds.columns}
+        usage_column = next(column for column in columns if column["name"] == "usage_id")
+        assert usage_column["nullable"]
+        assert any(
+            constraint["column_names"] == ["usage_id"]
+            for constraint in inspector.get_unique_constraints(holds.name)
+        ) or any(
+            index["unique"] and index["column_names"] == ["usage_id"]
+            for index in inspector.get_indexes(holds.name)
+        )
+        assert any(
+            foreign_key["constrained_columns"] == ["usage_id"]
+            and foreign_key["referred_table"] == "control_plane_budget_usage"
+            for foreign_key in inspector.get_foreign_keys(holds.name)
+        )
+
+
 def test_control_plane_migration_upgrades_clean_database():
     migration = import_module("migrations.versions.20260501_control_plane_ledger")
     engine = create_engine("sqlite:///:memory:")
