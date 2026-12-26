@@ -18,6 +18,7 @@ from shared.control_plane.models import (
     CompanyContext,
 )
 from shared.control_plane.store_factory import ControlPlaneStores
+from shared.control_plane.tables import CompanyContextTable
 from shared.infra.tool_registry import ToolContext, ToolResult, build_tool
 
 
@@ -268,3 +269,81 @@ async def test_expensive_tool_records_budget_usage_when_allowed(
     assert publish_kwargs["source_agent_id"] == "dev-agent"
     assert publish_kwargs["run_id"] == run.run_id
     assert publish_kwargs["trace_id"] == "trace-tool-allowed"
+
+
+@pytest.mark.asyncio
+async def test_expensive_tool_rejects_injected_provider_without_touching_caller_transaction(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(
+        "shared.infra.tool_registry.publish_budget_usage_recorded",
+        AsyncMock(),
+    )
+    monkeypatch.setattr(
+        "shared.infra.tool_registry.settings.control_plane_tool_budget_enforced",
+        True,
+    )
+    stores = ControlPlaneStores(db_session)
+    company = await stores.companies.create_company(
+        CompanyContext(company_id="cmp_tool_provider", name="Tool Provider Test")
+    )
+    await stores.budgets.create_budget_policy(
+        BudgetPolicy(
+            company_id=company.company_id,
+            scope=BudgetScope.AGENT,
+            scope_id="dev-agent",
+            period=BudgetPeriod.DAILY,
+            limit_usd=5.0,
+        )
+    )
+    run = await stores.agent_runs.create_agent_run(
+        AgentRun(
+            company_id=company.company_id,
+            agent_id="dev-agent",
+            status=AgentRunStatus.RUNNING,
+            trace_id="trace-tool-provider",
+        )
+    )
+    pending_write = CompanyContextTable(
+        company_id="cmp_tool_pending",
+        name="Pending Caller Write",
+    )
+    db_session.add(pending_write)
+    caller_transaction = db_session.get_transaction()
+    provider_entered = False
+    handler_calls = 0
+
+    @asynccontextmanager
+    async def injected_provider():
+        nonlocal provider_entered
+        provider_entered = True
+        yield db_session
+
+    async def handler(_input: dict, _context: ToolContext) -> ToolResult:
+        nonlocal handler_calls
+        handler_calls += 1
+        return ToolResult(success=True)
+
+    tool = build_tool(
+        name="agentforge_apply",
+        description="Apply an AgentForge workflow",
+        handler=handler,
+        estimated_cost_usd=0.75,
+    )
+
+    with pytest.raises(PermissionError, match="budget_session_provider_invalid"):
+        await tool.execute(
+            {},
+            ToolContext(
+                agent_id="dev-agent",
+                company_id=company.company_id,
+                run_id=run.run_id,
+                control_plane_session_provider=injected_provider,
+            ),
+        )
+
+    assert provider_entered is False
+    assert handler_calls == 0
+    assert db_session.get_transaction() is caller_transaction
+    assert pending_write in db_session.new
