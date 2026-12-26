@@ -1,8 +1,9 @@
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 
+from agents.requirement_manager.core import requirement_mutation_workflow
 from agents.requirement_manager.core.requirement_mutation_workflow import (
     RequirementMutationWorkflow,
 )
@@ -34,25 +35,59 @@ def _uow():
 
 
 @pytest.mark.asyncio
-async def test_confirm_requirement_stages_confirmed_event_in_uow():
+async def test_confirm_requirement_preserves_actor_in_outbox_without_logging_it():
+    actor = "ou_SyntheticReviewer"
     uow = _uow()
     requirement = _requirement()
     uow.requirements.confirm = AsyncMock(return_value=requirement)
 
-    result = await RequirementMutationWorkflow().confirm_requirement(
-        requirement_id=RequirementId("req_1"),
-        confirmed_by="pm",
-        uow=uow,
-    )
+    with patch.object(requirement_mutation_workflow, "logger") as logger:
+        result = await RequirementMutationWorkflow().confirm_requirement(
+            requirement_id=RequirementId("req_1"),
+            confirmed_by=actor,
+            uow=uow,
+        )
 
     assert result.entity is requirement
     assert result.requirement_id == "req_1"
-    uow.requirements.confirm.assert_awaited_once_with(RequirementId("req_1"), "pm")
+    uow.requirements.confirm.assert_awaited_once_with(RequirementId("req_1"), actor)
     assert result.event is not None
     assert result.event.event_type == EventTypes.REQUIREMENT_CONFIRMED
     assert result.event.source_agent == "requirement-manager"
-    assert result.event.payload["confirmed_by"] == "pm"
+    assert result.event.payload["confirmed_by"] == actor
     uow.outbox.stage.assert_awaited_once_with(result.event)
+    assert actor not in str(logger.mock_calls)
+
+
+@pytest.mark.asyncio
+async def test_batch_confirm_preserves_actor_in_outbox_without_logging_it():
+    actor = "ou_SyntheticBatchReviewer"
+    requirement_ids = [RequirementId("req_1"), RequirementId("req_2")]
+    uow = _uow()
+    uow.requirements.confirm.side_effect = [
+        _requirement(id=str(req_id)) for req_id in requirement_ids
+    ]
+
+    with patch.object(requirement_mutation_workflow, "logger") as logger:
+        results, mutations = await RequirementMutationWorkflow().batch_confirm_requirements(
+            requirement_ids=requirement_ids,
+            confirmed_by=actor,
+            uow=uow,
+        )
+
+    assert results == [
+        {"requirement_id": str(req_id), "success": True, "error": None}
+        for req_id in requirement_ids
+    ]
+    assert uow.requirements.confirm.await_args_list == [
+        call(req_id, actor) for req_id in requirement_ids
+    ]
+    assert [mutation.event.payload["confirmed_by"] for mutation in mutations] == [actor, actor]
+    assert uow.outbox.stage.await_args_list == [call(mutation.event) for mutation in mutations]
+    batch_logs = [
+        entry for entry in logger.mock_calls if entry.args[:1] != ("requirement_confirmed",)
+    ]
+    assert actor not in str(batch_logs)
 
 
 @pytest.mark.asyncio
