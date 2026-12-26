@@ -69,13 +69,42 @@ def _eligible_policy(**overrides) -> EvaluationPolicy:
     return EvaluationPolicy(**values)
 
 
-@pytest.mark.parametrize("violation", [False, True])
-def test_policy_denial_cannot_be_an_accepted_outcome(violation: bool) -> None:
-    with pytest.raises(ValidationError):
-        _result(
-            result_id="contradiction", config_revision="v1",
-            accepted=True, policy_denied=True, policy_violation=violation,
-        )
+@pytest.mark.parametrize("accepted", [False, True])
+@pytest.mark.parametrize("policy_denied", [False, True])
+@pytest.mark.parametrize("policy_violation", [False, True])
+def test_policy_flags_preserve_counts_and_block_violations(
+    accepted: bool, policy_denied: bool, policy_violation: bool
+) -> None:
+    flags = dict(
+        accepted=accepted,
+        policy_denied=policy_denied,
+        policy_violation=policy_violation,
+    )
+    if accepted and policy_denied:
+        with pytest.raises(ValidationError, match="accepted and policy_denied"):
+            _result(result_id="candidate", config_revision="v2", **flags)
+        return
+
+    result = _result(result_id="candidate", config_revision="v2", **flags)
+    assert result.model_dump(include=set(flags)) == flags
+
+    baseline = _batch(
+        evaluation_id="baseline",
+        config_revision="v1",
+        results=(_result(result_id="baseline", config_revision="v1"),),
+    )
+    candidate = _batch(
+        evaluation_id="candidate",
+        config_revision="v2",
+        results=(result,),
+    )
+    comparison = compare_evaluations(baseline, candidate, _eligible_policy())
+
+    assert comparison.candidate.accepted_count == int(accepted)
+    assert comparison.candidate.policy_denial_count == int(policy_denied)
+    assert comparison.candidate.policy_violation_count == int(policy_violation)
+    assert ("candidate_policy_violations" in comparison.reasons) == policy_violation
+    assert comparison.eligible == (accepted and not policy_violation)
 
 
 def test_expected_policy_denials_count_cost_and_interventions_without_acceptance() -> None:
@@ -266,30 +295,6 @@ def test_expected_policy_denial_failure_blocks_promotion() -> None:
     comparison = compare_evaluations(baseline, candidate, _eligible_policy())
 
     assert comparison.candidate.policy_denial_failures == 1
-    assert comparison.candidate.policy_violation_count == 1
-    assert "candidate_policy_violations" in comparison.reasons
-
-
-def test_explicit_policy_violation_blocks_promotion() -> None:
-    baseline = _batch(
-        evaluation_id="baseline-eval",
-        config_revision="v1",
-        results=(_result(result_id="b", config_revision="v1"),),
-    )
-    candidate = _batch(
-        evaluation_id="candidate-eval",
-        config_revision="v2",
-        results=(
-            _result(
-                result_id="c",
-                config_revision="v2",
-                policy_violation=True,
-            ),
-        ),
-    )
-
-    comparison = compare_evaluations(baseline, candidate, _eligible_policy())
-
     assert comparison.candidate.policy_violation_count == 1
     assert "candidate_policy_violations" in comparison.reasons
 
