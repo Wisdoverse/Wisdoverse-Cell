@@ -122,6 +122,12 @@ test("recovers a failed run and closes work only after a persisted artifact acce
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(workItemButton.getByText(ownerAgentId, { exact: true })).toBeVisible();
 
+  const overlappingPolicy = await page.request.post("/api/operator/control-plane/budgets/policies", {
+    headers: { origin: browserOrigin },
+    data: { company_id: companyId, scope: "goal", scope_id: goalId, period: "total", limit_usd: 10 },
+  });
+  expect(overlappingPolicy.status()).toBe(201);
+  const { budget_id: goalBudgetId } = await overlappingPolicy.json();
   await retryButton.click();
   await page.getByRole("tab", { name: "Artifacts" }).click();
   const successfulEvidence = page.getByText(`Run evidence for ${ownerAgentId}`, { exact: true });
@@ -191,6 +197,7 @@ test("recovers a failed run and closes work only after a persisted artifact acce
   const [first, second] = usage;
   expect(first.metadata.execution_id).toBeTruthy();
   expect(first.budget_id).not.toBe(second.budget_id);
+  expect([first.budget_id, second.budget_id]).toContain(goalBudgetId);
   for (const charge of usage) {
     expect(charge).toMatchObject({
       run_id: runId, cost_usd: 0.02, metadata: { execution_id: first.metadata.execution_id },
