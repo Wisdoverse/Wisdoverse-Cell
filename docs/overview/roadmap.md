@@ -261,6 +261,9 @@ verify accumulated costs and tokens when a competing writer commits or rolls bac
   and cost; declare alerts, responsible roles, retention/redaction and export
   policy for the selected topology.
 
+The [budget event tests](../../tests/control_plane/test_event_outbox_store.py) validate staged policy and usage snapshots against the v1 contracts.
+The [event catalog](../guides/event-catalog.md#budget-event-snapshots) describes pending records and separate usage notifications.
+
 Exit requires fault tests and an observed recurring-work pilot within
 declared thresholds. Do not infer distributed ownership from a `RUNNING`
 check or whole-system idempotency from one component's unique key.

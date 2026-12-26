@@ -149,9 +149,9 @@ events continue through the established audit mapping and
 | `agent_run.started` | runtime plugin or runner | operator console | AgentRun started |
 | `agent_run.succeeded` | runtime plugin or runner | operator console | AgentRun succeeded |
 | `agent_run.failed` | runtime plugin or runner | operator console | AgentRun failed |
-| `budget_policy.created` | control-plane API | operator console | Budget policy created |
-| `budget_policy.updated` | control-plane API | operator console | Budget policy limit, status, allowlist, or metadata changed |
-| `budget.usage-recorded` | BudgetGuard or LLM gateway | operator console | Budget usage appended |
+| `budget_policy.created` | Control Plane | operator console | Initial policy snapshot |
+| `budget_policy.updated` | Control Plane | operator console | Resulting policy snapshot and changed fields |
+| `budget.usage-recorded` | Control Plane, LLM gateway or tool registry | operator console | One usage record |
 | `artifact.created` | agents | operator console | Artifact produced |
 | `audit.event-recorded` | control-plane ledger | operator console | Audit event appended |
 | `evolution_proposal.created` | evolution capability or control-plane API | operator console | Self-evolution proposal created |
@@ -205,6 +205,24 @@ Example `agent_run.failed` payload:
   "error_message": "upstream timeout"
 }
 ```
+
+### Budget event snapshots
+
+The Control Plane stages new v1 budget events in the transaction that appends the audit.
+The [outbox mapper](../../shared/control_plane/domain_event_outbox.py) validates each payload against its registered contract.
+The audit ID links the event to the operator or system action.
+Reloading an audit alone cannot create a new budget event.
+
+Policy events include the scope, period, limit, warning threshold, status and model allowlist at the time of the change.
+Updates preserve the status transition and changed field names under `detail`.
+The event excludes policy metadata values.
+A usage event carries the usage ID, budget ID, model, cost, token counts and available run and trace references.
+
+The Control Plane outbox stores pending records. Staging alone gives no delivery guarantee.
+The LLM gateway and tool registry can also publish usage directly under a different event ID.
+Use the company and usage ID to identify a repeated charge notification.
+Older pending records may lack required fields. The upgrade leaves those records intact.
+Do not reconstruct a historical change from the current policy.
 
 ## 3.1 Identity / User Events
 

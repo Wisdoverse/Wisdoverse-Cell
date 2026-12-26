@@ -18,6 +18,7 @@ from shared.control_plane.domain.company_context import (
     CompanyContextUpdated,
 )
 from shared.control_plane.domain.decision import DecisionStatusChanged
+from shared.control_plane.domain.events import ControlPlaneDomainEvent
 from shared.control_plane.domain.evolution_proposal import EvolutionRolloutStatusChanged
 from shared.control_plane.domain.goal import GoalStatusChanged
 from shared.control_plane.domain.work_item import WorkItemStatusChanged
@@ -79,6 +80,9 @@ from shared.schemas.event import EventTypes
                 scope="agent",
                 scope_id="dev-agent",
                 period="daily",
+                limit_usd=20,
+                warning_threshold=0.8,
+                model_allowlist=("gpt-5",),
                 from_status=BudgetPolicyStatus.ACTIVE,
                 to_status=BudgetPolicyStatus.PAUSED,
                 changed_fields=("status",),
@@ -222,7 +226,7 @@ from shared.schemas.event import EventTypes
     ],
 )
 def test_domain_event_builds_audit_event(
-    event,
+    event: ControlPlaneDomainEvent,
     action: str,
     target_type: str,
     target_id: str,
