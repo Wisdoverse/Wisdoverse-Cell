@@ -55,7 +55,11 @@ function matchesRunLineage(record: Record<string, unknown>, run: ControlPlaneAge
     .every((field) => record[field] === undefined || record[field] === run[field]);
 }
 
-function readExecutorEvidence(output: Record<string, unknown>, response: Record<string, unknown> | undefined) {
+function readExecutorEvidence(
+  output: Record<string, unknown>,
+  response: Record<string, unknown> | undefined,
+  hasReport: boolean,
+) {
   const total = isCount(response?.total) ? response.total : undefined;
   const discrepancies = isCount(response?.discrepancies) ? response.discrepancies : undefined;
   const businessSummary = hasText(output.summary) ? output.summary : undefined;
@@ -64,12 +68,19 @@ function readExecutorEvidence(output: Record<string, unknown>, response: Record<
   const reportReferences = references.slice(0, 100).filter((reference): reference is string =>
     typeof reference === "string" && /^artifact:\/\/reports\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(reference)
   );
+  const allowedResponseKeys = hasReport ? ["synthetic", "metric_classification", "report_type", "period", "metrics"] : [];
+  if (total !== undefined) allowedResponseKeys.push("total");
+  if (discrepancies !== undefined) allowedResponseKeys.push("discrepancies");
+  const reportMetrics = hasReport ? readRecord(response?.metrics) : undefined;
   const hasAdditionalEvidence =
     businessSummary !== summary ||
     references.length !== reportReferences.length ||
     (output.artifact_references !== undefined && !Array.isArray(output.artifact_references)) ||
-    (response ? Object.keys(response).length > Number(total !== undefined) + Number(discrepancies !== undefined)
+    (response ? Object.keys(response).some((key) => !allowedResponseKeys.includes(key))
       : output.response !== undefined) ||
+    Object.keys(reportMetrics ?? {}).some((key) => ![
+      "recognized_revenue_usd", "operating_expense_usd", "net_operating_income_usd", "open_work_items", "at_risk_work_items",
+    ].includes(key)) ||
     Object.keys(output).some((key) => ![
       "status", "adapter", "cost_usd", "cost_is_estimate", "summary", "response", "artifact_references",
     ].includes(key));
@@ -116,18 +127,21 @@ export function inspectArtifactOutcome(
     !hasText(evidence.input_payload_hash) || !hasText(evidence.output_payload_hash)
   )) return {};
 
+  const evidenceAdapter = evidence?.adapter_type;
+  const runAdapter = run.metadata.adapter_type;
   const isExecutorSuccess = output.status === "ok" && (output.adapter === "http" || output.adapter === "process");
   const canPreview = isExecutorSuccess && evidence && payload &&
     artifact.artifact_type === "run_walkthrough" && artifact.created_by_agent_id === run.agent_id &&
     artifact.goal_id === run.goal_id && run.goal_id === work.goal_id &&
     (payload.status === undefined || payload.status === "succeeded") &&
-    evidence.adapter_type === output.adapter &&
-    (run.metadata.adapter_type === undefined || run.metadata.adapter_type === output.adapter) &&
+    (evidenceAdapter === output.adapter || (output.adapter === "process" &&
+      (evidenceAdapter === "codex_local" || evidenceAdapter === "claude_local"))) &&
+    (runAdapter === undefined || runAdapter === evidenceAdapter) &&
     matchesRunLineage(evidence, run) && matchesRunLineage(payload, run);
   const response = readRecord(output.response);
   const normalized = isExecutorSuccess && ("cost_is_estimate" in output || "artifact_references" in output);
   const report = canPreview ? readSyntheticOperatingReport(response) : undefined;
-  const executorEvidence = canPreview && normalized && !report ? readExecutorEvidence(output, response) : undefined;
+  const executorEvidence = canPreview && normalized ? readExecutorEvidence(output, response, report !== undefined) : undefined;
   const preview = { report, executorEvidence };
   if (run.run_id !== latestRunId || work.status === "completed" || work.status === "cancelled") return preview;
 

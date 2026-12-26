@@ -761,6 +761,7 @@
     "artifacts": "Artifacts",
     "artifactId": "Artifact ID",
     "contentHash": "Content hash",
+    "inspectOriginal": "Inspect the original artifact before accepting it.",
     "executorEvidence": {
       "title": "Executor evidence",
       "total": "Total",

@@ -1628,6 +1628,9 @@ function ArtifactList({
             </dl>
             {report && <SyntheticOperatingReportCard report={report} />}
             {executorEvidence && <ExecutorEvidenceCard evidence={executorEvidence} />}
+            {review === "both" && !report && !executorEvidence && !selectedWorkItem?.metadata.native_delivery_run_id && (
+              <p className="mt-3 text-xs text-muted-foreground">{t("inspectOriginal")}</p>
+            )}
             {review && selectedWorkItem && (
               <ArtifactReviewActions
                 artifact={artifact}

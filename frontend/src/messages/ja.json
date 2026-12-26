@@ -761,6 +761,7 @@
     "artifacts": "成果物",
     "artifactId": "成果物 ID",
     "contentHash": "コンテンツハッシュ",
+    "inspectOriginal": "承認する前に元の成果物を確認してください。",
     "executorEvidence": {
       "title": "実行の証跡",
       "total": "合計",

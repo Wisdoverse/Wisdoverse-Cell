@@ -761,6 +761,7 @@
     "artifacts": "产物",
     "artifactId": "产物 ID",
     "contentHash": "内容哈希",
+    "inspectOriginal": "验收前请检查原始产物。",
     "executorEvidence": {
       "title": "执行器证据",
       "total": "总数",
