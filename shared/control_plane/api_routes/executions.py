@@ -1,7 +1,7 @@
 """Capability-bound execution controls and explicit operator recovery."""
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool, field_validator
 
 from shared.api import raise_control_plane_api_error
 
@@ -20,7 +20,14 @@ class ExecutionControlRequest(BaseModel):
 class ExecutionRecoveryRequest(BaseModel):
     company_id: str = Field(min_length=1, max_length=48)
     reason: str = Field(min_length=1, max_length=4000)
-    effects_reconciled: bool
+    effects_reconciled: StrictBool
+
+    @field_validator("reason")
+    @classmethod
+    def require_nonblank_reason(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Reason must contain a non-whitespace character.")
+        return value
 
 
 def create_execution_router(*, get_uow: UnitOfWorkDependency) -> APIRouter:
