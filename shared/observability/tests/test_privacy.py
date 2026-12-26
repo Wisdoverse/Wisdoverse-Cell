@@ -1,6 +1,13 @@
 """Tests for PII-safe observability helpers."""
 
+import json
+import subprocess
+import sys
 from itertools import product
+from pathlib import Path
+from textwrap import dedent
+
+import pytest
 
 from shared.observability.privacy import (
     hash_identifier,
@@ -173,3 +180,63 @@ def test_configured_logger_redacts_exc_info_traceback(capsys) -> None:
     assert "user@example.com" not in rendered
     assert "[REDACTED_SECRET]" in rendered
     assert "[REDACTED_EMAIL]" in rendered
+
+
+def test_agent_app_keeps_uvicorn_logs_private() -> None:
+    script = dedent(r"""
+        import json
+        import logging
+        from contextlib import redirect_stderr, redirect_stdout
+        from io import StringIO
+        from logging.config import dictConfig
+
+        from uvicorn.config import LOGGING_CONFIG
+
+        with redirect_stdout(StringIO()) as stdout, redirect_stderr(StringIO()) as stderr:
+            dictConfig(LOGGING_CONFIG)
+            from shared.app.factory import create_agent_app
+            from shared.app.tests.test_factory import FakeAgent
+
+            create_agent_app(FakeAgent(), evolution_enabled=False, harden_excluded=True)
+            access = logging.getLogger("uvicorn.access")
+            error = logging.getLogger("uvicorn.error")
+            before_access = stdout.tell(), stderr.tell()
+            access.info(
+                '%s - "%s %s HTTP/%s" %d',
+                "192.0.2.41:1234", "GET", "/http-fixture?q=query-fixture", "1.1", 200,
+            )
+            access_absent = before_access == (stdout.tell(), stderr.tell())
+            error.info('%s - "WebSocket %s" 403', "192.0.2.42:1234", "/upgrade-fixture")
+            try:
+                raise RuntimeError("exception-fixture")
+            except RuntimeError as exc:
+                error.error("Exception in ASGI application\n", exc_info=exc)
+            error.info("Started server process [%d]", 123)
+            error.warning("Invalid HTTP request received.")
+
+        rendered = stdout.getvalue() + stderr.getvalue()
+        checks = {
+            "Suppress HTTP access output": access_absent,
+            "Omit client addresses": all(ip not in rendered for ip in ("192.0.2.41", "192.0.2.42")),
+            "Omit HTTP path": "http-fixture" not in rendered,
+            "Omit HTTP query": "query-fixture" not in rendered,
+            "Omit WebSocket target": "upgrade-fixture" not in rendered,
+            "Omit exception detail": "exception-fixture" not in rendered,
+            "Keep ASGI error classification": "asgi" in rendered.lower(),
+            "Keep server startup log": "Started server process" in rendered,
+            "Keep protocol warning": "Invalid HTTP request received." in rendered,
+        }
+        print(json.dumps(checks))
+    """)
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=Path(__file__).resolve().parents[3],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    if result.returncode:
+        pytest.fail(f"Uvicorn logging subprocess exited with code {result.returncode}.")
+    failed = [check for check, passed in json.loads(result.stdout).items() if not passed]
+    if failed:
+        pytest.fail(", ".join(failed), pytrace=False)
