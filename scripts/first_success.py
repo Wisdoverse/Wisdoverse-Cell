@@ -745,6 +745,15 @@ def _ensure_run_and_evidence(
         run = _find_prior_run(api, company_id, work_item_id, run_key)
 
     if run is None:
+        metadata = work_item.get("metadata", {})
+        if (
+            work_item.get("status") == "completed"
+            or not isinstance(metadata, dict)
+            or "accepted_artifact_id" in metadata
+            or "acceptance_id" in metadata
+            or checkpoint.get("acceptance_id") is not None
+        ):
+            raise FirstSuccessError("The work item review state requires a matching prior run.")
         checkpoint["workflow_started_at_ns"] = time.time_ns()
         response = api.post(
             f"/work-items/{work_item_id}/run",
