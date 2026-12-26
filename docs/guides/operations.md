@@ -128,6 +128,12 @@ SUMMARY_MODEL=openai/gpt-4o-mini
 OPENAI_API_KEY=<openai-api-key>
 ```
 
+Production checks the decomposition model separately.
+The [default configuration](../../shared/config.py) selects Claude for decomposition.
+Provide `ANTHROPIC_API_KEY` for that default, even with the three OpenAI settings above.
+For OpenAI-only deployments, also pass `DECOMPOSE_MODEL=openai/gpt-4o-mini` to the runtime.
+The bundled Compose environment does not forward `DECOMPOSE_MODEL` automatically.
+
 Model names follow LiteLLM's `provider/model-name` convention, for example
 `openai/gpt-5`, `anthropic/claude-sonnet-4-20250514`, or
 `openrouter/google/gemini-2.5-pro`. Native Claude names such as
