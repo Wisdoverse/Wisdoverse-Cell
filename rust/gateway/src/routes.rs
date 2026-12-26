@@ -2187,8 +2187,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn feishu_text_decisions_require_enabled_signature_verification() {
-        assert_feishu_text_decisions_denied(
+    async fn feishu_text_commands_require_enabled_signature_verification() {
+        assert_feishu_text_commands_denied(
             false,
             &[
                 (false, Some("user"), Some("ou_Reviewer")),
@@ -2199,17 +2199,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn feishu_signed_text_decisions_require_user_sender_and_valid_open_id() {
+    async fn feishu_signed_text_commands_require_user_sender_and_valid_open_id() {
         let mut cases = INVALID_FEISHU_ACTORS
             .map(|actor| (true, Some("user"), actor))
             .to_vec();
         cases.extend(
             [None, Some("app"), Some("User")].map(|kind| (true, kind, Some("ou_Reviewer"))),
         );
-        assert_feishu_text_decisions_denied(true, &cases).await;
+        assert_feishu_text_commands_denied(true, &cases).await;
     }
 
-    async fn assert_feishu_text_decisions_denied(
+    async fn assert_feishu_text_commands_denied(
         verify_signature: bool,
         cases: &[(bool, Option<&str>, Option<&str>)],
     ) {
@@ -2233,7 +2233,7 @@ mod tests {
 
         let mut saved = Vec::new();
         for path in FEISHU_PATHS {
-            for command in ["/confirm req_review", "/reject req_review"] {
+            for command in ["/confirm req_review", "/reject req_review", "/list"] {
                 for &(sign, kind, actor) in cases {
                     let id = test_nonce();
                     let mut callback = feishu_chat_event(&id, command);
@@ -2382,8 +2382,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn feishu_decision_cards_require_enabled_signature_verification() {
-        assert_feishu_decision_cards_denied(
+    async fn feishu_card_actions_require_enabled_signature_verification() {
+        assert_feishu_card_actions_denied(
             false,
             &[(false, Some("ou_Reviewer")), (true, Some("ou_Reviewer"))],
         )
@@ -2391,12 +2391,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn feishu_signed_decision_cards_require_valid_open_id() {
+    async fn feishu_signed_card_actions_require_valid_open_id() {
         let cases = INVALID_FEISHU_ACTORS.map(|actor| (true, actor));
-        assert_feishu_decision_cards_denied(true, &cases).await;
+        assert_feishu_card_actions_denied(true, &cases).await;
     }
 
-    async fn assert_feishu_decision_cards_denied(
+    async fn assert_feishu_card_actions_denied(
         verify_signature: bool,
         cases: &[(bool, Option<&str>)],
     ) {
@@ -2430,9 +2430,9 @@ mod tests {
                     "reject",
                     "approve_decomposition",
                     "reject_decomposition",
+                    "list_page",
                 ]
                 .into_iter()
-                .chain((!verify_signature).then_some("list_page"))
                 .chain(BITABLE_ACTIONS)
                 {
                     for &(sign, actor) in cases {
