@@ -468,11 +468,7 @@ async fn handle_feishu_message_event(
     let skill_match = state.matcher.match_message(&content);
     let has_user_actor = payload["sender"]["sender_type"] == "user"
         && is_valid_feishu_id(&event.sender.sender_id.open_id);
-    if !has_user_actor
-        && skill_match
-            .as_ref()
-            .is_some_and(|skill| matches!(skill.skill_name.as_str(), "confirm" | "reject"))
-    {
+    if !has_user_actor && skill_match.is_some() {
         return;
     }
 
@@ -676,19 +672,11 @@ async fn dispatch_feishu_card_action(
     }
 
     let operator = action_context.operator_id.as_str();
+    if !is_valid_feishu_id(operator) {
+        return Some(build_decomposition_error_card("缺少操作人标识"));
+    }
+
     match action_context.action_type.as_str() {
-        "confirm"
-        | "reject"
-        | "approve_decomposition"
-        | "reject_decomposition"
-        | "confirm_bitable_update"
-        | "confirm_bitable_create"
-        | "reject_bitable_update"
-        | "reject_bitable_create"
-            if !is_valid_feishu_id(operator) =>
-        {
-            Some(build_decomposition_error_card("缺少操作人标识"))
-        }
         "confirm" => {
             if action_context.requirement_id.is_empty() {
                 return None;
