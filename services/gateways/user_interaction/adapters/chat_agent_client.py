@@ -10,6 +10,17 @@ from shared.config import settings
 from shared.infra.agent_client import AgentClient
 
 
+class _ChatHTTPClient(AgentClient):
+    def _headers(self, trace_id: str | None = None) -> dict[str, str]:
+        if self.base_url != settings.chat_agent_url.rstrip("/"):
+            return {"X-Trace-ID": trace_id} if trace_id else {}
+
+        headers = super()._headers(trace_id)
+        if settings.pm_api_key:
+            headers["X-API-Key"] = settings.pm_api_key
+        return headers
+
+
 class ChatAgentRequestClient:
     """Call the chat-agent request API through the service boundary."""
 
@@ -19,7 +30,7 @@ class ChatAgentRequestClient:
         base_url: str | None = None,
         client: AgentClient | None = None,
     ) -> None:
-        self._client = client or AgentClient(base_url or settings.chat_agent_url)
+        self._client = client or _ChatHTTPClient(base_url or settings.chat_agent_url)
 
     async def handle_request(self, request: dict[str, Any]) -> dict[str, Any]:
         trace_id = request.get("trace_id")
