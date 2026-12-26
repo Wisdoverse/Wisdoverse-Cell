@@ -172,7 +172,7 @@ function getString(
 function formatCost(value: number): string {
   return value.toLocaleString(undefined, {
     minimumFractionDigits: 2,
-    maximumFractionDigits: 4,
+    maximumFractionDigits: 6,
   });
 }
 
