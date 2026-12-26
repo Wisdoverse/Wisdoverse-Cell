@@ -1,5 +1,6 @@
 """ControlPlanePlugin — records agent runs and audit events in the shared ledger."""
 
+import asyncio
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
 from typing import Any
@@ -17,6 +18,7 @@ from shared.control_plane.runtime_plugin_store import (
 )
 from shared.control_plane.runtime_plugin_use_cases import (
     bootstrap_core_agent_roles,
+    cancel_event_run,
     complete_event_run,
     fail_event_run,
     start_event_run,
@@ -134,6 +136,23 @@ class ControlPlaneRecorder:
             if self._fail_closed:
                 raise
 
+    async def cancel_event_run(self, *, run_id: str, event: Event) -> None:
+        try:
+            async with self._session_provider() as session:
+                cancelled = await cancel_event_run(
+                    SqlAlchemyControlPlaneRuntimePluginStore(session),
+                    run_id=run_id,
+                    event=event,
+                )
+                if not cancelled:
+                    logger.warning("control_plane_run_missing_on_cancel", run_id=run_id)
+        except (Exception, asyncio.CancelledError) as exc:
+            logger.error(
+                "control_plane_run_cancel_record_failed",
+                run_id=run_id,
+                error_type=type(exc).__name__,
+            )
+
 
 class _ControlPlaneAgentWrapper(BaseAgent):
     """BaseAgent wrapper that records event-run lifecycle evidence."""
@@ -158,6 +177,10 @@ class _ControlPlaneAgentWrapper(BaseAgent):
         context_token = set_current_run_context(run_context)
         try:
             output_events = await self._inner.handle_event(event)
+        except asyncio.CancelledError:
+            if run_context:
+                await self._recorder.cancel_event_run(run_id=run_context.run_id, event=event)
+            raise
         except Exception as exc:
             if run_context:
                 await self._recorder.fail_event_run(

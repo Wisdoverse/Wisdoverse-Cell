@@ -262,6 +262,24 @@ Use the governed retry process for a new attempt.
 Reconcile historical duplicates, unprocessed records and suspected false successes with the owner.
 The [intake checks](../evidence/requirement-intake-recovery.md) leave existing rows intact.
 
+## Inspect a cancelled event run
+
+The runtime records cancellation when the foreground handler receives a cancellation signal.
+The [runtime ledger](../../shared/control_plane/runtime_plugin_use_cases.py) commits the terminal status, audit and walkthrough together.
+It preserves the original cancellation for the caller even when recording fails.
+
+1. Read the company run through `GET /api/v1/control-plane/runs/{run_id}`.
+2. Check for status `cancelled`, a completion time and an empty output list.
+3. Match the `agent_run.cancelled` audit and the walkthrough to the run and trace.
+4. Check external effects and provider receipts before retrying the work.
+
+A recording failure can leave the run marked `running`.
+A second cancellation can interrupt recording before commit.
+Find the run ID in the `control_plane_run_cancel_record_failed` log entry.
+The recorder logs the exception type and omits the cancellation message.
+Keep unresolved charges open until the owner reconciles them.
+The cancellation record cannot confirm that an external action stopped.
+
 ## Recover outbox publication
 
 The runtime can publish immediately after commit while a dispatcher retries pending events.

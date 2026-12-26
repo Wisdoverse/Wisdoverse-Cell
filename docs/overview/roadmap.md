@@ -227,6 +227,10 @@ HTTP workers page opted-in active roles in a company. The [operator
 runbook](../runbooks/product-governance.md#execution-decisions-and-recovery)
 covers role policy changes, recovery, rollout and rollback.
 
+The [runtime tests](../../tests/control_plane/test_runtime_plugin.py) cover cancellation during a recorded event handler.
+They check 18 concurrent finalization schedules across success, failure and cancellation.
+The [operator guide](../runbooks/product-governance.md#inspect-a-cancelled-event-run) describes the evidence and recording failures.
+
 The [budget policy tests](../../tests/control_plane/test_budget_use_cases.py) race two creates and two activations under PostgreSQL.
 They check [active policy conflicts](../guides/api-reference.md#active-budget-policies), rollback and persisted audits.
 Execution claims use the committed limit even when the session has an older policy.

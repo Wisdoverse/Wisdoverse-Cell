@@ -7,6 +7,7 @@ from shared.control_plane.context import ControlPlaneRunContext
 from shared.schemas.event import Event, EventTypes
 
 from .domain.agent_run import AgentRun as AgentRunAggregate
+from .domain_event_audit import agent_run_action
 from .models import AgentRun, AgentRunStatus, AuditEvent, CompanyContext
 from .run_evidence import create_run_evidence_artifact
 from .runtime_plugin_ports import ControlPlaneRuntimePluginStore
@@ -227,6 +228,61 @@ async def fail_event_run(
         output_summary=None,
         error_category=type(error).__name__,
         error_message=str(error),
+        generated_by="control_plane_runtime_plugin",
+    )
+    return True
+
+
+async def cancel_event_run(
+    store: ControlPlaneRuntimePluginStore,
+    *,
+    run_id: str,
+    event: Event,
+) -> bool:
+    """Record a cancelled runtime event run and its evidence."""
+    status = AgentRunStatus.CANCELLED
+    if not await _gate_agent_run_transition(store, run_id, status):
+        return False
+    run = await store.update_agent_run_status(
+        run_id,
+        status,
+        error_category=status.value,
+        last_successful_step="handler_started",
+        output_events=[],
+    )
+    if run is None:
+        return False
+
+    await store.append_audit_event(
+        AuditEvent(
+            company_id=run.company_id,
+            action=agent_run_action(status),
+            target_type="agent_run",
+            target_id=run_id,
+            actor_type="agent",
+            actor_id=run.agent_id,
+            trace_id=run.trace_id,
+            run_id=run_id,
+            work_item_id=run.work_item_id,
+            detail={"event_id": event.event_id, "event_type": event.event_type},
+        )
+    )
+    await create_run_evidence_artifact(
+        store,
+        company_id=run.company_id,
+        agent_id=run.agent_id,
+        run_id=run_id,
+        actor_type="agent",
+        actor_id=run.agent_id,
+        trigger=event.event_type,
+        trace_id=run.trace_id,
+        goal_id=run.goal_id,
+        work_item_id=run.work_item_id,
+        adapter_type="agent_runtime",
+        status=status.value,
+        input_event=run.input_event,
+        output_events=run.output_events,
+        error_category=run.error_category,
         generated_by="control_plane_runtime_plugin",
     )
     return True

@@ -7,12 +7,13 @@ from contextlib import asynccontextmanager, nullcontext
 from itertools import product
 from types import SimpleNamespace
 from typing import AsyncGenerator
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from shared.app.plugins import control_plane
 from shared.app.plugins.control_plane import ControlPlanePlugin
 from shared.control_plane.agent_catalog import ORGANIZATION_ROLE_TEMPLATES, RUNTIME_MODULES
 from shared.control_plane.context import (
@@ -25,6 +26,7 @@ from shared.control_plane.domain.agent_run import InvalidAgentRunTransitionError
 from shared.control_plane.models import AgentRun, AgentRunStatus, CompanyContext
 from shared.control_plane.runtime_plugin_store import SqlAlchemyControlPlaneRuntimePluginStore
 from shared.control_plane.runtime_plugin_use_cases import (
+    cancel_event_run,
     complete_event_run,
     fail_event_run,
     start_event_run,
@@ -42,6 +44,12 @@ from tests.control_plane.test_execution_governance import (
     _postgres_schema_factory,
     _wait_for_transaction_lock,
 )
+
+_TERMINAL_ACTIONS = {
+    AgentRunStatus.SUCCEEDED: EventTypes.AGENT_RUN_SUCCEEDED,
+    AgentRunStatus.FAILED: EventTypes.AGENT_RUN_FAILED,
+    AgentRunStatus.CANCELLED: "agent_run.cancelled",
+}
 
 
 class RecordingAgent(BaseAgent):
@@ -103,14 +111,25 @@ async def _ledger(db_session: AsyncSession):
 
 
 def _assert_finalized(ledger, failed: bool):
+    return _assert_terminal(ledger, AgentRunStatus.FAILED if failed else AgentRunStatus.SUCCEEDED)
+
+
+def _assert_terminal(ledger, status: AgentRunStatus):
     [run] = ledger["runs"]
-    assert run["status"] == ("failed" if failed else "succeeded")
-    final_action = EventTypes.AGENT_RUN_FAILED if failed else EventTypes.AGENT_RUN_SUCCEEDED
+    assert run["status"] == status
+    assert run["completed_at"] is not None
+    assert run["completed_at"] >= run["started_at"]
+    if status is AgentRunStatus.CANCELLED:
+        assert run["error_category"] == "cancelled"
+        assert run["last_successful_step"] == "handler_started"
+        assert run["error_message"] is None
+        assert run["output_events"] == []
     assert [audit["action"] for audit in ledger["audits"]] == [
         EventTypes.AGENT_RUN_STARTED,
-        final_action,
+        _TERMINAL_ACTIONS[status],
         EventTypes.ARTIFACT_CREATED,
     ]
+    assert ledger["audits"][1]["target_id"] == run["run_id"]
     assert {audit["run_id"] for audit in ledger["audits"]} == {run["run_id"]}
     assert {audit["trace_id"] for audit in ledger["audits"]} == {run["trace_id"]}
     [artifact] = ledger["artifacts"]
@@ -154,17 +173,22 @@ async def _finish_event_run(
     store: SqlAlchemyControlPlaneRuntimePluginStore,
     run_id: str,
     event: Event,
-    error: Exception | None,
+    status: AgentRunStatus,
+    *,
+    error: Exception | None = None,
 ) -> bool:
-    if error is not None:
+    if status is AgentRunStatus.CANCELLED:
+        return await cancel_event_run(store, run_id=run_id, event=event)
+    if status is AgentRunStatus.FAILED:
         return await fail_event_run(
             store,
             run_id=run_id,
             agent_id="recording-agent",
             event=event,
-            error=error,
+            error=error if error is not None else RuntimeError("handler failed"),
             default_company_id="cmp_test",
         )
+    assert status is AgentRunStatus.SUCCEEDED
     return await complete_event_run(
         store, run_id=run_id, agent_id="recording-agent", event=event, output_events=[]
     )
@@ -214,7 +238,8 @@ async def test_event_run_finalization_respects_prior_state(
                     SqlAlchemyControlPlaneRuntimePluginStore(db_session),
                     run_id,
                     event,
-                    ValueError("prior handler failed"),
+                    prior_status,
+                    error=ValueError("prior handler failed"),
                 )
             else:
                 run.status = prior_status.value
@@ -263,8 +288,6 @@ async def test_event_run_finalization_respects_prior_state(
 
     run = _assert_finalized(after, handler_fails)
     assert after["audits"][:1] == before["audits"]
-    assert run["completed_at"] is not None
-    assert run["completed_at"] >= run["started_at"]
     expected_run = dict(before["runs"][0], status=run["status"], completed_at=run["completed_at"])
     if handler_fails:
         [persisted_event] = run["output_events"]
@@ -291,13 +314,129 @@ async def test_event_run_finalization_respects_prior_state(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("fault", "fail_closed"),
+    [
+        pytest.param(None, False, id="recorded"),
+        pytest.param("cancel", False, id="recording-failure-fail-open"),
+        pytest.param("cancel", True, id="recording-failure-fail-closed"),
+        pytest.param("interrupt", True, id="recording-interrupted"),
+        pytest.param("start", False, id="missing-context"),
+    ],
+)
+async def test_foreground_cancellation_records_terminal_evidence(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str | None,
+    fail_closed: bool,
+):
+    sessions = 0
+    before = staged = None
+    original_cancel = None
+    cancellation_message = "private cancellation detail"
+    interruption_message = "private interruption detail"
+    task = asyncio.current_task()
+    assert task is not None
+    loop = asyncio.get_running_loop()
+    logger = Mock()
+    monkeypatch.setattr(control_plane, "logger", logger)
+
+    @asynccontextmanager
+    async def session_provider():
+        nonlocal sessions, staged
+        sessions += 1
+        if sessions == 1 and fault == "start":
+            raise RuntimeError("ledger start unavailable")
+        async with db_session.begin():
+            yield db_session
+            if sessions == 2 and fault in ("cancel", "interrupt"):
+                staged = await _ledger(db_session)
+                if fault == "interrupt":
+                    loop.call_soon(task.cancel, interruption_message)
+                    await loop.create_future()
+                raise RuntimeError("ledger commit interrupted")
+
+    async def block_until_cancelled(event: Event) -> list[Event]:
+        nonlocal before, original_cancel
+        run_context = get_current_run_context()
+        async with db_session.begin():
+            before = await _ledger(db_session)
+        if fault == "start":
+            assert run_context is None
+        else:
+            [run] = before["runs"]
+            assert run_context is not None and run_context.run_id == run["run_id"]
+            assert run["status"] == "running"
+
+        blocker: asyncio.Future[list[Event]] = loop.create_future()
+        loop.call_soon(task.cancel, cancellation_message)
+        try:
+            return await blocker
+        except asyncio.CancelledError as exc:
+            original_cancel = exc
+            raise
+
+    agent = RecordingAgent()
+    monkeypatch.setattr(agent, "handle_event", block_until_cancelled)
+    options = {"fail_closed": True} if fail_closed else {}
+    wrapped = ControlPlanePlugin(
+        session_provider=session_provider,
+        default_company_id="cmp_test",
+        **options,
+    ).wrap_agent(agent)
+    event = _work_event()
+    outer_context = ControlPlaneRunContext("cmp_test", "run_outer", "outer-agent")
+    token = set_current_run_context(outer_context)
+    try:
+        with pytest.raises(asyncio.CancelledError) as raised:
+            await wrapped.handle_event(event)
+        assert raised.value is original_cancel
+        assert raised.value.args == (cancellation_message,)
+        assert get_current_run_context() is outer_context
+    finally:
+        reset_current_run_context(token)
+
+    after = await _ledger(db_session)
+    if fault == "start":
+        assert sessions == 1
+        assert not any(after.values())
+        return
+
+    finalized = after
+    if fault in ("cancel", "interrupt"):
+        assert sessions == 2
+        assert staged is not None
+        assert after == before
+        finalized = staged
+
+    assert before is not None
+    run = _assert_terminal(finalized, AgentRunStatus.CANCELLED)
+    assert run["run_id"] == before["runs"][0]["run_id"]
+    assert run["trace_id"] == event.metadata.trace_id
+    assert all(
+        marker not in repr(dict(row))
+        for rows in finalized.values()
+        for row in rows
+        for marker in (cancellation_message, interruption_message)
+    )
+    if fault in ("cancel", "interrupt"):
+        logger.error.assert_called_once_with(
+            "control_plane_run_cancel_record_failed",
+            run_id=run["run_id"],
+            error_type="CancelledError" if fault == "interrupt" else "RuntimeError",
+        )
+
+
+@pytest.mark.asyncio
 async def test_postgres_event_run_finalization_serializes():
     async with _postgres_schema_factory("test_event_run_finalization") as factory:
         async with factory() as session:
             previous = await _ledger(session)
 
-        for first_fails, second_fails, first_commits in product((True, False), repeat=3):
-            schedule = f"{first_fails=}, {second_fails=}, {first_commits=}"
+        for first_status, second_status, first_commits in product(
+            _TERMINAL_ACTIONS, _TERMINAL_ACTIONS, (True, False)
+        ):
+            schedule = f"{first_status=}, {second_status=}, {first_commits=}"
             event = _work_event()
             async with factory.begin() as session:
                 context = await start_event_run(
@@ -313,12 +452,11 @@ async def test_postgres_event_run_finalization_serializes():
                 second_pid = await second.scalar(text("SELECT pg_backend_pid()"))
                 cached_run = await second.get(AgentRunTable, context.run_id)
                 assert cached_run is not None and cached_run.status == AgentRunStatus.RUNNING
-                error = RuntimeError("handler failed")
                 assert await _finish_event_run(
                     SqlAlchemyControlPlaneRuntimePluginStore(first),
                     context.run_id,
                     event,
-                    error if first_fails else None,
+                    first_status,
                 )
                 first_ledger = await _ledger(first)
                 competing = asyncio.create_task(
@@ -326,7 +464,7 @@ async def test_postgres_event_run_finalization_serializes():
                         SqlAlchemyControlPlaneRuntimePluginStore(second),
                         context.run_id,
                         event,
-                        error if second_fails else None,
+                        second_status,
                     )
                 )
                 winner = first_ledger
@@ -356,16 +494,16 @@ async def test_postgres_event_run_finalization_serializes():
                 name: [row for row in rows if row not in previous[name]]
                 for name, rows in after.items()
             }
-            _assert_finalized(new_rows, first_fails if first_commits else second_fails)
+            _assert_terminal(new_rows, first_status if first_commits else second_status)
             if not first_commits:
                 assert after["artifacts"] != first_ledger["artifacts"], schedule
             previous = after
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("fails", [False, True], ids=["complete", "fail"])
+@pytest.mark.parametrize("status", _TERMINAL_ACTIONS, ids=["complete", "fail", "cancel"])
 async def test_missing_event_run_leaves_late_insert_untouched(
-    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, fails: bool
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, status: AgentRunStatus
 ):
     store = SqlAlchemyControlPlaneRuntimePluginStore(db_session)
     await store.create_company(CompanyContext(company_id="cmp_test", name="Late insert test"))
@@ -382,8 +520,7 @@ async def test_missing_event_run_leaves_late_insert_untouched(
     update = AsyncMock(wraps=store.update_agent_run_status)
     monkeypatch.setattr(store, "get_agent_run_for_update", insert_after_miss)
     monkeypatch.setattr(store, "update_agent_run_status", update)
-    error = RuntimeError("handler failed") if fails else None
-    assert await _finish_event_run(store, run.run_id, _work_event(), error) is False
+    assert await _finish_event_run(store, run.run_id, _work_event(), status) is False
     update.assert_not_awaited()
     ledger = await _ledger(db_session)
     [inserted] = ledger["runs"]
