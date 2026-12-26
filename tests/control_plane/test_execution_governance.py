@@ -1496,6 +1496,44 @@ async def _seed_budgeted_report(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("commit_claim", [True, False], ids=["committed-hold", "rolled-back-hold"])
+async def test_postgres_budget_guard_accounts_for_execution_reservations(commit_claim: bool) -> None:
+    company_id = CompanyId(f"cmp_budget_hold_{uuid4().hex[:12]}")
+    async with _postgres_schema_factory("test_budget_hold") as factory:
+        async with factory() as claim_session:
+            work, _ = await _seed_budgeted_report(claim_session, company_id)
+            agent = await ControlPlaneStores(claim_session).agent_registry.get_agent_role(
+                company_id=company_id, agent_id=AgentRoleId("report-runner"),
+            )
+            assert agent is not None
+            await SqlAlchemyExecutionGovernanceStore(claim_session).claim(
+                agent, run_id="run_budget_hold", payload={}, work_item_id=work.work_item_id,
+                goal_id=None, actor_id="human:operator", idempotency_key="budget-hold",
+            )
+            if commit_claim:
+                await claim_session.commit()
+            else:
+                await claim_session.rollback()
+
+        async with factory() as check_session:
+            guard = BudgetGuard(SqlAlchemyControlPlaneBudgetGuardStore(check_session))
+            exact = await guard.check(
+                company_id=company_id, scope=BudgetScope.COMPANY, period=BudgetPeriod.TOTAL,
+                estimated_cost_usd=0.70,
+            )
+            over = await guard.check(
+                company_id=company_id, scope=BudgetScope.COMPANY, period=BudgetPeriod.TOTAL,
+                estimated_cost_usd=0.7000000000000001,
+            )
+            assert exact.allowed
+            assert over.allowed is (not commit_claim)
+            assert over.reason == ("budget_exceeded" if commit_claim else "")
+            assert await ControlPlaneStores(check_session).budgets.get_budget_usage_total(
+                exact.budget_id,
+            ) == 0
+
+
+@pytest.mark.asyncio
 async def test_postgres_process_poll_releases_connection_for_operator_termination(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
 ) -> None:
