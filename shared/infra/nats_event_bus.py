@@ -261,7 +261,7 @@ class NATSEventBus:
                 logger.warning("nats_pull_unsubscribe_failed", error=str(exc))
 
     async def get_queue_length(self, event_type: str) -> int:
-        """Return pending message count for the consumer. Returns -1 on error."""
+        """Count messages awaiting first delivery to the configured durable. Return -1 on error."""
         try:
             self._ensure_connected()
             info = await self._js.consumer_info(STREAM_NAME, self._consumer_name)
@@ -275,7 +275,7 @@ class NATSEventBus:
             return -1
 
     async def get_all_queue_lengths(self) -> dict[str, int]:
-        """Return consumer stats. Returns empty dict on error."""
+        """Return first-delivery backlog and redelivery counts. Return an empty dict on error."""
         try:
             self._ensure_connected()
             info = await self._js.consumer_info(STREAM_NAME, self._consumer_name)
@@ -288,11 +288,15 @@ class NATSEventBus:
             return {}
 
     async def get_pending_count(self, event_type: str, group: str) -> int:
-        """Return count of unacknowledged messages for the consumer. Returns -1 on error."""
+        """Count unacknowledged deliveries across the configured durable's subjects.
+
+        Return -1 when the count is unavailable.
+        """
         try:
             self._ensure_connected()
             info = await self._js.consumer_info(STREAM_NAME, self._consumer_name)
-            return info.num_pending
+            ack_pending = info.num_ack_pending
+            return ack_pending if ack_pending is not None else -1
         except Exception as e:
             logger.warning(
                 "nats_get_pending_count_failed",
