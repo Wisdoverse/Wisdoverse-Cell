@@ -175,7 +175,7 @@ company operations as well as software delivery.
 - The [restart test](../../tests/integration/test_recurring_worker_runtime.py) uses four API processes with one PostgreSQL schema.
   It seeds a synthetic successful run and replays rejection, acceptance and closure after separate restarts.
   Rejection blocks closure. Each decision keeps its original receipt and creates one audit entry.
-  Replaying closure returns the same completed work item. The activity log contains one closure entry.
+  Replaying closure returns the same completed work item. The audit log contains one closure entry.
 - The [outcome checks](../../tests/control_plane/test_outcome_acceptance.py)
   require reviewable content before accepting a successful v1 executor result.
   The same check applies when closing work with a historical acceptance.
