@@ -4,7 +4,7 @@ Tests for gRPC Servicer
 Tests the gRPC servicer implementation.
 """
 from datetime import UTC, datetime
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -199,11 +199,16 @@ class TestRequirementServicer:
         mock_requirement.status = RequirementStatus.CONFIRMED.value
         servicer_with_agent.agent.confirm_requirement.return_value = mock_requirement
 
-        request = pb2.ConfirmRequest(id="req_test123", confirmed_by="user1")
-        response = await servicer_with_agent.ConfirmRequirement(request, mock_context)
+        actor = "ou_SyntheticReviewer"
+        request = pb2.ConfirmRequest(id="req_test123", confirmed_by=actor)
+        with patch("agents.requirement_manager.grpc.servicer.logger") as logger:
+            response = await servicer_with_agent.ConfirmRequirement(request, mock_context)
 
         assert response.success is True
-        servicer_with_agent.agent.confirm_requirement.assert_called_once()
+        servicer_with_agent.agent.confirm_requirement.assert_awaited_once_with(
+            requirement_id="req_test123", confirmed_by=actor
+        )
+        assert actor not in str(logger.mock_calls)
 
     @pytest.mark.asyncio
     async def test_reject_requirement_with_agent(self, servicer_with_agent, mock_context, mock_requirement):

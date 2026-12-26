@@ -4,15 +4,23 @@ Uses shared fixtures from conftest: mock_feishu_client, mock_requirement_agent,
 MockIngestResult, make_card_action.
 """
 
+import json
+from hashlib import sha256
+from importlib import import_module
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from pydantic import SecretStr
 
 from agents.requirement_manager.integrations.feishu.bot import BotHandler
 from agents.requirement_manager.integrations.feishu.card import CardHandler
 from agents.requirement_manager.integrations.feishu.event import EventHandler
+from agents.requirement_manager.integrations.feishu.router import router
 from shared.infra.agent_client import PMAgentClient
+from shared.integrations.feishu.client import FeishuClient
 
 from .conftest import MockIngestResult, MockPRDResult, make_card_action, make_feishu_event
 
@@ -415,6 +423,125 @@ class TestCardHandler:
         name = await handler._get_user_name("ou_error_user")
 
         assert name == "Unknown"
+
+
+class TestSignedCardDecisions:
+    @pytest.fixture
+    def pm_client(self):
+        return MagicMock(
+            approve_decomposition=AsyncMock(
+                return_value={"success": True, "wp_id": 123, "action": "approve"},
+            ),
+            reject_decomposition=AsyncMock(
+                return_value={"success": True, "wp_id": 123, "action": "reject"},
+            ),
+        )
+
+    @pytest.fixture
+    def post_signed_card(self, monkeypatch, mock_feishu_client, mock_requirement_agent, pm_client):
+        webhook = import_module("shared.integrations.feishu.router")
+        key = "encrypt_key_for_test"
+        monkeypatch.setattr(webhook.settings, "feishu_encrypt_key", SecretStr(key))
+        monkeypatch.setattr(webhook.settings, "feishu_verify_signature", True)
+        monkeypatch.setattr(webhook.settings, "feishu_card_enabled", True)
+        verifier = FeishuClient(app_id="cli_test", app_secret="secret_for_test")
+        monkeypatch.setattr(webhook, "feishu_client", lambda: verifier)
+        monkeypatch.setattr(
+            webhook, "card_handler", CardHandler(mock_feishu_client, mock_requirement_agent, pm_client)
+        )
+        app = FastAPI()
+        app.include_router(router)
+        client = TestClient(app)
+
+        def post(payload):
+            body = json.dumps(payload).encode()
+            timestamp = "1706169600"
+            nonce = "nonce_abc"
+            signature = sha256(f"{timestamp}{nonce}{key}".encode() + body).hexdigest()
+            return client.post(
+                "/api/feishu/webhook",
+                content=body,
+                headers={
+                    "content-type": "application/json",
+                    "x-lark-request-timestamp": timestamp,
+                    "x-lark-request-nonce": nonce,
+                    "x-lark-signature": signature,
+                },
+            )
+
+        return post
+
+    @pytest.mark.parametrize(
+        "action",
+        [
+            "confirm_requirement", "reject_requirement",
+            "list_confirm_requirement", "list_reject_requirement",
+            "batch_confirm_all", "batch_reject_all",
+            "approve_decomposition", "reject_decomposition",
+        ],
+    )
+    @pytest.mark.parametrize(
+        "actor",
+        [
+            pytest.param({}, id="missing"),
+            pytest.param({"operator": {"user_id": "ou_NonOpenId"}}, id="different_id_type"),
+            pytest.param({"operator": {"open_id": ""}}, id="empty"),
+            pytest.param({"operator": {"open_id": 12}}, id="nonstring"),
+            pytest.param({"operator": {"open_id": " \t"}}, id="blank"),
+            pytest.param({"open_id": " ou_Padded "}, id="padded_legacy"),
+            pytest.param({"operator": {"open_id": "anonymous"}}, id="anonymous"),
+            pytest.param({"operator": {"open_id": "Unknown"}}, id="unknown"),
+        ],
+    )
+    def test_signed_decisions_require_open_id_before_dispatch(
+        self, post_signed_card, mock_feishu_client, mock_requirement_agent, pm_client, action, actor
+    ):
+        payload = make_card_action(
+            action_type=action,
+            extra={
+                "req_ids": ["req_123"],
+                "wp_id": 123,
+                "proposal_id": "Proposal-Mixed_Case",
+                "open_id": "ou_ActionValue",
+            },
+        )
+        del payload["operator"]
+        response = post_signed_card({**payload, **actor})
+
+        assert response.status_code == 200
+        assert mock_feishu_client.mock_calls == []
+        assert mock_requirement_agent.mock_calls == []
+        assert pm_client.mock_calls == []
+        assert response.json()["toast"]["type"] == "error"
+        assert "card" not in response.json()
+
+    @pytest.mark.parametrize(
+        "actor",
+        [
+            pytest.param({"operator": {"open_id": "ou_MixedCase"}}, id="operator"),
+            pytest.param({"open_id": "ou_MixedCase"}, id="legacy_top_level"),
+        ],
+    )
+    def test_signed_decisions_preserve_valid_open_id(
+        self, post_signed_card, mock_feishu_client, mock_requirement_agent, pm_client, actor
+    ):
+        requirement = make_card_action(action_type="confirm_requirement")
+        decomposition = make_card_action(
+            action_type="approve_decomposition",
+            extra={"wp_id": 123, "proposal_id": "Proposal-Mixed_Case"},
+        )
+        for payload in (requirement, decomposition):
+            del payload["operator"]
+            response = post_signed_card({**payload, **actor})
+            assert response.status_code == 200
+            assert response.json()["toast"]["type"] == "success"
+            assert response.json()["card"]["type"] == "raw"
+
+        mock_feishu_client.get_user_info.assert_awaited_once_with("ou_MixedCase")
+        mock_requirement_agent.confirm_requirement.assert_awaited_once()
+        pm_client.approve_decomposition.assert_awaited_once_with(
+            wp_id=123, operator="ou_MixedCase", proposal_id="Proposal-Mixed_Case"
+        )
 
 
 # ──────────────────────────────────────────────
