@@ -8,13 +8,14 @@ import hashlib
 import json
 import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, call, patch
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
 from pydantic import SecretStr
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 
 class FakeReplyCardRenderer:
@@ -102,7 +103,7 @@ def signed_webhook(webhook_client, monkeypatch, mock_redis):
     monkeypatch.setattr(webhook, "get_chat_agent_client", lambda: agent)
     monkeypatch.setattr(webhook, "logger", logger)
 
-    async def post(payload, *, omit=()):
+    async def post(payload, *, omit=(), wait_for_background=True):
         body = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
         timestamp, nonce = str(int(time.time())), "synthetic-nonce"
         signed_content = f"{timestamp}{nonce}{encrypt_key}".encode() + body
@@ -117,7 +118,8 @@ def signed_webhook(webhook_client, monkeypatch, mock_redis):
         transport = ASGITransport(app=webhook_client.app, raise_app_exceptions=False)
         async with AsyncClient(transport=transport, base_url="http://testserver") as client:
             response = await client.post("/webhook/feishu", content=body, headers=headers)
-            await asyncio.gather(*webhook._background_tasks)
+            if wait_for_background:
+                await asyncio.gather(*webhook._background_tasks)
             return response
 
     return SimpleNamespace(post=post, feishu=feishu, agent=agent, logger=logger, metrics=metrics)
@@ -147,21 +149,16 @@ async def test_signed_private_text_dispatches_once_and_sends_one_bounded_card(si
     assert mock_redis.set.await_count == 2
     for claim in mock_redis.set.await_args_list:
         assert claim.args[0] == f"chat:dedup:{MESSAGE_ID}"
-    assert hook.feishu.get_user_info.await_count <= 1
-    assert hook.feishu.add_reaction.await_count <= 1
-    if hook.feishu.add_reaction.await_count:
-        assert hook.feishu.add_reaction.await_args.args[0] == MESSAGE_ID
-    hook.agent.handle_request.assert_awaited_once()
-    request = dict(hook.agent.handle_request.await_args.args[0])
-    user_name = request.pop("user_name")
-    assert user_name in ("Synthetic Person", "")
-    assert request == {
+    hook.feishu.get_user_info.assert_not_called()
+    hook.feishu.add_reaction.assert_not_called()
+    hook.agent.handle_request.assert_awaited_once_with({
         "action": "chat_user_assistant",
         "message": "@alice hello",
         "user_id": OPEN_ID,
+        "user_name": "",
         "chat_id": CHAT_ID,
         "chat_type": "p2p",
-    }
+    })
     hook.feishu.reply_message.assert_not_called()
     hook.feishu.send_message.assert_awaited_once()
     delivery = dict(hook.feishu.send_message.await_args.kwargs)
@@ -175,6 +172,99 @@ async def test_signed_private_text_dispatches_once_and_sends_one_bounded_card(si
     assert rendered.startswith("**Literal** [link](https://example.invalid/) 你")
     assert len(rendered.encode()) <= 4096
     assert MESSAGE_ID not in str(hook.logger.mock_calls)
+
+
+@pytest.fixture
+def single_webhook_turn(monkeypatch):
+    from services.gateways.user_interaction.api import webhook
+
+    monkeypatch.setattr(webhook, "_webhook_turns", asyncio.BoundedSemaphore(1))
+
+
+@pytest.mark.asyncio
+async def test_signed_webhook_rejects_at_capacity_before_claim(signed_webhook, mock_redis, single_webhook_turn):
+    hook = signed_webhook
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def blocked_chat(_request):
+        started.set()
+        await release.wait()
+        return {"reply": "hello"}
+
+    hook.agent.handle_request.side_effect = blocked_chat
+    mock_redis.set.side_effect = [True, True]
+    retry_event = _private_event(message_id="om_synthetic_other")
+    first = asyncio.create_task(hook.post(_private_event()))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+        rejected = await asyncio.wait_for(hook.post(retry_event, wait_for_background=False), timeout=5)
+        assert rejected.status_code == 503
+        mock_redis.set.assert_awaited_once()
+    finally:
+        release.set()
+        accepted = await first
+
+    assert accepted.status_code == 200
+    assert (await hook.post(retry_event)).status_code == 200
+    assert hook.agent.handle_request.await_count == 2
+    assert hook.feishu.send_message.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_signed_webhook_can_retry_after_redis_failure(signed_webhook, mock_redis, single_webhook_turn):
+    hook = signed_webhook
+    sentinel = "synthetic Redis error detail"
+    mock_redis.set.side_effect = [RedisConnectionError(sentinel), True, None]
+    hook.agent.handle_request.return_value = {"reply": "hello"}
+    event = _private_event()
+
+    assert (await hook.post(event)).status_code == 503
+    hook.agent.handle_request.assert_not_called()
+    hook.feishu.send_message.assert_not_called()
+    assert sentinel not in str(hook.logger.mock_calls)
+
+    assert (await hook.post(event)).status_code == 200
+    assert (await hook.post(event)).status_code == 200
+    hook.agent.handle_request.assert_awaited_once()
+    hook.feishu.send_message.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_signed_webhook_timeout_keeps_claim_and_releases_capacity(
+    signed_webhook, mock_redis, single_webhook_turn, monkeypatch
+):
+    from services.gateways.user_interaction.api import webhook
+
+    hook = signed_webhook
+    monkeypatch.setattr(webhook, "_TURN_TIMEOUT_SECONDS", 0)
+
+    async def blocked_chat(_request):
+        await asyncio.Event().wait()
+
+    hook.agent.handle_request.side_effect = blocked_chat
+    event = _private_event()
+
+    assert (await asyncio.wait_for(hook.post(event), timeout=5)).status_code == 200
+    assert (await hook.post(event)).status_code == 200
+    assert mock_redis.mock_calls == [call.set(f"chat:dedup:{MESSAGE_ID}", "1", nx=True, ex=300)] * 2
+    hook.agent.handle_request.assert_awaited_once()
+    hook.feishu.send_message.assert_not_called()
+    hook.logger.error.assert_called_once_with("msg_process_timeout", user_hash=webhook._hash_user_id(OPEN_ID))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("receipt", [None, ""])
+async def test_signed_webhook_does_not_record_success_without_receipt(signed_webhook, receipt):
+    hook = signed_webhook
+    hook.agent.handle_request.return_value = {"reply": "hello"}
+    hook.feishu.send_message.return_value = receipt
+
+    assert (await hook.post(_private_event())).status_code == 200
+    hook.feishu.send_message.assert_awaited_once()
+    hook.metrics.MESSAGES_REPLIED.labels.assert_called_once_with(status="error")
+    hook.metrics.CHAT_LATENCY.observe.assert_not_called()
+    assert "msg_replied" not in [entry.args[0] for entry in hook.logger.info.call_args_list]
 
 
 @pytest.mark.asyncio
