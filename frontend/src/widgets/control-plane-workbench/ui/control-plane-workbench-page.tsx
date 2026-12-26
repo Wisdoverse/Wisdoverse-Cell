@@ -1185,8 +1185,12 @@ function WorkItemActions({ workbench, openDeliveryEvidence }: { workbench: Workb
   const approvedExecutionKey = availableApprovals.find(
     (approval) => typeof approval.metadata.execution_key === "string" && approval.metadata.execution_key.length > 0,
   )?.metadata.execution_key as string | undefined;
-  const canRun = item.status === "ready" || item.status === "queued" || (item.status === "awaiting_approval" && Boolean(approvedExecutionKey));
+  const approvalPending = item.status === "awaiting_approval";
+  const canRun = item.status === "ready" || item.status === "queued" || (approvalPending && Boolean(approvedExecutionKey));
   const canRetry = item.status === "failed";
+  const actionError = approvalPending && workbench.workItemError === "execution_approval_required"
+    ? undefined
+    : workbench.workItemError;
   const nativeScope = item.goal_id && workbench.selectedGoal?.goal_id === item.goal_id &&
     workbench.selectedGoal.company_id === item.company_id
     ? { company_id: item.company_id, goal_id: item.goal_id, work_item_id: item.work_item_id }
@@ -1201,7 +1205,7 @@ function WorkItemActions({ workbench, openDeliveryEvidence }: { workbench: Workb
 
   return (
     <div className="mt-3 space-y-2 rounded-lg border p-3">
-      {workbench.workItemError && <p role="alert" className="text-sm text-destructive">{workbench.workItemError}</p>}
+      {actionError && <p role="alert" className="text-sm text-destructive">{actionError}</p>}
       {workbench.activeRun?.metadata?.adapter_type === "builtin" && <p className="text-xs text-muted-foreground">{t("builtinRecordedOnly")}</p>}
       <div className="flex flex-wrap gap-2">
         {!showIntake && !parentScope && (canRun || canRetry) && <Button size="sm" disabled={busy} onClick={() => void (canRetry ? workbench.retryWorkItem(item.work_item_id, { company_id: item.company_id, actor_id: "human:operator" }) : workbench.runWorkItem(item.work_item_id, { company_id: item.company_id, actor_id: "human:operator" }, approvedExecutionKey)).catch(() => undefined)}>{busy ? <Loader2 className="size-4 animate-spin" /> : <Play className="size-4" />}{canRetry ? t("retryWork") : t("runWork")}</Button>}
@@ -1209,7 +1213,7 @@ function WorkItemActions({ workbench, openDeliveryEvidence }: { workbench: Workb
         {canClose && item.status !== "completed" && <Button variant="outline" size="sm" disabled={busy} onClick={() => void workbench.closeWorkItem(item.work_item_id, { company_id: item.company_id, actor_id: "human:operator", reason: t("acceptedArtifactCloseReason") }).catch(() => undefined)}><Check className="size-4" />{t("closeWork")}</Button>}
       </div>
       {item.status !== "blocked" && item.status !== "completed" && <Input aria-label={t("actionReason")} value={reason} onChange={(event) => setReason(event.target.value)} placeholder={t("blockReasonPlaceholder")} />}
-      {item.status === "awaiting_approval" && <p className="text-sm text-amber-700">{approvedExecutionKey ? t("approvedExecutionBound") : approvedForItem ? t("approvedExecutionKeyMissing") : t("approvalRequiredState")}</p>}
+      {approvalPending && <p role="status" className="text-sm text-amber-700">{approvedExecutionKey ? t("approvedExecutionBound") : approvedForItem ? t("approvedExecutionKeyMissing") : t("approvalRequiredState")}</p>}
       {parentScope && <ParentDeliveryReview key={[parentScope.work_item_id, parentScope.intake_run_id, parentScope.parent_wp_id].join(":")}
         scope={parentScope} onSelectEvidence={openDeliveryEvidence} />}
       {nativeScope && showIntake && (
