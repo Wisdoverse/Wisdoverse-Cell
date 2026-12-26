@@ -25,10 +25,12 @@ import {
 } from "lucide-react";
 
 import {
+  inspectArtifactOutcome,
   NativeWbsReviewCard,
   readNativeWbsReview,
   readScheduledWakeupReview,
   ScheduledWakeupReviewCard,
+  SyntheticOperatingReportCard,
   type ControlPlaneAgentRun,
   type ControlPlaneApproval,
   type ControlPlaneArtifact,
@@ -44,7 +46,7 @@ import {
   type WorkItemPriority,
   type WorkItemStatus,
 } from "@/entities/control-plane";
-import { useControlPlaneWorkbench, type ControlPlaneWorkbenchState } from "@/features/control-plane-operations";
+import { ArtifactReviewActions, useControlPlaneWorkbench, type ControlPlaneWorkbenchState } from "@/features/control-plane-operations";
 import { EvolutionEvaluationReleasePanel } from "@/features/evolution-operations";
 import { ExecutionControlsPanel } from "@/features/execution-controls";
 import { NativeRequirementIntake, ParentDeliveryReview } from "@/features/native-requirement-intake";
@@ -1232,7 +1234,7 @@ function EvidencePanel({ workbench, tab, onTabChange }: { workbench: Workbench; 
               {workbench.activeRun && <span>{workbench.activeRun.agent_id}</span>}
               {workbench.activeRun && <span>|</span>}
               {workbench.activeRun && (
-                <span className="font-mono">{workbench.activeRun.run_id}</span>
+                <span className="wrap-anywhere font-mono">{workbench.activeRun.run_id}</span>
               )}
             </div>
           </div>
@@ -1579,12 +1581,7 @@ function ArtifactList({
   workbench: Workbench;
 }) {
   const t = useTranslations("controlPlane");
-  const [reason, setReason] = useState("");
-  const [artifactId, setArtifactId] = useState("");
-  const nativeRun = workbench.selectedWorkItem?.metadata.native_delivery_run_id;
-  const nativeArtifact = workbench.activeRun?.run_id === nativeRun
-    ? workbench.activeRun?.metadata.native_delivery_evidence_artifact_id : undefined;
-
+  const { activeRun, selectedWorkItem, runs } = workbench;
 
   if (artifacts.length === 0) {
     return <EmptyState message={t("noArtifacts")} />;
@@ -1592,38 +1589,56 @@ function ArtifactList({
 
   return (
     <div className="space-y-2">
-      {artifacts.map((artifact) => (
-        <div
-          key={artifact.artifact_id}
-          className="block rounded-lg border border-zinc-200/80 bg-white/75 px-3 py-3 shadow-[0_1px_1px_rgba(15,23,42,0.03)] transition hover:border-zinc-300 hover:bg-white dark:border-white/10 dark:bg-white/[0.035] dark:hover:bg-white/[0.06]"
-        >
-          <a href={artifact.uri} target="_blank" rel="noreferrer" className="block">
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <div className="truncate text-[13px] font-semibold leading-5">
-                {artifact.title}
+      {artifacts.map((artifact) => {
+        const { report, review } = inspectArtifactOutcome(artifact, selectedWorkItem, activeRun, runs[0]?.run_id);
+        return (
+          <div
+            key={artifact.artifact_id}
+            className="rounded-lg border border-zinc-200/80 bg-white/75 px-3 py-3 shadow-[0_1px_1px_rgba(15,23,42,0.03)] transition hover:border-zinc-300 hover:bg-white dark:border-white/10 dark:bg-white/[0.035] dark:hover:bg-white/[0.06]"
+          >
+            <a href={artifact.uri} target="_blank" rel="noreferrer" className="block">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="wrap-anywhere text-[13px] font-semibold leading-5">
+                    {artifact.title}
+                  </div>
+                  <div className="mt-1 truncate text-xs text-muted-foreground">
+                    {artifact.uri}
+                  </div>
+                </div>
+                <StatusBadge value={artifact.artifact_type} />
               </div>
-              <div className="mt-1 truncate text-xs text-muted-foreground">
-                {artifact.uri}
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-x-3 text-xs text-muted-foreground">
+                {artifact.created_by_agent_id && <span className="wrap-anywhere">{artifact.created_by_agent_id}</span>}
+                <span className="ml-auto">{formatDate(artifact.created_at, locale)}</span>
               </div>
-            </div>
-            <StatusBadge value={artifact.artifact_type} />
+            </a>
+            <dl className="mt-3 space-y-1 text-xs">
+              <div>
+                <dt className="text-muted-foreground">{t("artifactId")}</dt>
+                <dd className="wrap-anywhere font-mono select-text">{artifact.artifact_id}</dd>
+              </div>
+              {artifact.content_hash && (
+                <div>
+                  <dt className="text-muted-foreground">{t("contentHash")}</dt>
+                  <dd className="wrap-anywhere font-mono select-text">{artifact.content_hash}</dd>
+                </div>
+              )}
+            </dl>
+            {report && <SyntheticOperatingReportCard report={report} />}
+            {review && selectedWorkItem && (
+              <ArtifactReviewActions
+                key={[artifact.company_id, artifact.work_item_id, artifact.run_id, artifact.artifact_id, artifact.content_hash].join(":")}
+                artifact={artifact}
+                workItemId={selectedWorkItem.work_item_id}
+                canAccept={review === "both"}
+                busy={workbench.workItemAction === selectedWorkItem.work_item_id}
+                onReview={workbench.acceptWorkItemArtifact}
+              />
+            )}
           </div>
-          <div className="mt-3 flex items-center justify-between text-xs text-muted-foreground">
-            <span>{artifact.created_by_agent_id ?? artifact.artifact_id}</span>
-            <span>{formatDate(artifact.created_at, locale)}</span>
-          </div>
-          </a>
-          {artifact.work_item_id === workbench.selectedWorkItem?.work_item_id &&
-            (!nativeRun || (artifact.run_id === nativeRun && artifact.artifact_id === nativeArtifact)) && (
-            <div className="mt-3 flex flex-wrap gap-2">
-              <Input aria-label={t("reviewReason")} value={artifactId === artifact.artifact_id ? reason : ""} onChange={(event) => { setArtifactId(artifact.artifact_id); setReason(event.target.value); }} placeholder={t("reviewReasonRequired")} />
-              <Button size="sm" disabled={artifactId !== artifact.artifact_id || !reason.trim() || workbench.workItemAction === artifact.work_item_id} onClick={() => void workbench.acceptWorkItemArtifact(artifact.work_item_id!, { company_id: artifact.company_id, artifact_id: artifact.artifact_id, actor_id: "human:operator", verdict: "accepted", reason: reason.trim() }).then(() => setReason("")).catch(() => undefined)}>{t("acceptArtifact")}</Button>
-              <Button size="sm" variant="outline" disabled={artifactId !== artifact.artifact_id || !reason.trim() || workbench.workItemAction === artifact.work_item_id} onClick={() => void workbench.acceptWorkItemArtifact(artifact.work_item_id!, { company_id: artifact.company_id, artifact_id: artifact.artifact_id, actor_id: "human:operator", verdict: "rejected", reason: reason.trim() }).then(() => setReason("")).catch(() => undefined)}>{t("rejectArtifact")}</Button>
-            </div>
-          )}
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 }

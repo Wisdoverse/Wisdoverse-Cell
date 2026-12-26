@@ -521,6 +521,22 @@ describe("ControlPlaneWorkbenchPage", () => {
     expect(screen.queryAllByRole("button", reviewButtons)).toHaveLength(0);
   });
 
+  it.each([
+    ["empty output", {}, false],
+    ["a summary", { summary: "Review complete" }, true],
+    ["a zero result", { response: { total: 0 } }, true],
+    ["a reference", { artifact_references: ["artifact://report"] }, true],
+  ] as const)("allows rejection of %s and requires evidence for acceptance", async (_label, fields, accepts) => {
+    const state = reportState();
+    state.runs[0].output_events = runOutput({
+      status: "ok", adapter: "http", summary: " ", response: {}, artifact_references: [], ...fields,
+    });
+    const { user } = await openArtifacts(state);
+    await user.type(screen.getByRole("textbox", { name: "Reviewer reason" }), "Reviewed");
+    expect(screen.getByRole("button", { name: "Reject artifact" })).toBeEnabled();
+    expect(screen.queryAllByRole("button", { name: "Accept artifact" })).toHaveLength(Number(accepts));
+  });
+
   it("offers native delivery acceptance only for the bound artifact", async () => {
     const state = buildWorkbenchState();
     const run = state.runs[0];

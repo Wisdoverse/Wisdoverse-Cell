@@ -759,6 +759,16 @@
     "approvals": "承認",
     "decisions": "意思決定",
     "artifacts": "成果物",
+    "artifactId": "成果物 ID",
+    "contentHash": "コンテンツハッシュ",
+    "syntheticOperatingReport": {
+      "title": "サンプル業績レポート",
+      "recognizedRevenue": "認識済み収益",
+      "operatingExpenses": "営業費用",
+      "netOperatingIncome": "純営業利益",
+      "openWorkItems": "未完了の作業項目",
+      "atRiskWorkItems": "リスクのある作業項目"
+    },
     "evolutionProposals": "進化提案",
     "budgetPolicies": "予算ポリシー",
     "newGoal": "目標を作成",

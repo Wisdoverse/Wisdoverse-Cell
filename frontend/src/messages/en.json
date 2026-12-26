@@ -759,6 +759,16 @@
     "approvals": "Approvals",
     "decisions": "Decisions",
     "artifacts": "Artifacts",
+    "artifactId": "Artifact ID",
+    "contentHash": "Content hash",
+    "syntheticOperatingReport": {
+      "title": "Synthetic operating report",
+      "recognizedRevenue": "Recognized revenue",
+      "operatingExpenses": "Operating expenses",
+      "netOperatingIncome": "Net operating income",
+      "openWorkItems": "Open work items",
+      "atRiskWorkItems": "At-risk work items"
+    },
     "evolutionProposals": "Evolution Proposals",
     "budgetPolicies": "Budget Policies",
     "newGoal": "New Goal",

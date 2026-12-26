@@ -7,3 +7,5 @@ export { ScheduledWakeupReviewCard } from "./ui/scheduled-wakeup-review-card";
 export { inspectParentDelivery, type ParentDelivery, type ParentDeliveryScope } from "./api/parent-delivery";
 export { readNativeWbsReview, type NativeWbsReview } from "./model/native-wbs-review";
 export { NativeWbsReviewCard } from "./ui/native-wbs-review-card";
+export { inspectArtifactOutcome } from "./model/artifact-outcome";
+export { SyntheticOperatingReportCard } from "./ui/synthetic-operating-report-card";
