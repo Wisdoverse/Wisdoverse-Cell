@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use tracing::{info, warn};
-use tracing_subscriber::{fmt, EnvFilter};
+use tracing_subscriber::{filter::filter_fn, fmt, prelude::*, EnvFilter};
 use wisdoverse_cell_rust_gateway::{
     bitable_forward::{
         BitableActionForwarder, HttpBitableActionForwarder, NoopBitableActionForwarder,
@@ -46,13 +46,9 @@ async fn main() {
     let app = router_with_components(config.clone(), state_store, components);
     let listener = tokio::net::TcpListener::bind(addr)
         .await
-        .expect("bind rust gateway listener");
+        .unwrap_or_else(|_| panic!("bind rust gateway listener"));
 
-    info!(
-        port = config.server_port,
-        ai_service_addr = %config.grpc_ai_service_addr,
-        "starting rust gateway"
-    );
+    info!(port = config.server_port, "starting rust gateway");
 
     let server = axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
@@ -61,22 +57,22 @@ async fn main() {
         .acquire_many(MAX_CHAT_TURNS)
         .await
         .expect("drain Feishu private chat tasks");
-    server.expect("run rust gateway");
+    server.unwrap_or_else(|_| panic!("run rust gateway"));
 }
 
 async fn build_state_store(config: &GatewayConfig) -> Arc<dyn GatewayStateStore> {
     match RedisStateStore::from_addr(&config.redis_addr) {
         Ok(store) => {
-            if let Err(err) = store.ping().await {
-                warn!(error = %err, redis_addr = %config.redis_addr, "redis unavailable, using in-memory gateway state");
+            if store.ping().await.is_err() {
+                warn!("redis unavailable, using in-memory gateway state");
                 Arc::new(InMemoryStateStore::new())
             } else {
-                info!(redis_addr = %config.redis_addr, "redis state store connected");
+                info!("redis state store connected");
                 Arc::new(store)
             }
         }
-        Err(err) => {
-            warn!(error = %err, redis_addr = %config.redis_addr, "redis configuration invalid, using in-memory gateway state");
+        Err(_) => {
+            warn!("redis configuration invalid, using in-memory gateway state");
             Arc::new(InMemoryStateStore::new())
         }
     }
@@ -86,12 +82,8 @@ fn build_requirement_client(config: &GatewayConfig) -> Option<RequirementClient>
     let timeout = config.grpc_timeout_duration();
     match RequirementClient::connect_lazy(&config.grpc_ai_service_addr, timeout) {
         Ok(client) => Some(client),
-        Err(err) => {
-            warn!(
-                error = %err,
-                ai_service_addr = %config.grpc_ai_service_addr,
-                "requirement gRPC client configuration invalid"
-            );
+        Err(_) => {
+            warn!("requirement gRPC client configuration invalid");
             None
         }
     }
@@ -166,10 +158,7 @@ fn build_wecom_messenger(config: &GatewayConfig) -> Arc<dyn WecomMessenger> {
     }
 
     let Ok(agent_id) = config.wecom_agent_id.parse::<u64>() else {
-        warn!(
-            agent_id = %config.wecom_agent_id,
-            "wecom outbound client has invalid agent id"
-        );
+        warn!("wecom outbound client has invalid agent id");
         return Arc::new(NoopWecomMessenger);
     };
 
@@ -186,18 +175,27 @@ fn init_tracing(config: &GatewayConfig) {
         .or_else(|_| EnvFilter::try_new(&config.log_level))
         .unwrap_or_else(|_| EnvFilter::new("info"));
 
-    let subscriber = fmt().with_env_filter(filter);
+    // Dependency events may contain request data or credentials.
+    let gateway_targets = filter_fn(|metadata| {
+        metadata
+            .target()
+            .strip_prefix(env!("CARGO_CRATE_NAME"))
+            .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with("::"))
+    });
+    let subscriber = tracing_subscriber::registry()
+        .with(gateway_targets)
+        .with(filter);
     if config.log_format.eq_ignore_ascii_case("json") {
-        subscriber.json().init();
+        subscriber.with(fmt::layer().json()).init();
     } else {
-        subscriber.init();
+        subscriber.with(fmt::layer()).init();
     }
 }
 
 async fn shutdown_signal() {
     let ctrl_c = async {
-        if let Err(err) = tokio::signal::ctrl_c().await {
-            warn!(error = %err, "failed to install ctrl-c handler");
+        if tokio::signal::ctrl_c().await.is_err() {
+            warn!("failed to install ctrl-c handler");
         }
     };
 
@@ -207,7 +205,7 @@ async fn shutdown_signal() {
             Ok(mut signal) => {
                 signal.recv().await;
             }
-            Err(err) => warn!(error = %err, "failed to install terminate handler"),
+            Err(_) => warn!("failed to install terminate handler"),
         }
     };
 

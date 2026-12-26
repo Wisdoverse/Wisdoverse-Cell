@@ -1,9 +1,9 @@
 use axum::{
-    body::Bytes,
-    extract::{Extension, Query, State},
+    body::{Bytes, HttpBody},
+    extract::{Extension, MatchedPath, Query, State},
     http::{
-        header::{HeaderName, HeaderValue, USER_AGENT},
-        HeaderMap, Request, StatusCode,
+        header::{HeaderName, HeaderValue, CONTENT_LENGTH},
+        HeaderMap, Method, Request, StatusCode,
     },
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -22,7 +22,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::{sync::Semaphore, time::timeout};
-use tracing::{error, info, warn};
+use tracing::{event, info, warn, Level};
 
 pub use crate::RequestContext;
 
@@ -250,15 +250,23 @@ async fn request_context_middleware(
     next: Next,
 ) -> Response {
     let started_at = Instant::now();
-    let method = request.method().clone();
-    let uri = request.uri().clone();
-    let user_agent = request
-        .headers()
-        .get(USER_AGENT)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default()
-        .to_string();
-    let context = request_context_from_headers(request.headers());
+    let method = match *request.method() {
+        Method::GET => "GET",
+        Method::HEAD => "HEAD",
+        Method::POST => "POST",
+        Method::PUT => "PUT",
+        Method::DELETE => "DELETE",
+        Method::CONNECT => "CONNECT",
+        Method::OPTIONS => "OPTIONS",
+        Method::TRACE => "TRACE",
+        Method::PATCH => "PATCH",
+        _ => "OTHER",
+    };
+    let matched_path = request.extensions().get::<MatchedPath>().cloned();
+    let path = matched_path
+        .as_ref()
+        .map_or("unmatched", MatchedPath::as_str);
+    let (context, log_id) = request_context_from_headers(request.headers());
 
     request.extensions_mut().insert(context.clone());
 
@@ -266,53 +274,36 @@ async fn request_context_middleware(
     insert_header(response.headers_mut(), &X_REQUEST_ID, &context.request_id);
     insert_header(response.headers_mut(), &X_TRACE_ID, &context.trace_id);
 
-    let status = response.status();
-    let latency = started_at.elapsed();
-    let path = uri.path();
-    let query = uri.query().unwrap_or_default();
-    let content_length = response
+    let status = response.status().as_u16();
+    let latency_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let body_size = response
         .headers()
-        .get(axum::http::header::CONTENT_LENGTH)
+        .get(CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok())
+        .or_else(|| response.body().size_hint().exact())
         .unwrap_or_default();
 
-    match status.as_u16() {
-        500..=599 => error!(
-            status = status.as_u16(),
-            method = %method,
-            path,
-            query,
-            user_agent,
-            body_size = content_length,
-            latency_ms = latency.as_millis(),
-            request_id = %context.request_id,
-            trace_id = %context.trace_id,
-            "request completed"
-        ),
-        400..=499 => warn!(
-            status = status.as_u16(),
-            method = %method,
-            path,
-            query,
-            user_agent,
-            body_size = content_length,
-            latency_ms = latency.as_millis(),
-            request_id = %context.request_id,
-            trace_id = %context.trace_id,
-            "request completed"
-        ),
-        _ => info!(
-            status = status.as_u16(),
-            method = %method,
-            path,
-            query,
-            user_agent,
-            body_size = content_length,
-            latency_ms = latency.as_millis(),
-            request_id = %context.request_id,
-            trace_id = %context.trace_id,
-            "request completed"
-        ),
+    macro_rules! completed {
+        ($level:expr) => {
+            event!(
+                $level,
+                status,
+                method,
+                path,
+                body_size,
+                latency_ms,
+                request_id = log_id.as_str(),
+                trace_id = log_id.as_str(),
+                "request completed"
+            )
+        };
+    }
+
+    match status {
+        500..=599 => completed!(Level::ERROR),
+        400..=499 => completed!(Level::WARN),
+        _ => completed!(Level::INFO),
     }
 
     response
@@ -327,14 +318,18 @@ async fn rate_limit_middleware(
     next.run(request).await
 }
 
-fn request_context_from_headers(headers: &HeaderMap) -> RequestContext {
-    let request_id = header_string(headers, &X_REQUEST_ID).unwrap_or_else(generate_request_id);
+fn request_context_from_headers(headers: &HeaderMap) -> (RequestContext, String) {
+    let log_id = generate_request_id();
+    let request_id = header_string(headers, &X_REQUEST_ID).unwrap_or_else(|| log_id.clone());
     let trace_id = header_string(headers, &X_TRACE_ID).unwrap_or_else(|| request_id.clone());
 
-    RequestContext {
-        request_id,
-        trace_id,
-    }
+    (
+        RequestContext {
+            request_id,
+            trace_id,
+        },
+        log_id,
+    )
 }
 
 fn header_string(headers: &HeaderMap, name: &HeaderName) -> Option<String> {
@@ -1449,12 +1444,7 @@ async fn handle_wecom_template_card_event(
         return;
     };
 
-    info!(
-        action_id = %action.action_id,
-        response_code = %message.response_code,
-        task_id = %message.task_id,
-        "wecom template card action received"
-    );
+    info!("wecom template card action received");
 
     match action.action_id.as_str() {
         "confirm" | "confirm_requirement" => {
@@ -1745,18 +1735,20 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert(&X_REQUEST_ID, HeaderValue::from_static("request-only"));
 
-        let context = request_context_from_headers(&headers);
+        let (context, log_id) = request_context_from_headers(&headers);
 
         assert_eq!(context.request_id, "request-only");
         assert_eq!(context.trace_id, "request-only");
+        assert!(log_id.starts_with("req_"));
     }
 
     #[test]
     fn request_context_generates_missing_ids() {
-        let context = request_context_from_headers(&HeaderMap::new());
+        let (context, log_id) = request_context_from_headers(&HeaderMap::new());
 
         assert!(context.request_id.starts_with("req_"));
         assert_eq!(context.trace_id, context.request_id);
+        assert_eq!(log_id, context.request_id);
     }
 
     #[test]
@@ -1765,10 +1757,11 @@ mod tests {
         headers.insert(&X_REQUEST_ID, HeaderValue::from_static("request-id"));
         headers.insert(&X_TRACE_ID, HeaderValue::from_static("trace-id"));
 
-        let context = request_context_from_headers(&headers);
+        let (context, log_id) = request_context_from_headers(&headers);
 
         assert_eq!(context.request_id, "request-id");
         assert_eq!(context.trace_id, "trace-id");
+        assert!(log_id.starts_with("req_"));
     }
 
     #[tokio::test]
