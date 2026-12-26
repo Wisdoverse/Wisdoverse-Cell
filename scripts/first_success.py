@@ -106,7 +106,7 @@ class _RejectRedirects(HTTPErrorProcessor):
             raise HTTPError(
                 request.full_url, response.status, response.reason, response.headers, response
             )
-        return super().http_response(request, response)
+        return cast(HTTPResponse, super().http_response(request, response))
 
     https_response = http_response
 
@@ -155,7 +155,7 @@ class ControlPlaneApi:
             ) from None
         try:
             result = json.loads(payload.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
+        except (ValueError, RecursionError):
             raise FirstSuccessError("Control Plane returned an invalid JSON response.") from None
         if not isinstance(result, dict):
             raise FirstSuccessError("Control Plane returned an unexpected response shape.")
@@ -215,39 +215,33 @@ def run_first_success(options: RunOptions, api: JsonApi | None = None) -> dict[s
     _save_checkpoint(options.checkpoint, checkpoint)
 
     run_started = time.perf_counter()
-    run, artifact_id, output = _ensure_run_and_evidence(
-        api, checkpoint, company, goal, agent, work_item, options.run_key, fixture
+    run_id, artifact_id, safe_output = _ensure_run_and_evidence(
+        api, checkpoint, company, agent, work_item, options.run_key, fixture
     )
     budget_usage = _ensure_budget_usage(
-        api, checkpoint, company["company_id"], budget["budget_id"], run["run_id"]
+        api, checkpoint, company["company_id"], budget["budget_id"], run_id
     )
     if not checkpoint["timings"].get("output_time_seconds"):
         checkpoint["timings"]["output_time_seconds"] = round(time.perf_counter() - run_started, 6)
-    checkpoint["run_id"] = run["run_id"]
-    checkpoint["artifact_id"] = artifact_id
     checkpoint["status"] = "awaiting_explicit_review"
     _save_checkpoint(options.checkpoint, checkpoint)
 
-    acceptance: dict[str, Any] | None = None
-    closed = False
+    acceptance_id = None
     if options.review_reason:
-        if not options.review_reason.strip():
-            raise FirstSuccessError("Review reason must contain non-whitespace text.")
-        acceptance, closed = _review_and_close(
+        acceptance_id = _review_and_close(
             api,
             checkpoint,
-            work_item,
             artifact_id,
             options.review_reason.strip(),
             options.run_key,
         )
 
+    closed = acceptance_id is not None
     checkpoint["status"] = "completed" if closed else "awaiting_explicit_review"
-    checkpoint["accepted"] = bool(acceptance and acceptance.get("verdict") == "accepted")
+    checkpoint["accepted"] = closed
     checkpoint["closed"] = closed
     _save_checkpoint(options.checkpoint, checkpoint)
 
-    safe_output = _safe_operating_report(output)
     return {
         "status": checkpoint["status"],
         "workflow": "synthetic-report",
@@ -256,12 +250,12 @@ def run_first_success(options: RunOptions, api: JsonApi | None = None) -> dict[s
         "goal_id": goal["goal_id"],
         "agent_id": agent["agent_id"],
         "work_item_id": work_item["work_item_id"],
-        "run_id": run["run_id"],
+        "run_id": run_id,
         "artifact_id": artifact_id,
         "budget_id": budget["budget_id"],
         "budget_usage_id": budget_usage["usage_id"],
         "budget_cost_usd": budget_usage["cost_usd"],
-        "acceptance_id": acceptance.get("acceptance_id") if acceptance else None,
+        "acceptance_id": acceptance_id,
         "accepted": checkpoint["accepted"],
         "closed": closed,
         "timings": dict(checkpoint["timings"]),
@@ -374,31 +368,36 @@ def agent_workflow_pending(
     }
 
 
+def _fixture_report(fixture: dict[str, Any]) -> dict[str, Any]:
+    metrics = fixture["metrics"]
+    revenue = float(metrics["recognized_revenue_usd"])
+    expense = float(metrics["operating_expense_usd"])
+    return {
+        "synthetic": True,
+        "report_type": "operating_report",
+        "period": fixture["period"],
+        "metrics": {
+            "recognized_revenue_usd": revenue,
+            "operating_expense_usd": expense,
+            "net_operating_income_usd": round(revenue - expense, 2),
+            "open_work_items": int(metrics["open_work_items"]),
+            "at_risk_work_items": int(metrics["at_risk_work_items"]),
+        },
+        "metric_classification": "synthetic_sample",
+    }
+
+
 def run_fixture_executor(stdin: Any, stdout: Any, stderr: Any) -> int:
     """Read one runner request and emit a deterministic sample report as JSON."""
 
     try:
         request = json.load(stdin)
-        fixture = request.get("input", {}).get("fixture")
+        input_value = request.get("input") if isinstance(request, dict) else None
+        fixture = input_value.get("fixture") if isinstance(input_value, dict) else None
         if not isinstance(fixture, dict) or fixture.get("synthetic") is not True:
             raise ValueError("fixture is not marked synthetic")
-        metrics = fixture["metrics"]
-        revenue = float(metrics["recognized_revenue_usd"])
-        expense = float(metrics["operating_expense_usd"])
-        report = {
-            "synthetic": True,
-            "report_type": "operating_report",
-            "period": fixture["period"],
-            "metrics": {
-                "recognized_revenue_usd": revenue,
-                "operating_expense_usd": expense,
-                "net_operating_income_usd": round(revenue - expense, 2),
-                "open_work_items": int(metrics["open_work_items"]),
-                "at_risk_work_items": int(metrics["at_risk_work_items"]),
-            },
-            "metric_classification": "synthetic_sample",
-            "notes": list(fixture.get("notes", [])),
-        }
+        report = _fixture_report(fixture)
+        report["notes"] = list(fixture.get("notes", []))
         response = {
             "schema_version": "1.0",
             "status": "succeeded",
@@ -409,7 +408,7 @@ def run_fixture_executor(stdin: Any, stdout: Any, stderr: Any) -> int:
         }
         stdout.write(json.dumps(response, sort_keys=True, separators=(",", ":")) + "\n")
         return 0
-    except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+    except (KeyError, TypeError, ValueError, OverflowError):
         stderr.write("invalid synthetic fixture input\n")
         return 2
 
@@ -450,6 +449,7 @@ def _ensure_budget_policy(
     policy: dict[str, Any] | None = None
     if budget_id:
         policy = api.get(f"/budgets/policies/{budget_id}", params={"company_id": company_id})
+        _require_id(policy, "budget_id", budget_id)
         _validate_company_budget(policy, company_id)
         return policy
 
@@ -528,35 +528,39 @@ def _ensure_budget_usage(
     budget_id: str,
     run_id: str,
 ) -> dict[str, Any]:
-    rows = cast(
-        list[dict[str, Any]],
-        api.get(
-            "/budgets/usage",
-            params={
-                "company_id": company_id,
-                "budget_id": budget_id,
-                "run_id": run_id,
-                "limit": "100",
-            },
-        ).get("usage", []),
-    )
-    usage = next(
-        (
-            row
-            for row in rows
-            if row.get("company_id") == company_id
-            and row.get("budget_id") == budget_id
-            and row.get("run_id") == run_id
-        ),
-        None,
-    )
-    if usage is None:
+    rows = api.get(
+        "/budgets/usage",
+        params={
+            "company_id": company_id,
+            "budget_id": budget_id,
+            "run_id": run_id,
+            "limit": "100",
+        },
+    ).get("usage", [])
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise FirstSuccessError("The budget usage response has an invalid shape.")
+    linked: list[dict[str, Any]] = [
+        row
+        for row in rows
+        if row.get("company_id") == company_id
+        and row.get("budget_id") == budget_id
+        and row.get("run_id") == run_id
+    ]
+    if not linked:
         raise FirstSuccessError("The run has no durable usage record linked to its budget.")
-    if not _is_zero_cost(usage.get("cost_usd")):
-        raise FirstSuccessError("The supposedly zero-cost fixture run recorded non-zero cost.")
+    if len(linked) != 1:
+        raise FirstSuccessError("The run has multiple usage records linked to its budget.")
+    usage = linked[0]
+    metadata = usage.get("metadata", {})
+    if (
+        not _is_zero_cost(usage.get("cost_usd"))
+        or not isinstance(metadata, dict)
+        or metadata.get("charged_ceiling", False) is not False
+    ):
+        raise FirstSuccessError("The budget usage record does not confirm actual zero cost.")
     usage_id = _require_text(usage.get("usage_id"), "budget usage ID")
     prior_usage_id = checkpoint.get("budget_usage_id")
-    if prior_usage_id and prior_usage_id != usage_id:
+    if prior_usage_id is not None and prior_usage_id != usage_id:
         raise FirstSuccessError("The budget usage record changed since the checkpoint was saved.")
     checkpoint["budget_usage_id"] = usage_id
     _save_checkpoint_from_run(checkpoint)
@@ -720,18 +724,21 @@ def _ensure_run_and_evidence(
     api: JsonApi,
     checkpoint: dict[str, Any],
     company: dict[str, Any],
-    goal: dict[str, Any],
     agent: dict[str, Any],
     work_item: dict[str, Any],
     run_key: str,
     fixture: dict[str, Any],
-) -> tuple[dict[str, Any], str, dict[str, Any]]:
+) -> tuple[str, str, dict[str, Any]]:
     company_id = company["company_id"]
     work_item_id = work_item["work_item_id"]
-    run: dict[str, Any] | None = None
-    output: dict[str, Any] | None = None
-    if checkpoint.get("run_id"):
-        run = api.get(f"/runs/{checkpoint['run_id']}")
+    agent_id = agent["agent_id"]
+    response: dict[str, Any] = {}
+    run_id = checkpoint.get("run_id")
+    artifact_id = checkpoint.get("artifact_id")
+    run: dict[str, Any] | None
+    if run_id:
+        run = api.get(f"/runs/{run_id}")
+        _require_id(run, "run_id", run_id)
     else:
         run = _find_prior_run(api, company_id, work_item_id, run_key)
 
@@ -740,50 +747,62 @@ def _ensure_run_and_evidence(
             f"/work-items/{work_item_id}/run",
             {
                 "company_id": company_id,
-                "agent_id": agent["agent_id"],
+                "agent_id": agent_id,
                 "actor_id": ACTOR_ID,
                 "idempotency_key": f"first-success:{run_key}:run",
                 "input": {"first_success_run_key": run_key, "fixture": fixture},
             },
         )
         run = response.get("run")
-        output = response.get("output")
+        artifact_id = response.get("evidence_artifact_id")
         if not isinstance(run, dict):
             raise FirstSuccessError("Work execution returned no run record.")
         if run.get("status") != "succeeded":
             raise FirstSuccessError(
                 "The fixture execution did not succeed; no acceptance was attempted."
             )
-        checkpoint["run_id"] = _require_text(run.get("run_id"), "run_id")
-        checkpoint["artifact_id"] = response.get("evidence_artifact_id")
-        _save_checkpoint_from_run(checkpoint)
-    else:
-        if run.get("status") != "succeeded":
-            raise FirstSuccessError(
-                "A prior run is incomplete or failed; inspect it before any retry."
-            )
-        output = _output_from_run(run)
-
+    elif run.get("status") != "succeeded":
+        raise FirstSuccessError("A prior run is incomplete or failed. Inspect it before retry.")
+    for field, expected in (
+        ("company_id", company_id),
+        ("work_item_id", work_item_id),
+        ("agent_id", agent_id),
+    ):
+        if field in run:
+            _require_id(run, field, expected)
     run_id = _require_text(run.get("run_id"), "run_id")
-    if output is None:
-        output = _output_from_run(run)
-    _validate_executor_output(output)
-    artifact_id = checkpoint.get("artifact_id")
+    checkpoint["run_id"] = run_id
+    if artifact_id is not None:
+        artifact_id = _require_text(artifact_id, "artifact_id")
+        checkpoint["artifact_id"] = artifact_id
+    _save_checkpoint_from_run(checkpoint)
+
     artifact: dict[str, Any] | None
-    if artifact_id:
+    if artifact_id is not None:
         artifact = api.get(f"/artifacts/{artifact_id}", params={"company_id": company_id})
+        _require_id(artifact, "artifact_id", artifact_id)
     else:
         artifact = _find_run_artifact(api, company_id, work_item_id, run_id)
     if artifact is None:
-        # Successful run endpoint should provide this ID. Missing proof is a hard stop.
         raise FirstSuccessError("The successful run has no linked evidence artifact.")
     _validate_artifact(artifact, company_id, work_item_id, run_id)
-    artifact_id = _require_text(artifact.get("artifact_id"), "artifact_id")
-    checkpoint["run_id"] = run_id
-    checkpoint["artifact_id"] = artifact_id
-    checkpoint["goal_id"] = goal["goal_id"]
-    _save_checkpoint_from_run(checkpoint)
-    return run, artifact_id, output
+    if artifact_id is None:
+        artifact_id = _require_text(artifact.get("artifact_id"), "artifact_id")
+        checkpoint["artifact_id"] = artifact_id
+        _save_checkpoint_from_run(checkpoint)
+
+    metadata = run.get("metadata", {})
+    if (
+        not _is_zero_cost(run.get("cost_usd", 0))
+        or not isinstance(metadata, dict)
+        or metadata.get("cost_is_estimate", False) is not False
+    ):
+        raise FirstSuccessError("The run record contradicts actual zero cost.")
+    expected_report = _fixture_report(fixture)
+    if "output" in response:
+        _validated_operating_report(response["output"], expected_report)
+    report = _validated_operating_report(_output_from_run(run), expected_report)
+    return run_id, artifact_id, report
 
 
 def _find_prior_run(
@@ -830,26 +849,33 @@ def _find_run_artifact(
 def _review_and_close(
     api: JsonApi,
     checkpoint: dict[str, Any],
-    work_item: dict[str, Any],
     artifact_id: str,
     reason: str,
     run_key: str,
-) -> tuple[dict[str, Any], bool]:
+) -> str:
     company_id = checkpoint["company_id"]
     work_item_id = checkpoint["work_item_id"]
     current = api.get(f"/work-items/{work_item_id}", params={"company_id": company_id})
-    metadata = current.get("metadata") or {}
+    _require_id(current, "work_item_id", work_item_id)
+    _require_id(current, "company_id", company_id)
+    metadata = current.get("metadata", {})
+    if not isinstance(metadata, dict):
+        raise FirstSuccessError("The work item review metadata has an invalid shape.")
     accepted_artifact = metadata.get("accepted_artifact_id")
-    acceptance: dict[str, Any] | None = None
-    if accepted_artifact:
+    prior_acceptance_id = checkpoint.get("acceptance_id")
+    if accepted_artifact is not None:
         if accepted_artifact != artifact_id:
             raise FirstSuccessError("A different artifact is already accepted for this work item.")
-        acceptance = {
-            "acceptance_id": metadata.get("acceptance_id"),
-            "artifact_id": artifact_id,
-            "verdict": "accepted",
-        }
+        acceptance_id = _require_text(metadata.get("acceptance_id"), "acceptance_id")
+        if prior_acceptance_id is not None and prior_acceptance_id != acceptance_id:
+            raise FirstSuccessError("The acceptance record changed since the checkpoint was saved.")
     else:
+        if (
+            prior_acceptance_id is not None
+            or metadata.get("acceptance_id") is not None
+            or current.get("status") == "completed"
+        ):
+            raise FirstSuccessError("The work item has no matching accepted artifact.")
         response = api.post(
             f"/work-items/{work_item_id}/accept",
             {
@@ -863,25 +889,24 @@ def _review_and_close(
         acceptance = response.get("acceptance")
         if not isinstance(acceptance, dict) or acceptance.get("verdict") != "accepted":
             raise FirstSuccessError("Artifact review was not accepted; the work item remains open.")
-        checkpoint["acceptance_id"] = acceptance.get("acceptance_id")
-        _save_checkpoint_from_run(checkpoint)
+        _require_id(acceptance, "artifact_id", artifact_id)
+        if "run_id" in acceptance:
+            _require_id(acceptance, "run_id", checkpoint["run_id"])
+        acceptance_id = _require_text(acceptance.get("acceptance_id"), "acceptance_id")
 
-    if current.get("status") == "completed":
-        return acceptance, True
-    if not (acceptance and acceptance.get("verdict") == "accepted"):
-        return acceptance or {}, False
-    api.post(
-        f"/work-items/{work_item_id}/close",
-        {
-            "company_id": company_id,
-            "status": "completed",
-            "actor_id": ACTOR_ID,
-            "reason": f"Explicit review completed for synthetic first-success run {run_key}.",
-        },
-    )
-    checkpoint["acceptance_id"] = acceptance.get("acceptance_id")
+    checkpoint["acceptance_id"] = acceptance_id
     _save_checkpoint_from_run(checkpoint)
-    return acceptance, True
+    if current.get("status") != "completed":
+        api.post(
+            f"/work-items/{work_item_id}/close",
+            {
+                "company_id": company_id,
+                "status": "completed",
+                "actor_id": ACTOR_ID,
+                "reason": f"Explicit review completed for synthetic first-success run {run_key}.",
+            },
+        )
+    return acceptance_id
 
 
 def _fixture_adapter_config() -> dict[str, Any]:
@@ -896,54 +921,61 @@ def _fixture_adapter_config() -> dict[str, Any]:
 
 
 def _validate_fixture_agent(agent: dict[str, Any], budget_id: str) -> None:
-    config = agent.get("adapter_config") or {}
-    required_permissions = {"work.execute", "adapter:process", f"tool:{EXECUTOR_ACTION}"}
+    config = agent.get("adapter_config")
+    permissions = agent.get("permissions")
+    required_permissions = ("work.execute", "adapter:process", f"tool:{EXECUTOR_ACTION}")
     if (
         agent.get("agent_id") != AGENT_ID
         or agent.get("adapter_type") != "process"
         or agent.get("status") != "active"
+        or not isinstance(config, dict)
         or config.get("allowlist_key") != ALLOWLIST_KEY
         or config.get("action") != EXECUTOR_ACTION
         or config.get("contract_version") != "1.0"
         or agent.get("budget_policy_id") != budget_id
         or not _is_zero_cost(config.get("max_cost_usd"))
-        or not required_permissions.issubset(set(agent.get("permissions") or []))
+        or not isinstance(permissions, list)
+        or not all(permission in permissions for permission in required_permissions)
     ):
         raise FirstSuccessError(
             "The existing fixture role does not match the required gated zero-cost contract."
         )
 
 
-def _validate_executor_output(output: dict[str, Any]) -> None:
-    if output.get("adapter") != "process":
-        raise FirstSuccessError("The run did not use the local process fixture executor.")
-    if not _is_zero_cost(output.get("cost_usd")):
-        raise FirstSuccessError("The local fixture executor did not report zero cost.")
-    report = output.get("response")
-    if not isinstance(report, dict):
-        raise FirstSuccessError("The versioned local fixture response has no report output.")
+def _validated_operating_report(output: Any, expected: dict[str, Any]) -> dict[str, Any]:
     if (
-        report.get("synthetic") is not True
-        or report.get("metric_classification") != "synthetic_sample"
+        not isinstance(output, dict)
+        or output.get("status") != "ok"
+        or output.get("adapter") != "process"
     ):
-        raise FirstSuccessError("The local executor output is not marked as synthetic sample data.")
-
-
-def _safe_operating_report(output: dict[str, Any]) -> dict[str, Any]:
-    report = output["response"]
+        raise FirstSuccessError("The run has no successful local process output.")
+    if (
+        not _is_zero_cost(output.get("cost_usd"))
+        or output.get("cost_is_estimate", False) is not False
+    ):
+        raise FirstSuccessError("The local fixture executor did not confirm actual zero cost.")
+    report = output.get("response")
+    report_error = "The operating report does not match the synthetic fixture."
+    if (
+        not isinstance(report, dict)
+        or report.get("synthetic") is not True
+        or report.get("report_type") != expected["report_type"]
+        or report.get("metric_classification") != expected["metric_classification"]
+        or report.get("period") != expected["period"]
+    ):
+        raise FirstSuccessError(report_error)
+    metrics = report.get("metrics")
+    if not isinstance(metrics, dict):
+        raise FirstSuccessError(report_error)
+    for key, expected_value in expected["metrics"].items():
+        value = metrics.get(key)
+        allowed_types = (int,) if type(expected_value) is int else (int, float)
+        if type(value) not in allowed_types or value != expected_value:
+            raise FirstSuccessError(report_error)
     return {
-        "period": str(report["period"]),
-        "metric_classification": "synthetic_sample",
-        "metrics": {
-            key: report["metrics"][key]
-            for key in (
-                "recognized_revenue_usd",
-                "operating_expense_usd",
-                "net_operating_income_usd",
-                "open_work_items",
-                "at_risk_work_items",
-            )
-        },
+        "period": expected["period"],
+        "metric_classification": expected["metric_classification"],
+        "metrics": expected["metrics"],
     }
 
 
@@ -959,13 +991,11 @@ def _validate_artifact(
         raise FirstSuccessError("Run evidence is not linked to the expected company and work item.")
 
 
-def _output_from_run(run: dict[str, Any]) -> dict[str, Any]:
-    events = run.get("output_events") or []
-    if events:
-        payload = (events[-1].get("payload") or {}).get("output")
-        if isinstance(payload, dict):
-            return payload
-    return {}
+def _output_from_run(run: dict[str, Any]) -> Any:
+    events = run.get("output_events")
+    event = events[-1] if isinstance(events, list) and events else None
+    payload = event.get("payload") if isinstance(event, dict) else None
+    return payload.get("output") if isinstance(payload, dict) else None
 
 
 def _load_fixture() -> dict[str, Any]:
@@ -1090,10 +1120,7 @@ def _require_text(value: Any, field: str) -> str:
 
 
 def _is_zero_cost(value: Any) -> bool:
-    try:
-        return float(value) == 0
-    except (TypeError, ValueError):
-        return False
+    return type(value) in (int, float) and value == 0
 
 
 def _parser() -> argparse.ArgumentParser:
