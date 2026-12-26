@@ -530,7 +530,7 @@ Follow the [recovery procedure](../runbooks/product-governance.md#recover-an-app
 
 The Rust gateway sends only signed private user text to the Chat Agent after checking for requirement commands.
 The gateway requires a nonempty user ID, chat ID and message ID without surrounding whitespace.
-It rejects the reserved value `anonymous` regardless of letter case.
+It rejects the reserved values `anonymous` and `unknown` regardless of letter case.
 The [private reply](../runbooks/product-governance.md#verify-private-feishu-replies) goes to the verified user's `open_id`.
 An acknowledgement with `code: 0` does not confirm delivery.
 
