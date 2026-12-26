@@ -216,7 +216,7 @@ describe("useControlPlaneWorkbench artifact review", () => {
     expect(result.current.workItemError).toBe(expectedError);
   });
 
-  it("keeps a second review pending when the first one fails", async () => {
+  it.each(["work_a", "work_b"])("keeps the other review pending when %s finishes first", async (first) => {
     const { result, request, completion, selectWorkB } = await startReview();
     await selectWorkB();
     act(() => result.current.selectRun(latestRunB.run_id));
@@ -229,16 +229,26 @@ describe("useControlPlaneWorkbench artifact review", () => {
         ...review, artifact_id: latestArtifactB.artifact_id,
       });
     });
-    await act(async () => {
-      request.reject(new Error("first failed"));
-      await expect(completion).rejects.toThrow("first failed");
+    const failA = () => act(async () => {
+      request.reject(new Error("review A failed"));
+      await expect(completion).rejects.toThrow("review A failed");
     });
-    expect(result.current.workItemAction).toBe(workB.work_item_id);
-    expect(result.current.workItemError).toBeUndefined();
-    await act(async () => {
+    const acceptB = () => act(async () => {
       second.resolve({ work_item: workB, acceptance: { artifact_id: latestArtifactB.artifact_id } });
       await finished;
     });
+    if (first === "work_a") {
+      await failA();
+      expect(result.current.workItemAction).toBe(workB.work_item_id);
+      expect(result.current.workItemError).toBeUndefined();
+      await acceptB();
+    } else {
+      await acceptB();
+      act(() => result.current.selectWorkItem(workA.work_item_id));
+      expect(result.current.workItemAction).toBe(workA.work_item_id);
+      await failA();
+      expect(result.current.workItemError).toBe("review A failed");
+    }
     expect(result.current.workItemAction).toBeUndefined();
   });
 });
