@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal, Inexact, localcontext
+from decimal import Decimal, localcontext
 from typing import Any
 from uuid import uuid4
 
@@ -16,7 +16,7 @@ from shared.schemas.event import EventTypes
 
 from .approval_store import SqlAlchemyControlPlaneApprovalStore
 from .audit_event_store import SqlAlchemyControlPlaneAuditEventStore
-from .budget_store import SqlAlchemyControlPlaneBudgetStore
+from .budget_store import SqlAlchemyControlPlaneBudgetStore, accumulate_budget_groups
 from .domain.agent_wakeup_adapter import (
     SCHEDULED_HEARTBEAT,
     AgentWakeupAdapterConfig,
@@ -24,6 +24,7 @@ from .domain.agent_wakeup_adapter import (
     legacy_heartbeat_key,
 )
 from .domain.audit_retention import audit_detail_for_storage
+from .domain.budget_amount import BUDGET_AMOUNT_CONTEXT
 from .domain.execution_policy import (
     ExecutionDenied,
     authorize_adapter,
@@ -460,10 +461,7 @@ class SqlAlchemyExecutionGovernanceStore:
     async def _check_budget_amounts(
         self, policies: list[BudgetPolicyTable], model: str, now: datetime, ceiling: Decimal
     ) -> None:
-        with localcontext() as context:
-            # Cover binary64 decimal exponents, 64-bit counts, and carry.
-            context.prec = 660
-            context.traps[Inexact] = True
+        with localcontext(BUDGET_AMOUNT_CONTEXT):
             for offset in range(0, len(policies), 512):
                 eligible: list[BudgetPolicyTable] = []
                 windows: dict[datetime, list[str]] = {}
@@ -515,17 +513,7 @@ class SqlAlchemyExecutionGovernanceStore:
             .group_by(reservation.budget_id, reservation.amount_usd)
         )
         for statement in (charges, held):
-            result = await self._session.stream(statement.execution_options(yield_per=512))
-            try:
-                async for budget_id, amount, count in result.tuples():
-                    total = totals[budget_id]
-                    if total is not None:
-                        value = Decimal(str(amount))
-                        totals[budget_id] = (
-                            total + value * count if value.is_finite() and value >= 0 else None
-                        )
-            finally:
-                await result.close()
+            await accumulate_budget_groups(self._session, statement, totals)
         return totals
 
     async def _heartbeat_review(

@@ -8,6 +8,7 @@ from shared.core.identifiers import CompanyId
 from .agent_run_store import SqlAlchemyControlPlaneAgentRunStore
 from .budget_guard_ports import ControlPlaneBudgetGuardStore
 from .budget_store import SqlAlchemyControlPlaneBudgetStore
+from .domain.budget_amount import BudgetAmount
 from .models import AgentRun, AuditEvent, BudgetPeriod, BudgetPolicy, BudgetScope, BudgetUsage
 
 
@@ -33,8 +34,11 @@ class SqlAlchemyControlPlaneBudgetGuardStore(ControlPlaneBudgetGuardStore):
             scope_id=scope_id,
         )
 
+    async def get_budget_usage_amount(self, budget_id: str) -> BudgetAmount:
+        return await self._budgets.get_budget_usage_amount(budget_id)
+
     async def get_budget_usage_total(self, budget_id: str) -> float:
-        return await self._budgets.get_budget_usage_total(budget_id)
+        return (await self.get_budget_usage_amount(budget_id)).as_float()
 
     async def record_budget_usage(self, usage: BudgetUsage) -> BudgetUsage:
         return await self._budgets.record_budget_usage(usage)

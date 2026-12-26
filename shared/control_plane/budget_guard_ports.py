@@ -5,6 +5,7 @@ from typing import Protocol
 
 from shared.core.identifiers import CompanyId
 
+from .domain.budget_amount import BudgetAmount
 from .models import AgentRun, AuditEvent, BudgetPeriod, BudgetPolicy, BudgetScope, BudgetUsage
 
 
@@ -21,8 +22,8 @@ class ControlPlaneBudgetGuardStore(Protocol):
     ) -> BudgetPolicy | None:
         """Return the active budget policy for a scope/period."""
 
-    async def get_budget_usage_total(self, budget_id: str) -> float:
-        """Return the recorded spend for a budget policy."""
+    async def get_budget_usage_amount(self, budget_id: str) -> BudgetAmount:
+        """Return all recorded spend for a budget policy."""
 
     async def record_budget_usage(self, usage: BudgetUsage) -> BudgetUsage:
         """Record one budget usage row."""

@@ -3,18 +3,25 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Context, Decimal, Inexact, InvalidOperation, localcontext
 from math import isfinite
+
+# Cover binary64 decimal exponents, 64-bit counts, and carry.
+BUDGET_AMOUNT_CONTEXT = Context(prec=660, traps=[Inexact, InvalidOperation])
 
 
 @dataclass(frozen=True, slots=True, order=True)
 class BudgetAmount:
     """Immutable USD amount used by budget policies and usage records."""
 
-    usd: float
+    usd: Decimal
 
-    def __post_init__(self) -> None:
-        value = float(self.usd)
-        if not isfinite(value):
+    def __init__(self, usd: float | Decimal) -> None:
+        try:
+            value = Decimal(str(usd)) if isinstance(usd, float) else Decimal(usd)
+        except InvalidOperation as exc:
+            raise ValueError("budget amount must be numeric") from exc
+        if not value.is_finite():
             raise ValueError("budget amount must be finite")
         if value < 0:
             raise ValueError("budget amount must be non-negative")
@@ -22,27 +29,31 @@ class BudgetAmount:
 
     @classmethod
     def zero(cls) -> BudgetAmount:
-        return cls(0.0)
+        return cls(Decimal(0))
 
     @classmethod
-    def non_negative_usd(cls, value: float) -> BudgetAmount:
+    def non_negative_usd(cls, value: float | Decimal) -> BudgetAmount:
         return cls(value)
 
     @classmethod
-    def positive_usd(cls, value: float) -> BudgetAmount:
+    def positive_usd(cls, value: float | Decimal) -> BudgetAmount:
         amount = cls(value)
         if amount.usd <= 0:
             raise ValueError("budget amount must be positive")
         return amount
 
     def plus(self, other: BudgetAmount) -> BudgetAmount:
-        return BudgetAmount(self.usd + other.usd)
+        with localcontext(BUDGET_AMOUNT_CONTEXT):
+            return BudgetAmount(self.usd + other.usd)
 
     def exceeds(self, other: BudgetAmount) -> bool:
         return self.usd > other.usd
 
     def as_float(self) -> float:
-        return self.usd
+        value = float(self.usd)
+        if not isfinite(value):
+            raise ValueError("budget amount must be finite as a float")
+        return value
 
 
 @dataclass(frozen=True, slots=True)

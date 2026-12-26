@@ -62,23 +62,18 @@ class BudgetGuard:
             )
 
         limit = BudgetAmount.positive_usd(policy.limit_usd)
+        current = await self._repo.get_budget_usage_amount(policy.budget_id)
         if model and policy.model_allowlist and model not in policy.model_allowlist:
-            current_cost = BudgetAmount.non_negative_usd(
-                await self._repo.get_budget_usage_total(policy.budget_id)
-            )
             return BudgetDecision(
                 allowed=False,
                 budget_id=policy.budget_id,
-                current_cost_usd=current_cost.as_float(),
+                current_cost_usd=current.as_float(),
                 estimated_cost_usd=estimated_cost.as_float(),
                 estimated_total_usd=estimated_cost.as_float(),
                 limit_usd=limit.as_float(),
                 reason="model_not_allowed",
             )
 
-        current = BudgetAmount.non_negative_usd(
-            await self._repo.get_budget_usage_total(policy.budget_id)
-        )
         estimated_total = current.plus(estimated_cost)
         allowed = not estimated_total.exceeds(limit)
         return BudgetDecision(

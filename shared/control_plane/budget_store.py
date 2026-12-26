@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+from decimal import Decimal, InvalidOperation, localcontext
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.core.identifiers import BudgetPolicyId, CompanyId
 
 from .budget_ports import ControlPlaneBudgetStore
 from .company_store import SqlAlchemyControlPlaneCompanyStore
+from .domain.budget_amount import BUDGET_AMOUNT_CONTEXT, BudgetAmount
 from .domain.budget_policy import BUDGET_POLICY_STATUS_ACTIVE
 from .domain.budget_usage import BudgetUsage as BudgetUsageAggregate
 from .domain_records import budget_policy_record, budget_usage_record
@@ -24,6 +26,30 @@ from .models import (
 )
 from .store_utils import model_values, now_utc, to_db_value
 from .tables import BudgetPolicyTable, BudgetUsageTable
+
+
+async def accumulate_budget_groups(
+    session: AsyncSession,
+    statement: Select[tuple[str, float, int]] | Select[tuple[str, Decimal, int]],
+    totals: dict[str, Decimal | None],
+) -> None:
+    result = await session.stream(statement.execution_options(yield_per=512))
+    try:
+        with localcontext(BUDGET_AMOUNT_CONTEXT):
+            async for budget_id, amount, count in result.tuples():
+                total = totals[budget_id]
+                if total is None:
+                    continue
+                try:
+                    value = Decimal(str(amount))
+                except InvalidOperation:
+                    totals[budget_id] = None
+                    continue
+                totals[budget_id] = (
+                    total + value * count if value.is_finite() and value >= 0 else None
+                )
+    finally:
+        await result.close()
 
 
 class SqlAlchemyControlPlaneBudgetStore(ControlPlaneBudgetStore):
@@ -162,13 +188,22 @@ class SqlAlchemyControlPlaneBudgetStore(ControlPlaneBudgetStore):
         )
         return [budget_usage_record(row) for row in result.scalars().all()]
 
-    async def get_budget_usage_total(self, budget_id: BudgetPolicyId) -> float:
-        result = await self._session.execute(
-            select(func.coalesce(func.sum(BudgetUsageTable.cost_usd), 0.0)).where(
-                BudgetUsageTable.budget_id == budget_id
-            )
+    async def get_budget_usage_amount(self, budget_id: str) -> BudgetAmount:
+        usage = BudgetUsageTable
+        charges = (
+            select(usage.budget_id, usage.cost_usd, func.count())
+            .where(usage.budget_id == budget_id)
+            .group_by(usage.budget_id, usage.cost_usd)
         )
-        return float(result.scalar_one() or 0.0)
+        totals: dict[str, Decimal | None] = {budget_id: Decimal(0)}
+        await accumulate_budget_groups(self._session, charges, totals)
+        total = totals[budget_id]
+        if total is None:
+            raise ValueError("budget usage must be finite and non-negative")
+        return BudgetAmount.non_negative_usd(total)
+
+    async def get_budget_usage_total(self, budget_id: BudgetPolicyId) -> float:
+        return (await self.get_budget_usage_amount(budget_id)).as_float()
 
     async def append_audit_event(self, event: AuditEvent) -> AuditEvent:
         return await self._companies.append_audit_event(event)
