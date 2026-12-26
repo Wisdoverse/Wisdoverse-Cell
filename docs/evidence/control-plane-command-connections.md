@@ -450,6 +450,66 @@ The shared host and small samples limit timing comparisons.
 Up to 512 policies share two budget reads. Distinct prices can still produce one result per charge.
 These checks omit network sockets, remote providers, migrated production data and deployment acceptance.
 
+## Execution policy selection and settlement
+
+The [execution store](../../shared/control_plane/execution_store.py) still locks the company before selecting active policies.
+Company policies apply to every claim. Agent, work item and goal policies apply when their scope ID matches.
+The role's explicit policy also applies, even outside those scopes.
+
+For a fixed company and policy set, the SQL disjunction has the same five branches as the previous in-memory filter.
+SQLAlchemy emits `IS NULL` when an absent scope ID must match a stored null.
+Each matching policy appears once, including a policy that also matches the explicit ID.
+Ordering by budget ID preserves the first denial. The existing company lock still serializes competing admissions and policy edits.
+
+Settlement validates the reservations and builds one usage record for each policy before changing their states.
+The session flushes all charges and reservation updates together before locking the run.
+The caller still owns the transaction. A flush can issue several database commands.
+
+The [PostgreSQL tests](../../tests/control_plane/test_execution_governance.py) inspect the available policy rows from a second session with `FOR UPDATE SKIP LOCKED`.
+They verify the reserved IDs and count flushes containing new usage rows for one and four policies.
+Three separate local checks used 507 policies with five applicable and one paused.
+The claim locked 506 rows before filtering moved into SQL. It now locks the same five policies it reserves.
+
+### Measured policy workloads
+
+The local comparison used PostgreSQL 18.7, SQLAlchemy 2.1.10 and eight connections without overflow.
+It compared `ecdbd0e` with that revision plus the selection and settlement changes above.
+The SHA-256 prefixes of the modified execution and budget stores were `fb5edbc1ce40f310` and `0db774c04aa16b22`.
+
+A local variant of the [command driver](../../scripts/measure_control_plane_commands.py) recorded policy rows, cursor calls and flushes.
+Each workflow created, reassigned and ran one work item, read its artifact, accepted it and closed it.
+All clients used the same company. The single policy covered its total spending.
+The twelve policies covered company, goal and agent spending across total, daily, monthly and quarterly periods.
+Each unrelated policy covered a different work item in that company.
+
+Each combination ran in baseline, candidate, candidate, baseline order. The second pass reversed both revision and workload order.
+Each trial verified two warmups and eight measured workflows. The table excludes the 128 warmups.
+Each cell compares 32 baseline workflows with 32 candidate workflows in milliseconds.
+The run column measures only the run request. Acceptance and closure start at workflow entry.
+Values show baseline → candidate. The p95 uses nearest rank.
+
+| Applicable | Unrelated | Clients | Run median | Acceptance median | Closure median | Closure p95 |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 0 | 1 | 198.1 → 210.2 | 448.1 → 472.1 | 530.1 → 547.9 | 680.5 → 744.9 |
+| 1 | 0 | 4 | 493.6 → 469.3 | 923.7 → 922.2 | 1,040.3 → 1,012.7 | 1,416.2 → 1,288.1 |
+| 1 | 500 | 1 | 208.2 → 186.2 | 465.0 → 444.3 | 552.5 → 516.3 | 726.8 → 549.3 |
+| 1 | 500 | 4 | 638.4 → 583.0 | 1,057.8 → 1,170.9 | 1,144.1 → 1,268.1 | 1,560.4 → 1,546.2 |
+| 12 | 0 | 1 | 243.2 → 196.0 | 499.9 → 457.4 | 582.2 → 535.6 | 886.9 → 611.9 |
+| 12 | 0 | 4 | 628.6 → 529.8 | 1,113.0 → 954.0 | 1,222.0 → 1,037.8 | 1,484.4 → 1,486.8 |
+| 12 | 500 | 1 | 283.6 → 208.4 | 557.6 → 467.8 | 638.6 → 547.8 | 828.2 → 654.0 |
+| 12 | 500 | 4 | 906.8 → 539.6 | 1,520.2 → 1,010.6 | 1,649.1 → 1,122.0 | 2,436.2 → 1,827.0 |
+
+With twelve policies, the run request used 46 cursor calls instead of 68.
+Usage inserts and reservation updates accounted for two calls instead of 24. One policy used two calls on both revisions.
+SQLAlchemy counts one cursor call for a batch. Network round trips and server operations can differ.
+With 500 unrelated policies, selection returned 501 → 1 or 512 → 12 rows.
+
+All 512 measured workflows verified the evidence hash, acceptance, closure, lease, reservations and charges.
+Each revision started 256 fixture processes at USD 0.02 each, or USD 5.12 in simulated execution costs.
+Its 1,664 policy charges share those executions. No provider received a request.
+The one-policy closure median increased in two workloads. The twelve-policy p95 increased slightly with four clients and no unrelated policies.
+Shared host load varied. These measurements establish local workload costs only.
+
 ## Run evidence at equal timestamps
 
 Each snapshot includes up to 100 approvals, 100 budget usage records and

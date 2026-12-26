@@ -61,6 +61,7 @@ from shared.control_plane.models import (
     BudgetScope,
     BudgetUsage,
     CompanyContext,
+    Goal,
     WorkItem,
     WorkItemStatus,
 )
@@ -75,6 +76,7 @@ from shared.control_plane.tables import (
     BudgetPolicyTable,
     BudgetUsageTable,
     CompanyContextTable,
+    WorkItemTable,
     control_plane_metadata,
 )
 from shared.control_plane.work_item_execution_use_cases import run_work_item_with_agent
@@ -1508,6 +1510,59 @@ async def _seed_budgeted_report(
 
 
 @pytest.mark.asyncio
+async def test_postgres_claim_locks_only_selected_active_budget_policies() -> None:
+    company_id = CompanyId("cmp_budget_policy_selection")
+    agent_id = AgentRoleId("report-runner")
+    async with _postgres_schema_factory("test_budget_selection") as factory, factory() as session:
+        work, company_policy = await _seed_budgeted_report(session, company_id)
+        stores = ControlPlaneStores(session)
+        goal = await stores.goals.create_goal(Goal(company_id=company_id, title="Report goal"))
+        other_goal = await stores.goals.create_goal(Goal(company_id=company_id, title="Other goal"))
+        work_row = await session.get(WorkItemTable, work.work_item_id)
+        assert work_row is not None
+        work_row.goal_id = goal.goal_id
+        for budget_id, scope, scope_id, period, status in (
+            ("budget_agent", BudgetScope.AGENT, agent_id, BudgetPeriod.TOTAL, "active"),
+            ("budget_work", BudgetScope.WORK_ITEM, work.work_item_id, BudgetPeriod.TOTAL, "active"),
+            ("budget_goal", BudgetScope.GOAL, goal.goal_id, BudgetPeriod.TOTAL, "active"),
+            ("budget_explicit", BudgetScope.GOAL, other_goal.goal_id, BudgetPeriod.TOTAL, "active"),
+            ("budget_unrelated", BudgetScope.GOAL, other_goal.goal_id, BudgetPeriod.DAILY, "active"),
+            ("budget_paused", BudgetScope.AGENT, agent_id, BudgetPeriod.TOTAL, "paused"),
+        ):
+            await stores.budgets.create_budget_policy(
+                BudgetPolicy(
+                    budget_id=budget_id, company_id=company_id, scope=scope, scope_id=scope_id,
+                    period=period, status=status, limit_usd=1,
+                )
+            )
+        agent = await stores.agent_registry.update_agent_role(
+            company_id=company_id, agent_id=agent_id, values={"budget_policy_id": "budget_explicit"},
+        )
+        assert agent is not None
+        await session.commit()
+
+        ticket = await SqlAlchemyExecutionGovernanceStore(session).claim(
+            agent, run_id="run_budget_selection", payload={}, work_item_id=work.work_item_id,
+            goal_id=goal.goal_id, actor_id="human:operator", idempotency_key="budget-selection",
+        )
+        reserved_ids = await session.scalars(
+            select(ExecutionReservationTable.budget_id).where(
+                ExecutionReservationTable.execution_id == ticket.execution_id
+            )
+        )
+        assert set(reserved_ids) == {
+            company_policy.budget_id, "budget_agent", "budget_work", "budget_goal", "budget_explicit",
+        }
+
+        async with factory() as observer:
+            available_ids = await observer.scalars(
+                select(BudgetPolicyTable.budget_id).with_for_update(skip_locked=True)
+            )
+            assert set(available_ids) == {"budget_paused", "budget_unrelated"}
+        await session.commit()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("commit_claim", [True, False], ids=["committed-hold", "rolled-back-hold"])
 async def test_postgres_budget_guard_accounts_for_execution_reservations(commit_claim: bool) -> None:
     company_id = CompanyId(f"cmp_budget_hold_{uuid4().hex[:12]}")
@@ -1677,6 +1732,87 @@ async def test_postgres_process_poll_releases_connection_for_operator_terminatio
             saved_work = await stores.work_items.get_work_item(work.work_item_id)
             assert saved_work is not None and saved_work.status == WorkItemStatus.CANCELLED
             assert "accepted_artifact_id" not in saved_work.metadata
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "extra_periods",
+    [
+        pytest.param((), id="one-policy"),
+        pytest.param(
+            (BudgetPeriod.DAILY, BudgetPeriod.MONTHLY, BudgetPeriod.QUARTERLY),
+            id="four-policies",
+        ),
+    ],
+)
+async def test_postgres_execution_settlement_flushes_budget_usage_once(
+    monkeypatch: pytest.MonkeyPatch, extra_periods: tuple[BudgetPeriod, ...],
+) -> None:
+    company_id = CompanyId("cmp_settlement_batch")
+    idempotency_key = "report-settlement-batch"
+    execution_id = execution_identifier(company_id, idempotency_key)
+    usage_flushes: list[set[str]] = []
+
+    async def execute_report(*_args, **_kwargs):
+        return {"summary": "Report generated", "cost_usd": "0.10"}
+
+    def record_usage_flush(sync_session, _flush_context, _instances):
+        usage_ids = {row.usage_id for row in sync_session.new if isinstance(row, BudgetUsageTable)}
+        if usage_ids:
+            usage_flushes.append(usage_ids)
+
+    monkeypatch.setattr(ControlPlaneAgentRunner, "_execute_adapter", execute_report)
+    async with _postgres_schema_factory("test_settlement_batch") as factory:
+        async with factory() as session:
+            work, policy = await _seed_budgeted_report(session, company_id)
+            stores = ControlPlaneStores(session)
+            budget_ids = {policy.budget_id}
+            for period in extra_periods:
+                extra_policy = await stores.budgets.create_budget_policy(
+                    BudgetPolicy(
+                        company_id=company_id, scope=BudgetScope.COMPANY, period=period, limit_usd=1,
+                    )
+                )
+                budget_ids.add(extra_policy.budget_id)
+            await session.commit()
+
+            event.listen(session.sync_session, "before_flush", record_usage_flush)
+            try:
+                result = await run_work_item_with_agent(
+                    stores.work_items, stores.agent_operations,
+                    company_id=company_id, work_item_id=work.work_item_id,
+                    actor_id="human:operator", idempotency_key=idempotency_key,
+                )
+                await session.commit()
+            finally:
+                event.remove(session.sync_session, "before_flush", record_usage_flush)
+
+        async with factory() as reader:
+            stores = ControlPlaneStores(reader)
+            run_id = result.agent_wakeup.wakeup.run_id
+            run = await stores.agent_runs.get_agent_run(AgentRunId(run_id))
+            assert run is not None and run.status == AgentRunStatus.SUCCEEDED
+            assert run.cost_usd == pytest.approx(0.10)
+            assert run.metadata["cost_is_estimate"] is False
+            (lease,) = (await reader.scalars(select(ExecutionLeaseTable))).all()
+            assert (lease.execution_id, lease.run_id) == (execution_id, run_id)
+            reservations = (await reader.scalars(select(ExecutionReservationTable))).all()
+            assert {row.budget_id for row in reservations} == budget_ids
+            for row in reservations:
+                assert (row.execution_id, row.state, row.amount_usd) == (
+                    execution_id, "settled", Decimal("0.30"),
+                )
+            usage = await stores.budgets.list_budget_usage(company_id=company_id)
+            assert len(usage) == len(budget_ids)
+            assert {charge.budget_id for charge in usage} == budget_ids
+            for charge in usage:
+                assert charge.usage_id
+                assert charge.run_id == run_id
+                assert charge.metadata["execution_id"] == execution_id
+                assert charge.cost_usd == pytest.approx(0.10)
+                assert charge.metadata["charged_ceiling"] is False
+
+    assert usage_flushes == [{charge.usage_id for charge in usage}]
 
 
 async def _assert_report_settlement(

@@ -32,6 +32,11 @@ from .store_utils import model_values, now_utc, to_db_value
 from .tables import BudgetHoldTable, BudgetPolicyTable, BudgetUsageTable, CompanyContextTable
 
 
+def build_budget_usage_row(usage: BudgetUsage) -> BudgetUsageTable:
+    aggregate = BudgetUsageAggregate.for_recording(usage)
+    return BudgetUsageTable(**model_values(aggregate.record))
+
+
 def budget_charge_groups(predicate: ColumnElement[bool]) -> Select:
     usage = BudgetUsageTable
     return (
@@ -260,8 +265,7 @@ class SqlAlchemyControlPlaneBudgetStore(ControlPlaneBudgetStore):
         return [budget_policy_record(row) for row in result.scalars().all()]
 
     async def record_budget_usage(self, usage: BudgetUsage) -> BudgetUsage:
-        aggregate = BudgetUsageAggregate.for_recording(usage)
-        row = BudgetUsageTable(**model_values(aggregate.record))
+        row = build_budget_usage_row(usage)
         self._session.add(row)
         await self._session.flush()
         return budget_usage_record(row)
