@@ -165,6 +165,8 @@ export interface ControlPlaneOperatingMetrics {
     deduplicated_budget_usage_usd_total: number;
     failed_run_reported_cost_usd: number;
     failed_run_budget_charges_usd: number;
+    charged_ceiling_usd_total?: number | null;
+    charged_ceiling_charge_count?: number | null;
     estimated_ceiling_usd_total: number;
     estimated_ceiling_usd_per_accepted_outcome: number | null;
     estimated_execution_count: number;

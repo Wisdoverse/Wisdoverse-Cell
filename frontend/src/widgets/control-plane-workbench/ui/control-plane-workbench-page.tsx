@@ -1,6 +1,5 @@
 "use client";
 
-import Decimal from "decimal.js-light";
 import { useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { toast } from "sonner";
@@ -52,6 +51,7 @@ import { ArtifactReviewActions, useControlPlaneWorkbench, type ControlPlaneWorkb
 import { EvolutionEvaluationReleasePanel } from "@/features/evolution-operations";
 import { ExecutionControlsPanel } from "@/features/execution-controls";
 import { NativeRequirementIntake, ParentDeliveryReview } from "@/features/native-requirement-intake";
+import { formatCost } from "./format-cost";
 import { OperatingMetricsPanel } from "./operating-metrics-panel";
 import { EmptyState } from "@/shared/ui/empty-state";
 import { Badge } from "@/shared/ui/badge";
@@ -168,19 +168,6 @@ function getString(
     if (typeof value === "string" && value.trim()) return value;
   }
   return fallback;
-}
-
-function formatCost(value: number | string): string {
-  const minimum = 0.000001;
-  const cost = new Decimal(value);
-  if (cost.gt(Number.MAX_VALUE)) return `$${cost.toDecimalPlaces(6)}`;
-  const belowMinimum = cost.gt(0) && cost.lt(minimum);
-  const amount = new Intl.NumberFormat(undefined, {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 6,
-    roundingMode: "halfExpand",
-  }).format(belowMinimum ? minimum : cost.toString() as Intl.StringNumericLiteral);
-  return `${belowMinimum ? "<" : ""}$${amount}`;
 }
 
 function formatPercent(value: number): string {

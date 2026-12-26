@@ -74,6 +74,18 @@ Generic `wakeup_error` records include valid executor responses that report a fa
 They affect run success but do not identify an adapter failure reliably.
 Inspect unresolved HTTP effects through the execution recovery queue.
 
+## Read costs on the outcome card
+
+The [operator workbench](../../frontend/src/widgets/control-plane-workbench/ui/operating-metrics-panel.tsx) shows the current accepted outcome count and the cost of all attempts in USD.
+Each run contributes the larger of its recorded cost and its deduplicated usage.
+The total also includes charges without a matching run.
+
+The second line identifies the amount and count of charges recorded at the configured ceiling.
+Those estimates already contribute to the total. Planned reservations do not count as charges.
+An older response can omit these fields. The card displays unknown for each missing value.
+A zero charge count alone cannot establish complete measurement.
+Check the coverage card for runs missing cost evidence.
+
 ## Read related values together
 
 Each row below describes one database query for the selected company.

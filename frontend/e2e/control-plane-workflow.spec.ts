@@ -68,7 +68,7 @@ async function mockControlPlane(page: Page, options: {
         runs: { total: 0, by_status: {}, success_rate: null, adapter_errors: 0 },
         queue_delay: { p95_seconds: null, sample_size: 0, sample_limit: 1000, sampled_work_items: 0, excluded_without_run: 0, source: "work item create to first associated run" },
         approvals: { pending: 0, oldest_pending_age_seconds: null },
-        costs: { accepted_outcome_count: 0, full_cost_usd_total: 0, full_cost_usd_per_accepted_outcome: null, full_cost_basis: "max of run and budget usage totals", run_reported_cost_usd_total: 0, deduplicated_budget_usage_usd_total: 0, failed_run_reported_cost_usd: 0, failed_run_budget_charges_usd: 0, estimated_ceiling_usd_total: 0, estimated_ceiling_usd_per_accepted_outcome: null, estimated_execution_count: 0, unestimated_execution_count: 0, budget_usage_run_coverage: 0, run_cost_coverage: 0, unmetered_run_count: 0 },
+        costs: { accepted_outcome_count: 0, full_cost_usd_total: 0, full_cost_usd_per_accepted_outcome: null, full_cost_basis: "max of run and budget usage totals", run_reported_cost_usd_total: 0, deduplicated_budget_usage_usd_total: 0, failed_run_reported_cost_usd: 0, failed_run_budget_charges_usd: 0, charged_ceiling_usd_total: 0, charged_ceiling_charge_count: 0, estimated_ceiling_usd_total: 0, estimated_ceiling_usd_per_accepted_outcome: null, estimated_execution_count: 0, unestimated_execution_count: 0, budget_usage_run_coverage: 0, run_cost_coverage: 0, unmetered_run_count: 0 },
         unresolved_execution_leases: { count: 0, oldest_age_seconds: null },
         pending_outbox: { count: 0, oldest_age_seconds: null },
       } });
