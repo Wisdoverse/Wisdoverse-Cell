@@ -238,6 +238,8 @@ verify that an operator's recovery survives a late success, failure or uncertain
   cover measured and estimated charges from HTTP and local processes.
 - Prove pause/terminate and safe recovery on each supported adapter before
   advertising those controls. Preserve pending human decisions across restart.
+  The [local process check](../evidence/control-plane-command-connections.md#operator-control-between-process-polls)
+  verifies that an operator can request termination through a shared one-connection pool.
 - Measure queue delay, run success, approval age, adapter errors, event lag
   and cost; declare alerts, responsible roles, retention/redaction and export
   policy for the selected topology.
