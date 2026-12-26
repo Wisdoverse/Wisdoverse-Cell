@@ -474,6 +474,21 @@ rolled back. The sample excludes commit and storage flush costs.
 Plans for three rows without history and for 101 matching rows showed
 little change.
 
+The same fixture also ran with 50,000 unrelated rows per table and
+15 measured plans per block. The indexes used 6,144,000 bytes together.
+All four blocks read zero blocks from disk.
+
+| ABBA block | Indexes | Sum of median execution times | Sum of median buffer hits |
+|---|---|---:|---:|
+| 1 | Absent | 39.146 ms | 5,367 |
+| 2 | Present | 0.275 ms | 15 |
+| 3 | Present | 0.351 ms | 15 |
+| 4 | Absent | 41.357 ms | 5,367 |
+
+The execution time ratios were 142.3× for blocks 1 and 2 and 117.8× for blocks 4 and 3.
+These ratios cover three warm database statements. They exclude planning,
+client work, process startup, settlement writes and human review.
+
 ### Workflow sample
 
 The [command driver](../../scripts/measure_control_plane_commands.py)
@@ -485,9 +500,13 @@ settlement and do not measure total lock duration.
 
 Each row below compares 24 attempts per version. Four blocks alternated
 the versions in ABBA or BAAB order. Each block used two warmups and
-12 measured attempts. All 192 measured attempts reached acceptance and
+12 measured attempts. All 288 measured attempts reached acceptance and
 closure. Each produced one process start and one USD 0.02 fixture charge.
-The 32 warmups also passed.
+The 48 warmups also passed.
+
+The zero and 10,000 row samples used the initial implementation pair.
+The 50,000 row sample compared `185b9a3` with the same index changes on that base.
+Compare versions within each row. Host load and application revisions varied between samples.
 
 Times are milliseconds. Acceptance pairs show the median and the
 nearest-rank 95th percentile. Read times show the median sum per attempt.
@@ -498,6 +517,8 @@ nearest-rank 95th percentile. Read times show the median sum per attempt.
 | 0 | 4 | 1264.70 / 3680.23 | 1270.40 / 2555.18 | 7.76 | 8.74 |
 | 10,000 | 1 | 766.29 / 3155.10 | 684.07 / 890.57 | 28.89 | 7.20 |
 | 10,000 | 4 | 1698.13 / 2274.53 | 1290.79 / 1804.63 | 34.97 | 14.71 |
+| 50,000 | 1 | 445.65 / 495.78 | 412.02 / 455.99 | 44.95 | 2.33 |
+| 50,000 | 4 | 855.34 / 1469.13 | 728.84 / 1037.38 | 48.90 | 4.00 |
 
 The host was shared. Empty-history medians increased slightly. Small
 samples and variable host load limit comparisons of tail latency.
