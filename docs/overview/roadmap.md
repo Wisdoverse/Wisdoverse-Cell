@@ -243,6 +243,8 @@ Three [late response cases](../evidence/control-plane-command-connections.md#lat
 verify that an operator's recovery survives a late success, failure or uncertain result.
 The [run usage cases](../evidence/control-plane-command-connections.md#concurrent-run-usage)
 verify accumulated costs and tokens when a competing writer commits or rolls back.
+The [command tests](../evidence/roadmap-engineering-baseline-2026-12-01.md#command-transactions-and-runtime-evidence-on-2026-12-26) verify work-item rollback and competing event-run finalizers.
+Only one finalizer can commit the terminal status and evidence for the same running event.
 
 - Atomically claim the selected work item/due execution; bound leases,
   concurrency, timeout, retry/backoff and abandoned-run reconciliation.

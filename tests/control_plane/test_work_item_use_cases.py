@@ -1,26 +1,131 @@
 """Tests for control-plane work-item use cases."""
 
 import asyncio
-from contextlib import suppress
+from contextlib import asynccontextmanager
 
 import pytest
-from sqlalchemy import text
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from shared.control_plane.audit_event_store import SqlAlchemyControlPlaneAuditEventStore
+from shared.config import settings
+from shared.control_plane.api import create_control_plane_router
 from shared.control_plane.domain.work_item import InvalidWorkItemTransitionError
 from shared.control_plane.models import WorkItem, WorkItemStatus
-from shared.control_plane.work_item_operation_use_cases import block_work_item, reassign_work_item
+from shared.control_plane.tables import AuditEventTable, ControlPlaneEventOutboxTable, WorkItemTable
 from shared.control_plane.work_item_store import SqlAlchemyControlPlaneWorkItemStore
 from shared.control_plane.work_item_use_cases import (
     create_work_item_with_audit,
     update_work_item_status_with_audit,
 )
-from shared.schemas.event import EventTypes
 from tests.control_plane.test_execution_governance import (
     _postgres_schema_factory,
     _wait_for_transaction_lock,
 )
+
+
+async def _snapshot(session: AsyncSession, work: WorkItem):
+    row = select(WorkItemTable.__table__).where(WorkItemTable.work_item_id == work.work_item_id)
+    audits = select(AuditEventTable.__table__).order_by(
+        AuditEventTable.created_at, AuditEventTable.audit_event_id
+    )
+    outbox = select(ControlPlaneEventOutboxTable.__table__).order_by(
+        ControlPlaneEventOutboxTable.created_at, ControlPlaneEventOutboxTable.event_id
+    )
+    return (
+        (await session.execute(row)).mappings().one_or_none(),
+        (await session.execute(audits)).mappings().all(),
+        (await session.execute(outbox)).mappings().all(),
+    )
+
+
+def _assert_work_record(actual, expected: WorkItem) -> None:
+    assert dict(actual) | {"updated_at": expected.updated_at} == expected.model_dump()
+
+
+def _assert_append(before, after, work, actor, action, detail, *, expect_event=False):
+    _, prior_audits, prior_outbox = before
+    _, audits, outbox = after
+    assert len(audits) == len(prior_audits) + 1
+    assert audits[:-1] == prior_audits
+    audit = audits[-1]
+    payload = {
+        "audit_event_id": audit.audit_event_id,
+        "company_id": work.company_id,
+        "target_type": "work_item",
+        "target_id": work.work_item_id,
+        "work_item_id": work.work_item_id,
+        "actor_type": "user",
+        "actor_id": actor,
+        "detail": detail,
+    }
+    assert dict(audit) == {
+        **payload,
+        "action": action,
+        "created_at": audit.created_at,
+        "trace_id": None,
+        "run_id": None,
+        "idempotency_key": None,
+    }
+    if expect_event:
+        assert len(outbox) == len(prior_outbox) + 1
+        assert outbox[:-1] == prior_outbox
+        event = outbox[-1]
+        assert dict(event) == {
+            "event_id": event.event_id,
+            "event_type": action,
+            "source_agent": "control-plane",
+            "schema_version": "1.0",
+            "status": "pending",
+            "attempts": 0,
+            "retry_count": 0,
+            "trace_id": None,
+            "published_at": None,
+            "last_error": None,
+            "created_at": audit.created_at,
+            "correlation_id": audit.audit_event_id,
+            "payload": {**payload, "domain_event": "WorkItemStatusChanged"},
+        }
+    else:
+        assert outbox == prior_outbox
+
+
+def _assert_update(before, after, prior, expected, actor, *, audit_only=False, **command):
+    _assert_work_record(after[0], expected)
+    detail = {
+        "status": expected.status,
+        "owner_agent_id": expected.owner_agent_id,
+        "owner_user_id": expected.owner_user_id,
+        **command,
+    }
+    transitioned = prior.status != expected.status
+    if transitioned:
+        detail.update(
+            company_id=expected.company_id,
+            work_item_id=expected.work_item_id,
+            domain_event="WorkItemStatusChanged",
+            from_status=prior.status,
+            to_status=expected.status,
+        )
+    expect_event = transitioned and not audit_only
+    _assert_append(
+        before, after, expected, actor, "work_item.updated", detail, expect_event=expect_event
+    )
+
+
+async def _create_work(session, work):
+    before = await _snapshot(session, work)
+    await create_work_item_with_audit(
+        SqlAlchemyControlPlaneWorkItemStore(session), work, created_by="operator"
+    )
+    await session.commit()
+    created = await _snapshot(session, work)
+    fields = {"work_item_id", "status", "priority", "goal_id", "owner_agent_id", "owner_user_id"}
+    detail = work.model_dump(include=fields)
+    _assert_append(before, created, work, "operator", "work_item.created", detail)
+    return created
 
 
 @pytest.mark.asyncio
@@ -28,38 +133,30 @@ async def test_work_item_status_use_case_routes_through_aggregate(
     db_session: AsyncSession,
 ) -> None:
     store = SqlAlchemyControlPlaneWorkItemStore(db_session)
-    work_item = await create_work_item_with_audit(
-        store,
-        WorkItem(
-            company_id="cmp_work_item_use_case",
-            title="Execute delivery task",
-            status=WorkItemStatus.QUEUED,
-        ),
-        created_by="human:pm",
+    original = WorkItem(
+        company_id="cmp_command", title="Execute delivery task", status=WorkItemStatus.QUEUED
     )
+    before = await _create_work(db_session, original)
+    original = WorkItem.model_validate(dict(before[0]))
+    expected = original.model_copy(update={"status": "running", "owner_agent_id": "dev-agent"})
 
     updated = await update_work_item_status_with_audit(
         store,
-        company_id="cmp_work_item_use_case",
-        work_item_id=work_item.work_item_id,
+        company_id=original.company_id,
+        work_item_id=original.work_item_id,
         status=WorkItemStatus.RUNNING,
         owner_agent_id="dev-agent",
         owner_user_id=None,
-        actor_id="human:pm",
+        actor_id="operator",
     )
+    await db_session.commit()
 
-    assert updated.status == WorkItemStatus.RUNNING.value
-    assert updated.owner_agent_id == "dev-agent"
-    audits = await SqlAlchemyControlPlaneAuditEventStore(db_session).list_audit_events(
-        company_id="cmp_work_item_use_case",
-        target_type="work_item",
-        target_id=work_item.work_item_id,
-    )
-    updated_audit = next(event for event in audits if event.action == EventTypes.WORK_ITEM_UPDATED)
-    assert updated_audit.detail["domain_event"] == "WorkItemStatusChanged"
-    assert updated_audit.detail["from_status"] == WorkItemStatus.QUEUED.value
-    assert updated_audit.detail["to_status"] == WorkItemStatus.RUNNING.value
-    assert updated_audit.detail["owner_agent_id"] == "dev-agent"
+    snapshot = await _snapshot(db_session, original)
+    _assert_work_record(updated.model_dump(), expected)
+    assert dict(snapshot[0]) == updated.model_dump() | {
+        "updated_at": updated.updated_at.replace(tzinfo=None)
+    }
+    _assert_update(before, snapshot, original, expected, "operator")
 
 
 @pytest.mark.asyncio
@@ -67,81 +164,200 @@ async def test_work_item_status_use_case_blocks_illegal_domain_transition(
     db_session: AsyncSession,
 ) -> None:
     store = SqlAlchemyControlPlaneWorkItemStore(db_session)
-    work_item = await create_work_item_with_audit(
-        store,
-        WorkItem(
-            company_id="cmp_work_item_use_case_invalid",
-            title="Cancelled delivery task",
-            status=WorkItemStatus.CANCELLED,
-        ),
-        created_by="human:pm",
+    original = WorkItem(
+        company_id="cmp_command",
+        title="Cancelled delivery task",
+        status=WorkItemStatus.CANCELLED,
+        owner_user_id="original-owner",
+        metadata={"retained": ["context"]},
     )
+    before = await _create_work(db_session, original)
 
     with pytest.raises(InvalidWorkItemTransitionError):
         await update_work_item_status_with_audit(
             store,
-            company_id="cmp_work_item_use_case_invalid",
-            work_item_id=work_item.work_item_id,
+            company_id=original.company_id,
+            work_item_id=original.work_item_id,
             status=WorkItemStatus.RUNNING,
             owner_agent_id="dev-agent",
             owner_user_id=None,
-            actor_id="human:pm",
+            actor_id="operator",
         )
+
+    assert await _snapshot(db_session, original) == before
+    await db_session.rollback()
+    assert await _snapshot(db_session, original) == before
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("command", ["reassign", "block"])
-async def test_postgres_work_item_command_preserves_concurrent_changes(command: str) -> None:
-    company_id = "cmp_command_concurrency"
+@pytest.mark.parametrize("writer_commits", [True, False], ids=["writer-commit", "writer-rollback"])
+async def test_postgres_work_item_command_preserves_concurrent_changes(
+    writer_commits: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "app_env", "test")
+    monkeypatch.setattr(settings, "control_plane_operators_json", "")
+    monkeypatch.setattr(settings, "control_plane_company_id", "cmp_command")
+    commands = [
+        ("status", {"status": "awaiting_approval"}, "awaiting_approval"),
+        ("reassign", {"owner_agent_id": "new-agent", "reason": "Reassign"}, None),
+        ("block", {"reason": "Pause"}, "blocked"),
+        ("close", {"status": "cancelled", "reason": "Cancel"}, "cancelled"),
+    ]
+    failures = (None, "audit", "commit") if writer_commits else ("audit", "commit")
     async with _postgres_schema_factory("command_snapshot") as factory:
-        async with factory.begin() as session:
-            work = await create_work_item_with_audit(
-                SqlAlchemyControlPlaneWorkItemStore(session),
-                WorkItem(
-                    company_id=company_id,
-                    title="Coordinate delivery",
-                    status=WorkItemStatus.BLOCKED,
-                    owner_user_id="original-owner",
-                ),
-                created_by="operator",
-            )
-        scope = {"company_id": company_id, "work_item_id": work.work_item_id}
-        async with factory() as writer, factory() as command_session:
-            writer_pid = await writer.scalar(text("SELECT pg_backend_pid()"))
-            command_pid = await command_session.scalar(text("SELECT pg_backend_pid()"))
-            assert writer_pid is not None and command_pid is not None
-            await SqlAlchemyControlPlaneWorkItemStore(writer).update_work_item_status(
-                work.work_item_id, status="running", owner_user_id="concurrent-owner"
-            )
-            store = SqlAlchemyControlPlaneWorkItemStore(command_session)
-            if command == "reassign":
-                pending = reassign_work_item(
-                    store,
-                    **scope,
-                    owner_agent_id="new-agent",
-                    owner_user_id=None,
-                    actor_id="operator",
-                )
-            else:
-                pending = block_work_item(store, **scope, actor_id="operator", reason="Pause")
-            task = asyncio.create_task(pending)
-            try:
-                await _wait_for_transaction_lock(writer, writer_pid, command_pid)
-                await writer.commit()
-                result = await asyncio.wait_for(task, timeout=10)
-                await command_session.commit()
-            finally:
-                if not task.done():
-                    task.cancel()
-                    with suppress(asyncio.CancelledError):
-                        await task
+        for operation, body, target in commands:
+            for fail_at in failures:
+                try:
+                    await _exercise_command(
+                        factory, monkeypatch, writer_commits, operation, body, target, fail_at
+                    )
+                except Exception as error:
+                    error.add_note(f"{operation=}, {fail_at=}")
+                    raise
 
-        async with factory() as session:
-            store = SqlAlchemyControlPlaneWorkItemStore(session)
-            persisted = await store.get_work_item(work.work_item_id)
-            assert persisted is not None
-            expected_status = "running" if command == "reassign" else "blocked"
-            assert result.status == persisted.status == expected_status
-            assert result.owner_user_id == persisted.owner_user_id == "concurrent-owner"
-            if command == "reassign":
-                assert result.owner_agent_id == persisted.owner_agent_id == "new-agent"
+
+async def _exercise_command(factory, monkeypatch, writer_commits, operation, body, target, fail_at):
+    original = WorkItem(
+        company_id="cmp_command",
+        title="Coordinate delivery",
+        description="Keep the delivery context.",
+        status=WorkItemStatus.BLOCKED,
+        owner_agent_id="original-agent",
+        owner_user_id="original-owner",
+        metadata={"retained": ["context"]},
+    )
+    async with factory() as writer:
+        initial = await _create_work(writer, original)
+        store = SqlAlchemyControlPlaneWorkItemStore(writer)
+        writer_pid = await writer.scalar(text("SELECT pg_backend_pid()"))
+        await update_work_item_status_with_audit(
+            store,
+            company_id=original.company_id,
+            work_item_id=original.work_item_id,
+            status=WorkItemStatus.RUNNING,
+            owner_agent_id=None,
+            owner_user_id="concurrent-owner",
+            actor_id="writer",
+        )
+        written = original.model_copy(
+            update={"status": "running", "owner_user_id": "concurrent-owner"}
+        )
+        writer_snapshot = await _snapshot(writer, original)
+        _assert_update(initial, writer_snapshot, original, written, "writer")
+        baseline, prior = (writer_snapshot, written) if writer_commits else (initial, original)
+        expected = prior.model_copy(
+            update={
+                "status": target or prior.status,
+                "owner_agent_id": body.get("owner_agent_id", prior.owner_agent_id),
+            }
+        )
+        command = {"command": operation, "reason": body["reason"]} if "reason" in body else {}
+        command_pid = asyncio.get_running_loop().create_future()
+
+        async def assert_update(session, *, audit_only=False):
+            snapshot = await _snapshot(session, original)
+            _assert_update(
+                baseline,
+                snapshot,
+                prior,
+                expected,
+                "development:board",
+                audit_only=audit_only,
+                **command,
+            )
+            return snapshot
+
+        @asynccontextmanager
+        async def provider():
+            with monkeypatch.context() as inject:
+                async with factory() as session:
+                    if command_pid.done():
+                        yield session
+                        return
+                    # Keep a strong reference across the request so the identity map retains it.
+                    preloaded = await session.get(WorkItemTable, original.work_item_id)
+                    assert preloaded is not None
+                    assert preloaded.status == original.status
+                    assert preloaded.owner_user_id == original.owner_user_id
+                    if fail_at == "audit":
+                        flush = session.flush
+
+                        async def flush_then_fail(objects=None):
+                            appends_audit = any(
+                                isinstance(row, AuditEventTable) for row in session.new
+                            )
+                            await flush(objects)
+                            if appends_audit:
+                                await assert_update(session, audit_only=True)
+                                await session.execute(text("SELECT 1 / 0"))
+
+                        inject.setattr(session, "flush", flush_then_fail)
+                    elif fail_at == "commit":
+                        commit = session.commit
+
+                        async def check_and_commit():
+                            await assert_update(session)
+                            # The foreign key fails only when PostgreSQL commits the request.
+                            await session.execute(
+                                text(
+                                    "CREATE TEMP TABLE command_failure (id integer PRIMARY KEY, "
+                                    "parent_id integer REFERENCES command_failure(id) "
+                                    "DEFERRABLE INITIALLY DEFERRED) ON COMMIT DROP"
+                                )
+                            )
+                            await session.execute(text("INSERT INTO command_failure VALUES (1, 2)"))
+                            await commit()
+
+                        inject.setattr(session, "commit", check_and_commit)
+                    command_pid.set_result(await session.scalar(text("SELECT pg_backend_pid()")))
+                    try:
+                        yield session
+                    finally:
+                        assert not session.in_transaction()
+
+        app = FastAPI()
+        app.include_router(create_control_plane_router(session_provider=provider))
+        path = f"/api/v1/control-plane/work-items/{original.work_item_id}/{operation}"
+        method = "PATCH" if operation == "status" else "POST"
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            pending = asyncio.create_task(client.request(method, path, json=body))
+            try:
+                await asyncio.wait(
+                    (command_pid, pending), timeout=10, return_when=asyncio.FIRST_COMPLETED
+                )
+                assert not pending.done(), f"Command finished before waiting: {pending.result()}"
+                assert command_pid.done(), "Command did not open a PostgreSQL session"
+                await _wait_for_transaction_lock(writer, writer_pid, command_pid.result())
+                if writer_commits:
+                    await writer.commit()
+                else:
+                    await writer.rollback()
+                if fail_at is None:
+                    response = await asyncio.wait_for(pending, timeout=10)
+                else:
+                    with pytest.raises(DBAPIError) as failed:
+                        await asyncio.wait_for(pending, timeout=10)
+                    assert failed.value.orig.sqlstate == (
+                        "22012" if fail_at == "audit" else "23503"
+                    )
+            finally:
+                pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
+
+            if fail_at is not None:
+                async with factory() as session:
+                    assert await _snapshot(session, original) == baseline
+                response = await client.request(method, path, json=body)
+
+            assert response.status_code == 200
+            async with factory() as session:
+                persisted = await assert_update(session)
+            assert WorkItem.model_validate(response.json()).model_dump() == persisted[0]
+
+            if operation == "close":
+                replay = await client.request(method, path, json=body)
+                assert replay.status_code == 200
+                assert replay.json() == response.json()
+                async with factory() as session:
+                    assert await _snapshot(session, original) == persisted

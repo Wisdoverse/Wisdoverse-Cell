@@ -33,6 +33,13 @@ class SqlAlchemyControlPlaneAgentRunStore(ControlPlaneAgentRunStore):
         row = await self._get_agent_run_row(run_id)
         return agent_run_record(row) if row is not None else None
 
+    async def get_agent_run_for_update(self, run_id: AgentRunId) -> AgentRun | None:
+        # FOR NO KEY UPDATE allows foreign-key checks during finalization.
+        row = await self._session.get(
+            AgentRunTable, run_id, with_for_update={"key_share": True}, populate_existing=True
+        )
+        return agent_run_record(row) if row is not None else None
+
     async def _get_agent_run_row(self, run_id: AgentRunId) -> AgentRunTable | None:
         result = await self._session.execute(
             select(AgentRunTable).where(AgentRunTable.run_id == run_id)

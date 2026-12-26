@@ -21,8 +21,8 @@ class ControlPlaneRuntimePluginStore(ControlPlaneRunEvidenceStore, Protocol):
     async def create_agent_run(self, run: AgentRun) -> AgentRun:
         """Create an agent run."""
 
-    async def get_agent_run(self, run_id: str) -> AgentRun | None:
-        """Return one agent run for FSM validation (DDD-001)."""
+    async def get_agent_run_for_update(self, run_id: str) -> AgentRun | None:
+        """Return the current run and hold its lock until the transaction ends."""
 
     async def update_agent_run_status(
         self,
