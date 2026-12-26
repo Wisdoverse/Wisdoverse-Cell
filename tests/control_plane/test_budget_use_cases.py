@@ -18,7 +18,7 @@ from shared.control_plane.domain.budget_policy import (
     BUDGET_POLICY_STATUS_PAUSED,
 )
 from shared.control_plane.models import BudgetPeriod, BudgetPolicy, BudgetScope, CompanyContext
-from shared.control_plane.tables import BudgetPolicyTable
+from shared.control_plane.tables import BudgetPolicyTable, CompanyContextTable
 from shared.schemas.event import EventTypes
 from tests.control_plane.test_execution_governance import _postgres_schema_factory
 
@@ -66,6 +66,15 @@ async def test_postgres_budget_policy_writes_allow_only_one_active_policy(
             elif scenario == "existing-company":
                 await first_store.create_company(CompanyContext(company_id=company_id, name="Test"))
             await first.commit()
+            if scenario == "missing-company":
+                schema = first.get_bind().get_execution_options()["schema_translate_map"][None]
+                await first.execute(
+                    text(
+                        f"ALTER TABLE {schema}.control_plane_companies "
+                        "RENAME CONSTRAINT control_plane_companies_pkey TO pk_company_id"
+                    )
+                )
+                await first.commit()
 
             for session in (first, second):
                 await session.execute(text("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"))
@@ -327,3 +336,22 @@ async def test_budget_policy_update_uses_aggregate_domain_event_audit(
     assert update_audit.detail["from_status"] == BUDGET_POLICY_STATUS_ACTIVE
     assert update_audit.detail["to_status"] == BUDGET_POLICY_STATUS_PAUSED
     assert update_audit.detail["changed_fields"] == ["limit_usd", "status"]
+
+
+@pytest.mark.asyncio
+async def test_budget_policy_implicit_company_creation_rolls_back(db_session: AsyncSession) -> None:
+    company_id = "cmp_budget_policy_rollback"
+    policy = await create_budget_policy_with_audit(
+        SqlAlchemyControlPlaneBudgetStore(db_session),
+        BudgetPolicy(
+            company_id=company_id,
+            scope=BudgetScope.COMPANY,
+            period=BudgetPeriod.DAILY,
+            limit_usd=20,
+        ),
+        created_by="human:finance",
+    )
+    await db_session.rollback()
+
+    assert await db_session.get(CompanyContextTable, company_id) is None
+    assert await db_session.get(BudgetPolicyTable, policy.budget_id) is None
