@@ -223,9 +223,11 @@ def run_first_success(options: RunOptions, api: JsonApi | None = None) -> dict[s
     )
     if not checkpoint["timings"].get("output_time_seconds"):
         checkpoint["timings"]["output_time_seconds"] = round(time.perf_counter() - run_started, 6)
-    checkpoint["status"] = "awaiting_explicit_review"
-    checkpoint["closed"] = False
-    _save_checkpoint(options.checkpoint, checkpoint)
+    observed_completed = work_item.get("status") == "completed"
+    if not observed_completed:
+        checkpoint["status"] = "awaiting_explicit_review"
+        checkpoint["closed"] = False
+        _save_checkpoint(options.checkpoint, checkpoint)
 
     acceptance_id = None
     if options.review_reason:
@@ -236,8 +238,12 @@ def run_first_success(options: RunOptions, api: JsonApi | None = None) -> dict[s
             options.review_reason.strip(),
             options.run_key,
         )
+    elif observed_completed:
+        acceptance_id = _validate_completed_work(work_item, checkpoint, artifact_id)
 
     closed = acceptance_id is not None
+    if acceptance_id is not None:
+        checkpoint["acceptance_id"] = acceptance_id
     checkpoint["status"] = "completed" if closed else "awaiting_explicit_review"
     checkpoint["accepted"] = closed
     checkpoint["closed"] = closed
@@ -858,6 +864,8 @@ def _review_and_close(
     company_id = checkpoint["company_id"]
     work_item_id = checkpoint["work_item_id"]
     current = api.get(f"/work-items/{work_item_id}", params={"company_id": company_id})
+    if current.get("status") == "completed":
+        return _validate_completed_work(current, checkpoint, artifact_id)
     _require_id(current, "work_item_id", work_item_id)
     _require_id(current, "company_id", company_id)
     metadata = current.get("metadata", {})
@@ -872,11 +880,7 @@ def _review_and_close(
         if prior_acceptance_id is not None and prior_acceptance_id != acceptance_id:
             raise FirstSuccessError("The acceptance record changed since the checkpoint was saved.")
     else:
-        if (
-            prior_acceptance_id is not None
-            or metadata.get("acceptance_id") is not None
-            or current.get("status") == "completed"
-        ):
+        if prior_acceptance_id is not None or metadata.get("acceptance_id") is not None:
             raise FirstSuccessError("The work item has no matching accepted artifact.")
         response = api.post(
             f"/work-items/{work_item_id}/accept",
@@ -904,25 +908,34 @@ def _review_and_close(
 
     checkpoint["acceptance_id"] = acceptance_id
     _save_checkpoint_from_run(checkpoint)
-    if current.get("status") != "completed":
-        closed = api.post(
-            f"/work-items/{work_item_id}/close",
-            {
-                "company_id": company_id,
-                "status": "completed",
-                "actor_id": ACTOR_ID,
-                "reason": f"Explicit review completed for synthetic first-success run {run_key}.",
-            },
-        )
-        if not isinstance(closed, dict) or closed.get("status") != "completed":
-            raise FirstSuccessError("The close receipt does not confirm completion.")
-        _require_id(closed, "company_id", company_id)
-        _require_id(closed, "work_item_id", work_item_id)
-        closed_metadata = closed.get("metadata")
-        if not isinstance(closed_metadata, dict):
-            raise FirstSuccessError("The close receipt has invalid metadata.")
-        _require_id(closed_metadata, "acceptance_id", acceptance_id)
-        _require_id(closed_metadata, "accepted_artifact_id", artifact_id)
+    closed = api.post(
+        f"/work-items/{work_item_id}/close",
+        {
+            "company_id": company_id,
+            "status": "completed",
+            "actor_id": ACTOR_ID,
+            "reason": f"Explicit review completed for synthetic first-success run {run_key}.",
+        },
+    )
+    return _validate_completed_work(closed, checkpoint, artifact_id)
+
+
+def _validate_completed_work(receipt: Any, checkpoint: dict[str, Any], artifact_id: str) -> str:
+    if not isinstance(receipt, dict) or receipt.get("status") != "completed":
+        raise FirstSuccessError("The close receipt does not confirm completion.")
+    _require_id(receipt, "company_id", checkpoint["company_id"])
+    _require_id(receipt, "work_item_id", checkpoint["work_item_id"])
+    metadata = receipt.get("metadata")
+    if not isinstance(metadata, dict):
+        raise FirstSuccessError("The close receipt has invalid metadata.")
+    acceptance_id = _require_text(metadata.get("acceptance_id"), "acceptance_id")
+    prior_acceptance_id = checkpoint.get("acceptance_id")
+    _require_id(
+        metadata,
+        "acceptance_id",
+        acceptance_id if prior_acceptance_id is None else prior_acceptance_id,
+    )
+    _require_id(metadata, "accepted_artifact_id", artifact_id)
     return acceptance_id
 
 
