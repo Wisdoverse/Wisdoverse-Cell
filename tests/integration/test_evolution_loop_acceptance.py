@@ -151,6 +151,7 @@ async def test_synthetic_50_case_evolution_release_and_regression_rollback(
         proposal_id = f"evo_accept_{uuid4().hex[:12]}"
         skill_id = "acceptance-editor"
         actor = "synthetic-acceptance-operator"
+        source_metadata = {"source": "synthetic-acceptance"}
 
         async with control_plane_factory() as control_session:
             proposals = SqlAlchemyControlPlaneEvolutionProposalStore(control_session)
@@ -163,6 +164,7 @@ async def test_synthetic_50_case_evolution_release_and_regression_rollback(
                     scope=f"agent:writer/skill:{skill_id}",
                     expected_benefit="Improve deterministic fixture quality",
                     risk="Synthetic regression may require restoring baseline",
+                    metadata=source_metadata,
                 )
             )
             report = await record_evaluation_comparison(
@@ -208,17 +210,17 @@ async def test_synthetic_50_case_evolution_release_and_regression_rollback(
                 )
                 deployment_store = SqlAlchemyEvolutionDeploymentStore(control_session)
 
-                async def authorize(action: str) -> None:
+                async def authorize(action: str, payload: dict) -> None:
                     try:
                         await deployment_store.prepare(
-                            proposal_id=proposal_id, action=action, actor_id=actor, **release_body,
+                            proposal_id=proposal_id, action=action, actor_id=actor, **payload,
                         )
                     except ExecutionDenied as exc:
                         if "skill_release_approval_required" not in str(exc):
                             raise
                         pending = await control_session.scalar(
                             select(ApprovalRequestTable).where(
-                                ApprovalRequestTable.company_id == company_id,
+                                ApprovalRequestTable.company_id == payload["company_id"],
                                 ApprovalRequestTable.metadata_json["action"].as_string() == action,
                             ).order_by(ApprovalRequestTable.created_at.desc())
                         )
@@ -230,10 +232,10 @@ async def test_synthetic_50_case_evolution_release_and_regression_rollback(
                         )
                         await control_session.commit()
 
-                async def apply_and_ack(action: str) -> dict:
-                    await authorize(action)
+                async def apply_and_ack(action: str, payload: dict) -> dict:
+                    await authorize(action, payload)
                     command = await deployment_store.prepare(
-                        proposal_id=proposal_id, action=action, actor_id=actor, **release_body,
+                        proposal_id=proposal_id, action=action, actor_id=actor, **payload,
                     )
                     response = await SqlAlchemySkillReleaseStore(evolution_session).apply(command)
                     await evolution_session.commit()
@@ -241,9 +243,9 @@ async def test_synthetic_50_case_evolution_release_and_regression_rollback(
                     await control_session.commit()
                     return response
 
-                shadow = await apply_and_ack("shadow")
+                shadow = await apply_and_ack("shadow", release_body)
                 assert shadow["state"] == "shadow"
-                await authorize("canary")
+                await authorize("canary", release_body)
                 applied = []
                 looked_up = []
 
@@ -350,8 +352,26 @@ async def test_synthetic_50_case_evolution_release_and_regression_rollback(
                 experiment.control_results = [0.80] * 50
                 experiment.candidate_results = [0.92] * 50
                 await evolution_session.commit()
-                promoted = await apply_and_ack("promote")
+                promoted = await apply_and_ack("promote", release_body)
                 assert promoted["state"] == "active"
+
+                async with control_plane_factory() as reader:
+                    reloaded = await SqlAlchemyControlPlaneEvolutionProposalStore(
+                        reader
+                    ).get_evolution_proposal(proposal_id)
+                assert reloaded is not None
+                release_metadata = {key: value for key, value in release_body.items() if key != "company_id"}
+                assert reloaded.metadata == {
+                    **source_metadata,
+                    **release_metadata,
+                    "deployment_id": promoted["deployment_id"],
+                    "experiment_id": promoted["experiment_id"],
+                    "deployed_skill_version": release_body["candidate_version"],
+                }
+                rollback_body = {
+                    "company_id": reloaded.company_id,
+                    **{key: reloaded.metadata[key] for key in release_metadata},
+                }
 
                 # Inject a post-promotion regression observation, then apply the
                 # approved rollback command. The frozen baseline row is restored.
@@ -364,7 +384,7 @@ async def test_synthetic_50_case_evolution_release_and_regression_rollback(
                 experiment.control_results = [0.80] * 50
                 experiment.candidate_results = [0.20] * 50
                 await evolution_session.commit()
-                rolled_back = await apply_and_ack("rollback")
+                rolled_back = await apply_and_ack("rollback", rollback_body)
                 assert rolled_back["state"] == "rolled_back"
 
                 restored = await EvolutionRepository(evolution_session).get_active_skill(skill_id)
