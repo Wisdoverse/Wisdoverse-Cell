@@ -409,12 +409,18 @@ Resolve outstanding create reservations before rolling back to an older writer.
 
 The workbench and approval inbox show the [native plan](../guides/api-reference.md#review-a-native-openproject-plan).
 The home page provides a read-only preview.
+Match the approval ID to the request in **Delivery progress**.
+Two plans can share an action and destination.
 After `native_wbs_review_mismatch`, reload the request.
 Check its company, work item, intake run, expiry and project destination.
 Review the current plan again before confirming.
 Reject an incorrect plan through the existing approval command.
 Keep delivery paused if the plan cannot be verified.
 Never edit a stored digest or copy a decision from another workflow.
+
+PJM records a failed decomposition when a generated native plan cannot form a valid review.
+For example, a story subject can contain up to 2,000 characters.
+An overlong subject creates no approval or OpenProject children.
 
 ## Recover an approved PJM write
 
