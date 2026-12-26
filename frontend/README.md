@@ -154,6 +154,23 @@ E2E_BACKEND_HEALTH_URL=http://127.0.0.1:8000/health \
 npm run test:e2e
 ```
 
+### Navigation and review
+
+The [focus tests](e2e/focus.spec.ts) exercise mobile navigation and keyboard dismissal.
+Selecting a destination closes the mobile sidebar, including the current destination.
+Escape returns focus to the sidebar toggle.
+Canceling a requirement review returns focus to the original action when it remains available.
+
+Run the navigation and runtime checks locally.
+
+```bash
+npm run test:e2e -- e2e/focus.spec.ts e2e/agents.spec.ts e2e/home-runtime-status.spec.ts
+```
+
+CI runs the mocked operator checks on the standalone build.
+The [runtime scenarios](e2e/home-runtime-status.spec.ts) exercise idle and running agents through the operator proxy.
+The separate PostgreSQL scenarios still verify real approvals and persisted outcomes.
+
 ### Knowledge review
 
 The company panel loads reader roles on request through the existing agent list.
