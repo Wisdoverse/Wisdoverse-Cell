@@ -445,3 +445,60 @@ return the same expected IDs in both layouts.
 On PostgreSQL 18.7, reversing the inserts previously changed which tied
 records appeared at the cutoff. The new queries produced identical lists
 for both layouts. Existing artifacts retain their original content and hashes.
+
+## Run evidence lookup cost
+
+The [migration](../../migrations/versions/20261226_run_evidence_indexes.py)
+adds a partial B-tree index on `run_id` for approvals, budget usage and
+audit events. Rows without a run stay outside the indexes. The queries
+retain their company filter, sort order and limit.
+
+### PostgreSQL plans
+
+The PostgreSQL 18.7 fixture contained three matches, 10,000 rows from
+other runs in the same company and one foreign row per table.
+The test alternated unindexed and indexed blocks in ABBA order.
+Each block used three warmups and ten measured plans with
+`EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)`.
+
+| Read | Median shared buffer hits before | Median shared buffer hits after |
+|---|---:|---:|
+| Approvals | 501 | 4 |
+| Budget usage | 223 | 4 |
+| Audit events | 334 | 4 |
+
+Buffer hits count repeated visits. Both versions read zero blocks from disk
+in these samples. The indexes used 1,253,376 bytes together. A separate
+128-row insert sample added about two buffer hits per row. Those inserts
+rolled back. The sample excludes commit and storage flush costs.
+Plans for three rows without history and for 101 matching rows showed
+little change.
+
+### Workflow sample
+
+The [command driver](../../scripts/measure_control_plane_commands.py)
+ran authenticated workflows with local processes and an eight-connection
+pool. A local harness seeded zero-cost history for the same company.
+It timed the three run-scoped reads through SQLAlchemy cursor events.
+These timings include client overhead. They exclude other work during
+settlement and do not measure total lock duration.
+
+Each row below compares 24 attempts per version. Four blocks alternated
+the versions in ABBA or BAAB order. Each block used two warmups and
+12 measured attempts. All 192 measured attempts reached acceptance and
+closure. Each produced one process start and one USD 0.02 fixture charge.
+The 32 warmups also passed.
+
+Times are milliseconds. Acceptance pairs show the median and the
+nearest-rank 95th percentile. Read times show the median sum per attempt.
+
+| Prior rows per table | Clients | Acceptance before | Acceptance after | Reads before | Reads after |
+|---:|---:|---:|---:|---:|---:|
+| 0 | 1 | 801.75 / 1075.70 | 807.74 / 1322.90 | 11.16 | 8.73 |
+| 0 | 4 | 1264.70 / 3680.23 | 1270.40 / 2555.18 | 7.76 | 8.74 |
+| 10,000 | 1 | 766.29 / 3155.10 | 684.07 / 890.57 | 28.89 | 7.20 |
+| 10,000 | 4 | 1698.13 / 2274.53 | 1290.79 / 1804.63 | 34.97 | 14.71 |
+
+The host was shared. Empty-history medians increased slightly. Small
+samples and variable host load limit comparisons of tail latency.
+The buffer counts and timings do not establish a general speedup.

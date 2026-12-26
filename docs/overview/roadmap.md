@@ -180,6 +180,10 @@ company operations as well as software delivery.
 - [Run evidence](../evidence/control-plane-command-connections.md#run-evidence-at-equal-timestamps)
   uses a stable ID order when timestamps tie. The limit stays at 100 rows
   per list. Existing artifacts keep their original hashes.
+- [Run lookup measurements](../evidence/control-plane-command-connections.md#run-evidence-lookup-cost)
+  cover 192 local workflows. Partial indexes reduced buffer hits with
+  10,000 historical rows per table. Empty-history medians increased slightly.
+  The [upgrade](../guides/operations.md#92-run-evidence-indexes) requires a maintenance window.
 - The [native Chromium case](../../frontend/e2e/native-requirement-intake-real-api.spec.ts)
   confirms a requirement, resolves the linked human WBS approval, starts a
   budgeted parent run, inspects the exact released children's evidence,
