@@ -112,7 +112,7 @@ async def test_process_message_replies_to_group_message() -> None:
 
 
 @pytest.mark.asyncio
-async def test_process_message_sends_text_error_reply_when_agent_fails() -> None:
+async def test_agent_failure_returns_no_private_details_or_fallback_message() -> None:
     agent = _agent(error=RuntimeError("boom"))
     messenger = _messenger()
 
@@ -124,13 +124,6 @@ async def test_process_message_sends_text_error_reply_when_agent_fails() -> None
     )
 
     assert result.status == "error"
-    assert result.error == "boom"
-    assert result.reply_error == ""
-    messenger.send_message.assert_awaited_once()
-    call = messenger.send_message.await_args.kwargs
-    assert call["receive_id"] == "ou_1"
-    assert call["receive_id_type"] == "open_id"
-    assert call["msg_type"] == "text"
-    assert json.loads(call["content"]) == {
-        "text": "抱歉，处理消息时出现问题，请稍后再试。"
-    }
+    assert "boom" not in repr(result)
+    messenger.send_message.assert_not_awaited()
+    messenger.reply_message.assert_not_awaited()

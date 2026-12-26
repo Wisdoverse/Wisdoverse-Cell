@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -47,6 +47,7 @@ class WebhookProcessCommand:
     chat_type: str
     user_name: str = ""
     chat_id: str = ""
+    trace_id: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,8 +56,6 @@ class WebhookProcessResult:
 
     status: str
     elapsed: float
-    error: str = ""
-    reply_error: str = ""
 
 
 class WebhookMessageProcessingUseCase:
@@ -69,86 +68,54 @@ class WebhookMessageProcessingUseCase:
         agent: WebhookAgentPort,
         messenger: WebhookMessengerPort,
         build_reply_card: ReplyCardBuilder,
+        acknowledge: bool = True,
     ) -> WebhookProcessResult:
         msg_id = command.message.get("message_id", "")
 
-        try:
-            await messenger.add_reaction(msg_id, "OnIt")
-        except Exception:
-            pass
+        if acknowledge and msg_id:
+            try:
+                await messenger.add_reaction(msg_id, "OnIt")
+            except Exception:
+                pass
 
-        start = time.time()
-        try:
-            result = await agent.handle_request(
-                {
-                    "action": "chat_user_assistant",
-                    "message": command.text,
-                    "user_id": command.user_id,
-                    "user_name": command.user_name,
-                    "chat_id": command.chat_id,
-                    "chat_type": command.chat_type,
-                }
-            )
-            reply = result.get("reply", "")
-            elapsed = time.time() - start
-            if not reply:
-                return WebhookProcessResult(status="card_sent", elapsed=elapsed)
+        request = {
+            "action": "chat_user_assistant",
+            "message": command.text,
+            "user_id": command.user_id,
+            "user_name": command.user_name,
+            "chat_id": command.chat_id,
+            "chat_type": command.chat_type,
+        }
+        if command.trace_id:
+            request["trace_id"] = command.trace_id
 
-            card = build_reply_card(reply, elapsed)
+        start = time.monotonic()
+        try:
+            result = await agent.handle_request(request)
+            reply = result.get("reply") if isinstance(result, Mapping) else None
+            elapsed = time.monotonic() - start
+            if not isinstance(reply, str) or not reply.strip():
+                return WebhookProcessResult(status="no_reply", elapsed=elapsed)
+
+            card = build_reply_card(reply.strip(), elapsed)
             card_content = json.dumps(card, ensure_ascii=False)
             if command.chat_type == "p2p":
-                await messenger.send_message(
+                reply_id = await messenger.send_message(
                     receive_id=command.user_id,
                     receive_id_type="open_id",
                     msg_type="interactive",
                     content=card_content,
                 )
             elif msg_id:
-                await messenger.reply_message(
+                reply_id = await messenger.reply_message(
                     message_id=msg_id,
                     msg_type="interactive",
                     content=card_content,
                 )
-            return WebhookProcessResult(status="replied", elapsed=elapsed)
-        except Exception as exc:
-            elapsed = time.time() - start
-            reply_error = await self._send_error_reply(
-                command,
-                msg_id=msg_id,
-                messenger=messenger,
-            )
-            return WebhookProcessResult(
-                status="error",
-                elapsed=elapsed,
-                error=str(exc),
-                reply_error=reply_error,
-            )
+            else:
+                return WebhookProcessResult(status="error", elapsed=elapsed)
 
-    async def _send_error_reply(
-        self,
-        command: WebhookProcessCommand,
-        *,
-        msg_id: str,
-        messenger: WebhookMessengerPort,
-    ) -> str:
-        try:
-            error_content = json.dumps(
-                {"text": "抱歉，处理消息时出现问题，请稍后再试。"},
-                ensure_ascii=False,
-            )
-            if command.chat_type == "p2p":
-                await messenger.send_message(
-                    receive_id=command.user_id,
-                    receive_id_type="open_id",
-                    msg_type="text",
-                    content=error_content,
-                )
-            elif msg_id:
-                await messenger.reply_message(
-                    message_id=msg_id,
-                    msg_type="text",
-                    content=error_content,
-                )
-            return ""
-        except Exception as reply_err:
-            return str(reply_err)
+            status = "replied" if isinstance(reply_id, str) and reply_id.strip() else "error"
+            return WebhookProcessResult(status=status, elapsed=elapsed)
+        except Exception:
+            return WebhookProcessResult(status="error", elapsed=time.monotonic() - start)
