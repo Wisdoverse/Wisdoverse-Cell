@@ -17,10 +17,10 @@ from shared.schemas.event import EventTypes
 from .approval_store import SqlAlchemyControlPlaneApprovalStore
 from .audit_event_store import SqlAlchemyControlPlaneAuditEventStore
 from .budget_store import (
-    SqlAlchemyControlPlaneBudgetStore,
     accumulate_budget_groups,
     accumulate_execution_reservations,
     budget_charge_groups,
+    build_budget_usage_row,
     open_call_hold_groups,
 )
 from .domain.agent_wakeup_adapter import (
@@ -831,24 +831,31 @@ class SqlAlchemyExecutionGovernanceStore:
                 .with_for_update()
             )
         ).all()
+        usage_rows: list[BudgetUsageTable] = []
         for reservation in reservations:
             if reservation.state != "reserved":
                 raise ExecutionDenied("execution_already_settled")
-            reservation.state = "settled"
-            await SqlAlchemyControlPlaneBudgetStore(self._session).record_budget_usage(
-                BudgetUsage(
-                    company_id=lease.company_id,
-                    budget_id=reservation.budget_id,
-                    cost_usd=float(cost_usd),
-                    model="executor",
-                    run_id=ticket.run_id,
-                    metadata={
-                        "execution_id": ticket.execution_id,
-                        "failed_attempt": failed,
-                        "charged_ceiling": estimated,
-                    },
+            usage_rows.append(
+                build_budget_usage_row(
+                    BudgetUsage(
+                        company_id=lease.company_id,
+                        budget_id=reservation.budget_id,
+                        cost_usd=float(cost_usd),
+                        model="executor",
+                        run_id=ticket.run_id,
+                        metadata={
+                            "execution_id": ticket.execution_id,
+                            "failed_attempt": failed,
+                            "charged_ceiling": estimated,
+                        },
+                    )
                 )
             )
+        if usage_rows:
+            for reservation in reservations:
+                reservation.state = "settled"
+            self._session.add_all(usage_rows)
+            await self._session.flush()
         run = await self._session.scalar(
             select(AgentRunTable).where(AgentRunTable.run_id == ticket.run_id,
                 AgentRunTable.company_id == lease.company_id).with_for_update()
