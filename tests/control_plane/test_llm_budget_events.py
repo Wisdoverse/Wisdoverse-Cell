@@ -9,11 +9,18 @@ from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shared.app.plugins.control_plane import ControlPlanePlugin
-from shared.app.runtime import EvolutionPlugin
+from shared.app.runtime import EvolutionPlugin, _EvolutionBackgroundLLM
 from shared.control_plane.budget_guard import BudgetExceededError
-from shared.control_plane.context import get_current_run_context, native_paid_attempt_active
+from shared.control_plane.context import (
+    ControlPlaneRunContext,
+    get_current_run_context,
+    native_paid_attempt_active,
+    reset_current_run_context,
+    set_current_run_context,
+)
 from shared.control_plane.database import control_plane_db_manager
 from shared.control_plane.models import (
+    AgentRun,
     AgentRunStatus,
     BudgetPeriod,
     BudgetPolicy,
@@ -58,6 +65,18 @@ def gateway(monkeypatch: pytest.MonkeyPatch) -> LLMGateway:
     monkeypatch.setattr(settings, "litellm_api_base", "")
     gateway = LLMGateway(api_key="synthetic-test")
     monkeypatch.setattr(gateway, "_get_redis", AsyncMock(return_value=None))
+    return gateway
+
+
+@pytest.fixture
+def evolution_gateway(gateway, monkeypatch) -> LLMGateway:
+    settings = llm_gateway_module.settings
+    monkeypatch.setattr(settings, "control_plane_company_id", COMPANY)
+    monkeypatch.setattr(settings, "default_model", MODEL)
+    monkeypatch.setattr(settings, "llm_per_request_cost_cap_usd", 1.0)
+    monkeypatch.setattr(settings, "control_plane_llm_budget_period", "daily")
+    monkeypatch.setattr(llm_gateway_module, "llm_gateway", gateway)
+    monkeypatch.setattr(evolution_settings, "skill_execution_enabled", False)
     return gateway
 
 
@@ -162,23 +181,16 @@ async def test_llm_budget_usage_recording_publishes_event(
 @pytest.mark.parametrize("native", [False, True], ids=["funded", "native-denied"])
 @pytest.mark.parametrize("scope", ["agent", "goal", "work_item"])
 async def test_evolution_background_reflector_budget(
-    primary_sessions, gateway, publish_budget, monkeypatch, scope, native
+    primary_sessions, evolution_gateway, publish_budget, monkeypatch, scope, native
 ):
     default_company = "cmp_reflector_default"
     reflector = "evolution-reflector"
-    settings = llm_gateway_module.settings
-    monkeypatch.setattr(settings, "control_plane_company_id", COMPANY)
-    monkeypatch.setattr(settings, "default_model", MODEL)
-    monkeypatch.setattr(settings, "llm_per_request_cost_cap_usd", 1.0)
-    monkeypatch.setattr(settings, "control_plane_llm_budget_scope", scope)
-    monkeypatch.setattr(settings, "control_plane_llm_budget_period", "daily")
-    monkeypatch.setattr(llm_gateway_module, "llm_gateway", gateway)
+    monkeypatch.setattr(llm_gateway_module.settings, "control_plane_llm_budget_scope", scope)
     monkeypatch.setattr(evolution_settings, "enabled", True)
     monkeypatch.setattr(evolution_settings, "auto_optimize", True)
     monkeypatch.setattr(evolution_settings, "trace_sampling_rate", 1.0)
-    monkeypatch.setattr(evolution_settings, "skill_execution_enabled", False)
     provider = AsyncMock(return_value=_response())
-    monkeypatch.setattr(gateway, "_litellm_messages_create", provider)
+    monkeypatch.setattr(evolution_gateway, "_litellm_messages_create", provider)
 
     budget_ids = {}
     context_ids = {}
@@ -284,6 +296,106 @@ async def test_evolution_background_reflector_budget(
     assert hold.source_agent_id == reflector
     assert hold.trace_id == TRACE
     assert (hold.state, hold.usage_id) == ("charged", charge.usage_id)
+
+
+@pytest.mark.parametrize(
+    ("scope", "cancel"),
+    [
+        pytest.param("agent", True, id="cancelled"),
+        pytest.param("goal", False, id="missing-goal"),
+        pytest.param("work_item", False, id="missing-work-item"),
+        pytest.param("agent", False, id="successive-actors"),
+    ],
+)
+async def test_evolution_background_attempt_isolation(
+    db_session, primary_sessions, evolution_gateway, publish_budget, monkeypatch, scope, cancel
+):
+    reflector, optimizer = "evolution-reflector", "evolution-optimizer"
+    monkeypatch.setattr(llm_gateway_module.settings, "control_plane_llm_budget_scope", scope)
+    foreground_budget = await _seed_budget(db_session)
+    async with primary_sessions.begin() as writer:
+        stores = ControlPlaneStores(writer)
+        run = await stores.agent_runs.create_agent_run(
+            AgentRun(
+                company_id=COMPANY, agent_id=AGENT, trace_id=TRACE, status=AgentRunStatus.SUCCEEDED
+            )
+        )
+        budget_ids = {}
+        for actor in (reflector, optimizer):
+            policy = await stores.budgets.create_budget_policy(
+                _policy(5.0).model_copy(update={"scope_id": actor})
+            )
+            budget_ids[actor] = policy.budget_id
+
+    async def dispatch(_):
+        assert get_current_run_context() is None
+        if cancel:
+            async with primary_sessions() as reader:
+                (hold,) = await reader.scalars(select(BudgetHoldTable))
+                assert (hold.budget_id, hold.state) == (budget_ids[reflector], "open")
+            asyncio.current_task().cancel()
+            await asyncio.sleep(0)
+        return _response()
+
+    provider = AsyncMock(side_effect=dispatch)
+    monkeypatch.setattr(evolution_gateway, "_litellm_messages_create", provider)
+    background = _EvolutionBackgroundLLM(evolution_gateway, AGENT)
+    parent = ControlPlaneRunContext(COMPANY, run.run_id, AGENT, TRACE)
+
+    async def call(actor, task_type):
+        try:
+            return await background.complete(
+                prompt="hello", agent_id=actor, task_type=task_type, max_tokens=50, temperature=0
+            )
+        finally:
+            assert get_current_run_context() is parent
+
+    token = set_current_run_context(parent)
+    try:
+        if scope != "agent":
+            with pytest.raises(BudgetExceededError, match="^invalid_budget_scope$"):
+                await call(reflector, "self_reflect")
+            provider.assert_not_called()
+        elif cancel:
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.create_task(call(reflector, "self_reflect"))
+            provider.assert_awaited_once()
+        else:
+            assert await call(reflector, "self_reflect") == "ok"
+            assert await call(optimizer, "generate_skill") == "ok"
+            assert provider.await_count == 2
+    finally:
+        reset_current_run_context(token)
+
+    async with primary_sessions() as reader:
+        stores = ControlPlaneStores(reader)
+        stored_run = await stores.agent_runs.get_agent_run(AgentRunId(run.run_id))
+        assert stored_run is not None
+        assert (stored_run.cost_usd, stored_run.input_tokens, stored_run.output_tokens) == (0, 0, 0)
+        assert await stores.budgets.get_budget_usage_total(foreground_budget.budget_id) == 0
+        usage = await stores.budgets.list_budget_usage(company_id=COMPANY)
+        holds = (await reader.scalars(select(BudgetHoldTable))).all()
+
+    assert all(hold.run_id is None and hold.trace_id == TRACE for hold in holds)
+    if scope != "agent" or cancel:
+        publish_budget.assert_not_called()
+        assert usage == []
+        assert [(hold.budget_id, hold.state, hold.usage_id) for hold in holds] == (
+            [(budget_ids[reflector], "open", None)] if cancel else []
+        )
+        return
+
+    assert len(holds) == len(usage) == 2
+    assert {hold.source_agent_id: hold.budget_id for hold in holds} == budget_ids
+    assert len(set(budget_ids.values())) == 2
+    assert {(hold.budget_id, hold.usage_id, hold.state) for hold in holds} == {
+        (charge.budget_id, charge.usage_id, "charged") for charge in usage
+    }
+    assert all(charge.run_id is None and charge.trace_id == TRACE for charge in usage)
+    assert [
+        (published.kwargs["source_agent_id"], published.kwargs["budget_id"])
+        for published in publish_budget.await_args_list
+    ] == list(budget_ids.items())
 
 
 @pytest.mark.parametrize(
