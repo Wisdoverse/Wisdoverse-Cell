@@ -761,6 +761,15 @@
     "artifacts": "Artifacts",
     "artifactId": "Artifact ID",
     "contentHash": "Content hash",
+    "executorEvidence": {
+      "title": "Executor evidence",
+      "total": "Total",
+      "discrepancies": "Discrepancies",
+      "reportReferences": "Report references",
+      "showSummary": "Show summary",
+      "hideSummary": "Hide summary",
+      "additionalEvidence": "Additional evidence requires separate inspection."
+    },
     "syntheticOperatingReport": {
       "title": "Synthetic operating report",
       "recognizedRevenue": "Recognized revenue",

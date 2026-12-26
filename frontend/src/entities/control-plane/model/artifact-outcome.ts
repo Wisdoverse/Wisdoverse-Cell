@@ -18,8 +18,7 @@ function isCount(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-function readSyntheticOperatingReport(value: unknown) {
-  const report = readRecord(value);
+function readSyntheticOperatingReport(report: Record<string, unknown> | undefined) {
   if (
     report?.synthetic !== true || report.metric_classification !== "synthetic_sample" ||
     report.report_type !== "operating_report" || !hasText(report.period)
@@ -51,12 +50,45 @@ function readSyntheticOperatingReport(value: unknown) {
 
 export type SyntheticOperatingReport = NonNullable<ReturnType<typeof readSyntheticOperatingReport>>;
 
+function matchesRunLineage(record: Record<string, unknown>, run: ControlPlaneAgentRun): boolean {
+  return (["company_id", "work_item_id", "run_id", "agent_id", "goal_id"] as const)
+    .every((field) => record[field] === undefined || record[field] === run[field]);
+}
+
+function readExecutorEvidence(output: Record<string, unknown>, response: Record<string, unknown> | undefined) {
+  const total = isCount(response?.total) ? response.total : undefined;
+  const discrepancies = isCount(response?.discrepancies) ? response.discrepancies : undefined;
+  const businessSummary = hasText(output.summary) ? output.summary : undefined;
+  const summary = businessSummary && Array.from(businessSummary).length <= 20_000 ? businessSummary : undefined;
+  const references = Array.isArray(output.artifact_references) ? output.artifact_references : [];
+  const reportReferences = references.slice(0, 100).filter((reference): reference is string =>
+    typeof reference === "string" && /^artifact:\/\/reports\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(reference)
+  );
+  const hasAdditionalEvidence =
+    businessSummary !== summary ||
+    references.length !== reportReferences.length ||
+    (output.artifact_references !== undefined && !Array.isArray(output.artifact_references)) ||
+    (response ? Object.keys(response).length > Number(total !== undefined) + Number(discrepancies !== undefined)
+      : output.response !== undefined) ||
+    Object.keys(output).some((key) => ![
+      "status", "adapter", "cost_usd", "cost_is_estimate", "summary", "response", "artifact_references",
+    ].includes(key));
+
+  if (total === undefined && discrepancies === undefined && !summary && !reportReferences.length && !hasAdditionalEvidence) {
+    return;
+  }
+
+  return { total, discrepancies, summary, reportReferences: [...new Set(reportReferences)], hasAdditionalEvidence };
+}
+
+export type ExecutorEvidence = NonNullable<ReturnType<typeof readExecutorEvidence>>;
+
 export function inspectArtifactOutcome(
   artifact: ControlPlaneArtifact,
   work: ControlPlaneWorkItem | undefined,
   run: ControlPlaneAgentRun | undefined,
   latestRunId: string | undefined,
-): { report?: SyntheticOperatingReport; review?: "both" | "reject" } {
+): { report?: SyntheticOperatingReport; executorEvidence?: ExecutorEvidence; review?: "both" | "reject" } {
   if (
     !work || run?.status !== "succeeded" || !hasText(artifact.content_hash) ||
     artifact.company_id !== work.company_id || run.company_id !== work.company_id ||
@@ -74,12 +106,21 @@ export function inspectArtifactOutcome(
   const output = readRecord(payload?.output);
   if (!output || Object.keys(output).length === 0 || output.status === "recorded") return {};
 
-  const report = evidence && artifact.artifact_type === "run_walkthrough" &&
+  const isMatchingWalkthrough = artifact.artifact_type === "run_walkthrough" &&
     artifact.created_by_agent_id === run.agent_id && artifact.goal_id === run.goal_id &&
-    (payload?.status === undefined || payload.status === "succeeded")
-    ? readSyntheticOperatingReport(output.response)
+    (payload?.status === undefined || payload.status === "succeeded");
+  const response = readRecord(output.response);
+  const normalized = output.status === "ok" && (output.adapter === "http" || output.adapter === "process") &&
+    ("cost_is_estimate" in output || "artifact_references" in output);
+  const report = evidence && isMatchingWalkthrough ? readSyntheticOperatingReport(response) : undefined;
+  const executorEvidence = !report && normalized && evidence && isMatchingWalkthrough && payload &&
+    run.goal_id === work.goal_id && evidence.adapter_type === output.adapter &&
+    (run.metadata.adapter_type === undefined || run.metadata.adapter_type === output.adapter) &&
+    matchesRunLineage(evidence, run) && matchesRunLineage(payload, run)
+    ? readExecutorEvidence(output, response)
     : undefined;
-  if (run.run_id !== latestRunId || work.status === "completed" || work.status === "cancelled") return { report };
+  const preview = { report, executorEvidence };
+  if (run.run_id !== latestRunId || work.status === "completed" || work.status === "cancelled") return preview;
 
   const boundRunId = work.metadata.native_delivery_run_id;
   if (boundRunId && (
@@ -89,13 +130,10 @@ export function inspectArtifactOutcome(
     run.metadata.native_delivery_evidence_artifact_id !== artifact.artifact_id ||
     output.status !== "delivered" || evidence?.trigger !== "native_parent_delivery" ||
     !hasText(evidence.input_payload_hash) || !hasText(evidence.output_payload_hash)
-  )) return { report };
+  )) return preview;
 
-  const response = readRecord(output.response);
-  const normalized = output.status === "ok" && (output.adapter === "http" || output.adapter === "process") &&
-    ("cost_is_estimate" in output || "artifact_references" in output);
   const hasExecutorEvidence = hasText(output.summary) || (response && Object.keys(response).length > 0) ||
     (Array.isArray(output.artifact_references) && output.artifact_references.some(hasText));
 
-  return { report, review: normalized && !hasExecutorEvidence ? "reject" : "both" };
+  return { ...preview, review: normalized && !hasExecutorEvidence ? "reject" : "both" };
 }

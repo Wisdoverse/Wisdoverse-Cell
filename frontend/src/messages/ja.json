@@ -761,6 +761,15 @@
     "artifacts": "成果物",
     "artifactId": "成果物 ID",
     "contentHash": "コンテンツハッシュ",
+    "executorEvidence": {
+      "title": "実行の証跡",
+      "total": "合計",
+      "discrepancies": "不一致件数",
+      "reportReferences": "レポート参照",
+      "showSummary": "概要を表示",
+      "hideSummary": "概要を非表示",
+      "additionalEvidence": "追加の証跡は別途確認が必要です。"
+    },
     "syntheticOperatingReport": {
       "title": "サンプル業績レポート",
       "recognizedRevenue": "認識済み収益",

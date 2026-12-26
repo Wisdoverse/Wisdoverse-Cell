@@ -761,6 +761,15 @@
     "artifacts": "产物",
     "artifactId": "产物 ID",
     "contentHash": "内容哈希",
+    "executorEvidence": {
+      "title": "执行器证据",
+      "total": "总数",
+      "discrepancies": "差异数",
+      "reportReferences": "报告引用",
+      "showSummary": "显示摘要",
+      "hideSummary": "隐藏摘要",
+      "additionalEvidence": "其他证据需要单独检查。"
+    },
     "syntheticOperatingReport": {
       "title": "模拟经营报告",
       "recognizedRevenue": "已确认收入",

@@ -8,4 +8,5 @@ export { inspectParentDelivery, type ParentDelivery, type ParentDeliveryScope } 
 export { readNativeWbsReview, type NativeWbsReview } from "./model/native-wbs-review";
 export { NativeWbsReviewCard } from "./ui/native-wbs-review-card";
 export { inspectArtifactOutcome } from "./model/artifact-outcome";
+export { ExecutorEvidenceCard } from "./ui/executor-evidence";
 export { SyntheticOperatingReportCard } from "./ui/synthetic-operating-report-card";

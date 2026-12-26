@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 
 import {
+  ExecutorEvidenceCard,
   inspectArtifactOutcome,
   NativeWbsReviewCard,
   readNativeWbsReview,
@@ -1590,10 +1591,10 @@ function ArtifactList({
   return (
     <div className="space-y-2">
       {artifacts.map((artifact) => {
-        const { report, review } = inspectArtifactOutcome(artifact, selectedWorkItem, activeRun, runs[0]?.run_id);
+        const { report, executorEvidence, review } = inspectArtifactOutcome(artifact, selectedWorkItem, activeRun, runs[0]?.run_id);
         return (
           <div
-            key={artifact.artifact_id}
+            key={JSON.stringify([artifact.company_id, artifact.work_item_id, artifact.run_id, artifact.artifact_id, artifact.content_hash])}
             className="rounded-lg border border-zinc-200/80 bg-white/75 px-3 py-3 shadow-[0_1px_1px_rgba(15,23,42,0.03)] transition hover:border-zinc-300 hover:bg-white dark:border-white/10 dark:bg-white/[0.035] dark:hover:bg-white/[0.06]"
           >
             <a href={artifact.uri} target="_blank" rel="noreferrer" className="block">
@@ -1626,9 +1627,9 @@ function ArtifactList({
               )}
             </dl>
             {report && <SyntheticOperatingReportCard report={report} />}
+            {executorEvidence && <ExecutorEvidenceCard evidence={executorEvidence} />}
             {review && selectedWorkItem && (
               <ArtifactReviewActions
-                key={[artifact.company_id, artifact.work_item_id, artifact.run_id, artifact.artifact_id, artifact.content_hash].join(":")}
                 artifact={artifact}
                 workItemId={selectedWorkItem.work_item_id}
                 canAccept={review === "both"}
