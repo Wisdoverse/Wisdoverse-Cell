@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from shared.core.identifiers import CompanyId
+from shared.core.identifiers import AgentRunId, CompanyId
 
 from .agent_run_store import SqlAlchemyControlPlaneAgentRunStore
 from .budget_guard_ports import ControlPlaneBudgetGuardStore
@@ -55,7 +55,7 @@ class SqlAlchemyControlPlaneBudgetGuardStore(ControlPlaneBudgetGuardStore):
         output_tokens: int | None = None,
     ) -> AgentRun | None:
         return await self._runs.add_agent_run_usage(
-            run_id,
+            AgentRunId(run_id),
             cost_usd=cost_usd,
             input_tokens=input_tokens or 0,
             output_tokens=output_tokens or 0,

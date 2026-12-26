@@ -1,6 +1,9 @@
 """Shared budget guard for expensive agent and LLM work."""
 
 from dataclasses import dataclass
+from typing import Any
+
+from shared.core.identifiers import CompanyId
 
 from .budget_guard_ports import ControlPlaneBudgetGuardStore
 from .domain.budget_amount import BudgetAmount
@@ -45,7 +48,7 @@ class BudgetGuard:
     ) -> BudgetDecision:
         estimated_cost = BudgetAmount.non_negative_usd(estimated_cost_usd)
         policy = await self._repo.get_active_budget_policy(
-            company_id=company_id,
+            company_id=CompanyId(company_id),
             scope=scope,
             period=period,
             scope_id=scope_id,
@@ -86,7 +89,7 @@ class BudgetGuard:
             reason="" if allowed else "budget_exceeded",
         )
 
-    async def ensure_allowed(self, **kwargs) -> BudgetDecision:
+    async def ensure_allowed(self, **kwargs: Any) -> BudgetDecision:
         decision = await self.check(**kwargs)
         if not decision.allowed:
             raise BudgetExceededError(decision.reason)
@@ -103,7 +106,7 @@ class BudgetGuard:
         output_tokens: int = 0,
         run_id: str | None = None,
         trace_id: str | None = None,
-    ):
+    ) -> BudgetUsage:
         usage = BudgetUsageAggregate.for_recording(
             BudgetUsage(
                 company_id=company_id,
