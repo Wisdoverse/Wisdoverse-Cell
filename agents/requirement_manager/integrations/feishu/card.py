@@ -127,7 +127,7 @@ class CardHandler:
         # Call agent to confirm
         requirement = await self.agent.confirm_requirement(
             requirement_id=action.requirement_id,
-            confirmed_by=user_name,
+            confirmed_by=action.operator_id,
         )
 
         if not requirement:
@@ -165,7 +165,7 @@ class CardHandler:
         requirement = await self.agent.reject_requirement(
             requirement_id=action.requirement_id,
             reason=reason,
-            rejected_by=user_name,
+            rejected_by=action.operator_id,
         )
 
         if not requirement:
@@ -243,12 +243,10 @@ class CardHandler:
         if not action.has_requirement_id:
             return FeishuCardActionResponse.error("缺少需求 ID").to_payload()
 
-        user_name = await self._get_user_name(action.operator_id)
-
         # Confirm requirement
         requirement = await self.agent.confirm_requirement(
             requirement_id=action.requirement_id,
-            confirmed_by=user_name,
+            confirmed_by=action.operator_id,
         )
 
         if not requirement:
@@ -285,13 +283,11 @@ class CardHandler:
 
         reason = action.requirement_rejection_reason
 
-        user_name = await self._get_user_name(action.operator_id)
-
         # Reject requirement
         requirement = await self.agent.reject_requirement(
             requirement_id=action.requirement_id,
             reason=reason,
-            rejected_by=user_name,
+            rejected_by=action.operator_id,
         )
 
         if not requirement:
@@ -350,7 +346,7 @@ class CardHandler:
         # Call agent to batch confirm
         success_count, failed_count = await self.agent.batch_confirm_requirements(
             requirement_ids=action.requirement_ids_list(),
-            confirmed_by=user_name,
+            confirmed_by=action.operator_id,
         )
 
         logger.info(
@@ -386,7 +382,7 @@ class CardHandler:
         success_count, failed_count = await self.agent.batch_reject_requirements(
             requirement_ids=action.requirement_ids_list(),
             reason=reason,
-            rejected_by=user_name,
+            rejected_by=action.operator_id,
         )
 
         logger.info(
