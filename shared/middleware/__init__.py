@@ -19,6 +19,15 @@ from shared.utils.logger import get_logger
 
 logger = get_logger("middleware")
 
+_HTTP_METHODS = frozenset({"CONNECT", "DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT", "TRACE"})
+
+
+def request_observability_labels(request: Request) -> tuple[str, str]:
+    """Return bounded labels from the HTTP method and registered route."""
+    method = request.method if request.method in _HTTP_METHODS else "OTHER"
+    path = getattr(request.scope.get("route"), "path", None)
+    return method, path if isinstance(path, str) else "unmatched"
+
 
 def _is_production() -> bool:
     return settings.app_env.lower() in {"production", "prod"}
@@ -80,9 +89,11 @@ class APIKeyMiddleware(BaseHTTPMiddleware):
 
         api_key = request.headers.get("X-API-Key", "")
         if not api_key or api_key != settings.pm_api_key:
+            method, path = request_observability_labels(request)
             logger.warning(
                 "api_key_rejected",
-                path=request.url.path,
+                method=method,
+                path=path,
                 client_ip_hash=hash_identifier(
                     request.client.host if request.client else "unknown"
                 ),
@@ -161,15 +172,14 @@ class AccessLogMiddleware(BaseHTTPMiddleware):
             status = response.status_code
             content_length = response.headers.get("content-length", 0)
             return response
-        except Exception:
-            raise
         finally:
             latency_ms = round((time.perf_counter() - start) * 1000, 2)
             client_ip = request.client.host if request.client else "unknown"
 
+            method, path = request_observability_labels(request)
             log_data = dict(
-                method=request.method,
-                path=request.url.path,
+                method=method,
+                path=path,
                 status=status,
                 latency_ms=latency_ms,
                 content_length=content_length,
@@ -218,7 +228,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             self._redis = client
             return self._redis
         except Exception as exc:
-            logger.info("rate_limit_redis_unavailable", error=str(exc))
+            logger.info("rate_limit_redis_unavailable", error_type=type(exc).__name__)
             self._redis_next_retry = now + 30  # Retry after 30s
             return None
 
@@ -240,7 +250,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                 return False, max(1, retry_after)
             return True, 0
         except Exception as exc:
-            logger.warning("rate_limit_redis_error", error=str(exc))
+            logger.warning("rate_limit_redis_error", error_type=type(exc).__name__)
             allowed = self._is_allowed_memory(key)
             retry_after = 0 if allowed else self._retry_after_memory(key)
             return allowed, retry_after

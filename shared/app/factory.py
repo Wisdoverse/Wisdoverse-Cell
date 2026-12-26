@@ -27,9 +27,10 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from shared.api import raise_api_error
 from shared.config import settings
 from shared.core.native_executor import NativeExecutorLedger
+from shared.middleware import request_observability_labels
 from shared.middleware.internal_auth import verify_internal_key
 from shared.schemas.agent import BaseAgent
-from shared.utils.logger import get_logger
+from shared.utils.logger import configure_uvicorn_logging, get_logger
 
 from .runtime import AgentRuntime, RuntimePlugin
 
@@ -74,6 +75,7 @@ def create_agent_app(
     Returns:
         Fully configured FastAPI application.
     """
+    configure_uvicorn_logging()
     title = title or agent.agent_name
     description = description or f"Wisdoverse Cell Agent: {agent.agent_name}"
 
@@ -352,11 +354,6 @@ def create_agent_app(
             registry=metrics_registry,
         )
 
-        def route_path(request: Request) -> str:
-            route = request.scope.get("route")
-            path = getattr(route, "path", None)
-            return path if isinstance(path, str) else request.url.path
-
         @app.middleware("http")
         async def prometheus_middleware(request: Request, call_next: Callable[[Request], Any]):
             if request.url.path in excluded_handlers:
@@ -369,10 +366,10 @@ def create_agent_app(
                 status_code = str(response.status_code)
                 return response
             finally:
-                path = route_path(request)
+                method, path = request_observability_labels(request)
                 elapsed = time.perf_counter() - started_at
-                http_requests.labels(request.method, path, status_code).inc()
-                http_request_duration.labels(request.method, path).observe(elapsed)
+                http_requests.labels(method, path, status_code).inc()
+                http_request_duration.labels(method, path).observe(elapsed)
 
         @app.get("/metrics", include_in_schema=False)
         async def metrics_endpoint():
