@@ -12,6 +12,7 @@ import {
   DialogTitle,
 } from "@/shared/ui/dialog";
 import { Button } from "@/shared/ui/button";
+import { useDialogFocusReturn } from "@/shared/ui/use-dialog-focus-return";
 import { confirmRequirement } from "@/lib/api/feedback";
 
 interface ConfirmDialogProps {
@@ -24,12 +25,14 @@ export function ConfirmDialog({ id, onClose, onSuccess }: ConfirmDialogProps) {
   const t = useTranslations("requirements");
   const tc = useTranslations("common");
   const [loading, setLoading] = useState(false);
+  const { onOpenAutoFocus, onCloseAutoFocus, clearOpener } = useDialogFocusReturn();
 
   const handleConfirm = async () => {
     if (!id) return;
     setLoading(true);
     try {
       await confirmRequirement(id, "user");
+      clearOpener();
       toast.success(t("confirmSuccess"));
       onSuccess();
       onClose();
@@ -43,7 +46,7 @@ export function ConfirmDialog({ id, onClose, onSuccess }: ConfirmDialogProps) {
 
   return (
     <Dialog open={!!id} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent>
+      <DialogContent onOpenAutoFocus={onOpenAutoFocus} onCloseAutoFocus={onCloseAutoFocus}>
         <DialogHeader>
           <DialogTitle>{t("confirmTitle")}</DialogTitle>
           <DialogDescription>{t("confirmMessage")}</DialogDescription>

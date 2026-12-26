@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useLocale, useTranslations } from "next-intl";
 import type { ColumnDef } from "@tanstack/react-table";
@@ -45,15 +45,14 @@ function RequirementActions({
   requirement,
   onConfirm,
   onReject,
-  t,
-  tc,
 }: {
   requirement: Requirement;
   onConfirm: (id: string) => void;
   onReject: (id: string) => void;
-  t: (key: string, values?: Record<string, string | number>) => string;
-  tc: (key: string) => string;
 }) {
+  const t = useTranslations("requirements");
+  const tc = useTranslations("common");
+
   return (
     <div className="flex flex-wrap gap-1">
       <Button
@@ -103,6 +102,22 @@ export function RequirementsTable({
   const locale = useLocale();
   const router = useRouter();
   const isMobile = useMobileRequirementsList();
+  const actionsColumn = useMemo<ColumnDef<typeof dataTableFeatures, Requirement, unknown>>(
+    () => ({
+      id: "actions",
+      header: "",
+      cell: ({ row }) => (
+        <RequirementActions
+          key={row.original.id}
+          requirement={row.original}
+          onConfirm={onConfirm}
+          onReject={onReject}
+        />
+      ),
+      size: 160,
+    }),
+    [onConfirm, onReject],
+  );
 
   const toggleSelection = (id: string) => {
     if (selectedIds.includes(id)) {
@@ -188,20 +203,7 @@ export function RequirementsTable({
       ),
       size: 120,
     },
-    {
-      id: "actions",
-      header: "",
-      cell: ({ row }) => (
-        <RequirementActions
-          requirement={row.original}
-          onConfirm={onConfirm}
-          onReject={onReject}
-          t={t}
-          tc={tc}
-        />
-      ),
-      size: 160,
-    },
+    actionsColumn,
   ];
 
   if (isMobile) {
@@ -269,8 +271,6 @@ export function RequirementsTable({
                   requirement={requirement}
                   onConfirm={onConfirm}
                   onReject={onReject}
-                  t={t}
-                  tc={tc}
                 />
               </div>
             </div>

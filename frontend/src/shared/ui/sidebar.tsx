@@ -23,6 +23,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/shared/ui/tooltip"
+import { useDialogFocusReturn } from "@/shared/ui/use-dialog-focus-return"
 import { useIsMobile } from "@/shared/ui/use-mobile"
 
 const SIDEBAR_COOKIE_NAME = "sidebar_state"
@@ -164,6 +165,8 @@ function Sidebar({
   collapsible?: "offcanvas" | "icon" | "none"
 }) {
   const { isMobile, state, openMobile, setOpenMobile } = useSidebar()
+  const { onOpenAutoFocus, onCloseAutoFocus } = useDialogFocusReturn()
+  const dismissed = React.useRef(false)
 
   if (collapsible === "none") {
     return (
@@ -182,18 +185,31 @@ function Sidebar({
 
   if (isMobile) {
     return (
-      <Sheet open={openMobile} onOpenChange={setOpenMobile} {...props}>
+      <Sheet
+        open={openMobile}
+        // Navigation closes the controlled sheet directly to leave focus with the destination.
+        onOpenChange={(open) => {
+          dismissed.current = !open
+          setOpenMobile(open)
+        }}
+        {...props}
+      >
         <SheetContent
           data-sidebar="sidebar"
           data-slot="sidebar"
           data-mobile="true"
-          className="bg-sidebar text-sidebar-foreground w-(--sidebar-width) p-0 [&>button]:hidden"
+          className="bg-sidebar text-sidebar-foreground w-(--sidebar-width) p-0"
           style={
             {
               "--sidebar-width": SIDEBAR_WIDTH_MOBILE,
             } as React.CSSProperties
           }
           side={side}
+          onOpenAutoFocus={() => {
+            dismissed.current = false
+            onOpenAutoFocus()
+          }}
+          onCloseAutoFocus={(event) => onCloseAutoFocus(event, dismissed.current)}
         >
           <SheetHeader className="sr-only">
             <SheetTitle>Sidebar</SheetTitle>
@@ -522,7 +538,7 @@ function SidebarMenuButton({
     />
   )
 
-  if (!tooltip) {
+  if (!tooltip || isMobile) {
     return button
   }
 
@@ -538,7 +554,7 @@ function SidebarMenuButton({
       <TooltipContent
         side="right"
         align="center"
-        hidden={state !== "collapsed" || isMobile}
+        hidden={state !== "collapsed"}
         {...tooltip}
       />
     </Tooltip>
