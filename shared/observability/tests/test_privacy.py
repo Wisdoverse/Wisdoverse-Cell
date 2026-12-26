@@ -196,6 +196,7 @@ def test_outbound_http_logs_omit_request_and_connection_details(level: str) -> N
 
         import httpx
         import requests
+        from urllib3 import HTTPConnectionPool
         from requests.adapters import HTTPAdapter
 
         debug = sys.argv[1] == "DEBUG"
@@ -248,6 +249,9 @@ def test_outbound_http_logs_omit_request_and_connection_details(level: str) -> N
                         session.trust_env = False
                         session.mount("http://", HTTPAdapter(max_retries=1))
                         requests_response = session.get(base_url + requests_path, timeout=2)
+                    pool = HTTPConnectionPool("fixture-marker.invalid", maxsize=1)
+                    pool._put_conn(None)
+                    pool._put_conn(None)
                 finally:
                     server.shutdown()
                     thread.join()
@@ -270,6 +274,7 @@ def test_outbound_http_logs_omit_request_and_connection_details(level: str) -> N
             "Keep client INFO": "client diagnostic" in rendered,
             "Keep transport warning": "transport diagnostic" in rendered,
             "Keep pool error": "pool diagnostic" in rendered,
+            "Keep pool-full warning": "Connection pool is full, discarding connection" in rendered,
             "Keep application DEBUG at its configured level":
                 ("application_debug_diagnostic" in rendered) == debug,
             "Keep retry warning": any(
@@ -285,6 +290,7 @@ def test_outbound_http_logs_omit_request_and_connection_details(level: str) -> N
             "response reason": "reason-fixture",
             "response cookie": "cookie-fixture",
             "connection host": "127.0.0.1",
+            "urllib3 pool host": "fixture-marker.invalid",
         }.items():
             checks[f"Omit {field}"] = marker not in rendered
         print(json.dumps(checks))
