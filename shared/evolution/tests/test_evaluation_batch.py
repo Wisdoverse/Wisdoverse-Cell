@@ -515,3 +515,59 @@ def test_cost_gates_detect_small_overruns_in_a_fixed_50_case_batch(
 
     assert comparison.reasons == expected_reasons
     assert comparison.eligible is False
+
+
+def test_equal_average_quality_passes_minimum_with_zero_costs() -> None:
+    baseline = _cost_batch("v1", (0.0, 0.0), accepted_count=2, budget=1.0)
+    baseline = baseline.model_copy(
+        update={
+            "results": tuple(
+                result.model_copy(update={"quality": quality})
+                for result, quality in zip(baseline.results, (0.1, 0.2), strict=True)
+            )
+        }
+    )
+    candidate = _cost_batch("v2", (0.0, 0.0), accepted_count=2, budget=1.0)
+    candidate = candidate.model_copy(
+        update={
+            "results": tuple(
+                result.model_copy(update={"quality": 0.15}) for result in candidate.results
+            )
+        }
+    )
+
+    comparison = compare_evaluations(
+        baseline,
+        candidate,
+        _eligible_policy(minimum_candidate_accepted_quality=0.15),
+    )
+
+    assert comparison.baseline.mean_accepted_quality == pytest.approx(0.15)
+    assert comparison.candidate.mean_accepted_quality == pytest.approx(0.15)
+    assert "candidate_quality_regression" not in comparison.reasons
+
+
+def test_mean_latency_of_large_finite_values_remains_finite() -> None:
+    baseline = _cost_batch("v1", (0.0, 0.0), accepted_count=2, budget=1.0)
+    baseline = baseline.model_copy(
+        update={
+            "results": tuple(
+                result.model_copy(update={"latency_ms": 1e308})
+                for result in baseline.results
+            )
+        }
+    )
+    candidate = _cost_batch("v2", (0.0, 0.0), accepted_count=2, budget=1.0)
+    candidate = candidate.model_copy(
+        update={
+            "results": tuple(
+                result.model_copy(update={"latency_ms": 1e308})
+                for result in candidate.results
+            )
+        }
+    )
+
+    comparison = compare_evaluations(baseline, candidate, _eligible_policy())
+
+    assert comparison.baseline.mean_latency_ms == 1e308
+    assert comparison.candidate.mean_latency_ms == 1e308
