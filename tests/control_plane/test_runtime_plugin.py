@@ -7,12 +7,13 @@ from contextlib import asynccontextmanager, nullcontext
 from itertools import product
 from types import SimpleNamespace
 from typing import AsyncGenerator
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from shared.app.plugins import control_plane
 from shared.app.plugins.control_plane import ControlPlanePlugin
 from shared.control_plane.agent_catalog import ORGANIZATION_ROLE_TEMPLATES, RUNTIME_MODULES
 from shared.control_plane.context import (
@@ -319,6 +320,7 @@ async def test_event_run_finalization_respects_prior_state(
         pytest.param(None, False, id="recorded"),
         pytest.param("cancel", False, id="recording-failure-fail-open"),
         pytest.param("cancel", True, id="recording-failure-fail-closed"),
+        pytest.param("interrupt", True, id="recording-interrupted"),
         pytest.param("start", False, id="missing-context"),
     ],
 )
@@ -332,6 +334,12 @@ async def test_foreground_cancellation_records_terminal_evidence(
     before = staged = None
     original_cancel = None
     cancellation_message = "private cancellation detail"
+    interruption_message = "private interruption detail"
+    task = asyncio.current_task()
+    assert task is not None
+    loop = asyncio.get_running_loop()
+    logger = Mock()
+    monkeypatch.setattr(control_plane, "logger", logger)
 
     @asynccontextmanager
     async def session_provider():
@@ -341,8 +349,11 @@ async def test_foreground_cancellation_records_terminal_evidence(
             raise RuntimeError("ledger start unavailable")
         async with db_session.begin():
             yield db_session
-            if sessions == 2 and fault == "cancel":
+            if sessions == 2 and fault in ("cancel", "interrupt"):
                 staged = await _ledger(db_session)
+                if fault == "interrupt":
+                    loop.call_soon(task.cancel, interruption_message)
+                    await loop.create_future()
                 raise RuntimeError("ledger commit interrupted")
 
     async def block_until_cancelled(event: Event) -> list[Event]:
@@ -357,9 +368,6 @@ async def test_foreground_cancellation_records_terminal_evidence(
             assert run_context is not None and run_context.run_id == run["run_id"]
             assert run["status"] == "running"
 
-        task = asyncio.current_task()
-        assert task is not None
-        loop = asyncio.get_running_loop()
         blocker: asyncio.Future[list[Event]] = loop.create_future()
         loop.call_soon(task.cancel, cancellation_message)
         try:
@@ -395,7 +403,7 @@ async def test_foreground_cancellation_records_terminal_evidence(
         return
 
     finalized = after
-    if fault == "cancel":
+    if fault in ("cancel", "interrupt"):
         assert sessions == 2
         assert staged is not None
         assert after == before
@@ -406,10 +414,17 @@ async def test_foreground_cancellation_records_terminal_evidence(
     assert run["run_id"] == before["runs"][0]["run_id"]
     assert run["trace_id"] == event.metadata.trace_id
     assert all(
-        cancellation_message not in repr(dict(row))
+        marker not in repr(dict(row))
         for rows in finalized.values()
         for row in rows
+        for marker in (cancellation_message, interruption_message)
     )
+    if fault in ("cancel", "interrupt"):
+        logger.error.assert_called_once_with(
+            "control_plane_run_cancel_record_failed",
+            run_id=run["run_id"],
+            error_type="CancelledError" if fault == "interrupt" else "RuntimeError",
+        )
 
 
 @pytest.mark.asyncio
