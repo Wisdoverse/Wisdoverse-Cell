@@ -108,6 +108,47 @@ describe("CompanyGovernancePage knowledge", () => {
     expect(payload.reader_role_ids.sort()).toEqual(grantedRoles);
   });
 
+  it("enforces the 100 distinct reader role limit across loaded choices and knowledge actions", async () => {
+    const roleIds = Array.from({ length: 101 }, (_, index) => `reader-${index}`);
+    const choices = [0, 1, 100].map((index) => ({
+      ...readerA, agent_id: `agent-${index}`, role_id: roleIds[index],
+    }));
+    const original = { ...recordA, reader_role_ids: roleIds.slice(0, 100) };
+    fetchMock.mockResolvedValueOnce(readResponse(original)).mockResolvedValueOnce(readerRolesResponse(...choices));
+    readKnowledge(original.knowledge_id);
+    await screen.findByText(original.knowledge_id);
+    loadReaderRoles();
+    const removable = await screen.findByRole("checkbox", { name: /reader-0$/ });
+    const unchecked = screen.getByRole("checkbox", { name: /reader-100$/ });
+    const roles = screen.getByRole("textbox", { name: "readerRoles" });
+    const create = screen.getByRole("button", { name: "create" });
+    const revise = screen.getByRole("button", { name: "reviseAccess" });
+
+    fireEvent.change(roles, { target: { value: `${roleIds.slice(0, 100).join(", ")}, reader-0, reader-1` } });
+    expect(roles).toHaveValue(`${roleIds.slice(0, 100).join(", ")}, reader-0, reader-1`);
+    expect(removable).toBeChecked();
+    expect(removable).toBeEnabled();
+    expect(unchecked).toBeDisabled();
+    expect(create).toBeEnabled();
+    expect(revise).toBeEnabled();
+
+    fireEvent.change(roles, { target: { value: roleIds.join(", ") } });
+    expect(roles).toHaveValue(roleIds.join(", "));
+    expect(create).toBeDisabled();
+    expect(revise).toBeDisabled();
+    expect(screen.getByRole("alert")).toHaveTextContent("readerRoleLimitExceeded");
+
+    fireEvent.click(removable);
+    expect(removable).not.toBeChecked();
+    expect(removable).toBeDisabled();
+    fireEvent.click(screen.getByRole("checkbox", { name: /reader-1$/ }));
+    expect(roles).toHaveValue(roleIds.slice(2).join(", "));
+    expect(removable).toBeEnabled();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(create).toBeEnabled();
+    expect(revise).toBeEnabled();
+  });
+
   it("preserves unlisted reader IDs and the reviewed version when revising access", async () => {
     const original = { ...recordA, reader_role_ids: ["reader-a", "unlisted-role"], version: 7 };
     const revised = { ...original, reader_role_ids: ["unlisted-role", "reader-b"], version: 8 };
