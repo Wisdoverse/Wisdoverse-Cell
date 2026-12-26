@@ -223,11 +223,19 @@ async def budget_completion(
                 return response
             await response.aread()
             success = True
+            duplicate_keys = False
+
+            def decode_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+                nonlocal duplicate_keys
+                values = dict(pairs)
+                duplicate_keys = duplicate_keys or len(values) != len(pairs)
+                return values
+
             try:
-                body = response.json()
+                body = response.json(object_pairs_hook=decode_object)
             except ValueError:
                 return response
-            usage = _wire_usage(route.provider, body)
+            usage = None if duplicate_keys else _wire_usage(route.provider, body)
             if (
                 usage is not None
                 or not isinstance(body, dict)
