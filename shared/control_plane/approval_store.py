@@ -18,16 +18,21 @@ from .domain.agent_wakeup_adapter import (
 )
 from .domain.approval_request import (
     HEARTBEAT_REVIEW_MISMATCH,
+    NATIVE_WBS_REVIEW,
+    NATIVE_WBS_REVIEW_MISMATCH,
     ApprovalRequiredError,
+    ApprovalReviewMismatchError,
     HeartbeatReviewMismatchError,
     InvalidApprovalTransitionError,
+    native_wbs_review_hash,
 )
 from .domain.approval_request import ApprovalRequest as ApprovalRequestAggregate
 from .domain_event_audit import DomainEventAuditContext, append_control_plane_domain_event_audits
 from .domain_records import approval_request_record
 from .models import ApprovalCategory, ApprovalRequest, ApprovalStatus, AuditEvent
+from .operator_auth import current_operator
 from .store_utils import model_values, now_utc
-from .tables import AgentRoleTable, ApprovalRequestTable
+from .tables import AgentRoleTable, AgentRunTable, ApprovalRequestTable, GoalTable, WorkItemTable
 
 
 class SqlAlchemyControlPlaneApprovalStore(ControlPlaneApprovalStore):
@@ -101,25 +106,12 @@ class SqlAlchemyControlPlaneApprovalStore(ControlPlaneApprovalStore):
             raise InvalidApprovalTransitionError("approval_already_resolved")
         status_value = status.value if isinstance(status, ApprovalStatus) else status
         now = now_utc()
-        metadata = row.metadata_json or {}
-        if (
-            status_value == ApprovalStatus.APPROVED.value
-            and requires_heartbeat_review_confirmation(metadata)
-        ):
-            expiry = row.expires_at
-            if expiry is not None and expiry.replace(tzinfo=expiry.tzinfo or UTC) <= now:
-                raise ApprovalRequiredError("approval_expired")
-            digest = scheduled_http_wakeup_review_hash(row.source_agent_id, metadata)
-            if (
-                digest is None
-                or reviewed_intent_hash != digest
-                or expiry is None
-                or row.category != ApprovalCategory.TECHNICAL.value
-                or row.run_id is not None
-                or row.work_item_id is not None
-                or row.goal_id is not None
-                or "consumed_execution_id" in metadata
-            ):
+        if status_value == ApprovalStatus.APPROVED.value:
+            try:
+                digest = await self._confirmed_review_hash(
+                    row, resolved_by=resolved_by, reviewed_intent_hash=reviewed_intent_hash, now=now,
+                )
+            except ApprovalReviewMismatchError as exc:
                 await self.append_audit_event(AuditEvent(
                     company_id=row.company_id,
                     action="approval.review_denied",
@@ -127,13 +119,89 @@ class SqlAlchemyControlPlaneApprovalStore(ControlPlaneApprovalStore):
                     target_id=approval_id,
                     actor_type="user",
                     actor_id=resolved_by,
-                    detail={"reason": HEARTBEAT_REVIEW_MISMATCH},
+                    detail={"reason": str(exc)},
                 ))
-                raise HeartbeatReviewMismatchError(HEARTBEAT_REVIEW_MISMATCH)
-            row.metadata_json = {**metadata, "reviewed_intent_hash": digest}
+                raise
+            if digest is not None:
+                row.metadata_json = {**(row.metadata_json or {}), "reviewed_intent_hash": digest}
         self._resolve_row(row, status_value, resolved_by=resolved_by, now=now)
         await self._session.flush()
         return approval_request_record(row)
+
+    async def _confirmed_review_hash(
+        self,
+        row: ApprovalRequestTable,
+        *,
+        resolved_by: str,
+        reviewed_intent_hash: str | None,
+        now: datetime,
+    ) -> str | None:
+        metadata = row.metadata_json or {}
+        if NATIVE_WBS_REVIEW in metadata:
+            digest = native_wbs_review_hash(
+                metadata,
+                requested_by=row.requested_by,
+                source_agent_id=row.source_agent_id,
+                category=row.category,
+                proposed_action=row.proposed_action,
+                affected_resources=row.affected_resources,
+                expires_at=row.expires_at,
+                now=now,
+            )
+            operator = current_operator()
+            if (
+                digest is None
+                or reviewed_intent_hash != digest
+                or operator is None
+                or operator.is_development_fallback
+                or operator.actor_id != resolved_by
+                or not resolved_by.strip()
+                or resolved_by.startswith("agent:")
+                or not await self._matches_wbs_lineage(row)
+            ):
+                raise ApprovalReviewMismatchError(NATIVE_WBS_REVIEW_MISMATCH)
+            operator.require("approval:resolve", row.company_id)
+            return digest
+
+        if not requires_heartbeat_review_confirmation(metadata):
+            return None
+        expiry = row.expires_at
+        if expiry is not None and expiry.replace(tzinfo=expiry.tzinfo or UTC) <= now:
+            raise ApprovalRequiredError("approval_expired")
+        digest = scheduled_http_wakeup_review_hash(row.source_agent_id, metadata)
+        if (
+            digest is None
+            or reviewed_intent_hash != digest
+            or expiry is None
+            or row.category != ApprovalCategory.TECHNICAL.value
+            or row.run_id is not None
+            or row.work_item_id is not None
+            or row.goal_id is not None
+            or "consumed_execution_id" in metadata
+        ):
+            raise HeartbeatReviewMismatchError(HEARTBEAT_REVIEW_MISMATCH)
+        return digest
+
+    async def _matches_wbs_lineage(self, row: ApprovalRequestTable) -> bool:
+        if not all(value and value.strip() for value in (
+            row.company_id, row.goal_id, row.work_item_id, row.run_id,
+        )):
+            return False
+        run_id = await self._session.scalar(
+            select(AgentRunTable.run_id)
+            .join(WorkItemTable, AgentRunTable.work_item_id == WorkItemTable.work_item_id)
+            .join(GoalTable, WorkItemTable.goal_id == GoalTable.goal_id)
+            .where(
+                AgentRunTable.run_id == row.run_id,
+                AgentRunTable.company_id == row.company_id,
+                AgentRunTable.goal_id == row.goal_id,
+                WorkItemTable.work_item_id == row.work_item_id,
+                WorkItemTable.company_id == row.company_id,
+                GoalTable.goal_id == row.goal_id,
+                GoalTable.company_id == row.company_id,
+            )
+        )
+        return run_id is not None
 
     @staticmethod
     def _resolve_row(
@@ -161,6 +229,8 @@ class SqlAlchemyControlPlaneApprovalStore(ControlPlaneApprovalStore):
         ):
             return None
         metadata = row.metadata_json or {}
+        if NATIVE_WBS_REVIEW in metadata:
+            return None
         slot = canonical_heartbeat_slot(role.agent_id, metadata.get("reviewed_parameters"))
         if (
             slot is None
