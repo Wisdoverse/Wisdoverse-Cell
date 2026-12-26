@@ -868,8 +868,14 @@ describe("ControlPlaneWorkbenchPage", () => {
     }, undefined);
   });
 
-  it("keeps work awaiting approval when its only approval is consumed", () => {
+  it.each([
+    ["a spent execution", {}],
+    ["another company", { company_id: "company_2", metadata: { execution_key: "unused" } }],
+    ["another work item", { work_item_id: "work_beta", metadata: { execution_key: "unused" } }],
+    ["the previous owner", { source_agent_id: "qa-agent", metadata: { execution_key: "unused" } }],
+  ] as const)("keeps work awaiting approval when the approval belongs to %s", (_scope, changes) => {
     const state = workbenchWithConsumedApproval("awaiting_approval");
+    Object.assign(state.approvals[0], changes);
     useControlPlaneWorkbenchMock.mockReturnValue(state);
     render(<ControlPlaneWorkbenchPage />);
 
