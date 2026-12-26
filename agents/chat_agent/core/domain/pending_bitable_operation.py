@@ -8,6 +8,14 @@ BitableOperation = Literal["create", "update"]
 NonBlank = Annotated[str, StringConstraints(pattern=r"\S")]
 
 
+def _contains_null(value: JsonValue) -> bool:
+    if isinstance(value, dict):
+        return any(_contains_null(item) for item in value.values())
+    if isinstance(value, list):
+        return any(_contains_null(item) for item in value)
+    return value is None
+
+
 class PendingBitableOperation(BaseModel):
     """Bind the owner and reviewed data to one Bitable operation."""
 
@@ -22,8 +30,8 @@ class PendingBitableOperation(BaseModel):
     @model_validator(mode="after")
     def validate_review(self) -> "PendingBitableOperation":
         """Require reviewed fields and a record only for updates."""
-        if any(value is None for value in self.approved_fields.values()):
-            raise ValueError("Approved fields cannot contain omitted values")
+        if _contains_null(self.approved_fields):
+            raise ValueError("Approved fields cannot contain null values")
         if self.operation == "update" and self.record_id is None:
             raise ValueError("An update requires a record ID")
         if self.operation == "create" and "record_id" in self.model_fields_set:
