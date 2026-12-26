@@ -13,6 +13,7 @@ from .company_store import SqlAlchemyControlPlaneCompanyStore
 from .domain.agent_wakeup_adapter import (
     SCHEDULED_HEARTBEAT,
     canonical_heartbeat_slot,
+    requires_heartbeat_review_confirmation,
     scheduled_http_wakeup_review_hash,
 )
 from .domain.approval_request import (
@@ -101,7 +102,10 @@ class SqlAlchemyControlPlaneApprovalStore(ControlPlaneApprovalStore):
         status_value = status.value if isinstance(status, ApprovalStatus) else status
         now = now_utc()
         metadata = row.metadata_json or {}
-        if status_value == ApprovalStatus.APPROVED.value and "heartbeat_review_version" in metadata:
+        if (
+            status_value == ApprovalStatus.APPROVED.value
+            and requires_heartbeat_review_confirmation(metadata)
+        ):
             expiry = row.expires_at
             if expiry is not None and expiry.replace(tzinfo=expiry.tzinfo or UTC) <= now:
                 raise ApprovalRequiredError("approval_expired")

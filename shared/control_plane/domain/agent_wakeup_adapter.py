@@ -71,6 +71,20 @@ def is_scheduled_heartbeat_approval(metadata: Mapping[str, Any]) -> bool:
     )
 
 
+def requires_heartbeat_review_confirmation(metadata: Mapping[str, Any]) -> bool:
+    """Require wakeup evidence for versioned or unmarked scheduled HTTP reviews."""
+    if "heartbeat_review_version" in metadata:
+        return True
+    if metadata.get("execution_namespace") != SCHEDULED_HEARTBEAT:
+        return False
+    if metadata.get("reviewed_adapter_type") != "http":
+        return metadata.get("reviewed_action") == DEFAULT_AGENT_WAKEUP_ACTION
+    return (
+        metadata.get("heartbeat_custom_action") is not True
+        or "reviewed_action" in metadata
+    )
+
+
 def scheduled_http_wakeup_review_hash(agent_id: str, metadata: Mapping[str, Any]) -> str | None:
     """Return the digest for a complete scheduled HTTP wakeup review."""
     version = metadata.get("heartbeat_review_version")
@@ -79,6 +93,7 @@ def scheduled_http_wakeup_review_hash(agent_id: str, metadata: Mapping[str, Any]
     if (
         type(version) is not int
         or version != HEARTBEAT_REVIEW_VERSION
+        or "heartbeat_custom_action" in metadata
         or metadata.get("execution_namespace") != SCHEDULED_HEARTBEAT
         or metadata.get("reviewed_adapter_type") != "http"
         or metadata.get("reviewed_action") != DEFAULT_AGENT_WAKEUP_ACTION

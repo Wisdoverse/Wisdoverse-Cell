@@ -30,6 +30,7 @@ from .domain.agent_wakeup_adapter import (
     AgentWakeupAdapterConfig,
     canonical_heartbeat_slot,
     legacy_heartbeat_key,
+    requires_heartbeat_review_confirmation,
     scheduled_http_wakeup_review_hash,
 )
 from .domain.audit_retention import audit_detail_for_storage
@@ -371,6 +372,8 @@ class SqlAlchemyExecutionGovernanceStore:
                                 reviewed_action=DEFAULT_AGENT_WAKEUP_ACTION,
                                 cost_ceiling_usd=http_wakeup_ceiling,
                             )
+                        elif current.adapter_type == "http":
+                            metadata["heartbeat_custom_action"] = True
                     requested = await approvals_store.request_approval(
                         ApprovalRequest(
                             company_id=agent.company_id,
@@ -555,7 +558,7 @@ class SqlAlchemyExecutionGovernanceStore:
             return None
         metadata = review.metadata_json
         needs_confirmation = (
-            http_wakeup_ceiling is not None or "heartbeat_review_version" in metadata
+            http_wakeup_ceiling is not None or requires_heartbeat_review_confirmation(metadata)
         )
         if review.expires_at is None and not needs_confirmation:
             return None
@@ -563,10 +566,16 @@ class SqlAlchemyExecutionGovernanceStore:
             intent_hash(agent, payload, None), key, review.requested_by, scheduled_heartbeat=True
         )
         matches_intent = digest == metadata.get("execution_intent_hash")
-        # A foreign scheduler cannot replace another actor's HTTP wakeup review.
-        if review.requested_by != actor_id and (matches_intent or needs_confirmation):
+        if review.requested_by != actor_id and (
+            matches_intent or needs_confirmation or agent.adapter_type == "http"
+        ):
             raise ExecutionDenied("execution_approval_owned_by_another_actor", 403)
-        if not matches_intent or (
+        custom_action = agent.adapter_type == "http" and http_wakeup_ceiling is None
+        marked_custom = (
+            metadata.get("reviewed_adapter_type") == "http"
+            and metadata.get("heartbeat_custom_action") is True
+        )
+        if not matches_intent or marked_custom != custom_action or (
             needs_confirmation
             and (
                 http_wakeup_ceiling is None
