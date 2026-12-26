@@ -6,9 +6,14 @@ from typing import Any, Protocol
 
 from pydantic import ValidationError
 
-from shared.core import is_qa_acceptance_failed, is_qa_acceptance_passed, request_error
+from shared.core import request_error
 from shared.core.identifiers import DevTaskId, is_valid_work_package_id
-from shared.core.qa_acceptance import QA_GATE_ERROR
+from shared.core.qa_acceptance import (
+    QA_GATE_ERROR,
+    QA_GATE_FAIL,
+    QA_GATE_PASS,
+    classify_qa_acceptance,
+)
 from shared.schemas.agent import RetryableEventError
 from shared.schemas.event import Event, EventTypes
 from shared.schemas.event_payloads import PMTasksReadyForDevPayload
@@ -315,18 +320,14 @@ class DevEventUseCase:
             payload_keys=sorted(event.payload.keys()),
         )
 
-        summary = event.payload.get("summary")
-        if (
-            event.source_agent != "qa-agent"
-            or event.payload.get("trigger") != "event"
-            or not isinstance(summary, dict)
-        ):
+        if event.source_agent != "qa-agent" or event.payload.get("trigger") != "event":
             return []
+        verdict = classify_qa_acceptance(event.payload)
         if event.payload.get("source_retryable") is True:
-            if summary.get("l0_gate") == QA_GATE_ERROR:
+            if verdict == QA_GATE_ERROR:
                 await self._record_retryable_qa_source(event.payload)
             return []
-        if not (is_qa_acceptance_passed(summary) or is_qa_acceptance_failed(summary)):
+        if verdict not in (QA_GATE_PASS, QA_GATE_FAIL):
             return []
         try:
             completed = QADeliveryResult.model_validate(event.payload)
@@ -390,7 +391,7 @@ class DevEventUseCase:
                 return []
             accepted = AcceptedQAResult(
                 **completed.model_dump(),
-                verdict="PASS" if is_qa_acceptance_passed(summary) else "FAIL",
+                verdict=verdict,
             )
             if native is not None:
                 try:
