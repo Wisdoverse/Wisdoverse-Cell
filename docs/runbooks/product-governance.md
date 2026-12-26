@@ -42,7 +42,7 @@ For `executor_contract_invalid` after an HTTP handoff, reconcile the reserved am
 The effect remains uncertain. A zero-exit process with an invalid result records a terminal failure at the estimated ceiling.
 
 For a heartbeat that requires review, open the current scheduler request in Approvals.
-For a [scheduled HTTP wakeup](../guides/api-reference.md#scheduled-http-wakeup-review), verify the company, agent, action and trigger.
+For a [scheduled HTTP wakeup](../guides/api-reference.md#scheduled-http-wakeup-review), verify the approval ID, company, agent, action and trigger.
 Check the UTC start, interval, USD ceiling and expiry.
 Confirm the displayed details before approving.
 Reject unexpected requests. Reload the inbox if the details change.
@@ -97,7 +97,10 @@ Versioned HTTP wakeup reviews use the existing approval metadata.
 Stop manual ticks and approval writes during rollout.
 Upgrade the inbox and all API replicas before resuming approvals or polling.
 Older replicas can accept a decision without its confirmation.
-An unconfirmed HTTP wakeup requires a fresh review when the scheduler checks it.
+Older scheduled HTTP requests lack an action marker.
+The inbox shows their approval ID, company and agent with approval disabled.
+Wait for the requesting scheduler to issue a fresh request, including for custom HTTP actions.
+Use rejection only to close the scheduled occurrence.
 The scheduler preserves earlier terminal decisions in history.
 Investigate any manual change to stored review details.
 Approval compares the submitted hash with the stored intent. The scheduler checks the current role and cost again before dispatch.

@@ -362,6 +362,10 @@ Use a configured operator with `approval:resolve` for the company.
 After confirmation, send the displayed request's `metadata.execution_intent_hash` as `reviewed_intent_hash` to `POST /approvals/{approval_id}/approve`.
 The server records the authenticated operator and confirmed hash. The development fallback cannot confirm this review.
 Missing or mismatched confirmation on a pending versioned review returns HTTP 409 with `heartbeat_review_mismatch`.
+The same response applies to older scheduled HTTP requests without an action marker.
+Only the requesting scheduler can replace those requests on its next poll.
+New scheduled HTTP requests for other actions carry `metadata.heartbeat_custom_action` equal to `true`.
+They retain the ordinary approval flow without exposing the configured action.
 The denial audit records the reason without the submitted value.
 Read the current request again before retrying.
 Rejection and unrelated decisions require no hash.
