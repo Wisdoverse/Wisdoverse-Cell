@@ -12,12 +12,13 @@ Tests cover:
 """
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from shared.evolution.evolved_agent import EvolvedAgent
-from shared.evolution.skill_execution_contract import current_evolution_trace
+from shared.evolution.skill_execution_contract import SkillSelection, current_evolution_trace
 from shared.schemas.agent import BaseAgent
 from shared.schemas.event import Event
 
@@ -280,6 +281,64 @@ def make_skill_optimizer() -> MagicMock:
 
 class TestEvolvedAgentPhase2:
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("auto_optimize", [True, False])
+    @patch("shared.evolution.evolved_agent.evolution_settings")
+    @patch("shared.evolution.evolved_agent.HttpSkillExecutionGateway")
+    async def test_excluded_trace_still_records_selected_skill_execution(
+        self, gateway_class, mock_settings, auto_optimize
+    ):
+        mock_settings.trace_sampling_rate = 1.0
+        mock_settings.skill_execution_enabled = True
+        mock_settings.auto_optimize = auto_optimize
+        mock_settings.canary_enabled = False
+
+        selection = SkillSelection(
+            company_id="excluded-company",
+            agent_id="test-agent",
+            skill_id="test-agent:review",
+            trace_id="trace-excluded",
+            deployment_id="deployment",
+            experiment_id=None,
+            version=1,
+            configuration_hash="0" * 64,
+            configuration={},
+            expires_at=datetime.now(UTC) + timedelta(minutes=5),
+            signature="0" * 64,
+        )
+
+        class SkillSelectingAgent(SkillUsingAgent):
+            async def handle_event(self, event):
+                results = await super().handle_event(event)
+                current_evolution_trace.get().skill_selections[selection.skill_id] = selection
+                return results
+
+        gateway = gateway_class.return_value
+        gateway.record = AsyncMock()
+        db = make_db_manager()
+        optimizer = make_skill_optimizer()
+        evolved = EvolvedAgent(
+            SkillSelectingAgent(),
+            db_manager=db,
+            skill_optimizer=optimizer,
+            resolve_trace_company=lambda _: "owned-company",
+        )
+
+        event = Event.create("test.event", "test-source", {"company_id": selection.company_id})
+        results = await evolved.handle_event(event)
+        await evolved.shutdown()
+
+        assert len(results) == 1
+        assert results[0].event_type == "test.completed"
+        assert results[0].payload == {"ok": True}
+        gateway.record.assert_awaited_once()
+        (report,) = gateway.record.await_args.args
+        assert report.selection == selection
+        assert report.success and report.score == 1.0
+        db.session.assert_not_called()
+        optimizer.increment_execution.assert_not_called()
+        optimizer.maybe_optimize.assert_not_awaited()
+
+    @pytest.mark.asyncio
     @patch("shared.evolution.evolved_agent.evolution_settings")
     async def test_evaluator_scores_trace(self, mock_settings):
         """When auto_optimize is True and evaluator is provided, score_trace is called."""
@@ -388,6 +447,36 @@ class TestEvolvedAgentPhase2:
 
         optimizer.increment_execution.assert_called_once_with("test-agent", "")
         optimizer.maybe_optimize.assert_awaited_once_with("test-agent", "")
+
+    @pytest.mark.asyncio
+    @patch("shared.evolution.evolved_agent.evolution_settings")
+    async def test_cancelled_event_skips_automatic_optimization(self, mock_settings):
+        mock_settings.trace_sampling_rate = 1.0
+        mock_settings.auto_optimize = True
+        mock_settings.canary_enabled = False
+        db = make_db_manager()
+
+        agent = FakeAgent()
+        agent_started = asyncio.Event()
+
+        async def wait_for_cancellation(event):
+            agent_started.set()
+            await asyncio.Event().wait()
+
+        agent.handle_event = wait_for_cancellation
+        optimizer = make_skill_optimizer()
+        evolved = EvolvedAgent(agent, db_manager=db, skill_optimizer=optimizer)
+
+        operation = asyncio.create_task(evolved.handle_event(make_event()))
+        await asyncio.wait_for(agent_started.wait(), timeout=5)
+        operation.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await operation
+        await evolved.shutdown()
+
+        optimizer.increment_execution.assert_not_called()
+        optimizer.maybe_optimize.assert_not_awaited()
+        db.session.assert_not_called()
 
     @pytest.mark.asyncio
     @patch("shared.evolution.evolved_agent.evolution_settings")

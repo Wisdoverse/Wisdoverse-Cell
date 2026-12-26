@@ -85,7 +85,12 @@ def create_agent_app(
     if evolution_enabled:
         from .runtime import EvolutionPlugin
 
-        runtime.use(EvolutionPlugin(excluded=evolution_excluded))
+        runtime.use(
+            EvolutionPlugin(
+                excluded=evolution_excluded,
+                control_plane_enabled=control_plane_enabled,
+            )
+        )
 
     if not harden_excluded:
         from .plugins.harden import HardenPlugin

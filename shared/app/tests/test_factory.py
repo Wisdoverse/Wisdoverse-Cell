@@ -1,6 +1,6 @@
 """Tests for create_agent_app factory."""
 
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi import APIRouter, HTTPException
@@ -55,6 +55,42 @@ class TestCreateAgentApp:
         app = create_agent_app(FakeAgent(), evolution_excluded=True)
         plugins = app.state.runtime._plugins
         assert any(p.name == "evolution" for p in plugins)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("recording", [False, True])
+    async def test_unrecorded_event_optimizes_only_in_standalone_mode(self, monkeypatch, recording):
+        from shared.config import settings
+        from shared.control_plane.context import (
+            ControlPlaneRunContext,
+            reset_current_run_context,
+            set_current_run_context,
+        )
+        from shared.evolution.config import evolution_settings
+
+        monkeypatch.setattr(evolution_settings, "enabled", True)
+        monkeypatch.setattr(evolution_settings, "auto_optimize", True)
+        monkeypatch.setattr(evolution_settings, "trace_sampling_rate", 1.0)
+        agent = FakeAgent()
+        runtime = create_agent_app(agent, control_plane_enabled=recording).state.runtime
+        evolved = runtime.get_plugin("evolution").wrap_agent(agent)
+        evolved._db_manager = None
+        optimizer = evolved._skill_optimizer
+        optimizer.maybe_optimize = AsyncMock()
+        wrapped = evolved
+        if recording:
+            wrapped = runtime.get_plugin("control-plane").wrap_agent(evolved)
+            wrapped._recorder.start_event_run = AsyncMock(return_value=None)
+
+        outer = ControlPlaneRunContext(settings.control_plane_company_id, "run_outer", agent.agent_id)
+        token = set_current_run_context(outer) if recording else None
+        try:
+            assert await wrapped.handle_event(Event.create("work.execute", "test", {})) == []
+        finally:
+            if token is not None:
+                reset_current_run_context(token)
+            await wrapped.shutdown()
+        assert optimizer.maybe_optimize.await_count == int(not recording)
+        assert sum(optimizer._execution_counts.values()) == int(not recording)
 
     def test_no_docs_in_production(self):
         app = create_agent_app(FakeAgent(), evolution_enabled=False)

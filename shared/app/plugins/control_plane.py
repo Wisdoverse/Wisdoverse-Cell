@@ -155,9 +155,7 @@ class _ControlPlaneAgentWrapper(BaseAgent):
             agent_id=self.agent_id,
             event=event,
         )
-        context_token = (
-            set_current_run_context(run_context) if run_context is not None else None
-        )
+        context_token = set_current_run_context(run_context)
         try:
             output_events = await self._inner.handle_event(event)
         except Exception as exc:
@@ -170,8 +168,7 @@ class _ControlPlaneAgentWrapper(BaseAgent):
                 )
             raise
         finally:
-            if context_token is not None:
-                reset_current_run_context(context_token)
+            reset_current_run_context(context_token)
 
         if run_context:
             await self._recorder.complete_event_run(

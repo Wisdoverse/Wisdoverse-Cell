@@ -890,6 +890,26 @@ that the receiver did not apply it. Recovery checks immutable command ID and
 payload hash ownership and requires a fresh valid snapshot-bound approval for
 non-shadow transitions before issuing a replacement.
 
+#### Automatic optimization
+
+`EVOLUTION_AUTO_OPTIMIZE` defaults to `false`.
+The runtime shares skills and experiments within one deployment.
+Set `CONTROL_PLANE_COMPANY_ID` to the company that owns those resources.
+
+The runtime checks `payload.company_id` and `payload.metadata.company_id`.
+Every supplied ID must exactly match the owner. An invalid metadata object also excludes the event.
+If recording is enabled, the active run must belong to that company and agent.
+A failed recording cannot borrow an outer run. Standalone agents can use the configured company.
+The runtime adds missing ownership to the private trace copy. The original event stays unchanged.
+Trace storage requires valid ownership even when automatic optimization is disabled.
+Excluded events still reach the agent and retain the existing skill execution reporting path.
+
+Only completed successes and failures with valid ownership advance the reflection counter.
+Cancelling the foreground handler leaves the counter unchanged and cannot start a new reflection.
+The optimizer filters the recent window before reflection.
+It excludes legacy rows without explicit ownership and skips empty results.
+Older rows outside the window do not replace discarded rows.
+
 ### 10.4 Operator Workbench Ingress
 
 Set `NEXTAUTH_URL` to the public workbench origin. Leave it empty to use

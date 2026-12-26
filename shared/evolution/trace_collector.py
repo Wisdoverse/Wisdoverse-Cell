@@ -57,6 +57,27 @@ def _sanitize_payload(payload: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def trace_input_owned_by(input_event: object, company_id: str, *, stamp_missing: bool = False) -> bool:
+    """Check trace ownership. Stamp only on new, private trace input."""
+    if not isinstance(company_id, str) or not company_id or company_id != company_id.strip():
+        return False
+    if not isinstance(input_event, dict):
+        return False
+    payload = input_event.get("payload")
+    if not isinstance(payload, dict):
+        return False
+    metadata = payload.get("metadata", {})
+    if not isinstance(metadata, dict):
+        return False
+
+    claims = [fields["company_id"] for fields in (payload, metadata) if "company_id" in fields]
+    if claims:
+        return all(isinstance(claim, str) and claim == company_id for claim in claims)
+    if stamp_missing:
+        payload["company_id"] = company_id
+    return stamp_missing
+
+
 # ── TraceHandle ──────────────────────────────────────────────────────────────
 
 

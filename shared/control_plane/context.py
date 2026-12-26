@@ -25,7 +25,7 @@ def get_current_run_context() -> ControlPlaneRunContext | None:
 
 
 def set_current_run_context(
-    context: ControlPlaneRunContext,
+    context: ControlPlaneRunContext | None,
 ) -> Token[ControlPlaneRunContext | None]:
     return _current_run_context.set(context)
 

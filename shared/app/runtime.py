@@ -97,8 +97,9 @@ class EvolutionPlugin(RuntimePlugin):
 
     name = "evolution"
 
-    def __init__(self, *, excluded: bool = False):
+    def __init__(self, *, excluded: bool = False, control_plane_enabled: bool = False):
         self._excluded = excluded
+        self._control_plane_enabled = control_plane_enabled
         self._redis_client: Any = None
         self._evolved_agent: Any = None
 
@@ -111,6 +112,7 @@ class EvolutionPlugin(RuntimePlugin):
             if not evolution_settings.enabled:
                 return agent
 
+            from shared.control_plane.context import get_current_run_context
             from shared.evolution.agent_memory import AgentMemory
             from shared.evolution.canary_router import CanaryRouter
             from shared.evolution.db.database import EvolutionDatabaseManager
@@ -120,6 +122,16 @@ class EvolutionPlugin(RuntimePlugin):
             from shared.evolution.self_reflector import SelfReflector
             from shared.evolution.skill_optimizer import SkillOptimizer
             from shared.infra.llm_gateway import llm_gateway as _llm
+
+            company_id = settings.control_plane_company_id
+
+            def resolve_trace_company(agent_id: str) -> str | None:
+                parent = get_current_run_context()
+                if parent is None:
+                    return None if self._control_plane_enabled else company_id
+                if parent.agent_id == agent_id and parent.company_id == company_id:
+                    return company_id
+                return None
 
             db = EvolutionDatabaseManager()
             evaluator = Evaluator()
@@ -134,6 +146,7 @@ class EvolutionPlugin(RuntimePlugin):
                 scanner=scanner,
                 evaluator=evaluator,
                 memory=memory,
+                trace_company_id=company_id,
             )
             wrapped = EvolvedAgent(
                 agent,
@@ -142,6 +155,7 @@ class EvolutionPlugin(RuntimePlugin):
                 evaluator=evaluator,
                 canary_router=canary,
                 skill_optimizer=optimizer,
+                resolve_trace_company=resolve_trace_company,
             )
             self._evolved_agent = wrapped
             logger.info("plugin_evolution_enabled", agent_id=agent.agent_id)

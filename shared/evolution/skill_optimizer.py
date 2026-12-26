@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 from shared.evolution.domain import EvolutionExperiment
 from shared.evolution.models import SkillConfig, SkillStatus
+from shared.evolution.trace_collector import trace_input_owned_by
 from shared.infra.prompt_boundaries import wrap_untrusted_json
 from shared.utils.logger import get_logger
 
@@ -55,6 +56,7 @@ class SkillOptimizer:
         convergence_threshold: float = 0.90,
         max_consecutive_rejections: int = 5,
         reflect_interval: int = 50,
+        trace_company_id: str | None = None,
         # Legacy: accept repo for backward compat in tests
         repo: Any = None,
     ) -> None:
@@ -68,6 +70,7 @@ class SkillOptimizer:
         self._convergence_threshold = convergence_threshold
         self._max_consecutive_rejections = max_consecutive_rejections
         self._reflect_interval = reflect_interval
+        self._trace_company_id = trace_company_id
 
         self._execution_counts: dict[str, int] = {}  # key: "{agent_id}:{skill_id}"
         self._rejection_counts: dict[str, int] = {}  # consecutive rejections
@@ -135,6 +138,11 @@ class SkillOptimizer:
         traces = await repo.get_recent_traces(
             agent_id, limit=self._reflect_interval, skill_id=skill_filter,
         )
+        if self._trace_company_id is not None:
+            traces = [
+                trace for trace in traces
+                if trace_input_owned_by(trace.input_event, self._trace_company_id)
+            ]
         if not traces:
             return False
 
