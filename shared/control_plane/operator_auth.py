@@ -32,6 +32,7 @@ class OperatorPrincipal:
     company_scopes: frozenset[str]
     scopes: frozenset[str]
     role_ids: frozenset[str] = frozenset()
+    is_development_fallback: bool = False
 
     def require(self, action: str, company_id: str) -> None:
         if (
@@ -60,7 +61,10 @@ async def require_operator(request: Request) -> OperatorPrincipal:
     if not configured:
         if settings.app_env.lower() not in {"development", "dev", "test", "testing"}:
             raise_control_plane_api_error(status_code=503, detail="operator_auth_not_configured")
-        principal = OperatorPrincipal("development:board", frozenset({"*"}), frozenset({"*"}))
+        principal = OperatorPrincipal(
+            "development:board", frozenset({"*"}), frozenset({"*"}),
+            is_development_fallback=True,
+        )
     else:
         token = request.headers.get("X-Control-Plane-Operator-Token", "")
         if not token:

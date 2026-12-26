@@ -10,9 +10,19 @@ from shared.core.identifiers import ApprovalRequestId, CompanyId
 
 from .approval_ports import ControlPlaneApprovalStore
 from .company_store import SqlAlchemyControlPlaneCompanyStore
-from .domain.agent_wakeup_adapter import SCHEDULED_HEARTBEAT, canonical_heartbeat_slot
+from .domain.agent_wakeup_adapter import (
+    SCHEDULED_HEARTBEAT,
+    canonical_heartbeat_slot,
+    requires_heartbeat_review_confirmation,
+    scheduled_http_wakeup_review_hash,
+)
+from .domain.approval_request import (
+    HEARTBEAT_REVIEW_MISMATCH,
+    ApprovalRequiredError,
+    HeartbeatReviewMismatchError,
+    InvalidApprovalTransitionError,
+)
 from .domain.approval_request import ApprovalRequest as ApprovalRequestAggregate
-from .domain.approval_request import InvalidApprovalTransitionError
 from .domain_event_audit import DomainEventAuditContext, append_control_plane_domain_event_audits
 from .domain_records import approval_request_record
 from .models import ApprovalCategory, ApprovalRequest, ApprovalStatus, AuditEvent
@@ -82,6 +92,7 @@ class SqlAlchemyControlPlaneApprovalStore(ControlPlaneApprovalStore):
         *,
         status: ApprovalStatus | str,
         resolved_by: str,
+        reviewed_intent_hash: str | None = None,
     ) -> ApprovalRequest | None:
         row = await self._get_approval_row(approval_id, lock=True)
         if row is None:
@@ -89,7 +100,38 @@ class SqlAlchemyControlPlaneApprovalStore(ControlPlaneApprovalStore):
         if row.status != "pending":
             raise InvalidApprovalTransitionError("approval_already_resolved")
         status_value = status.value if isinstance(status, ApprovalStatus) else status
-        self._resolve_row(row, status_value, resolved_by=resolved_by, now=now_utc())
+        now = now_utc()
+        metadata = row.metadata_json or {}
+        if (
+            status_value == ApprovalStatus.APPROVED.value
+            and requires_heartbeat_review_confirmation(metadata)
+        ):
+            expiry = row.expires_at
+            if expiry is not None and expiry.replace(tzinfo=expiry.tzinfo or UTC) <= now:
+                raise ApprovalRequiredError("approval_expired")
+            digest = scheduled_http_wakeup_review_hash(row.source_agent_id, metadata)
+            if (
+                digest is None
+                or reviewed_intent_hash != digest
+                or expiry is None
+                or row.category != ApprovalCategory.TECHNICAL.value
+                or row.run_id is not None
+                or row.work_item_id is not None
+                or row.goal_id is not None
+                or "consumed_execution_id" in metadata
+            ):
+                await self.append_audit_event(AuditEvent(
+                    company_id=row.company_id,
+                    action="approval.review_denied",
+                    target_type="approval",
+                    target_id=approval_id,
+                    actor_type="user",
+                    actor_id=resolved_by,
+                    detail={"reason": HEARTBEAT_REVIEW_MISMATCH},
+                ))
+                raise HeartbeatReviewMismatchError(HEARTBEAT_REVIEW_MISMATCH)
+            row.metadata_json = {**metadata, "reviewed_intent_hash": digest}
+        self._resolve_row(row, status_value, resolved_by=resolved_by, now=now)
         await self._session.flush()
         return approval_request_record(row)
 

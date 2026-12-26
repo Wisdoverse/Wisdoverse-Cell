@@ -36,9 +36,12 @@ async def resolve_approval(
     approval_id: str,
     resolved_by: str,
     approved: bool,
+    reviewed_intent_hash: str | None = None,
 ) -> ApprovalDecision:
     """Resolve one approval request through the ApprovalRequest aggregate."""
     gate = ApprovalGate(store)
     if approved:
-        return await gate.approve(approval_id, resolved_by=resolved_by)
+        return await gate.approve(
+            approval_id, resolved_by=resolved_by, reviewed_intent_hash=reviewed_intent_hash,
+        )
     return await gate.reject(approval_id, resolved_by=resolved_by)

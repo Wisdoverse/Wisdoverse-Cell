@@ -13,16 +13,14 @@ from shared.core.identifiers import ApprovalRequestId
 from .approval_ports import ControlPlaneApprovalStore
 from .approval_store import SqlAlchemyControlPlaneApprovalStore
 from .context import get_current_run_context
+from .domain.agent_wakeup_adapter import is_scheduled_heartbeat_approval
 from .domain.approval_request import ApprovalRequest as ApprovalRequestAggregate
+from .domain.approval_request import ApprovalRequiredError as ApprovalRequiredError
 from .domain_event_audit import (
     DomainEventAuditContext,
     append_control_plane_domain_event_audits,
 )
 from .models import ApprovalCategory, ApprovalRequest, ApprovalStatus
-
-
-class ApprovalRequiredError(PermissionError):
-    """Raised when a sensitive action has not been approved."""
 
 
 @dataclass(frozen=True)
@@ -77,12 +75,19 @@ class ApprovalGate:
             )
         )
 
-    async def approve(self, approval_id: str, *, resolved_by: str) -> ApprovalDecision:
+    async def approve(
+        self,
+        approval_id: str,
+        *,
+        resolved_by: str,
+        reviewed_intent_hash: str | None = None,
+    ) -> ApprovalDecision:
         approval_identifier = ApprovalRequestId(approval_id)
         existing = await self._store.get_approval(approval_identifier)
         if existing is None:
             raise ApprovalRequiredError(f"approval_not_found: {approval_id}")
-        if existing.expires_at and existing.expires_at.replace(tzinfo=UTC) <= datetime.now(UTC):
+        expiry = existing.expires_at
+        if expiry and expiry.replace(tzinfo=expiry.tzinfo or UTC) <= datetime.now(UTC):
             raise ApprovalRequiredError("approval_expired")
         aggregate = ApprovalRequestAggregate.from_record(existing)
         aggregate.transition_to(ApprovalStatus.APPROVED)
@@ -91,6 +96,7 @@ class ApprovalGate:
             approval_identifier,
             status=ApprovalStatus.APPROVED,
             resolved_by=resolved_by,
+            reviewed_intent_hash=reviewed_intent_hash,
         )
         if row is None:
             raise ApprovalRequiredError(f"approval_not_found: {approval_id}")
@@ -109,6 +115,11 @@ class ApprovalGate:
                     "category": row.category,
                     "source_agent_id": row.source_agent_id,
                     "goal_id": row.goal_id,
+                    **(
+                        {"reviewed_intent_hash": row.metadata["reviewed_intent_hash"]}
+                        if "heartbeat_review_version" in row.metadata
+                        else {}
+                    ),
                 },
             ),
         )
@@ -161,6 +172,8 @@ class ApprovalGate:
         row = await self._store.get_approval(ApprovalRequestId(approval_id))
         if row is None:
             raise ApprovalRequiredError(f"approval_not_found: {approval_id}")
+        if is_scheduled_heartbeat_approval(row.metadata):
+            raise ApprovalRequiredError("scheduled_heartbeat_approval_is_scoped")
         aggregate = ApprovalRequestAggregate.from_record(row)
         if not aggregate.is_approved:
             raise ApprovalRequiredError(f"approval_required: {approval_id} status={row.status}")

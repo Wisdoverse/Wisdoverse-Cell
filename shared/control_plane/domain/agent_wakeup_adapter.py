@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 import shlex
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -10,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 from types import MappingProxyType
 from typing import Any
 
+from .execution_policy import ExecutionDenied, bounded_cost
 from .metadata import ControlPlaneMetadata
 
 DEFAULT_AGENT_WAKEUP_ACTION = "wakeup"
@@ -17,6 +19,7 @@ DEFAULT_AGENT_WAKEUP_ADAPTER_TYPE = "builtin"
 DEFAULT_HEARTBEAT_INTERVAL_SECONDS = 300
 MIN_HEARTBEAT_INTERVAL_SECONDS = 60
 SCHEDULED_HEARTBEAT = "scheduled_heartbeat"
+HEARTBEAT_REVIEW_VERSION = 1
 _UNIX_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
@@ -58,6 +61,54 @@ def canonical_heartbeat_slot(
     except (ValueError, OverflowError):
         return None
     return (key, canonical) if canonical == payload else None
+
+
+def is_scheduled_heartbeat_approval(metadata: Mapping[str, Any]) -> bool:
+    """Identify versioned and legacy scheduler approvals."""
+    return (
+        metadata.get("execution_namespace") == SCHEDULED_HEARTBEAT
+        or "heartbeat_review_version" in metadata
+    )
+
+
+def requires_heartbeat_review_confirmation(metadata: Mapping[str, Any]) -> bool:
+    """Require wakeup evidence for versioned or unmarked scheduled HTTP reviews."""
+    if "heartbeat_review_version" in metadata:
+        return True
+    if metadata.get("execution_namespace") != SCHEDULED_HEARTBEAT:
+        return False
+    if metadata.get("reviewed_adapter_type") != "http":
+        return metadata.get("reviewed_action") == DEFAULT_AGENT_WAKEUP_ACTION
+    return (
+        metadata.get("heartbeat_custom_action") is not True
+        or "reviewed_action" in metadata
+    )
+
+
+def scheduled_http_wakeup_review_hash(agent_id: str, metadata: Mapping[str, Any]) -> str | None:
+    """Return the digest for a complete scheduled HTTP wakeup review."""
+    version = metadata.get("heartbeat_review_version")
+    digest = metadata.get("execution_intent_hash")
+    ceiling = metadata.get("cost_ceiling_usd")
+    if (
+        type(version) is not int
+        or version != HEARTBEAT_REVIEW_VERSION
+        or "heartbeat_custom_action" in metadata
+        or metadata.get("execution_namespace") != SCHEDULED_HEARTBEAT
+        or metadata.get("reviewed_adapter_type") != "http"
+        or metadata.get("reviewed_action") != DEFAULT_AGENT_WAKEUP_ACTION
+        or not isinstance(digest, str)
+        or not re.fullmatch(r"[0-9a-f]{64}", digest)
+        or not isinstance(ceiling, str)
+        or not re.fullmatch(r"(?:0|[1-9][0-9]{0,6})\.[0-9]{6}", ceiling)
+    ):
+        return None
+    try:
+        bounded_cost(ceiling)
+    except ExecutionDenied:
+        return None
+    slot = canonical_heartbeat_slot(agent_id, metadata.get("reviewed_parameters"))
+    return digest if slot is not None and slot[0] == metadata.get("execution_key") else None
 
 
 @dataclass(frozen=True, slots=True)

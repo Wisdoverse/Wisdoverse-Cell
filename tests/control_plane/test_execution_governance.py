@@ -68,6 +68,7 @@ from shared.control_plane.operator_auth import OperatorPrincipal, _current_opera
 from shared.control_plane.scheduler import ControlPlaneHeartbeatScheduler
 from shared.control_plane.store_factory import ControlPlaneStores
 from shared.control_plane.tables import (
+    AgentRoleTable,
     AgentRunTable,
     ApprovalRequestTable,
     BudgetHoldTable,
@@ -2208,7 +2209,11 @@ async def test_postgres_heartbeat_review_keeps_original_slot_through_denial_and_
             approval = approvals[0]
             assert approval.metadata["execution_key"] == original_key
             assert approval.metadata["reviewed_parameters"] == original_payload
-            await ApprovalGate(stores.approvals).approve(approval.approval_id, resolved_by="reviewer")
+            await ApprovalGate(stores.approvals).approve(
+                approval.approval_id,
+                resolved_by="reviewer",
+                reviewed_intent_hash=approval.metadata["execution_intent_hash"],
+            )
             await session.commit()
 
         denied = await _tick_heartbeat(factory, company_id, base + timedelta(minutes=4))
@@ -2257,6 +2262,223 @@ async def test_postgres_heartbeat_review_keeps_original_slot_through_denial_and_
             assert len(approvals) == 2
             assert approvals[0].metadata["execution_key"] != original_key
         assert calls == [original_payload]
+
+
+@pytest.mark.parametrize(
+    ("action", "old_status", "review_overrides"),
+    [
+        pytest.param("wakeup", "pending", None, id="legacy-pending"),
+        pytest.param("wakeup", "approved", None, id="legacy-approved"),
+        pytest.param(
+            "wakeup", "approved", {"reviewed_intent_hash": None}, id="missing-confirmation",
+        ),
+        pytest.param(
+            "wakeup", "approved", {"reviewed_intent_hash": "0" * 64}, id="mismatched-confirmation",
+        ),
+        pytest.param("wakeup", "approved", {"cost_ceiling_usd": "0.200000"}, id="modified-ceiling"),
+        pytest.param("wakeup", "approved", {"reviewed_action": "status"}, id="modified-action"),
+        pytest.param(
+            "wakeup", "pending", {"execution_intent_hash": "0" * 64},
+            id="foreign-scheduler-stale-digest",
+        ),
+        pytest.param("summarize", "pending", None, id="legacy-custom-pending"),
+        pytest.param(
+            "summarize", "pending", {"execution_intent_hash": "0" * 64},
+            id="legacy-custom-pending-stale-digest",
+        ),
+        pytest.param("summarize", "approved", None, id="legacy-custom-approved"),
+        pytest.param("wakeup", "rejected", None, id="legacy-rejected"),
+        pytest.param("wakeup", "expired", None, id="legacy-expired"),
+        pytest.param("summarize", "rejected", None, id="legacy-custom-rejected"),
+        pytest.param("summarize", "expired", None, id="legacy-custom-expired"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_postgres_scheduler_replaces_unverified_http_wakeup_review(
+    monkeypatch: pytest.MonkeyPatch,
+    action: str,
+    old_status: str,
+    review_overrides: dict[str, str | None] | None,
+) -> None:
+    company_id, agent_id = CompanyId("cmp_unverified_heartbeat"), "heartbeat-runner"
+    is_custom = action != "wakeup"
+    base = datetime.now(UTC)
+    calls = []
+
+    async def execute(_runner, agent, *, input_payload, **_kwargs):
+        calls.append((agent.adapter_config.get("action", "wakeup"), input_payload))
+        return {"summary": "Dispatched", "cost_usd": "0.10"}
+
+    monkeypatch.setattr(ControlPlaneAgentRunner, "_execute_adapter", execute)
+    async with _postgres_schema_factory("test_unverified_heartbeat") as factory:
+        async with factory() as session:
+            stores = ControlPlaneStores(session)
+            await stores.companies.create_company(CompanyContext(company_id=company_id, name="Test"))
+            role = await stores.agent_registry.create_agent_role(
+                AgentRole(
+                    company_id=company_id,
+                    agent_id=agent_id,
+                    display_name=agent_id,
+                    adapter_type="http",
+                    adapter_config={
+                        **({"action": action} if is_custom else {}),
+                        "heartbeat_enabled": True,
+                        "heartbeat_interval_seconds": 60,
+                        "max_cost_usd": 0.1,
+                    },
+                    permissions=["work.execute", "adapter:http", f"tool:{action}"],
+                    escalation_policy={"approval_required": True},
+                )
+            )
+            await stores.budgets.create_budget_policy(
+                BudgetPolicy(
+                    company_id=company_id,
+                    scope=BudgetScope.COMPANY,
+                    period=BudgetPeriod.TOTAL,
+                    limit_usd=1,
+                )
+            )
+            await session.commit()
+
+        (initial,) = await _tick_heartbeat(factory, company_id, base)
+        assert initial.error == "execution_approval_required"
+        async with factory() as session:
+            previous = await session.scalar(select(ApprovalRequestTable))
+            assert previous is not None
+            assert previous.status == "pending"
+            previous_id = previous.approval_id
+            metadata = {
+                **previous.metadata_json,
+                "heartbeat_review_version": None,
+                "heartbeat_custom_action": None,
+                "reviewed_action": None,
+                "reviewed_intent_hash": None,
+            }
+            if review_overrides is not None and not is_custom:
+                metadata.update(
+                    heartbeat_review_version=1,
+                    reviewed_action="wakeup",
+                )
+                if old_status == "approved":
+                    metadata["reviewed_intent_hash"] = metadata["execution_intent_hash"]
+            metadata.update(review_overrides or {})
+            # Seed legacy or invalid review rows.
+            stored_metadata = {
+                field: value for field, value in metadata.items() if value is not None
+            }
+            previous.metadata_json = stored_metadata
+            resolved_at = datetime.now(UTC)
+            if old_status == "expired":
+                previous.expires_at = base - timedelta(seconds=1)
+            elif old_status in {"approved", "rejected"}:
+                previous.status = old_status
+                previous.resolved_by = "reviewer"
+                previous.resolved_at = resolved_at
+                previous.updated_at = resolved_at
+            await session.commit()
+
+        if old_status in {"rejected", "expired"}:
+            (same_slot,) = await _tick_heartbeat(factory, company_id, base)
+            assert same_slot.error == "heartbeat_occurrence_closed"
+            assert calls == []
+            async with factory() as session:
+                (closed,) = await ControlPlaneStores(session).approvals.list_approvals(company_id=company_id)
+                assert closed.approval_id == previous_id
+                assert closed.status == old_status
+            return
+
+        next_tick = base + timedelta(minutes=3)
+        if (
+            (is_custom and old_status == "pending")
+            or "execution_intent_hash" in (review_overrides or {})
+        ):
+            token = _current_operator.set(
+                OperatorPrincipal("scheduler:b", frozenset({company_id}), frozenset())
+            )
+            try:
+                (foreign_outcome,) = await _tick_heartbeat(factory, company_id, next_tick)
+            finally:
+                _current_operator.reset(token)
+            assert foreign_outcome.error == "execution_approval_owned_by_another_actor"
+            async with factory() as session:
+                stores = ControlPlaneStores(session)
+                (preserved,) = await stores.approvals.list_approvals(company_id=company_id)
+                assert preserved.approval_id == previous_id
+                assert preserved.requested_by == "control-plane:scheduler"
+                assert preserved.status == "pending"
+                assert preserved.metadata == stored_metadata
+                stored_role = await session.get(AgentRoleTable, role.role_id)
+                assert stored_role is not None
+                assert stored_role.heartbeat_approval_id == previous_id
+        (outcome,) = await _tick_heartbeat(factory, company_id, next_tick)
+        assert calls == []
+        assert outcome.error == "execution_approval_required"
+        async with factory() as session:
+            stores = ControlPlaneStores(session)
+            reviews = await stores.approvals.list_approvals(company_id=company_id)
+            assert len(reviews) == 2
+            fresh, retired = reviews
+            assert fresh.approval_id != previous_id
+            assert fresh.status == "pending"
+            next_key, next_payload = heartbeat_slot(agent_id, 60, next_tick)
+            assert fresh.metadata["execution_key"] == next_key
+            assert fresh.metadata["reviewed_parameters"] == next_payload
+            if is_custom:
+                assert fresh.metadata["heartbeat_custom_action"] is True
+                assert "heartbeat_review_version" not in fresh.metadata
+                assert "reviewed_action" not in fresh.metadata
+                assert action not in json.dumps(fresh.metadata)
+            else:
+                assert fresh.metadata["heartbeat_review_version"] == 1
+                assert fresh.metadata["reviewed_action"] == "wakeup"
+            assert fresh.metadata["cost_ceiling_usd"] == "0.100000"
+            assert "reviewed_intent_hash" not in fresh.metadata
+            stored_role = await session.get(AgentRoleTable, role.role_id)
+            assert stored_role is not None
+            assert stored_role.heartbeat_approval_id == fresh.approval_id
+
+            assert retired.approval_id == previous_id
+            assert retired.run_id is None
+            if old_status == "approved":
+                assert retired.status == "approved"
+                assert retired.resolved_by == "reviewer"
+                assert retired.resolved_at == resolved_at
+                assert retired.metadata == stored_metadata
+            else:
+                assert retired.status == "cancelled"
+            assert not await stores.agent_operations.list_agent_runs(company_id=company_id)
+
+        if is_custom:
+            (pending,) = await _tick_heartbeat(factory, company_id, next_tick)
+            assert pending.error == "execution_approval_required"
+            assert calls == []
+            async with factory() as session:
+                stores = ControlPlaneStores(session)
+                assert not await stores.budgets.list_budget_usage(company_id=company_id)
+                assert await session.scalar(select(ExecutionReservationTable).limit(1)) is None
+                decision = await ApprovalGate(stores.approvals).approve(
+                    fresh.approval_id, resolved_by="reviewer",
+                )
+                assert decision.approved
+                await session.commit()
+
+            (resumed,) = await _tick_heartbeat(factory, company_id, next_tick)
+            assert resumed.status == "succeeded"
+            await _tick_heartbeat(factory, company_id, next_tick)
+            assert calls == [(action, next_payload)]
+            async with factory() as session:
+                stores = ControlPlaneStores(session)
+                reviews = await stores.approvals.list_approvals(company_id=company_id)
+                assert len(reviews) == 2
+                consumed = await stores.approvals.get_approval(fresh.approval_id)
+                assert consumed is not None
+                assert consumed.status == "approved"
+                assert consumed.run_id == resumed.run_id
+                assert "reviewed_intent_hash" not in consumed.metadata
+                (run,) = await stores.agent_operations.list_agent_runs(company_id=company_id)
+                assert run.run_id == resumed.run_id
+                assert len(await stores.budgets.list_budget_usage(company_id=company_id)) == 1
+
 
 @pytest.mark.parametrize(
     "old_state",

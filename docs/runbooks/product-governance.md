@@ -41,7 +41,13 @@ Check executor response types before rollout. A v1 result requires a numeric cos
 For `executor_contract_invalid` after an HTTP handoff, reconcile the reserved amount before retrying.
 The effect remains uncertain. A zero-exit process with an invalid result records a terminal failure at the estimated ceiling.
 
-For a heartbeat that requires review, approve the current scheduler request.
+For a heartbeat that requires review, open the current scheduler request in Approvals.
+For a [scheduled HTTP wakeup](../guides/api-reference.md#scheduled-http-wakeup-review), verify the approval ID, company, agent, action and trigger.
+Check the UTC start, interval, USD ceiling and expiry.
+Confirm the displayed details before approving.
+Reject unexpected requests. Reload the inbox if the details change.
+An acknowledgement binds the submitted decision to the displayed intent. It cannot prove that a person read the details.
+
 The scheduler keeps that request's original slot and parameters across polls
 and restarts. One approved slot can dispatch once. Missed intervals coalesce
 while review is pending, and a later eligible slot requires a new approval.
@@ -86,6 +92,24 @@ heartbeat review migration before starting upgraded API instances. Switch all
 scheduler traffic to those instances before restarting the workers. Compare
 any old pending reviews with the fresh requests. The scheduler requires a
 fresh decision for reviews created before the migration.
+
+Versioned HTTP wakeup reviews use the existing approval metadata.
+Stop manual ticks and approval writes during rollout.
+Upgrade the inbox and all API replicas before resuming approvals or polling.
+Older replicas can accept a decision without its confirmation.
+Older scheduled HTTP requests lack an action marker.
+The inbox shows their approval ID, company and agent with approval disabled.
+Wait for the requesting scheduler to issue a fresh request, including for custom HTTP actions.
+Use rejection only to close the scheduled occurrence.
+The scheduler preserves earlier terminal decisions in history.
+Investigate any manual change to stored review details.
+Approval compares the submitted hash with the stored intent. The scheduler checks the current role and cost again before dispatch.
+
+Review older proposals linked to scheduler decisions.
+Replace each incorrect link with a separate proposal approval before rollout.
+Rejection and rollback remain available. Existing rollout history stays unchanged.
+
+Before rollback, stop new ticks and reconcile open decisions with the upgraded API.
 
 For rollback, stop the workers first. Resolve outstanding leases and decisions
 on the upgraded API. Keep the migrated schema while restoring the previous

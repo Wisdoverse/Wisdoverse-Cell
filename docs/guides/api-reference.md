@@ -350,6 +350,31 @@ Review existing duplicates with the budget owner.
 Direct database writes and older replicas can bypass the check.
 The upgrade preserves historical policies and charges.
 
+### Scheduled HTTP wakeup review
+
+The scheduler marks required HTTP `wakeup` reviews with `metadata.heartbeat_review_version` equal to `1`.
+Read the pending request through `GET /approvals` for the selected company.
+Review the company, source agent, adapter, action, cost ceiling and expiry.
+`metadata.reviewed_parameters` contains the trigger, UTC start and interval in seconds.
+`metadata.cost_ceiling_usd` is a string with six decimal places.
+
+Use a configured operator with `approval:resolve` for the company.
+After confirmation, send the displayed request's `metadata.execution_intent_hash` as `reviewed_intent_hash` to `POST /approvals/{approval_id}/approve`.
+The server records the authenticated operator and confirmed hash. The development fallback cannot confirm this review.
+Missing or mismatched confirmation on a pending versioned review returns HTTP 409 with `heartbeat_review_mismatch`.
+The same response applies to older scheduled HTTP requests without an action marker.
+Only the requesting scheduler can replace those requests on its next poll.
+New scheduled HTTP requests for other actions carry `metadata.heartbeat_custom_action` equal to `true`.
+They retain the ordinary approval flow without exposing the configured action.
+The denial audit records the reason without the submitted value.
+Read the current request again before retrying.
+Rejection and unrelated decisions require no hash.
+
+Scheduler approvals cannot authorize an evolution proposal.
+Linking one through a proposal command returns HTTP 400 with `approval_not_found`.
+An earlier link cannot authorize canary or active rollout.
+The [approval tests](../../tests/control_plane/test_api.py) check direct resolution and event replay.
+
 ### Evaluation evidence
 
 An evaluation result cannot set both `accepted` and `policy_denied` to true.

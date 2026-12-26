@@ -8,11 +8,12 @@ import { AlertTriangle, Clock3, ShieldCheck } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
 import { ApprovalFilters } from "./approval-filters";
-import { ApprovalList } from "./approval-list";
+import { ApprovalList, type ApprovalListItem } from "./approval-list";
 import { PageHeader } from "@/shared/ui/page-header";
 import {
   approveControlPlaneApproval,
   listControlPlaneApprovals,
+  readScheduledWakeupReview,
   rejectControlPlaneApproval,
   type ControlPlaneApproval,
 } from "@/entities/control-plane";
@@ -28,7 +29,8 @@ function approvalUrgency(
   return "normal";
 }
 
-function toApprovalRequest(approval: ControlPlaneApproval): ApprovalRequest {
+function toApprovalListItem(approval: ControlPlaneApproval): ApprovalListItem {
+  const review = readScheduledWakeupReview(approval);
   return {
     id: approval.approval_id,
     source_agent_id: approval.source_agent_id,
@@ -39,12 +41,13 @@ function toApprovalRequest(approval: ControlPlaneApproval): ApprovalRequest {
     risk: approval.risk,
     rollback_note: approval.rollback_note,
     affected_resources: approval.affected_resources,
-    context_link: approval.artifact_links[0],
+    context_link: review === undefined ? approval.artifact_links[0] : undefined,
     urgency: approvalUrgency(approval),
     status: "pending",
     created_at: approval.created_at,
     resolved_at: approval.resolved_at ?? undefined,
     resolved_by: approval.resolved_by ?? undefined,
+    review,
   };
 }
 
@@ -88,7 +91,7 @@ export function ApprovalsPageWidget() {
     { refreshInterval: 15000 },
   );
   const approvals = useMemo(
-    () => (data?.approvals ?? []).map(toApprovalRequest),
+    () => (data?.approvals ?? []).map(toApprovalListItem),
     [data?.approvals],
   );
 
@@ -114,13 +117,17 @@ export function ApprovalsPageWidget() {
   );
 
   const handleApprove = useCallback(
-    async (id: string) => {
+    async (id: string, reviewedIntentHash?: string) => {
       try {
-        await approveControlPlaneApproval(id, { resolved_by: "human:operator" });
+        await approveControlPlaneApproval(
+          id,
+          reviewedIntentHash === undefined
+            ? { resolved_by: "human:operator" }
+            : { reviewed_intent_hash: reviewedIntentHash },
+        );
         await mutate();
         toast.success(t("approved"));
-      } catch (err) {
-        console.error("[approvals] approve failed", err);
+      } catch {
         toast.error(tc("error"));
       }
     },
@@ -133,8 +140,7 @@ export function ApprovalsPageWidget() {
         await rejectControlPlaneApproval(id, { resolved_by: "human:operator" });
         await mutate();
         toast.success(t("rejected"));
-      } catch (err) {
-        console.error("[approvals] reject failed", err);
+      } catch {
         toast.error(tc("error"));
       }
     },

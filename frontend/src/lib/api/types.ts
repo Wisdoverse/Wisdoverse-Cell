@@ -227,11 +227,6 @@ export interface ActivityEvent {
   timestamp: string;
 }
 
-export interface ApprovalListResponse {
-  approvals: ApprovalRequest[];
-  total: number;
-}
-
 export interface ActivityListResponse {
   events: ActivityEvent[];
   total: number;

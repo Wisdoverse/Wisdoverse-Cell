@@ -10,6 +10,17 @@ from .events import ControlPlaneDomainEvent
 from .state_machine import ControlPlaneStateMachine
 
 
+class ApprovalRequiredError(PermissionError):
+    """A sensitive action requires approval."""
+
+
+HEARTBEAT_REVIEW_MISMATCH = "heartbeat_review_mismatch"
+
+
+class HeartbeatReviewMismatchError(ApprovalRequiredError):
+    """A scheduled wakeup review requires a valid confirmation."""
+
+
 class InvalidApprovalTransitionError(ValueError):
     """Raised when an ApprovalRequest lifecycle transition is not allowed."""
 
@@ -126,8 +137,11 @@ class ApprovalRequest:
 
 
 __all__ = [
+    "HEARTBEAT_REVIEW_MISMATCH",
     "ApprovalRequest",
+    "ApprovalRequiredError",
     "ApprovalStatusChanged",
+    "HeartbeatReviewMismatchError",
     "InvalidApprovalTransitionError",
     "STATE_MACHINE",
     "TERMINAL_STATUSES",

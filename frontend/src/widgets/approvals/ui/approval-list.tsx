@@ -3,11 +3,16 @@
 import { useTranslations } from "next-intl";
 import type { ApprovalRequest } from "@/lib/api/types";
 import { ApprovalCard } from "@/entities/approval";
+import { ScheduledWakeupReviewCard, type ScheduledWakeupReview } from "@/entities/control-plane";
 import { cn } from "@/lib/utils";
 
+export type ApprovalListItem = ApprovalRequest & {
+  review: ScheduledWakeupReview | undefined;
+};
+
 interface ApprovalListProps {
-  approvals: ApprovalRequest[];
-  onApprove: (id: string) => void;
+  approvals: ApprovalListItem[];
+  onApprove: (id: string, reviewedIntentHash?: string) => void;
   onReject: (id: string) => void;
 }
 
@@ -36,7 +41,7 @@ export function ApprovalList({
       }
       return acc;
     },
-    {} as Record<string, ApprovalRequest[]>,
+    {} as Record<string, ApprovalListItem[]>,
   );
 
   return (
@@ -56,11 +61,18 @@ export function ApprovalList({
               {t(urgency)}
             </h3>
             <div className="space-y-3">
-              {items.map((approval) => (
+              {items.map((approval) => approval.review === undefined ? (
                 <ApprovalCard
                   key={approval.id}
                   approval={approval}
                   onApprove={() => onApprove(approval.id)}
+                  onReject={() => onReject(approval.id)}
+                />
+              ) : (
+                <ScheduledWakeupReviewCard
+                  key={approval.id}
+                  review={approval.review}
+                  onApprove={(hash) => onApprove(approval.id, hash)}
                   onReject={() => onReject(approval.id)}
                 />
               ))}

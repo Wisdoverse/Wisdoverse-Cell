@@ -302,4 +302,58 @@ test("recovers a failed run and closes work only after a persisted artifact acce
     const hidden = await page.request.get(`${record}?${companyQuery}`);
     expect(hidden.status()).toBe(404);
   });
+
+  await test.step("acknowledge the scheduled HTTP wakeup before approval", async () => {
+    const operatorPath = "/api/operator/control-plane";
+    const approvalsPath = `${operatorPath}/approvals`;
+    const companyQuery = `company_id=${encodeURIComponent(companyId)}`;
+    const headers = { origin: browserOrigin };
+    const agentId = "browser-http-wakeup";
+    const costCeiling = "0.125000";
+    const role = await page.request.post(`${operatorPath}/agents`, { headers, data: {
+      company_id: companyId, agent_id: agentId, display_name: "Browser HTTP wakeup",
+      adapter_type: "http", permissions: ["work.execute", "adapter:http", "tool:wakeup"],
+      adapter_config: {
+        base_url: "http://127.0.0.1:1", heartbeat_enabled: true,
+        heartbeat_interval_seconds: 300, max_cost_usd: costCeiling,
+      },
+      escalation_policy: { approval_required: true },
+    } });
+    expect(role.status(), await role.text()).toBe(201);
+    const tick = await page.request.post(`${operatorPath}/scheduler/heartbeats/run-once`, {
+      headers, data: { company_id: companyId },
+    });
+    expect(tick.status(), await tick.text()).toBe(200);
+    expect((await tick.json()).results).toContainEqual(expect.objectContaining({
+      agent_id: agentId, error: "execution_approval_required", run_id: null,
+    }));
+    const pending = await page.request.get(`${approvalsPath}?${companyQuery}&status=pending`);
+    expect(pending.status()).toBe(200);
+    const review = (await pending.json()).approvals.find((row: { source_agent_id: string }) => row.source_agent_id === agentId);
+    expect(review).toMatchObject({ metadata: { heartbeat_review_version: 1, cost_ceiling_usd: costCeiling } });
+    const { execution_intent_hash: hash, reviewed_parameters: { scheduled_at: slot } } = review.metadata;
+    expect(hash).toMatch(/^[a-f0-9]{64}$/);
+
+    await page.goto("/en/approvals");
+    const card = page.getByRole("article").filter({ has: page.getByText(agentId, { exact: true }) });
+    await expect(card.getByText(`${costCeiling} (USD)`, { exact: true })).toBeVisible();
+    const slotLabel = slot.replace("T", " ").replace(/(?:Z|\+00:00)$/, " UTC");
+    await expect(card.getByText(slotLabel, { exact: true })).toBeVisible();
+    const approve = card.getByRole("button", { name: "Approve", exact: true });
+    await expect(approve).toBeDisabled();
+    await card.getByRole("checkbox").check();
+    await expect(approve).toBeEnabled();
+    const decisionPath = `${approvalsPath}/${review.approval_id}/approve`;
+    const [decision] = await Promise.all([
+      page.waitForResponse((response) => response.request().method() === "POST" && new URL(response.url()).pathname === decisionPath),
+      approve.click(),
+    ]);
+    expect(decision.status(), await decision.text()).toBe(200);
+    const saved = await page.request.get(`${approvalsPath}?${companyQuery}&status=approved`);
+    expect(saved.status()).toBe(200);
+    expect((await saved.json()).approvals).toContainEqual(expect.objectContaining({
+      approval_id: review.approval_id, resolved_by: "browser-operator",
+      metadata: expect.objectContaining({ reviewed_intent_hash: hash }),
+    }));
+  });
 });

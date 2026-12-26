@@ -24,10 +24,14 @@ from .budget_store import (
     open_call_hold_groups,
 )
 from .domain.agent_wakeup_adapter import (
+    DEFAULT_AGENT_WAKEUP_ACTION,
+    HEARTBEAT_REVIEW_VERSION,
     SCHEDULED_HEARTBEAT,
     AgentWakeupAdapterConfig,
     canonical_heartbeat_slot,
     legacy_heartbeat_key,
+    requires_heartbeat_review_confirmation,
+    scheduled_http_wakeup_review_hash,
 )
 from .domain.audit_retention import audit_detail_for_storage
 from .domain.budget_amount import BUDGET_AMOUNT_CONTEXT
@@ -203,6 +207,7 @@ class SqlAlchemyExecutionGovernanceStore:
         if digest != intent_hash(agent, payload, work_item_id):
             raise ExecutionDenied("execution_configuration_changed")
         heartbeat_review = None
+        http_wakeup_ceiling = None
         if scheduled_heartbeat:
             config = AgentWakeupAdapterConfig.from_agent_role(current)
             if not config.heartbeat_enabled():
@@ -214,9 +219,16 @@ class SqlAlchemyExecutionGovernanceStore:
             ):
                 raise ExecutionDenied("invalid_heartbeat_intent", 400)
             namespace = SCHEDULED_HEARTBEAT
+            if (
+                config.adapter_type == "http"
+                and config.action() == DEFAULT_AGENT_WAKEUP_ACTION
+                and current.escalation_policy.get("approval_required") is True
+            ):
+                http_wakeup_ceiling = f"{ceiling.copy_abs():.6f}"
             if row.heartbeat_approval_id:
                 heartbeat_review = await self._heartbeat_review(
-                    row, current, actor_id=actor_id, candidate_key=idempotency_key
+                    row, current, actor_id=actor_id, candidate_key=idempotency_key,
+                    http_wakeup_ceiling=http_wakeup_ceiling,
                 )
                 if heartbeat_review is not None:
                     _, idempotency_key, payload = heartbeat_review
@@ -345,6 +357,23 @@ class SqlAlchemyExecutionGovernanceStore:
             if approved is None:
                 if needs_review:
                     approvals_store = SqlAlchemyControlPlaneApprovalStore(self._session)
+                    metadata: dict[str, Any] = {
+                        "execution_intent_hash": digest,
+                        "execution_key": idempotency_key,
+                        "reviewed_parameters": audit_detail_for_storage(payload),
+                        "reviewed_adapter_type": current.adapter_type,
+                        "cost_ceiling_usd": str(ceiling),
+                    }
+                    if scheduled_heartbeat:
+                        metadata["execution_namespace"] = SCHEDULED_HEARTBEAT
+                        if http_wakeup_ceiling is not None:
+                            metadata.update(
+                                heartbeat_review_version=HEARTBEAT_REVIEW_VERSION,
+                                reviewed_action=DEFAULT_AGENT_WAKEUP_ACTION,
+                                cost_ceiling_usd=http_wakeup_ceiling,
+                            )
+                        elif current.adapter_type == "http":
+                            metadata["heartbeat_custom_action"] = True
                     requested = await approvals_store.request_approval(
                         ApprovalRequest(
                             company_id=agent.company_id,
@@ -359,14 +388,7 @@ class SqlAlchemyExecutionGovernanceStore:
                             work_item_id=work_item_id,
                             goal_id=goal_id,
                             expires_at=now + timedelta(hours=24),
-                            metadata={
-                                "execution_intent_hash": digest,
-                                "execution_key": idempotency_key,
-                                "reviewed_parameters": audit_detail_for_storage(payload),
-                                "reviewed_adapter_type": agent.adapter_type,
-                                "cost_ceiling_usd": str(ceiling),
-                                **({"execution_namespace": SCHEDULED_HEARTBEAT} if scheduled_heartbeat else {}),
-                            },
+                            metadata=metadata,
                         )
                     )
                     if scheduled_heartbeat:
@@ -514,7 +536,13 @@ class SqlAlchemyExecutionGovernanceStore:
         return totals
 
     async def _heartbeat_review(
-        self, row: AgentRoleTable, agent: Any, *, actor_id: str, candidate_key: str
+        self,
+        row: AgentRoleTable,
+        agent: Any,
+        *,
+        actor_id: str,
+        candidate_key: str,
+        http_wakeup_ceiling: str | None,
     ) -> tuple[ApprovalRequestTable, str, dict[str, Any]] | None:
         approvals = SqlAlchemyControlPlaneApprovalStore(self._session)
         slot = await approvals.lock_heartbeat_review(row)
@@ -526,17 +554,45 @@ class SqlAlchemyExecutionGovernanceStore:
             if key == candidate_key:
                 raise ExecutionDenied("heartbeat_occurrence_closed")
             return None
-        if review.status not in {"pending", "approved"} or review.expires_at is None:
+        if review.status not in {"pending", "approved"}:
+            return None
+        metadata = review.metadata_json
+        needs_confirmation = (
+            http_wakeup_ceiling is not None or requires_heartbeat_review_confirmation(metadata)
+        )
+        if review.expires_at is None and not needs_confirmation:
             return None
         digest = _bound_intent(
             intent_hash(agent, payload, None), key, review.requested_by, scheduled_heartbeat=True
         )
-        if digest != review.metadata_json.get("execution_intent_hash"):
+        matches_intent = digest == metadata.get("execution_intent_hash")
+        if review.requested_by != actor_id and (
+            matches_intent or needs_confirmation or agent.adapter_type == "http"
+        ):
+            raise ExecutionDenied("execution_approval_owned_by_another_actor", 403)
+        custom_action = agent.adapter_type == "http" and http_wakeup_ceiling is None
+        marked_custom = (
+            metadata.get("reviewed_adapter_type") == "http"
+            and metadata.get("heartbeat_custom_action") is True
+        )
+        if not matches_intent or marked_custom != custom_action or (
+            needs_confirmation
+            and (
+                http_wakeup_ceiling is None
+                or review.expires_at is None
+                or scheduled_http_wakeup_review_hash(agent.agent_id, metadata) != digest
+                or metadata.get("cost_ceiling_usd") != http_wakeup_ceiling
+                or "consumed_execution_id" in metadata
+                or (
+                    metadata.get("reviewed_intent_hash") != digest
+                    if review.status == "approved"
+                    else "reviewed_intent_hash" in metadata
+                )
+            )
+        ):
             await approvals.close_pending_heartbeat_review(review, ApprovalStatus.CANCELLED, now=now)
             row.heartbeat_approval_id = None
             return None
-        if review.requested_by != actor_id:
-            raise ExecutionDenied("execution_approval_owned_by_another_actor", 403)
         return slot
 
     async def _deny_lease(

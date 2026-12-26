@@ -6,7 +6,12 @@ import { ArrowRight, InboxIcon } from "lucide-react";
 import useSWR from "swr";
 
 import { ApprovalCard } from "@/entities/approval";
-import { listControlPlaneApprovals, type ControlPlaneApproval } from "@/entities/control-plane";
+import {
+  listControlPlaneApprovals,
+  readScheduledWakeupReview,
+  ScheduledWakeupReviewCard,
+  type ControlPlaneApproval,
+} from "@/entities/control-plane";
 import type { ApprovalRequest } from "@/lib/api/types";
 
 function approvalUrgency(approval: ControlPlaneApproval): ApprovalRequest["urgency"] {
@@ -42,7 +47,7 @@ export function PendingApprovals() {
     () => listControlPlaneApprovals({ status: "pending", limit: 200 }),
   );
 
-  const approvals = (data?.approvals ?? []).map(toApprovalRequest);
+  const approvals = data?.approvals ?? [];
   const displayApprovals = approvals.slice(0, 3);
 
   return (
@@ -78,9 +83,18 @@ export function PendingApprovals() {
         <p className="text-sm text-destructive">{tc("error")}</p>
       ) : displayApprovals.length > 0 ? (
         <div className="space-y-3">
-          {displayApprovals.map((approval) => (
-            <ApprovalCard key={approval.id} approval={approval} />
-          ))}
+          {displayApprovals.map((approval) => {
+            const review = readScheduledWakeupReview(approval);
+            return review === undefined ? (
+              <ApprovalCard
+                key={approval.approval_id}
+                approval={toApprovalRequest(approval)}
+                preview
+              />
+            ) : (
+              <ScheduledWakeupReviewCard key={approval.approval_id} review={review} />
+            );
+          })}
         </div>
       ) : (
         <div className="flex flex-col items-center justify-center rounded-xl border bg-card py-8 text-center">
