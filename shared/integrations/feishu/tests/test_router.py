@@ -345,20 +345,26 @@ class TestEventRouting:
         self, signed_client, mock_settings
     ):
         """Recorder exception is swallowed; bot_handler still runs."""
+        error_text = "actor=ACTOR-SECRET-7 backend=BACKEND-SECRET-9"
         bot = MagicMock()
         bot.handle_message = AsyncMock()
         recorder = MagicMock()
-        recorder.record = AsyncMock(side_effect=RuntimeError("db down"))
+        recorder.record = AsyncMock(side_effect=RuntimeError(error_text))
         init_handlers(bot_h=bot, message_h=recorder)
 
         event_data = make_feishu_event()
         payload = _wrap_event_callback(event_data, "im.message.receive_v1")
 
-        response = signed_client.post("/api/feishu/webhook", json=payload)
+        with patch.object(_feishu_router_mod, "logger") as logger:
+            response = signed_client.post("/api/feishu/webhook", json=payload)
 
         assert response.status_code == 200
+        assert response.json() == {"code": 0}
         recorder.record.assert_awaited_once()
         bot.handle_message.assert_awaited_once()
+        assert logger.error.call_args.args == ("message_recording_error",)
+        assert "ACTOR-SECRET-7" not in repr(logger.error.call_args)
+        assert "BACKEND-SECRET-9" not in repr(logger.error.call_args)
 
     def test_post__other_event__dispatches_to_event_handler(
         self, signed_client, mock_settings
@@ -482,12 +488,14 @@ class TestCardActionRouting:
         self, signed_client, mock_settings
     ):
         handler = MagicMock()
-        handler.handle_action = AsyncMock(side_effect=RuntimeError("db down"))
+        error_text = "actor=ACTOR-SECRET-7 backend=BACKEND-SECRET-9"
+        handler.handle_action = AsyncMock(side_effect=RuntimeError(error_text))
         init_handlers(card_h=handler)
 
         payload = {"type": "card_action", **make_card_action()}
 
-        response = signed_client.post("/api/feishu/webhook", json=payload)
+        with patch.object(_feishu_router_mod, "logger") as logger:
+            response = signed_client.post("/api/feishu/webhook", json=payload)
 
         assert response.status_code == 200
         assert response.json() == {
@@ -496,6 +504,9 @@ class TestCardActionRouting:
                 "content": "操作失败，请稍后重试",
             }
         }
+        assert logger.error.call_args.args == ("feishu_card_handler_error",)
+        assert "ACTOR-SECRET-7" not in repr(logger.error.call_args)
+        assert "BACKEND-SECRET-9" not in repr(logger.error.call_args)
 
 
 class TestHealthCheck:
@@ -519,15 +530,20 @@ class TestHealthCheck:
         self, client, mock_settings, mock_client
     ):
         mock_settings.feishu_enabled = True
-        mock_client.get_access_token = AsyncMock(side_effect=Exception("timeout"))
+        error_text = "actor=ACTOR-SECRET-7 backend=BACKEND-SECRET-9"
+        mock_client.get_access_token = AsyncMock(side_effect=Exception(error_text))
 
         with _patch_feishu_client(mock_client):
-            response = client.get("/api/feishu/health")
+            with patch.object(_feishu_router_mod, "logger") as logger:
+                response = client.get("/api/feishu/health")
 
         data = response.json()
         assert response.status_code == 200
         assert data["status"] == "degraded"
         assert data["token_valid"] is False
+        assert logger.error.call_args.args == ("feishu_health_check_failed",)
+        assert "ACTOR-SECRET-7" not in repr(logger.error.call_args)
+        assert "BACKEND-SECRET-9" not in repr(logger.error.call_args)
 
     def test_get__feishu_disabled__returns_disabled(self, client, mock_settings):
         mock_settings.feishu_enabled = False

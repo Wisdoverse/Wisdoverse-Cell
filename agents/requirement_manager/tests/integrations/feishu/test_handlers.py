@@ -785,15 +785,49 @@ class TestBotHandler:
     async def test_handle_message__extract_raises__replies_error(
         self, handler, mock_feishu_client, mock_requirement_agent
     ):
-        mock_requirement_agent.ingest_meeting.side_effect = RuntimeError("LLM down")
+        error_text = "actor=ACTOR-SECRET-7 backend=BACKEND-SECRET-9"
+        mock_requirement_agent.ingest_meeting.side_effect = RuntimeError(error_text)
 
         data = make_feishu_event(content='{"text": "some requirement text here"}')
-        await handler.handle_message(data)
+        with patch("agents.requirement_manager.integrations.feishu.bot.logger") as logger:
+            await handler.handle_message(data)
 
         mock_feishu_client.reply_message.assert_awaited_once()
         reply_text = mock_feishu_client.reply_message.call_args[0][1]
         assert "处理失败" in reply_text
-        assert "LLM down" in reply_text
+        assert "ACTOR-SECRET-7" not in reply_text
+        assert "BACKEND-SECRET-9" not in reply_text
+        assert logger.error.call_args.args == ("bot_extraction_error",)
+        assert "ACTOR-SECRET-7" not in repr(logger.error.call_args)
+        assert "BACKEND-SECRET-9" not in repr(logger.error.call_args)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "content, dependency, event_name, reply_prefix",
+        [
+            ('{"text": "/list"}', "list_pending_requirements", "list_command_error", "获取需求列表失败"),
+            ('{"text": "/export"}', "get_confirmed_requirements", "export_command_error", "导出 PRD 失败"),
+        ],
+        ids=["list", "export"],
+    )
+    async def test_handle_message__command_dependency_raises__keeps_error_private(
+        self, handler, mock_feishu_client, mock_requirement_agent,
+        content, dependency, event_name, reply_prefix,
+    ):
+        error_text = "actor=ACTOR-SECRET-7 backend=BACKEND-SECRET-9"
+        getattr(mock_requirement_agent, dependency).side_effect = RuntimeError(error_text)
+
+        with patch("agents.requirement_manager.integrations.feishu.bot.logger") as logger:
+            await handler.handle_message(make_feishu_event(content=content))
+
+        mock_feishu_client.reply_message.assert_awaited_once()
+        reply_text = mock_feishu_client.reply_message.call_args.args[1]
+        assert reply_text.startswith(reply_prefix)
+        assert "ACTOR-SECRET-7" not in reply_text
+        assert "BACKEND-SECRET-9" not in reply_text
+        assert logger.error.call_args.args == (event_name,)
+        assert "ACTOR-SECRET-7" not in repr(logger.error.call_args)
+        assert "BACKEND-SECRET-9" not in repr(logger.error.call_args)
 
     # ── /export success ──
 
