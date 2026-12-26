@@ -8,7 +8,7 @@ from sqlalchemy import delete, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from shared.infra.outbox import outbox_failure_update, outbox_publish_update
+from shared.infra.outbox import outbox_event_fields, outbox_failure_update, outbox_publish_update
 from shared.schemas.event import Event
 
 from ..core.domain.sync_values import (
@@ -251,16 +251,8 @@ class SyncEventOutboxRepository:
 
     async def add(self, event: Event) -> SyncEventOutbox:
         """Store an integration event in the local transaction outbox."""
-        payload = event.model_dump(mode="json")
         row = SyncEventOutbox(
-            event_id=event.event_id,
-            event_type=event.event_type,
-            source_agent=event.source_agent,
-            payload=payload["payload"],
-            schema_version=event.schema_version,
-            trace_id=payload["metadata"].get("trace_id"),
-            correlation_id=payload["metadata"].get("correlation_id"),
-            retry_count=payload["metadata"].get("retry_count", 0),
+            **outbox_event_fields(event),
             status="pending",
             attempts=0,
         )
