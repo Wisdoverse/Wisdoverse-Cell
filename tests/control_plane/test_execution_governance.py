@@ -1900,6 +1900,60 @@ async def test_failed_settlement_never_retries_or_commits_a_partial_charge(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("commit_policy_change", [True, False], ids=["committed", "rolled-back"])
+async def test_postgres_claim_uses_refreshed_locked_budget_policy(commit_policy_change: bool) -> None:
+    company_id = CompanyId(f"cmp_budget_refresh_{uuid4().hex[:12]}")
+    async with _postgres_schema_factory("test_budget_refresh") as factory:
+        async with factory() as first, factory() as second:
+            work, policy = await _seed_budgeted_report(first, company_id)
+            agent = await ControlPlaneStores(second).agent_registry.get_agent_role(
+                company_id=company_id, agent_id=AgentRoleId("report-runner")
+            )
+            assert agent is not None
+            loaded_policy = await second.get(BudgetPolicyTable, policy.budget_id)
+            assert loaded_policy is not None
+
+            changed_policy = await first.get(BudgetPolicyTable, policy.budget_id)
+            assert changed_policy is not None
+            changed_policy.limit_usd = 0.1
+            if commit_policy_change:
+                await first.commit()
+            else:
+                await first.rollback()
+
+            try:
+                ticket = await SqlAlchemyExecutionGovernanceStore(second).claim(
+                    agent,
+                    run_id="run_budget_refresh",
+                    payload={"task": "refresh budget policy"},
+                    work_item_id=work.work_item_id,
+                    goal_id=None,
+                    actor_id="human:operator",
+                    idempotency_key="budget-policy-refresh",
+                )
+            except ExecutionDenied as exc:
+                denial = exc
+            else:
+                denial = None
+                await second.commit()
+
+        async with factory() as reader:
+            leases = (await reader.scalars(select(ExecutionLeaseTable))).all()
+            reservations = (await reader.scalars(select(ExecutionReservationTable))).all()
+
+        if commit_policy_change:
+            assert denial is not None
+            assert denial.reason == "execution_budget_exceeded"
+            assert leases == []
+            assert reservations == []
+        else:
+            assert denial is None
+            assert ticket.execution_id
+            assert len(leases) == 1
+            assert len(reservations) == 1
+
+
+@pytest.mark.asyncio
 async def test_postgres_company_budget_serializes_distinct_work_item_claims() -> None:
     async with _postgres_schema_factory("test_budget_claim") as factory:
         company_id = f"cmp_{uuid4().hex[:20]}"
