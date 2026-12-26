@@ -97,6 +97,50 @@ def _acceptance(
 
 
 @pytest.mark.asyncio
+async def test_adapter_errors_count_only_failed_runs_for_the_company(
+    cost_session: AsyncSession,
+) -> None:
+    now = datetime(2025, 1, 1, 12, tzinfo=UTC)
+    started_at = now - timedelta(minutes=1)
+    await _add_company(cost_session, COMPANY)
+    await _add_company(cost_session, OTHER_COMPANY)
+    store = SqlAlchemyOperatingMetricsStore(cost_session)
+    cases = (
+        (COMPANY, "failed", "adapter_disabled", 1),
+        (COMPANY, "failed", "adapter_config_error", 1),
+        (COMPANY, "failed", "adapter_not_allowlisted", 1),
+        (OTHER_COMPANY, "failed", "adapter_disabled", 0),
+        (OTHER_COMPANY, "failed", "process_failed", 0),
+        (COMPANY, "pending", "adapter_disabled", 0),
+        (COMPANY, "running", "adapter_config_error", 0),
+        (COMPANY, "cancelled", "process_failed", 0),
+        (COMPANY, "succeeded", "executor_contract", 0),
+        (COMPANY, "timed_out", "timeout", 0),
+        (COMPANY, "failed", "execution_denied", 0),
+        (COMPANY, "failed", "wakeup_error", 0),
+        (COMPANY, "failed", "uncertain_effects", 0),
+        (COMPANY, "failed", "RuntimeError", 0),
+        (COMPANY, "failed", None, 0),
+        (COMPANY, "failed", "process_failed", 1),
+        (COMPANY, "failed", "unsupported_adapter", 1),
+        (COMPANY, "failed", "executor_contract", 1),
+        (COMPANY, "failed", "timeout", 1),
+    )
+    expected_count = 0
+    for index, (company_id, status, category, increment) in enumerate(cases):
+        cost_session.add(
+            _run(
+                company_id, f"run-{index}", started_at, cost=0, status=status,
+                error_category=category,
+            )
+        )
+        await cost_session.flush()
+        expected_count += increment
+        metrics = await store.get_metrics(COMPANY, now=now)
+        assert metrics["runs"]["adapter_errors"] == expected_count, (company_id, status, category)
+
+
+@pytest.mark.asyncio
 async def test_full_cost_includes_failed_attempts_and_deduplicates_policy_charges(
     cost_session: AsyncSession,
 ) -> None:
