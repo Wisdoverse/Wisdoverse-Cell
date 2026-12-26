@@ -12,11 +12,11 @@ All agents access LLMs through this gateway. It provides:
 """
 import asyncio
 import json
+import math
 import random
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from functools import partial
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
@@ -504,10 +504,12 @@ class LLMGateway:
                 "Install dependencies with `pip install -r requirements.txt`."
             ) from exc
 
-        kwargs = self._litellm_kwargs(create_kwargs)
         if create_kwargs.get("_budget_bound") is True:
             from .llm_budget_transport import budget_completion
 
+            kwargs = create_kwargs.get("_prepared_litellm_kwargs")
+            if kwargs is None:
+                kwargs = self._litellm_kwargs(create_kwargs)
             response, raw_counts = await budget_completion(acompletion, kwargs, self.timeout)
             adapted = self._adapt_litellm_response(response)
             usage = self._response_value(response, "usage")
@@ -515,7 +517,7 @@ class LLMGateway:
             adapted.usage.reported = raw_counts == normalized and all(type(value) is int for value in normalized)
             return adapted
 
-        response = await acompletion(**kwargs)
+        response = await acompletion(**self._litellm_kwargs(create_kwargs))
         return self._adapt_litellm_response(response)
 
     async def _provider_messages_create(self, create_kwargs: dict) -> Any:
@@ -726,6 +728,20 @@ class LLMGateway:
         fallback_attempted = False
         required_budget_id = None
         start_time = time.time()
+        prepared_kwargs: dict | None = None
+
+        def prepare_funded_request(model: str) -> None:
+            nonlocal prepared_kwargs
+            temperature = create_kwargs.get("temperature")
+            self.validate_budget_route(model, temperature=temperature)
+            try:
+                if temperature is not None and not math.isfinite(temperature):
+                    raise ValueError
+                prepared_kwargs = self._litellm_kwargs(
+                    {**create_kwargs, "model": model, "_budget_bound": True}
+                )
+            except (AttributeError, KeyError, OverflowError, TypeError, ValueError):
+                raise PermissionError("budget_request_invalid") from None
 
         while True:
             # Determine strategy based on last error category
@@ -743,6 +759,7 @@ class LLMGateway:
             while attempt < strategy.max_attempts:
                 attempt += 1
                 dispatch_kwargs = create_kwargs
+                prepared_kwargs = None
                 model = create_kwargs["model"]
                 self._check_circuit_breaker(agent_id)
                 hold = await owner.reserve(
@@ -751,14 +768,14 @@ class LLMGateway:
                         estimated_input_tokens, create_kwargs["max_tokens"], model
                     ),
                     required_budget_id=required_budget_id,
-                    validate_route=partial(
-                        self.validate_budget_route, temperature=create_kwargs.get("temperature")
-                    ),
+                    validate_route=prepare_funded_request,
                 )
                 if hold is not None:
                     if required_budget_id is None:
                         required_budget_id = hold.budget_id
                     dispatch_kwargs = {**create_kwargs, "_budget_bound": True}
+                    if prepared_kwargs is not None:
+                        dispatch_kwargs["_prepared_litellm_kwargs"] = prepared_kwargs
                 if on_dispatch is not None:
                     on_dispatch()
                     on_dispatch = None
