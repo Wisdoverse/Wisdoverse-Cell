@@ -111,7 +111,11 @@ describe("ApprovalsPageWidget", () => {
     expect(container).toHaveTextContent(/\bUSD\b|\$/);
   });
 
-  it("requires acknowledgement and sends the reviewed intent hash", async () => {
+  it.each(["0.123456", "1000000.000000"])("requires acknowledgement for a USD ceiling of %s", async (ceiling) => {
+    pending = [{
+      ...scheduledApproval,
+      metadata: { ...scheduledApproval.metadata, cost_ceiling_usd: ceiling },
+    }];
     renderInbox();
     const approve = await screen.findByRole("button", { name: /\bapprove\b/i });
     expect.soft(approve).toBeDisabled();
@@ -155,10 +159,13 @@ describe("ApprovalsPageWidget", () => {
     { execution_intent_hash: undefined },
     { reviewed_parameters: undefined },
     { heartbeat_review_version: 2 },
+    { cost_ceiling_usd: "1000000.000001" },
+    { execution_key: "heartbeat:dev-agent:360:1910268360" },
   ])("keeps rejection available when review evidence is invalid (%o)", async (metadata) => {
     pending = [{ ...scheduledApproval, metadata: { ...scheduledApproval.metadata, ...metadata } }];
     renderInbox();
     expect.soft(await screen.findByRole("button", { name: /\bapprove\b/i })).toBeDisabled();
+    expect.soft(screen.queryByRole("checkbox")).not.toBeInTheDocument();
     const reject = screen.getByRole("button", { name: /\breject\b/i });
     expect(reject).toBeEnabled();
     await act(async () => fireEvent.click(reject));
