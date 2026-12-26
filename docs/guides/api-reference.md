@@ -37,6 +37,11 @@ challenge: when the body contains an `encrypt` wrapper and no signature headers,
 the gateway decrypts the challenge with `FEISHU_ENCRYPT_KEY` and responds with
 the decrypted challenge value.
 
+The Rust gateway and the shared Python webhook require verification for
+business callbacks. Disabling verification keeps URL challenges available.
+Other callbacks can receive HTTP 200 without reaching a handler. The Rust
+gateway returns error cards for decoded card actions in this mode.
+
 ## Common Service Endpoints
 
 Services created through `create_agent_app()` expose:
@@ -544,6 +549,18 @@ The same rule applies to `anonymous` and `unknown` in any letter case.
 Only `chat_type=p2p` allows the sender's daily progress in the model context.
 The [assistant](../../agents/chat_agent/README.md#gateway-assistant) cannot run tools or read stored conversations.
 Never forward an external action name to this internal endpoint.
+
+### Feishu commands and reviewers
+
+The Rust gateway requires a user sender and a valid `open_id` for matched
+commands, including `/list`. Both card formats require the operator's
+`open_id` for actions and pagination. The gateway rejects blank and
+whitespace-padded IDs. It also rejects `anonymous` and `unknown` in any case.
+
+Requirement Manager accepts the operator ID from the signed card envelope.
+Its Python handler rejects conflicting nested and legacy IDs. Single, list
+and batch decisions now pass the exact ID to the requirement workflow.
+Displayed names can change without changing reviewer identity.
 
 ### Bitable card decisions
 

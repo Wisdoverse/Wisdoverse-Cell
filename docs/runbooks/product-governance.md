@@ -98,6 +98,26 @@ termination on timeout or cancellation. External HTTP execution has redirect
 handling disabled and bounded request/response behavior. These controls reduce
 exposure but do not establish native executor conformance or certify a runtime.
 
+## Verify Feishu decisions
+
+1. Route external callbacks through the Rust gateway in the bundled deployment.
+2. Keep `GATEWAY_FEISHU_VERIFY_SIGNATURE` enabled.
+3. Configure the Feishu encryption key through the deployment secret store.
+4. Enable `FEISHU_VERIFY_SIGNATURE` for any direct Python webhook deployment.
+5. Test pagination and a decision against a disposable requirement.
+6. Confirm the workflow recorded the signed operator ID.
+7. Check that the response card hides the ID.
+8. Send a request with an invalid signature.
+9. Verify that no requirement or proposal changed.
+
+Both entry points can acknowledge callbacks while verification is disabled.
+They skip business processing in that mode. Treat an acknowledgement as
+transport evidence only. A verified identity does not establish delegation
+or reviewer eligibility. Keep the existing approval policy in force.
+
+Older Python card decisions can contain a display name or `Unknown`.
+Do not infer an operator ID from those values. Preserve the original records.
+
 ## Verify private Feishu replies
 
 1. Deploy the Chat Agent that restricts `chat_user_assistant` to a single turn without tools.
