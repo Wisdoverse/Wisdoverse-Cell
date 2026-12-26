@@ -37,7 +37,7 @@ test.describe("Fleet Overview page", () => {
 test.describe("Agent Detail page", () => {
   test("navigates to agent detail from fleet overview", async ({ page }) => {
     await page.getByRole("button", { name: /Requirement Manager/i }).click();
-    await expect(page).toHaveURL(/\/en\/agents\/requirement-manager/);
+    await page.waitForURL(/\/en\/agents\/requirement-manager$/);
   });
 
   test("displays agent detail with tabs", async ({ page }) => {

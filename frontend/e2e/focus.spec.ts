@@ -50,7 +50,7 @@ test.describe("Mobile sidebar", () => {
     for (let selection = 0; selection < 2; selection += 1) {
       await toggle.tap();
       await ingest.tap();
-      await expect(page).toHaveURL("/en/ingest");
+      await page.waitForURL("/en/ingest");
       await expect(drawer).toBeHidden();
       await expect(page.getByRole("heading", { name: "Content Ingest", exact: true })).toBeVisible();
     }
