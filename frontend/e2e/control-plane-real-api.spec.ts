@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator } from "@playwright/test";
 import { loginAsAdmin } from "./helpers/auth";
 
 /**
@@ -44,6 +44,7 @@ test("recovers a failed run and closes work only after a persisted artifact acce
   await page.getByRole("button", { name: "New Work" }).click();
   await page.getByLabel("Work item title").fill(title);
   await page.getByLabel("Description").fill("Produce and review a real backend acceptance artifact.");
+  await page.getByRole("checkbox", { name: "Require human approval for all executions" }).check();
   await page.getByRole("button", { name: "Create", exact: true }).click();
 
   await expect(workItemButton).toBeVisible();
@@ -63,30 +64,90 @@ test("recovers a failed run and closes work only after a persisted artifact acce
     goal_id: goalId,
     owner_agent_id: failingAgentId,
     status: "ready",
+    approval_required: true,
   });
   const workItemId = createdWorkItem.work_item_id as string;
+  const runScope = { company_id: companyId, goal_id: goalId, work_item_id: workItemId };
   const workPath = `/api/operator/control-plane/work-items/${encodeURIComponent(workItemId)}`;
   const runsPath = `/api/operator/control-plane/runs?work_item_id=${encodeURIComponent(workItemId)}&limit=20`;
   const artifactsPath = `/api/operator/control-plane/artifacts?work_item_id=${encodeURIComponent(workItemId)}`;
+  const approvalsPath = "/api/operator/control-plane/approvals";
+  const workApprovalsPath = `${approvalsPath}?company_id=${encodeURIComponent(companyId)}&work_item_id=${encodeURIComponent(workItemId)}`;
+  const readRuns = async () => {
+    const response = await page.request.get(runsPath);
+    expect(response.status(), await response.text()).toBe(200);
+    return response.json();
+  };
+  const runIds = async () => (await readRuns()).runs.map((run: { run_id: string }) => run.run_id);
   const readActivity = async () => {
     const response = await page.request.get(`${workPath}/activity?limit=100`);
     expect(response.status(), await response.text()).toBe(200);
     return response.json();
   };
   const closeButton = page.getByRole("button", { name: "Close accepted work" });
+  const runButton = page.getByRole("button", { name: "Run work", exact: true });
+  const retryButton = page.getByRole("button", { name: "Retry failed run", exact: true });
+  const clickAndWaitForPost = async (button: Locator, path: string) => {
+    const [response] = await Promise.all([
+      page.waitForResponse((response) =>
+        response.request().method() === "POST" && new URL(response.url()).pathname === path,
+      ),
+      button.click(),
+    ]);
+    return response;
+  };
+  const approveAndResubmit = async (action: "run" | "retry", agentId: string, existingRunIds: string[]) => {
+    const denied = await clickAndWaitForPost(action === "run" ? runButton : retryButton, `${workPath}/${action}`);
+    expect(denied.status(), await denied.text()).toBe(403);
+    expect((await denied.json()).detail).toBe("execution_approval_required");
+    expect((await readActivity()).work_item).toMatchObject({
+      status: "awaiting_approval", approval_required: true, owner_agent_id: agentId,
+    });
 
-  await page.getByRole("button", { name: "Run work" }).click();
+    const pending = await page.request.get(`${workApprovalsPath}&status=pending`);
+    expect(pending.status()).toBe(200);
+    const { approvals } = await pending.json();
+    expect(approvals).toHaveLength(1);
+    const [approval] = approvals;
+    expect(approval).toMatchObject({
+      ...runScope, source_agent_id: agentId, status: "pending", requested_by: "browser-operator", run_id: null,
+    });
+    const {
+      approval_id: approvalId,
+      metadata: { execution_key: executionKey, execution_intent_hash: intentHash },
+    } = approval;
+    expect(approvalId).toMatch(/^apr_/);
+    expect(executionKey).toMatch(/\S/);
+    expect(intentHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(denied.request().postDataJSON().idempotency_key).toBe(executionKey);
+    expect(await runIds()).toEqual(existingRunIds);
+
+    await page.getByRole("tab", { name: "Approvals" }).click();
+    const approveButton = page.getByRole("tabpanel", { name: "Approvals" })
+      .getByRole("button", { name: "Approve", exact: true });
+    const decision = await clickAndWaitForPost(approveButton, `${approvalsPath}/${approvalId}/approve`);
+    expect(decision.status(), await decision.text()).toBe(200);
+    const approved = await page.request.get(`${workApprovalsPath}&status=approved`);
+    expect(approved.status()).toBe(200);
+    expect((await approved.json()).approvals).toContainEqual(expect.objectContaining({
+      approval_id: approvalId, status: "approved", resolved_by: "browser-operator", run_id: null,
+    }));
+    await expect(runButton).toBeEnabled();
+    expect(await runIds()).toEqual(existingRunIds);
+
+    const resubmitted = await clickAndWaitForPost(runButton, `${workPath}/run`);
+    expect(resubmitted.request().postDataJSON().idempotency_key).toBe(executionKey);
+    return { approvalId, executionKey, intentHash };
+  };
+
+  const failedApproval = await approveAndResubmit("run", failingAgentId, []);
   await expect(page.getByRole("alert").filter({ hasText: "local_adapter_failed" })).toBeVisible();
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
-  const retryButton = page.getByRole("button", { name: "Retry failed run" });
   await expect(retryButton).toBeEnabled();
   await expect(closeButton).toHaveCount(0);
 
-  const failedRunsResponse = await page.request.get(runsPath);
-  expect(failedRunsResponse.status()).toBe(200);
-  const { runs: [failedRun, ...otherRuns] } = await failedRunsResponse.json();
+  const { runs: [failedRun, ...otherRuns] } = await readRuns();
   expect(otherRuns).toHaveLength(0);
-  const runScope = { company_id: companyId, goal_id: goalId, work_item_id: workItemId };
   expect(failedRun).toMatchObject({ ...runScope, agent_id: failingAgentId, status: "failed" });
   expect(failedRun.run_id).toBeTruthy();
 
@@ -128,7 +189,10 @@ test("recovers a failed run and closes work only after a persisted artifact acce
   });
   expect(overlappingPolicy.status()).toBe(201);
   const { budget_id: goalBudgetId } = await overlappingPolicy.json();
-  await retryButton.click();
+  const successfulApproval = await approveAndResubmit("retry", ownerAgentId, [failedRun.run_id]);
+  expect(successfulApproval.approvalId).not.toBe(failedApproval.approvalId);
+  expect(successfulApproval.intentHash).not.toBe(failedApproval.intentHash);
+  expect(successfulApproval.executionKey).not.toBe(failedApproval.executionKey);
   await page.getByRole("tab", { name: "Artifacts" }).click();
   const successfulEvidence = page.getByText(`Run evidence for ${ownerAgentId}`, { exact: true });
   await expect(successfulEvidence).toBeVisible({ timeout: 60_000 });
@@ -147,14 +211,12 @@ test("recovers a failed run and closes work only after a persisted artifact acce
     await expect(metric.locator("..").getByText(value, { exact: true })).toBeVisible();
   }
 
-  const runsResponse = await page.request.get(runsPath);
-  expect(runsResponse.status()).toBe(200);
-  const runs = await runsResponse.json();
-  expect(runs.runs).toHaveLength(2);
-  expect(runs.runs).toContainEqual(expect.objectContaining({
+  const { runs } = await readRuns();
+  expect(runs).toHaveLength(2);
+  expect(runs).toContainEqual(expect.objectContaining({
     ...runScope, run_id: failedRun.run_id, agent_id: failingAgentId, status: "failed",
   }));
-  const run = runs.runs.find((item: { status: string }) => item.status === "succeeded");
+  const run = runs.find((item: { status: string }) => item.status === "succeeded");
   expect(run).toMatchObject({
     company_id: companyId,
     goal_id: goalId,
@@ -163,6 +225,8 @@ test("recovers a failed run and closes work only after a persisted artifact acce
     status: "succeeded",
   });
   expect(run.cost_usd).toBeGreaterThan(0);
+  expect(run.cost_usd).toBe(0.02);
+  expect(failedRun.cost_usd).toBe(0.1);
   const runId = run.run_id as string;
   expect(runId).toBeTruthy();
   expect(runId).not.toBe(failedRun.run_id);
@@ -203,6 +267,18 @@ test("recovers a failed run and closes work only after a persisted artifact acce
       run_id: runId, cost_usd: 0.02, metadata: { execution_id: first.metadata.execution_id },
     });
   }
+  const failedUsageResponse = await page.request.get(
+    `/api/operator/control-plane/budgets/usage?run_id=${encodeURIComponent(failedRun.run_id)}&limit=100`,
+  );
+  expect(failedUsageResponse.status()).toBe(200);
+  const { usage: failedUsage } = await failedUsageResponse.json();
+  expect(failedUsage).toHaveLength(1);
+  const [failedCharge] = failedUsage;
+  expect(failedCharge).toMatchObject({
+    run_id: failedRun.run_id, cost_usd: 0.1,
+    metadata: { execution_id: expect.stringMatching(/\S/), failed_attempt: true, charged_ceiling: true },
+  });
+  expect(failedCharge.metadata.execution_id).not.toBe(first.metadata.execution_id);
   const costSummary = page.getByText("Selected run budget usage", { exact: true }).locator("..");
   await expect(costSummary.getByText("$0.02", { exact: true })).toBeVisible();
   await expect(costSummary).not.toContainText("$0.04");
@@ -283,6 +359,37 @@ test("recovers a failed run and closes work only after a persisted artifact acce
   expect(reviewEvents).toHaveLength(2);
   expect(reviewEvents).toContainEqual(reviewEvent("rejected", rejectionReason, rejectionId));
   expect(reviewEvents).toContainEqual(reviewEvent("accepted", reviewerReason, acceptanceId));
+  for (const [approval, approvedRun, charge] of [
+    [failedApproval, failedRun, failedCharge],
+    [successfulApproval, run, first],
+  ] as const) {
+    expect(completed.activity).toContainEqual(expect.objectContaining({
+      type: "approval",
+      data: expect.objectContaining({
+        ...runScope,
+        approval_id: approval.approvalId,
+        run_id: approvedRun.run_id,
+        source_agent_id: approvedRun.agent_id,
+        status: "approved",
+        resolved_by: "browser-operator",
+        metadata: expect.objectContaining({
+          execution_intent_hash: approval.intentHash,
+          execution_key: approval.executionKey,
+          consumed_execution_id: charge.metadata.execution_id,
+        }),
+      }),
+    }));
+    expect(completed.activity).toContainEqual(expect.objectContaining({
+      type: "audit_event",
+      data: expect.objectContaining({
+        action: "approval.granted",
+        target_type: "approval",
+        target_id: approval.approvalId,
+        actor_id: "browser-operator",
+        work_item_id: workItemId,
+      }),
+    }));
+  }
 
   await test.step("require a new deletion review after a competing access revision", async () => {
     const operatorPath = "/api/operator/control-plane";
