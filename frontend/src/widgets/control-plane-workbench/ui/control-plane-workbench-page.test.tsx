@@ -418,7 +418,7 @@ describe("ControlPlaneWorkbenchPage", () => {
     expect(checkbox).not.toBeChecked();
     await user.click(checkbox);
     await user.type(screen.getByRole("textbox", { name: "Work item title" }), "Review this work");
-    await user.click(screen.getByRole("button", { name: "Create", exact: true }));
+    await user.click(screen.getByRole("button", { name: "Create" }));
 
     expect(state.createWorkItem).toHaveBeenCalledExactlyOnceWith({
       title: "Review this work",
