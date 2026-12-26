@@ -454,11 +454,36 @@ class TestNATSEventBusDisconnect:
 class TestNATSEventBusQueueLength:
     @pytest.mark.asyncio
     async def test_get_queue_length_returns_pending(self, connected_bus):
-        mock_info = MagicMock(num_pending=15)
+        mock_info = MagicMock(num_pending=15, num_ack_pending=3)
         connected_bus._js.consumer_info.return_value = mock_info
 
         result = await connected_bus.get_queue_length("requirement.confirmed")
         assert result == 15
+
+    @pytest.mark.parametrize(
+        ("num_pending", "num_ack_pending", "expected"),
+        [(0, 0, 0), (5, 0, 0), (0, 3, 3), (5, 3, 3), (5, None, -1)],
+    )
+    @pytest.mark.asyncio
+    async def test_get_pending_count_returns_ack_pending_for_configured_consumer(
+        self, connected_bus, num_pending, num_ack_pending, expected
+    ):
+        connected_bus._js.consumer_info.return_value = MagicMock(
+            num_pending=num_pending, num_ack_pending=num_ack_pending
+        )
+
+        result = await connected_bus.get_pending_count("unrelated.event", "other-group")
+
+        assert result == expected
+        connected_bus._js.consumer_info.assert_awaited_once_with(STREAM_NAME, "test-consumer")
+
+    @pytest.mark.asyncio
+    async def test_get_pending_count_returns_negative_on_lookup_error(self, connected_bus):
+        connected_bus._js.consumer_info.side_effect = Exception("consumer not found")
+
+        result = await connected_bus.get_pending_count("requirement.confirmed", "test-group")
+
+        assert result == -1
 
     @pytest.mark.asyncio
     async def test_get_queue_length_returns_negative_on_error(self, connected_bus):
@@ -474,7 +499,7 @@ class TestNATSEventBusQueueLength:
 
     @pytest.mark.asyncio
     async def test_get_all_queue_lengths(self, connected_bus):
-        mock_info = MagicMock(num_pending=10, num_redelivered=2)
+        mock_info = MagicMock(num_pending=10, num_ack_pending=4, num_redelivered=2)
         connected_bus._js.consumer_info.return_value = mock_info
 
         result = await connected_bus.get_all_queue_lengths()

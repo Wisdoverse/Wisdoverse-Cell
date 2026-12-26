@@ -322,6 +322,9 @@ The [model retry tests](../../tests/control_plane/test_llm_budget_events.py) che
 The [PostgreSQL claim tests](../../tests/control_plane/test_budget_holds.py) vary policy and settlement commits independently.
 An equal charge and open hold both count toward the limit. Replaying settlement adds no charge or event.
 
+The [JetStream recovery tests](../../tests/integration/test_nats_event_recovery.py) distinguish first-delivery backlog from outstanding acknowledgments.
+They check that a replacement consumer receives the interrupted message and both untouched messages.
+
 Exit requires fault tests and an observed recurring-work pilot within
 declared thresholds. Do not infer distributed ownership from a `RUNNING`
 check or whole-system idempotency from one component's unique key.
