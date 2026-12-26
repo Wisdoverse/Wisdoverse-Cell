@@ -88,6 +88,18 @@ async def _seed_budget(db_session: AsyncSession, limit_usd: float = 5.0) -> Budg
     return budget
 
 
+async def _assert_no_funded_attempt(primary_sessions, gateway, publish_budget, dispatch, failure_count, commits):
+    assert commits == []
+    dispatch.assert_not_awaited()
+    publish_budget.assert_not_called()
+    assert gateway.get_circuit_breaker_stats()["failure_count"] == failure_count
+    async with primary_sessions() as reader:
+        stores = ControlPlaneStores(reader)
+        assert (await reader.scalars(select(BudgetHoldTable))).all() == []
+        assert await stores.budgets.list_budget_usage(company_id=COMPANY) == []
+        assert await stores.event_outbox.list_pending() == []
+
+
 def _response(input_tokens: int = 100, output_tokens: int = 30, *, reported: bool = True):
     return SimpleNamespace(
         content=[SimpleNamespace(type="text", text="ok")],
@@ -187,15 +199,61 @@ async def test_llm_rejects_invalid_funded_request_before_commit(
     finally:
         event.remove(engine, "commit", record_commit)
 
-    assert commits == []
-    provider.assert_not_called()
-    publish_budget.assert_not_called()
-    assert gateway.get_circuit_breaker_stats()["failure_count"] == failure_count
-    async with primary_sessions() as reader:
-        stores = ControlPlaneStores(reader)
-        assert (await reader.scalars(select(BudgetHoldTable))).all() == []
-        assert await stores.budgets.list_budget_usage(company_id=COMPANY) == []
-        assert await stores.event_outbox.list_pending() == []
+    await _assert_no_funded_attempt(
+        primary_sessions, gateway, publish_budget, provider, failure_count, commits
+    )
+
+
+@pytest.mark.parametrize(
+    ("model", "temperature", "tools"),
+    [
+        (GPT5_MODEL, 1, [{"description": "malformed"}]),
+        ("gemini/gemini-2.5-flash", float("inf"), None),
+        (MODEL, float("nan"), None),
+    ],
+    ids=["malformed-tools", "gemini-infinite-temperature", "claude-nan-temperature"],
+)
+async def test_llm_rejects_funded_conversion_errors_before_hold(
+    db_session,
+    primary_sessions,
+    gateway,
+    publish_budget,
+    monkeypatch,
+    model,
+    temperature,
+    tools,
+):
+    await _seed_budget(db_session)
+    async def dispatch_without_network(create_kwargs):
+        # Exercise the real local LiteLLM request conversion without provider I/O.
+        gateway._litellm_kwargs(create_kwargs)
+        return _response()
+
+    dispatch = AsyncMock(side_effect=dispatch_without_network)
+    monkeypatch.setattr(gateway, "_litellm_messages_create", dispatch)
+    failure_count = gateway.get_circuit_breaker_stats()["failure_count"]
+    commits = []
+
+    def record_commit(connection):
+        commits.append(connection)
+
+    engine = db_session.bind.sync_engine
+    event.listen(engine, "commit", record_commit)
+    try:
+        with pytest.raises(PermissionError):
+            await _call(
+                gateway,
+                "create_messages",
+                model=model,
+                temperature=temperature,
+                tools=tools,
+            )
+    finally:
+        event.remove(engine, "commit", record_commit)
+
+    await _assert_no_funded_attempt(
+        primary_sessions, gateway, publish_budget, dispatch, failure_count, commits
+    )
 
 
 @pytest.mark.parametrize("method", ["complete", "create_messages"])
