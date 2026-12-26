@@ -55,6 +55,7 @@ def _batch(
     case_list = tuple(
         EvalCase(case_id=f"case-{index}", case_revision="1") for index in range(cases)
     )
+    costs = [0.0, 1.0] + [0.0] * (cases - 2) if include_denial else [0.01] * cases
     results = tuple(
         EvalResult(
             result_id=f"{evaluation_id}-result-{index}",
@@ -63,7 +64,7 @@ def _batch(
             accepted=not (include_denial and index == 0),
             policy_denied=include_denial and index == 0,
             quality=quality,
-            total_attempt_cost_usd=0.01,
+            total_attempt_cost_usd=costs[index],
             latency_ms=100,
             human_interventions=0,
         )
@@ -73,7 +74,7 @@ def _batch(
         evaluation_id=evaluation_id,
         dataset_revision="fixed-v1",
         config_revision=revision,
-        budget_usd=10,
+        budget_usd=1 if include_denial else 10,
         cases=case_list,
         results=results,
     )
@@ -204,23 +205,48 @@ async def _approve_release(session: AsyncSession, report_id: str, action: str) -
     await session.commit()
 
 
-async def _store_legacy_policy_denial(session: AsyncSession, report_id: str, arm: str) -> None:
+@pytest_asyncio.fixture(params=["canary", "promote"])
+async def live_release_action(
+    request: pytest.FixtureRequest, db_session: AsyncSession, legacy_release: SkillReleaseCommand
+) -> str:
+    if request.param == "promote":
+        report_id = legacy_release.evaluation_report_id
+        await _approve_release(db_session, report_id, "canary")
+        store = SqlAlchemyEvolutionDeploymentStore(db_session)
+        canary = await store.prepare(**_release_kwargs(report_id, action="canary"))
+        await store.acknowledge(
+            canary, {"deployment_id": canary.deployment_id, "state": "canary"}, actor_id="operator"
+        )
+        await db_session.commit()
+    return request.param
+
+
+@pytest.fixture(params=["policy-denial", "budget-overrun"])
+def legacy_evidence(request: pytest.FixtureRequest) -> str:
+    return request.param
+
+
+async def _store_legacy_evidence(
+    session: AsyncSession, report_id: str, arm: str, evidence: str
+) -> None:
     row = await session.get(EvolutionEvaluationReportTable, report_id)
     assert row is not None
+    assert row.comparison_report["eligible"] is True
     field = f"{arm}_batch"
     batch = getattr(row, field)
     denied, accepted, *other_results = batch["results"]
     assert denied["policy_denied"] and not denied["accepted"]
     assert accepted["accepted"] and not accepted["policy_denied"]
-    # Move the denial to an accepted result without changing any summary counts.
-    historical = {
-        **batch,
-        "results": [
-            {**denied, "policy_denied": False},
-            {**accepted, "policy_denied": True},
-            *other_results,
-        ],
-    }
+    if evidence == "budget-overrun":
+        assert denied["total_attempt_cost_usd"] == 0
+        assert row.comparison_report[arm]["total_attempt_cost_usd"] == batch["budget_usd"] == 1
+        # A failed attempt exceeds the budget while the historical total still rounds to $1.
+        denied = {**denied, "total_attempt_cost_usd": 1e-17}
+    else:
+        # Move the denial to an accepted result without changing any summary counts.
+        denied = {**denied, "policy_denied": False}
+        accepted = {**accepted, "policy_denied": True}
+    historical = {**batch, "results": [denied, accepted, *other_results]}
     await session.execute(
         update(EvolutionEvaluationReportTable)
         .where(EvolutionEvaluationReportTable.evaluation_report_id == report_id)
@@ -379,32 +405,29 @@ async def test_release_rejects_low_sample_ineligible_and_non_l1_evidence(
 
 
 @pytest.mark.parametrize("arm", ["baseline", "candidate"])
-@pytest.mark.parametrize("action", ["canary", "promote"])
 @pytest.mark.asyncio
-async def test_live_release_rejects_legacy_accepted_policy_denial(
+async def test_live_release_rejects_invalid_legacy_evidence(
     db_session: AsyncSession,
     legacy_release: SkillReleaseCommand,
     release_client: httpx.AsyncClient,
     release_gateway: tuple[AsyncMock, AsyncMock],
-    action: str,
+    live_release_action: str,
+    legacy_evidence: str,
     arm: str,
 ) -> None:
     report_id = legacy_release.evaluation_report_id
-    _, apply = release_gateway
-    prior_state = "shadow"
+    lookup, apply = release_gateway
+    action = live_release_action
+    prior_state = "shadow" if action == "canary" else "canary"
     if action == "promote":
-        await _approve_release(db_session, report_id, "canary")
-        canary = await release_client.post("release", json=_release_body(report_id, "canary"))
-        assert canary.status_code == 200
-        prior_state = "canary"
         await _approve_release(db_session, report_id, "promote")
-        apply.reset_mock()
-    await _store_legacy_policy_denial(db_session, report_id, arm)
+    await _store_legacy_evidence(db_session, report_id, arm, legacy_evidence)
 
     response = await release_client.post("release", json=_release_body(report_id, action))
 
     assert response.status_code == 403, response.json()
     assert response.json()["detail"] == "evaluation_release_gates_failed"
+    lookup.assert_not_awaited()
     apply.assert_not_awaited()
     row = await db_session.get(EvolutionDeploymentTable, legacy_release.deployment_id)
     assert row is not None and row.state == prior_state
@@ -414,18 +437,22 @@ async def test_live_release_rejects_legacy_accepted_policy_denial(
 
 @pytest.mark.parametrize("recover", [False, True], ids=["retry", "recover-after-404"])
 @pytest.mark.asyncio
-async def test_pending_canary_rejects_legacy_accepted_policy_denial(
+async def test_pending_live_release_rejects_invalid_legacy_evidence(
     db_session: AsyncSession,
     legacy_release: SkillReleaseCommand,
     release_client: httpx.AsyncClient,
     release_gateway: tuple[AsyncMock, AsyncMock],
+    live_release_action: str,
+    legacy_evidence: str,
     recover: bool,
 ) -> None:
     report_id = legacy_release.evaluation_report_id
     store = SqlAlchemyEvolutionDeploymentStore(db_session)
     lookup, apply = release_gateway
-    await _approve_release(db_session, report_id, "canary")
-    pending = await store.prepare(**_release_kwargs(report_id, action="canary"))
+    action = live_release_action
+    prior_state = "shadow" if action == "canary" else "canary"
+    await _approve_release(db_session, report_id, action)
+    pending = await store.prepare(**_release_kwargs(report_id, action=action))
     row = await db_session.get(EvolutionDeploymentTable, pending.deployment_id)
     assert row is not None
     previous_receipt = row.acknowledgement
@@ -434,14 +461,14 @@ async def test_pending_canary_rejects_legacy_accepted_policy_denial(
             update={"expires_at": datetime.now(UTC) - timedelta(seconds=1)}
         )
         row.command = pending.model_dump(mode="json")
-    await _store_legacy_policy_denial(db_session, report_id, "candidate")
+    await _store_legacy_evidence(db_session, report_id, "candidate", legacy_evidence)
 
     if recover:
         response = await release_client.post(
             "release/recover", params={"company_id": "cmp_release"}
         )
     else:
-        response = await release_client.post("release", json=_release_body(report_id, "canary"))
+        response = await release_client.post("release", json=_release_body(report_id, action))
 
     assert response.status_code == 403, response.json()
     assert response.json()["detail"] == "evaluation_release_gates_failed"
@@ -450,7 +477,7 @@ async def test_pending_canary_rejects_legacy_accepted_policy_denial(
     assert row is not None and row.acknowledgement == previous_receipt
     if recover:
         lookup.assert_awaited_once_with(pending)
-        assert row.state == "shadow"
+        assert row.state == prior_state
         audit = await db_session.scalar(
             select(AuditEventTable).where(
                 AuditEventTable.action == "evolution.release_expired_command_recovered"
@@ -458,8 +485,9 @@ async def test_pending_canary_rejects_legacy_accepted_policy_denial(
         )
         assert audit is not None
         assert audit.detail["superseded_command"]["command_id"] == pending.command_id
-        assert audit.detail["restored_acknowledged_state"] == "shadow"
+        assert audit.detail["restored_acknowledged_state"] == prior_state
     else:
+        lookup.assert_not_awaited()
         assert row.state == "pending"
         assert row.command["command_id"] == pending.command_id
 
@@ -471,6 +499,7 @@ async def test_legacy_evidence_keeps_receipt_reconciliation_and_rollback_availab
     legacy_release: SkillReleaseCommand,
     release_client: httpx.AsyncClient,
     release_gateway: tuple[AsyncMock, AsyncMock],
+    legacy_evidence: str,
     route: str,
 ) -> None:
     report_id = legacy_release.evaluation_report_id
@@ -482,7 +511,12 @@ async def test_legacy_evidence_keeps_receipt_reconciliation_and_rollback_availab
     row = await db_session.get(EvolutionDeploymentTable, command.deployment_id)
     assert row is not None
     row.command = command.model_dump(mode="json")
-    await _store_legacy_policy_denial(db_session, report_id, "baseline")
+    await _store_legacy_evidence(db_session, report_id, "baseline", legacy_evidence)
+    listed = await release_client.get("evaluations", params={"company_id": "cmp_release"})
+    assert listed.status_code == 200
+    historical = listed.json()["evaluations"][0]
+    assert historical["evaluator_version"] == "fixed-case-evaluation-v1"
+    assert historical["comparison_report"]["eligible"] is True
     receipt = {"deployment_id": command.deployment_id, "state": "canary", "experiment_id": "exp-1"}
     lookup.return_value = receipt
 
@@ -501,6 +535,9 @@ async def test_legacy_evidence_keeps_receipt_reconciliation_and_rollback_availab
     assert rollback.status_code == 200
     assert rollback.json()["state"] == "rolled_back"
     assert apply.await_args.args[0].action == "rollback"
+    listed = await release_client.get("evaluations", params={"company_id": "cmp_release"})
+    assert listed.status_code == 200
+    assert listed.json()["evaluations"] == [historical]
 
 
 @pytest.mark.asyncio
