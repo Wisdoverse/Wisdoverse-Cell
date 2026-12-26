@@ -198,7 +198,9 @@ describe("useControlPlaneWorkbench", () => {
     const get = vi.mocked(apiClient.get);
     const defaultGet = get.getMockImplementation()!;
     let approvalPersisted = false;
+    const refresh = Promise.withResolvers<void>();
     get.mockImplementation(async (path, filters) => {
+      if (approvalPersisted) await refresh.promise;
       if (path === "/control-plane/work-items") {
         const currentWork: ControlPlaneWorkItem = approvalPersisted
           ? { ...workItem, status: "awaiting_approval" }
@@ -225,8 +227,17 @@ describe("useControlPlaneWorkbench", () => {
     expect(result.current.approvals).toEqual([]);
     get.mockClear();
 
+    let denial!: Promise<unknown>;
+    act(() => {
+      denial = result.current[action](workItem.work_item_id, executionRequest).catch((cause) => cause);
+    });
+    await waitFor(() => expect(get).toHaveBeenCalledWith(
+      "/control-plane/approvals", expect.objectContaining({ company_id: companyId, work_item_id: workItem.work_item_id }),
+    ));
+    expect(result.current.workItemAction).toBe(workItem.work_item_id);
     await act(async () => {
-      await expect(result.current[action](workItem.work_item_id, executionRequest)).rejects.toBe(error);
+      refresh.resolve();
+      expect(await denial).toBe(error);
     });
 
     await waitFor(() => {
@@ -237,10 +248,6 @@ describe("useControlPlaneWorkbench", () => {
       expect(result.current.approvals).toEqual([pendingApproval]);
     });
     expect(get).toHaveBeenCalledWith("/control-plane/work-items", expect.objectContaining({ goal_id: goal.goal_id }));
-    expect(get).toHaveBeenCalledWith("/control-plane/approvals", expect.objectContaining({
-      company_id: companyId,
-      work_item_id: workItem.work_item_id,
-    }));
     expect(result.current.workItemError).toBe(error.detail);
     expect(post).toHaveBeenCalledExactlyOnceWith(
       `/control-plane/work-items/${workItem.work_item_id}/${endpoint}`,
