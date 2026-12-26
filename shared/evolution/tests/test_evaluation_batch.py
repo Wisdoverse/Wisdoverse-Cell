@@ -406,15 +406,19 @@ def test_result_rejects_invalid_numeric_values(field: str, value: float) -> None
         EvalResult.model_validate(payload)
 
 
-def _cost_batch(
+def _numeric_batch(
     revision: str,
-    costs: tuple[float, ...],
+    costs: tuple[float, ...] = (0.0, 0.0),
     *,
-    accepted_count: int,
-    budget: float,
+    accepted_count: int = 2,
+    budget: float = 1.0,
+    qualities: tuple[float, ...] | None = None,
+    latency_ms: float = 100.0,
     reverse: bool = False,
 ) -> EvaluationBatch:
-    cases = tuple(EvalCase(case_id=f"case-{index}", case_revision="1") for index in range(len(costs)))
+    cases = tuple(
+        EvalCase(case_id=f"case-{index}", case_revision="1") for index in range(len(costs))
+    )
     results = tuple(
         _result(
             result_id=f"{revision}-{case.case_id}",
@@ -422,6 +426,8 @@ def _cost_batch(
             case_id=case.case_id,
             accepted=index < accepted_count,
             cost=cost,
+            quality=qualities[index] if qualities is not None else 0.9,
+            latency_ms=latency_ms,
         )
         for index, (case, cost) in enumerate(zip(cases, costs, strict=True))
     )
@@ -447,8 +453,8 @@ def test_cost_gates_include_failed_retries_at_decimal_boundaries(
 ) -> None:
     # The failed case aggregates the cost of its initial attempt and retry.
     costs = (0.1, 0.0, failed_cost)
-    baseline = _cost_batch("v1", costs, accepted_count=2, budget=0.3)
-    candidate = _cost_batch("v2", costs, accepted_count=2, budget=0.3)
+    baseline = _numeric_batch("v1", costs, accepted_count=2, budget=0.3)
+    candidate = _numeric_batch("v2", costs, accepted_count=2, budget=0.3)
     policy = _eligible_policy(
         maximum_cost_per_accepted_outcome_usd=0.15,
         maximum_total_attempt_cost_usd=0.3,
@@ -491,14 +497,14 @@ def test_cost_gates_detect_small_overruns_in_a_fixed_50_case_batch(
 ) -> None:
     # Forty outcomes pass. The last failed case adds cost to the exact one-dollar total.
     costs = (0.015625,) * 48 + (0.25,)
-    baseline = _cost_batch(
+    baseline = _numeric_batch(
         "v1",
         costs + (overrun if over_budget_arm == "v1" else 0.0,),
         accepted_count=40,
         budget=1.0,
         reverse=reverse,
     )
-    candidate = _cost_batch(
+    candidate = _numeric_batch(
         "v2",
         costs + (overrun if over_budget_arm == "v2" else 0.0,),
         accepted_count=40,
@@ -518,56 +524,34 @@ def test_cost_gates_detect_small_overruns_in_a_fixed_50_case_batch(
 
 
 def test_equal_average_quality_passes_minimum_with_zero_costs() -> None:
-    baseline = _cost_batch("v1", (0.0, 0.0), accepted_count=2, budget=1.0)
-    baseline = baseline.model_copy(
-        update={
-            "results": tuple(
-                result.model_copy(update={"quality": quality})
-                for result, quality in zip(baseline.results, (0.1, 0.2), strict=True)
-            )
-        }
-    )
-    candidate = _cost_batch("v2", (0.0, 0.0), accepted_count=2, budget=1.0)
-    candidate = candidate.model_copy(
-        update={
-            "results": tuple(
-                result.model_copy(update={"quality": 0.15}) for result in candidate.results
-            )
-        }
-    )
-
     comparison = compare_evaluations(
-        baseline,
-        candidate,
+        _numeric_batch("v1", qualities=(0.1, 0.2)),
+        _numeric_batch("v2", qualities=(0.15, 0.15)),
         _eligible_policy(minimum_candidate_accepted_quality=0.15),
     )
+    assert comparison.baseline.mean_accepted_quality == 0.15
+    assert comparison.candidate.mean_accepted_quality == 0.15
+    assert comparison.eligible
+    assert comparison.reasons == ()
 
-    assert comparison.baseline.mean_accepted_quality == pytest.approx(0.15)
-    assert comparison.candidate.mean_accepted_quality == pytest.approx(0.15)
-    assert "candidate_quality_regression" not in comparison.reasons
+
+def test_rounded_equal_quality_still_checks_minimum_and_regression() -> None:
+    comparison = compare_evaluations(
+        _numeric_batch("v1", qualities=(1.0, 1.0)),
+        _numeric_batch("v2", qualities=(1.0, 0.9999999999999999)),
+        _eligible_policy(minimum_candidate_accepted_quality=1.0),
+    )
+    assert comparison.reasons == (
+        "candidate_quality_regression",
+        "candidate_quality_below_minimum",
+    )
 
 
 def test_mean_latency_of_large_finite_values_remains_finite() -> None:
-    baseline = _cost_batch("v1", (0.0, 0.0), accepted_count=2, budget=1.0)
-    baseline = baseline.model_copy(
-        update={
-            "results": tuple(
-                result.model_copy(update={"latency_ms": 1e308})
-                for result in baseline.results
-            )
-        }
+    comparison = compare_evaluations(
+        _numeric_batch("v1", latency_ms=1e308),
+        _numeric_batch("v2", latency_ms=1e308),
+        _eligible_policy(),
     )
-    candidate = _cost_batch("v2", (0.0, 0.0), accepted_count=2, budget=1.0)
-    candidate = candidate.model_copy(
-        update={
-            "results": tuple(
-                result.model_copy(update={"latency_ms": 1e308})
-                for result in candidate.results
-            )
-        }
-    )
-
-    comparison = compare_evaluations(baseline, candidate, _eligible_policy())
-
     assert comparison.baseline.mean_latency_ms == 1e308
     assert comparison.candidate.mean_latency_ms == 1e308
