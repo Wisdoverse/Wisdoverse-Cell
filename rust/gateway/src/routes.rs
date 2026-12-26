@@ -2037,14 +2037,17 @@ mod tests {
             ("leading_user_space", open_id, " ou_chat_user"),
             ("trailing_user_space", open_id, "ou_chat_user\t"),
             ("anonymous_user", open_id, "AnOnYmOuS"),
+            ("unknown_user", open_id, "UnKnOwN"),
             ("empty_chat", chat_id, ""),
             ("leading_chat_space", chat_id, "\toc_chat"),
             ("trailing_chat_space", chat_id, "oc_chat "),
             ("anonymous_chat", chat_id, "ANONYMOUS"),
+            ("unknown_chat", chat_id, "uNkNoWn"),
             ("empty_message", message_id, ""),
             ("leading_message_space", message_id, " msg_leading_space"),
             ("trailing_message_space", message_id, "msg_trailing_space\t"),
             ("anonymous_message", message_id, "aNoNyMoUs"),
+            ("unknown_message", message_id, "UnKnOwN"),
         ];
         let mut forwarded = Vec::new();
         let mut deliveries = Vec::new();
