@@ -1,5 +1,6 @@
 "use client";
 
+import Decimal from "decimal.js-light";
 import { useCallback, useMemo, useState } from "react";
 import useSWR from "swr";
 
@@ -60,6 +61,9 @@ const OPEN_WORK_STATUSES: WorkItemStatus[] = [
   "awaiting_approval",
   "failed",
 ];
+const BUDGET_USAGE_LIMIT = 50;
+// Match BudgetAmount's precision across the full range of finite USD charges.
+const BudgetDecimal = Decimal.clone({ precision: 660 });
 
 export function withIdempotencyKey(
   payload: ControlPlaneWorkItemRunRequest,
@@ -95,6 +99,15 @@ export function summarizeControlPlaneWorkbench(input: {
   const workItems = input.workItems?.work_items ?? [];
   const approvals = input.approvals?.approvals ?? [];
   const usage = input.budgetUsage?.usage ?? [];
+  const charges = new Map<string, number>();
+  for (const item of usage) {
+    const executionId = item.metadata.execution_id;
+    const key =
+      typeof executionId === "string" && executionId.trim()
+        ? JSON.stringify(["execution", item.company_id, item.run_id, executionId])
+        : JSON.stringify(["usage", item.usage_id]);
+    charges.set(key, Math.max(charges.get(key) ?? item.cost_usd, item.cost_usd));
+  }
 
   return {
     goalCount: input.goals?.total ?? input.goals?.goals.length ?? 0,
@@ -102,7 +115,15 @@ export function summarizeControlPlaneWorkbench(input: {
     pendingApprovalCount: approvals.filter(
       (approval) => approval.status === "pending",
     ).length,
-    costUsd: usage.reduce((total, item) => total + item.cost_usd, 0),
+    costUsd: charges.size
+      ? [...charges.values()]
+          .reduce((total, cost) => total.plus(String(cost)), new BudgetDecimal(0))
+          .toString()
+      : null,
+    costIsEstimate: usage.some(
+      ({ metadata }) => metadata.charged_ceiling === true || metadata.cost_is_estimate === true,
+    ),
+    costMayBePartial: usage.length >= BUDGET_USAGE_LIMIT,
   };
 }
 
@@ -191,8 +212,14 @@ export function useControlPlaneWorkbench() {
 
   const budgetUsageQuery = useSWR<ControlPlaneBudgetUsageListResponse>(
     activeRunId ? ["control-plane-budget-usage", activeRunId] : null,
-    () => listControlPlaneBudgetUsage({ run_id: activeRunId, limit: 50 }),
+    () =>
+      listControlPlaneBudgetUsage({ run_id: activeRunId, limit: BUDGET_USAGE_LIMIT }),
+    { keepPreviousData: false },
   );
+  const budgetUsage =
+    activeRunId && !budgetUsageQuery.isLoading && !budgetUsageQuery.error
+      ? budgetUsageQuery.data
+      : undefined;
 
   const timelineQuery = useSWR<ControlPlaneTimelineResponse>(
     activeRunId ? ["control-plane-timeline", activeRunId] : null,
@@ -434,7 +461,7 @@ export function useControlPlaneWorkbench() {
     goals: goalsQuery.data,
     workItems: workItemsQuery.data,
     approvals: approvalsQuery.data,
-    budgetUsage: budgetUsageQuery.data,
+    budgetUsage,
   });
 
   return {
@@ -447,7 +474,7 @@ export function useControlPlaneWorkbench() {
     evolutionProposals:
       evolutionProposalsQuery.data?.evolution_proposals ?? [],
     approvals: approvalsQuery.data?.approvals ?? [],
-    budgetUsage: budgetUsageQuery.data?.usage ?? [],
+    budgetUsage: budgetUsage?.usage ?? [],
     timeline: timelineQuery.data?.timeline ?? [],
     selectedGoal,
     selectedWorkItem,

@@ -122,6 +122,12 @@ test("recovers a failed run and closes work only after a persisted artifact acce
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(workItemButton.getByText(ownerAgentId, { exact: true })).toBeVisible();
 
+  const overlappingPolicy = await page.request.post("/api/operator/control-plane/budgets/policies", {
+    headers: { origin: browserOrigin },
+    data: { company_id: companyId, scope: "goal", scope_id: goalId, period: "total", limit_usd: 10 },
+  });
+  expect(overlappingPolicy.status()).toBe(201);
+  const { budget_id: goalBudgetId } = await overlappingPolicy.json();
   await retryButton.click();
   await page.getByRole("tab", { name: "Artifacts" }).click();
   const successfulEvidence = page.getByText(`Run evidence for ${ownerAgentId}`, { exact: true });
@@ -186,9 +192,20 @@ test("recovers a failed run and closes work only after a persisted artifact acce
     `/api/operator/control-plane/budgets/usage?run_id=${encodeURIComponent(runId)}&limit=100`,
   );
   expect(usageResponse.status()).toBe(200);
-  const usage = await usageResponse.json();
-  expect(usage.usage.length).toBeGreaterThan(0);
-  expect(usage.usage.some((item: { run_id: string; cost_usd: number }) => item.run_id === runId && item.cost_usd > 0)).toBeTruthy();
+  const { usage } = await usageResponse.json();
+  expect(usage).toHaveLength(2);
+  const [first, second] = usage;
+  expect(first.metadata.execution_id).toBeTruthy();
+  expect(first.budget_id).not.toBe(second.budget_id);
+  expect([first.budget_id, second.budget_id]).toContain(goalBudgetId);
+  for (const charge of usage) {
+    expect(charge).toMatchObject({
+      run_id: runId, cost_usd: 0.02, metadata: { execution_id: first.metadata.execution_id },
+    });
+  }
+  const costSummary = page.getByText("Selected run budget usage", { exact: true }).locator("..");
+  await expect(costSummary.getByText("$0.02", { exact: true })).toBeVisible();
+  await expect(costSummary).not.toContainText("$0.04");
 
   const timelineResponse = await page.request.get(
     `/api/operator/control-plane/timeline?run_id=${encodeURIComponent(runId)}&limit=100`,

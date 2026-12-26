@@ -183,6 +183,9 @@ company operations as well as software delivery.
 - [Execution budget checks](../evidence/control-plane-command-connections.md#execution-budget-totals)
   include current-period charges and every active reservation.
   At the exact limit, changing the order of charges preserves the decision.
+- [Selected run budget usage](../runbooks/product-governance.md#check-selected-run-budget-usage)
+  counts each execution once across policies and flags estimates and potentially incomplete pages.
+  The workbench distinguishes missing data, measured zero and positive charges below $0.000001.
 - [Run evidence](../evidence/control-plane-command-connections.md#run-evidence-at-equal-timestamps)
   uses a stable ID order when timestamps tie. The limit stays at 100 rows
   per list. Existing artifacts keep their original hashes.

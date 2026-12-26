@@ -221,7 +221,9 @@ function buildWorkbenchState(): ControlPlaneWorkbenchState {
       goalCount: 1,
       openWorkCount: 1,
       pendingApprovalCount: 0,
-      costUsd: 0,
+      costUsd: "0",
+      costIsEstimate: false,
+      costMayBePartial: false,
     },
     isLoading: false,
     isEvidenceLoading: false,
@@ -309,7 +311,8 @@ describe("ControlPlaneWorkbenchPage", () => {
     useControlPlaneWorkbenchMock.mockReturnValue(buildWorkbenchState());
   });
 
-  it("renders goal, work, and timeline lineage from the control-plane hook", () => {
+  it("renders goal, work, and timeline lineage from the control-plane hook", async () => {
+    const user = userEvent.setup();
     render(<ControlPlaneWorkbenchPage />);
 
     expect(screen.getAllByText("Goal Alpha").length).toBeGreaterThan(0);
@@ -318,6 +321,32 @@ describe("ControlPlaneWorkbenchPage", () => {
     expect(screen.getAllByText("statusLabels.succeeded").length).toBeGreaterThan(0);
     expect(screen.getByText("control-plane workbench")).toBeInTheDocument();
     expect(screen.getAllByText("statusLabels.pending").length).toBeGreaterThan(0);
+
+    await user.click(screen.getByRole("tab", { name: "runs" }));
+    expect(screen.getByRole("cell", { name: "$0.12" })).toBeVisible();
+  });
+
+  it.each([
+    ["no usage", null, false, false, /No data/],
+    ["measured zero", "0", false, false, /(?<!<)\$0\.00(?!\d)/],
+    ["measured sub-micro usage", "2.5e-7", false, false, /<\$0\.000001/],
+    ["measured near-micro usage", "9.9e-7", false, false, /<\$0\.000001/],
+    ["measured minimum usage", "5e-324", false, false, /<\$0\.000001/],
+    ["measured micro usage", "0.000001", false, false, /(?<!<)\$0\.000001(?!\d)/],
+    ["exactly half a micro above", "0.0001145", false, false, /\$0\.000115(?!\d)/],
+    ["just below the floor", "9.99999999999999999e-7", false, false, /<\$0\.000001/],
+    ["just below a half micro", "0.000114499999999999999999", false, false, /\$0\.000114(?!\d)/],
+    ["beyond binary range", "3.5953862697246314e+308", false, false, /\$3\.5953862697246314e\+308/],
+    ["measured fractional usage", "0.025639", false, false, /\$0\.025639(?!\d)/],
+    ["estimated partial usage", "0.03", true, true, /\$0\.03.*Estimate.*May be partial/],
+  ] as const)("shows %s for the selected run", (_label, costUsd, costIsEstimate, costMayBePartial, expected) => {
+    const state = buildWorkbenchState();
+    state.summary = { ...state.summary, costUsd, costIsEstimate, costMayBePartial };
+    useControlPlaneWorkbenchMock.mockReturnValue(state);
+    render(<ControlPlaneWorkbenchPage />, englishMessages);
+    const metric = screen.getByText("Selected run budget usage", { exact: true }).parentElement;
+    expect(metric).toHaveTextContent(expected);
+    if (costUsd === null) expect(metric).not.toHaveTextContent(/\$\d/);
   });
 
   it("exposes durable approval actions from the evidence panel", async () => {
