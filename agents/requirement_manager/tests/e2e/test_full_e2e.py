@@ -106,11 +106,15 @@ class TestCompleteRequirementLifecycle:
         assert conflict_result["relation"] in ["new", "update", "duplicate", "conflict"]
 
         # 5. Confirm requirement.
-        resp = await client.put(f"/api/requirements/{req_id}/confirm", json={
-            "confirmed_by": "产品经理"
-        })
+        reviewer = "产品经理"
+        resp = await client.put(
+            f"/api/requirements/{req_id}/confirm", json={"confirmed_by": reviewer}
+        )
         assert resp.status_code == 200
-        assert resp.json()["status"] == "CONFIRMED"
+        confirmed = resp.json()
+        assert confirmed["id"] == req_id
+        assert confirmed["status"] == "confirmed"
+        assert confirmed["confirmed_by"] == reviewer
 
         # 6. Export PRD.
         resp = await client.get("/api/export/prd", params={
