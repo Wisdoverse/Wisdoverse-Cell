@@ -19,7 +19,7 @@ from .audit_event_store import SqlAlchemyControlPlaneAuditEventStore
 from .budget_store import (
     SqlAlchemyControlPlaneBudgetStore,
     accumulate_budget_groups,
-    accumulate_open_execution_reservations,
+    accumulate_outstanding_budget_amounts,
 )
 from .domain.agent_wakeup_adapter import (
     SCHEDULED_HEARTBEAT,
@@ -512,7 +512,7 @@ class SqlAlchemyExecutionGovernanceStore:
             .group_by(usage.budget_id, usage.cost_usd)
         )
         await accumulate_budget_groups(self._session, charges, totals)
-        await accumulate_open_execution_reservations(self._session, totals)
+        await accumulate_outstanding_budget_amounts(self._session, totals)
         return totals
 
     async def _heartbeat_review(

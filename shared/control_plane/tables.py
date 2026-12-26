@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     DateTime,
     Float,
     ForeignKey,
@@ -344,6 +345,68 @@ class BudgetUsageTable(ControlPlaneBase):
             "run_id",
             postgresql_where=run_id.is_not(None),
             sqlite_where=run_id.is_not(None),
+        ),
+    )
+
+
+class BudgetHoldTable(ControlPlaneBase):
+    __tablename__ = "control_plane_budget_holds"
+
+    attempt_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    company_id: Mapped[str] = mapped_column(
+        String(48), ForeignKey("control_plane_companies.company_id"), nullable=False
+    )
+    budget_id: Mapped[str] = mapped_column(
+        String(48), ForeignKey("control_plane_budget_policies.budget_id"), nullable=False
+    )
+    estimated_cost_usd: Mapped[float] = mapped_column(Float, nullable=False)
+    model: Mapped[str] = mapped_column(String(128))
+    source_agent_id: Mapped[str] = mapped_column(String(64))
+    run_id: Mapped[str | None] = mapped_column(
+        String(48), ForeignKey("control_plane_agent_runs.run_id")
+    )
+    trace_id: Mapped[str | None] = mapped_column(String(96))
+    state: Mapped[str] = mapped_column(String(16))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    terminal_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    usage_id: Mapped[str | None] = mapped_column(
+        String(48), ForeignKey("control_plane_budget_usage.usage_id")
+    )
+    operator_id: Mapped[str | None] = mapped_column(String(128))
+    reason: Mapped[str | None] = mapped_column(Text)
+    evidence_ref: Mapped[str | None] = mapped_column(Text)
+
+    __table_args__ = (
+        UniqueConstraint("usage_id", name="uq_budget_hold_usage"),
+        CheckConstraint(
+            "estimated_cost_usd >= 0 AND estimated_cost_usd <= 1.7976931348623157e308",
+            name="ck_budget_hold_amount",
+        ),
+        CheckConstraint(
+            "(state = 'open' AND terminal_at IS NULL AND usage_id IS NULL AND operator_id IS NULL)"
+            " OR (state = 'charged' AND terminal_at IS NOT NULL AND usage_id IS NOT NULL)"
+            " OR (state = 'released' AND terminal_at IS NOT NULL AND usage_id IS NULL"
+            " AND operator_id IS NOT NULL)",
+            name="ck_budget_hold_state",
+        ),
+        CheckConstraint(
+            "(operator_id IS NULL AND reason IS NULL AND evidence_ref IS NULL)"
+            " OR (operator_id IS NOT NULL AND reason IS NOT NULL AND evidence_ref IS NOT NULL)",
+            name="ck_budget_hold_reconciliation",
+        ),
+        Index(
+            "ix_budget_holds_open_policy",
+            "budget_id",
+            postgresql_where=state == "open",
+            sqlite_where=state == "open",
+        ),
+        Index(
+            "ix_budget_holds_open_company",
+            "company_id",
+            "created_at",
+            "attempt_id",
+            postgresql_where=state == "open",
+            sqlite_where=state == "open",
         ),
     )
 

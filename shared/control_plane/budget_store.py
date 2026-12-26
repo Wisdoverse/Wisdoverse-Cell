@@ -28,7 +28,7 @@ from .models import (
     CompanyContext,
 )
 from .store_utils import model_values, now_utc, to_db_value
-from .tables import BudgetPolicyTable, BudgetUsageTable, CompanyContextTable
+from .tables import BudgetHoldTable, BudgetPolicyTable, BudgetUsageTable, CompanyContextTable
 
 
 async def accumulate_budget_groups(
@@ -55,7 +55,7 @@ async def accumulate_budget_groups(
         await result.close()
 
 
-async def accumulate_open_execution_reservations(
+async def accumulate_outstanding_budget_amounts(
     session: AsyncSession, totals: dict[str, Decimal | None]
 ) -> None:
     reservation = ExecutionReservationTable
@@ -65,6 +65,14 @@ async def accumulate_open_execution_reservations(
         .group_by(reservation.budget_id, reservation.amount_usd)
     )
     await accumulate_budget_groups(session, held, totals)
+
+    hold = BudgetHoldTable
+    call_holds = (
+        select(hold.budget_id, hold.estimated_cost_usd, func.count())
+        .where(hold.budget_id.in_(totals), hold.state == "open")
+        .group_by(hold.budget_id, hold.estimated_cost_usd)
+    )
+    await accumulate_budget_groups(session, call_holds, totals)
 
 
 class SqlAlchemyControlPlaneBudgetStore(ControlPlaneBudgetStore):
@@ -201,6 +209,20 @@ class SqlAlchemyControlPlaneBudgetStore(ControlPlaneBudgetStore):
         period: BudgetPeriod | str,
         scope_id: str | None = None,
     ) -> BudgetPolicy | None:
+        policies = await self.find_active_budget_policies(
+            company_id=company_id, scope=scope, scope_id=scope_id, period=period, limit=1
+        )
+        return policies[0] if policies else None
+
+    async def find_active_budget_policies(
+        self,
+        *,
+        company_id: CompanyId,
+        scope: BudgetScope | str,
+        period: BudgetPeriod | str,
+        scope_id: str | None,
+        limit: int,
+    ) -> list[BudgetPolicy]:
         query = select(BudgetPolicyTable).where(
             BudgetPolicyTable.company_id == company_id,
             BudgetPolicyTable.scope == to_db_value(scope),
@@ -214,11 +236,10 @@ class SqlAlchemyControlPlaneBudgetStore(ControlPlaneBudgetStore):
 
         result = await self._session.execute(
             query.order_by(BudgetPolicyTable.created_at.desc())
-            .limit(1)
+            .limit(limit)
             .execution_options(populate_existing=True)
         )
-        row = result.scalar_one_or_none()
-        return budget_policy_record(row) if row is not None else None
+        return [budget_policy_record(row) for row in result.scalars().all()]
 
     async def record_budget_usage(self, usage: BudgetUsage) -> BudgetUsage:
         aggregate = BudgetUsageAggregate.for_recording(usage)

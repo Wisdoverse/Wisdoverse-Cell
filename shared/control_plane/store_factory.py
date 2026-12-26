@@ -31,6 +31,7 @@ if TYPE_CHECKING:
     from .artifact_store import SqlAlchemyControlPlaneArtifactStore
     from .audit_event_store import SqlAlchemyControlPlaneAuditEventStore
     from .audit_timeline_store import SqlAlchemyControlPlaneAuditTimelineStore
+    from .budget_guard_store import SqlAlchemyControlPlaneBudgetGuardStore
     from .budget_store import SqlAlchemyControlPlaneBudgetStore
     from .company_store import SqlAlchemyControlPlaneCompanyStore
     from .decision_store import SqlAlchemyControlPlaneDecisionStore
@@ -138,6 +139,12 @@ class ControlPlaneStores:
         from .event_outbox_store import SqlAlchemyControlPlaneEventOutboxStore
 
         return SqlAlchemyControlPlaneEventOutboxStore(self._session)
+
+    @property
+    def budget_guard(self) -> "SqlAlchemyControlPlaneBudgetGuardStore":
+        from .budget_guard_store import SqlAlchemyControlPlaneBudgetGuardStore
+
+        return SqlAlchemyControlPlaneBudgetGuardStore(self._session)
 
     @property
     def budgets(self) -> "SqlAlchemyControlPlaneBudgetStore":
