@@ -8,7 +8,7 @@ from decimal import Decimal, localcontext
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.expression import ScalarSelect
 
@@ -19,7 +19,9 @@ from .audit_event_store import SqlAlchemyControlPlaneAuditEventStore
 from .budget_store import (
     SqlAlchemyControlPlaneBudgetStore,
     accumulate_budget_groups,
-    accumulate_outstanding_budget_amounts,
+    accumulate_execution_reservations,
+    budget_charge_groups,
+    open_call_hold_groups,
 )
 from .domain.agent_wakeup_adapter import (
     SCHEDULED_HEARTBEAT,
@@ -499,20 +501,16 @@ class SqlAlchemyExecutionGovernanceStore:
         totals: dict[str, Decimal | None] = dict.fromkeys(
             (policy.budget_id for policy in policies), Decimal(0)
         )
-        charges = (
-            select(usage.budget_id, usage.cost_usd, func.count())
-            .where(
-                or_(
-                    *(
-                        and_(usage.budget_id.in_(ids), usage.created_at >= start)
-                        for start, ids in windows.items()
-                    )
+        charges = budget_charge_groups(
+            or_(
+                *(
+                    and_(usage.budget_id.in_(ids), usage.created_at >= start)
+                    for start, ids in windows.items()
                 )
             )
-            .group_by(usage.budget_id, usage.cost_usd)
         )
-        await accumulate_budget_groups(self._session, charges, totals)
-        await accumulate_outstanding_budget_amounts(self._session, totals)
+        await accumulate_budget_groups(self._session, charges.union_all(open_call_hold_groups(totals)), totals)
+        await accumulate_execution_reservations(self._session, totals)
         return totals
 
     async def _heartbeat_review(
