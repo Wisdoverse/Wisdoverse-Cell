@@ -113,8 +113,9 @@ exposure but do not establish native executor conformance or certify a runtime.
 The gateway acknowledges receipt before the turn finishes.
 It admits up to 16 concurrent turns per process and drops excess turns.
 The overall timeout is 40 seconds. The Chat Agent request has a 30-second timeout.
-The gateway rejects responses above 32 KiB and limits displayed replies to 4 KiB at a UTF-8 boundary.
-It follows no redirects and does not retry failed turns.
+The gateway rejects Chat Agent responses above 32 KiB and limits displayed replies to 4 KiB at a UTF-8 boundary.
+Both the Chat Agent client and the Feishu client disable redirects and automatic retries.
+The Feishu client requires HTTP 2xx and a successful platform response for token requests, messages and replies.
 The gateway keeps a short session cache separate from the Chat Agent transcript.
 
 The five-minute message claim precedes the model call.

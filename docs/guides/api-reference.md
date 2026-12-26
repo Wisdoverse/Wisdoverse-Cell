@@ -529,6 +529,9 @@ Follow the [recovery procedure](../runbooks/product-governance.md#recover-an-app
 | `POST` | `/webhook/feishu`, `/api/feishu/webhook` | Receive Feishu callbacks at the Rust gateway |
 
 The Rust gateway sends only signed private user text to the Chat Agent after checking for requirement commands.
+The gateway removes leading Feishu mention tokens from private chat text.
+It excludes slash commands and recognized requirement commands from the normalized text sent to the model.
+Stripping a mention cannot activate a command.
 The gateway requires a nonempty user ID, chat ID and message ID without surrounding whitespace.
 It rejects the reserved values `anonymous` and `unknown` regardless of letter case.
 The [private reply](../runbooks/product-governance.md#verify-private-feishu-replies) goes to the verified user's `open_id`.
