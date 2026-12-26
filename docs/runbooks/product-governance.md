@@ -520,6 +520,7 @@ Preserve the previous run and review history.
 ### Inspect executor evidence
 
 The workbench can preview a matching HTTP or process result in **Artifacts**.
+This includes local Codex and Claude adapters that return v1 process results.
 It checks the linked work, run, executor and walkthrough before showing values.
 Conflicting identifiers suppress the preview.
 The server checks the stored hashes when you submit a review.
@@ -532,7 +533,12 @@ The server checks the stored hashes when you submit a review.
 
 The preview displays supported `artifact://reports/` references as plain text.
 It omits raw output, nested fields and arbitrary links.
-A missing preview does not establish that the executor produced no evidence.
+Inspect the original artifact when the preview is unavailable.
+Legacy process summaries can contain raw output and stay hidden.
+
+You can switch work items while a review is pending.
+Return to the original work item to check its progress or error.
+A late response preserves your current selection.
 
 ### Synthetic operating report
 

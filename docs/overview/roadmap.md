@@ -179,6 +179,7 @@ company operations as well as software delivery.
 - The [executor preview](../runbooks/product-governance.md#inspect-executor-evidence)
   shows supported counts and report references from matching HTTP and process results.
   The operator can open the business summary and inspect additional evidence separately.
+  Concurrent reviews keep progress and errors with the original work item.
 - [Execution budget checks](../evidence/control-plane-command-connections.md#execution-budget-totals)
   include current-period charges and every active reservation.
   At the exact limit, changing the order of charges preserves the decision.
