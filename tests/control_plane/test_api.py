@@ -21,6 +21,11 @@ from shared.control_plane.api import create_control_plane_router
 from shared.control_plane.approval_gate import ApprovalGate, ApprovalRequiredError
 from shared.control_plane.approval_use_cases import resolve_approval
 from shared.control_plane.domain.agent_wakeup_adapter import canonical_heartbeat_slot
+from shared.control_plane.domain.lifecycle.agent_run_lifecycle import (
+    complete_agent_wakeup_run,
+    start_agent_wakeup_run,
+)
+from shared.control_plane.domain.parent_delivery import verify_intake
 from shared.control_plane.evolution_proposal_use_cases import (
     EvolutionProposalApprovalNotFoundError,
     apply_approval_resolution_event_to_linked_proposal,
@@ -44,7 +49,7 @@ from shared.control_plane.models import (
     WorkItem,
 )
 from shared.control_plane.store_factory import ControlPlaneStores
-from shared.control_plane.tables import ApprovalRequestTable
+from shared.control_plane.tables import AgentRunTable, ApprovalRequestTable
 from shared.middleware import internal_auth as _internal_auth_mod
 from shared.schemas.event import EventTypes, event_from_outbox_row
 
@@ -2581,10 +2586,44 @@ async def native_wbs_review(
     work_item = await stores.work_items.create_work_item(WorkItem(
         company_id=_REVIEW_COMPANY, goal_id=goal.goal_id, title="Export workflow",
     ))
-    run = await stores.agent_runs.create_agent_run(AgentRun(
-        company_id=_REVIEW_COMPANY, goal_id=goal.goal_id, work_item_id=work_item.work_item_id,
-        agent_id="pjm-agent", status=AgentRunStatus.SUCCEEDED,
-    ))
+    requirement_manager = AgentRole(
+        company_id=_REVIEW_COMPANY, agent_id="requirement-manager",
+        display_name="Requirement Manager", adapter_type="http",
+    )
+    lineage = {
+        "goal_id": goal.goal_id,
+        "work_item_id": work_item.work_item_id,
+        "trace_id": "trace-wbs-intake",
+    }
+    intake = await start_agent_wakeup_run(
+        stores.agent_operations, requirement_manager, input_payload={"action": "ingest"},
+        actor_id=_REVIEW_ACTOR, trigger="work_item_run", **lineage,
+    )
+    run_id = intake.run.run_id
+    intake_hash = "b" * 64
+    await complete_agent_wakeup_run(
+        stores.agent_operations, requirement_manager, run_id=run_id, input_event=intake.input_event,
+        output={
+            "status": "recorded",
+            "adapter": "http",
+            "native_request_hash": intake_hash,
+            "response": {"executor_receipt": {
+                **lineage,
+                "company_id": _REVIEW_COMPANY,
+                "run_id": run_id,
+                "agent_id": requirement_manager.agent_id,
+                "runtime_id": requirement_manager.agent_id,
+                "request_hash": intake_hash,
+            }},
+        },
+        actor_id=_REVIEW_ACTOR, trigger="work_item_run", **lineage,
+    )
+    run = await stores.agent_runs.get_agent_run(run_id)
+    assert run is not None
+    verified = verify_intake(
+        run, company_id=_REVIEW_COMPANY, goal_id=goal.goal_id, work_item_id=work_item.work_item_id,
+    )
+    assert verified["trace_id"] == lineage["trace_id"]
     review = await stores.approvals.request_approval(ApprovalRequest(
         company_id=_REVIEW_COMPANY,
         category=ApprovalCategory.CUSTOMER,
@@ -2597,9 +2636,8 @@ async def native_wbs_review(
         affected_resources=[
             "openproject:project:71", "openproject:wp:902", f"pjm:wbs:sha256:{_WBS_INTENT_HASH}",
         ],
-        run_id=run.run_id,
-        work_item_id=work_item.work_item_id,
-        goal_id=goal.goal_id,
+        run_id=run_id,
+        **lineage,
         metadata={"native_wbs_review": {
             "version": 1,
             "project_id": 71,
@@ -2669,6 +2707,7 @@ async def test_operator_confirms_native_wbs_review(
     "bare", "wrong_digest", "missing_snapshot", "unsupported", "mixed", "malformed",
     "tampered_project", "tampered_resources", "wrong_requester", "wrong_source",
     "wrong_category", "wrong_action", "padded_action", "missing_lineage", "consumed", "fallback", "expired",
+    "wrong_run_owner", "failed_intake", "missing_receipt", "nonobject_receipt", "wrong_trace", "wrong_work_item",
 ])
 async def test_native_wbs_review_denies_invalid_confirmation(
     native_wbs_review: tuple[AsyncClient, ApprovalRequest], db_session: AsyncSession,
@@ -2704,9 +2743,29 @@ async def test_native_wbs_review_denies_invalid_confirmation(
         "wrong_action": {"proposed_action": "Update work package"},
         "padded_action": {"proposed_action": f"{review.proposed_action} "},
         "missing_lineage": {"run_id": None},
+        "wrong_trace": {"trace_id": "trace-other-intake"},
         "expired": {"expires_at": datetime.now(UTC) - timedelta(seconds=1)},
     }.get(case, {}).items():
         setattr(row, key, value)
+    if case in ("wrong_run_owner", "failed_intake", "missing_receipt", "nonobject_receipt"):
+        run = await db_session.get(AgentRunTable, review.run_id)
+        assert run is not None
+        if case == "wrong_run_owner":
+            run.agent_id = "pjm-agent"
+        elif case == "failed_intake":
+            run.status = AgentRunStatus.FAILED.value
+        else:
+            response = run.output_events[-1]["payload"]["output"]["response"]
+            if case == "missing_receipt":
+                del response["executor_receipt"]
+            else:
+                response["executor_receipt"] = "invalid-receipt"
+            flag_modified(run, "output_events")
+    if case == "wrong_work_item":
+        other_work_item = await ControlPlaneStores(db_session).work_items.create_work_item(WorkItem(
+            company_id=review.company_id, goal_id=review.goal_id, title="Other export workflow",
+        ))
+        row.work_item_id = other_work_item.work_item_id
     await db_session.commit()
     if case == "malformed":
         await db_session.refresh(row, ["metadata_json"])
@@ -2729,6 +2788,7 @@ async def test_native_wbs_review_denies_invalid_confirmation(
     pending, = (await client.get("approvals", params={"status": "pending"})).json()["approvals"]
     assert pending["approval_id"] == approval_id
     assert pending["resolved_by"] is None
+    assert pending["resolved_at"] is None
     assert "reviewed_intent_hash" not in pending["metadata"]
     audit, = await _approval_audits(client, approval_id)
     assert audit["action"] == "approval.review_denied"
