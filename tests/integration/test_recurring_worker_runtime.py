@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import signal
 import socket
 import sys
@@ -256,6 +257,7 @@ async def _executor(directory: Path, release: asyncio.Event) -> AsyncIterator[st
         assert request.headers["X-Executor-Contract"] == "1.0"
         assert request.headers["Idempotency-Key"] == contract.run_id
         assert contract.company_id == COMPANY and contract.agent_id == ROLE
+        assert contract.action == "wakeup"
         assert contract.max_cost_usd == CEILING
         assert contract.work_item_id is None
         report = {"run_id": contract.run_id, "input": contract.input, "report": "Operating report"}
@@ -336,9 +338,10 @@ async def _wait_for_wall_clock(timestamp: str) -> None:
         await asyncio.sleep(wait)
 
 
-async def _approve(runtime: Runtime, api_url: str, approval_id: str) -> None:
+async def _approve(runtime: Runtime, api_url: str, approval: dict) -> None:
     response = await runtime.request(
-        api_url, "POST", f"/approvals/{approval_id}/approve", json={}
+        api_url, "POST", f"/approvals/{approval['approval_id']}/approve",
+        json={"reviewed_intent_hash": approval["metadata"]["execution_intent_hash"]},
     )
     assert response.status_code == 200, response.text
 
@@ -368,6 +371,40 @@ async def test_real_workers_preserve_heartbeat_approval_and_effect_across_restar
             assert first_approval["requested_by"] == WORKER_ACTOR
             assert not runtime.effects
             assert not await _read_list(runtime, api_url, "/budgets/usage", "usage")
+            approval_id = first_approval["approval_id"]
+            review_path = f"/approvals/{approval_id}/approve"
+            missing = await runtime.request(api_url, "POST", review_path, json={})
+            assert missing.status_code == 409, missing.text
+            assert missing.json()["detail"] == "heartbeat_review_mismatch"
+            await _wait_for_tick(*first_worker, after_ns=first_worker[1].stat().st_mtime_ns)
+            assert await _read_list(runtime, api_url, "/approvals", "approvals") == [first_approval]
+            assert not await _read_list(runtime, api_url, "/runs", "runs")
+            assert not runtime.effects
+
+            assert first_approval["company_id"] == COMPANY
+            assert first_approval["source_agent_id"] == ROLE
+            first_metadata = first_approval["metadata"]
+            assert type(first_metadata["heartbeat_review_version"]) is int
+            first_hash = first_metadata["execution_intent_hash"]
+            assert re.fullmatch(r"[0-9a-f]{64}", first_hash)
+            first_input = first_metadata["reviewed_parameters"]
+            first_slot = datetime.fromisoformat(first_input["scheduled_at"])
+            assert first_slot.timestamp() % HEARTBEAT_SECONDS == 0
+            assert first_input == {
+                "trigger": "heartbeat",
+                "scheduled_at": first_slot.astimezone(UTC).isoformat(),
+                "heartbeat_interval_seconds": HEARTBEAT_SECONDS,
+            }
+            assert first_metadata == {
+                "execution_namespace": "scheduled_heartbeat",
+                "heartbeat_review_version": 1,
+                "reviewed_action": "wakeup",
+                "reviewed_adapter_type": "http",
+                "cost_ceiling_usd": f"{CEILING:.6f}",
+                "execution_key": f"heartbeat:{ROLE}:{HEARTBEAT_SECONDS}:{int(first_slot.timestamp())}",
+                "execution_intent_hash": first_hash,
+                "reviewed_parameters": first_input,
+            }
 
     await _wait_for_wall_clock(first_approval["created_at"])
 
@@ -387,37 +424,44 @@ async def test_real_workers_preserve_heartbeat_approval_and_effect_across_restar
         async def runs() -> list[dict]:
             return await _read_list(runtime, api_url, "/runs", "runs")
 
-        pending_after_restart = await approvals()
-        assert [
-            (row["approval_id"], row["metadata"]["execution_key"])
-            for row in pending_after_restart
-        ] == [(first_approval["approval_id"], first_approval["metadata"]["execution_key"])]
-        assert pending_after_restart[0] == first_approval
+        pending_after_restart, = await approvals()
+        assert pending_after_restart == first_approval
         assert not await runs()
         assert not runtime.effects
 
-        approval_id = first_approval["approval_id"]
         denied = await runtime.request(
-            contender_url, "POST", f"/approvals/{approval_id}/approve", token=WORKER, json={}
+            contender_url, "POST", review_path, token=WORKER,
+            json={"reviewed_intent_hash": first_hash},
         )
         assert denied.status_code == 403
-        await _approve(runtime, api_url, approval_id)
+        wrong_hash = ("1" if first_hash[0] == "0" else "0") + first_hash[1:]
+        wrong = await runtime.request(
+            api_url, "POST", review_path, json={"reviewed_intent_hash": wrong_hash}
+        )
+        assert wrong.status_code == 409, wrong.text
+        assert wrong.json()["detail"] == "heartbeat_review_mismatch"
+        await _wait_for_tick(*restarted, after_ns=restarted[1].stat().st_mtime_ns)
+        assert await approvals() == [first_approval]
+        assert not await runs()
+        assert not runtime.effects
+
+        await _approve(runtime, api_url, pending_after_restart)
         first_run, = await _eventually(
             runs, lambda rows: len(rows) == 1 and rows[0]["status"] == "succeeded",
             reason="Original reviewed heartbeat did not run after rollover",
         )
-        first_input = first_approval["metadata"]["reviewed_parameters"]
         assert runtime.effects == [
             {"run_id": first_run["run_id"], "input": first_input, "report": "Operating report"}
         ]
-        assert set(first_input) == {"trigger", "scheduled_at", "heartbeat_interval_seconds"}
         assert first_run["work_item_id"] is None
         assert first_run["metadata"]["cost_is_estimate"] is False
         assert first_run["cost_usd"] == pytest.approx(COST)
         consumed, = await approvals()
         assert consumed["approval_id"] == approval_id and consumed["run_id"] == first_run["run_id"]
+        assert consumed["status"] == "approved"
         assert consumed["resolved_by"] == OPERATOR_ACTOR
         assert consumed["metadata"]["execution_key"] == first_approval["metadata"]["execution_key"]
+        assert consumed["metadata"]["reviewed_intent_hash"] == first_hash
         usage = await _read_list(runtime, api_url, "/budgets/usage", "usage")
         assert [(row["run_id"], row["cost_usd"]) for row in usage] == [(first_run["run_id"], COST)]
         assert usage[0]["metadata"]["execution_id"] == consumed["metadata"]["consumed_execution_id"]
@@ -430,10 +474,12 @@ async def test_real_workers_preserve_heartbeat_approval_and_effect_across_restar
         later, = [row for row in all_approvals if row["approval_id"] != approval_id]
         assert later["status"] == "pending"
         assert later["metadata"]["execution_key"] != consumed["metadata"]["execution_key"]
+        assert later["metadata"]["execution_intent_hash"] != first_hash
+        assert "reviewed_intent_hash" not in later["metadata"]
         assert later["metadata"]["reviewed_parameters"]["scheduled_at"] > first_input["scheduled_at"]
         assert len(runtime.effects) == 1
 
-        await _approve(runtime, api_url, later["approval_id"])
+        await _approve(runtime, api_url, later)
         all_runs = await _eventually(
             runs, lambda rows: len(rows) == 2 and all(row["status"] == "succeeded" for row in rows),
             reason="Approved later heartbeat did not complete",
