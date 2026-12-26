@@ -177,6 +177,9 @@ company operations as well as software delivery.
 - [Execution budget checks](../evidence/control-plane-command-connections.md#execution-budget-totals)
   include current-period charges and every active reservation.
   At the exact limit, changing the order of charges preserves the decision.
+- [Run evidence](../evidence/control-plane-command-connections.md#run-evidence-at-equal-timestamps)
+  uses a stable ID order when timestamps tie. The limit stays at 100 rows
+  per list. Existing artifacts keep their original hashes.
 - The [native Chromium case](../../frontend/e2e/native-requirement-intake-real-api.spec.ts)
   confirms a requirement, resolves the linked human WBS approval, starts a
   budgeted parent run, inspects the exact released children's evidence,

@@ -64,15 +64,16 @@ class SqlAlchemyControlPlaneApprovalStore(ControlPlaneApprovalStore):
         )
         if status:
             query = query.where(ApprovalRequestTable.status == status)
+        query = query.order_by(ApprovalRequestTable.created_at.desc())
         if run_id:
-            query = query.where(ApprovalRequestTable.run_id == run_id)
+            query = query.where(ApprovalRequestTable.run_id == run_id).order_by(
+                ApprovalRequestTable.approval_id.desc()
+            )
         if trace_id:
             query = query.where(ApprovalRequestTable.trace_id == trace_id)
         if work_item_id:
             query = query.where(ApprovalRequestTable.work_item_id == work_item_id)
-        result = await self._session.execute(
-            query.order_by(ApprovalRequestTable.created_at.desc()).limit(limit)
-        )
+        result = await self._session.execute(query.limit(limit))
         return [approval_request_record(row) for row in result.scalars().all()]
 
     async def resolve_approval(
