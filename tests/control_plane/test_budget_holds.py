@@ -28,7 +28,12 @@ from shared.control_plane.models import (
     CompanyContext,
 )
 from shared.control_plane.store_factory import ControlPlaneStores
-from shared.control_plane.tables import control_plane_metadata
+from shared.control_plane.tables import (
+    BudgetHoldTable,
+    BudgetPolicyTable,
+    ControlPlaneEventOutboxTable,
+    control_plane_metadata,
+)
 from shared.core.identifiers import AgentRunId, BudgetPolicyId, CompanyId
 from shared.schemas.event import EventTypes
 from shared.schemas.event_payloads import BudgetUsageRecordedPayload, validate_event_payload
@@ -103,6 +108,18 @@ async def _reserve(guard: BudgetGuard, attempt_id: str, estimate: float = 0.1, *
     return await guard.reserve(attempt_id=attempt_id, **(facts | overrides))
 
 
+async def _wait_for_blocked_admission(
+    observer: AsyncSession, blocked_pid: int, blocker_pids: set[int], admission: asyncio.Task
+) -> None:
+    while blocker_pids.isdisjoint(
+        await observer.scalar(text("SELECT pg_blocking_pids(:pid)"), {"pid": blocked_pid})
+    ):
+        if admission.done():
+            admission.result()
+            pytest.fail("Admission completed while the company row was locked")
+        await asyncio.sleep(0.01)
+
+
 @pytest.mark.parametrize("commit", [True, False], ids=["commit", "rollback"])
 async def test_postgres_admission_waits_for_company_and_rechecks_other_model_holds(
     postgres_sessions, commit: bool
@@ -119,13 +136,7 @@ async def test_postgres_admission_waits_for_company_and_rechecks_other_model_hol
         )
         try:
             async with asyncio.timeout(10):
-                while writer_pid not in await writer.scalar(
-                    text("SELECT pg_blocking_pids(:pid)"), {"pid": waiter_pid}
-                ):
-                    if contender.done():
-                        contender.result()
-                        pytest.fail("Admission completed while the company row was locked")
-                    await asyncio.sleep(0.01)
+                await _wait_for_blocked_admission(writer, waiter_pid, {writer_pid}, contender)
 
                 first = await _reserve(_guard(writer), "first")
                 assert first is not None and first.budget_id == policy.budget_id
@@ -162,6 +173,94 @@ async def test_postgres_admission_waits_for_company_and_rechecks_other_model_hol
             hold.attempt_id for hold in await guard.list_open_holds(company_id=OTHER_COMPANY)
         ] == ["other"]
         assert await ControlPlaneStores(reader).budgets.list_budget_usage(company_id=COMPANY) == []
+
+
+@pytest.mark.parametrize("commit", [True, False], ids=["commit", "rollback"])
+async def test_postgres_waiting_admissions_use_committed_settlement_and_policy_limit(
+    postgres_sessions, commit: bool
+) -> None:
+    async with postgres_sessions.begin() as session:
+        policy = await _seed(session, limit=0.4)
+        original = await _reserve(_guard(session), "original", 0.4)
+        assert original is not None
+    budget_id = BudgetPolicyId(policy.budget_id)
+
+    async def admit(session: AsyncSession, attempt_id: str):
+        try:
+            hold = await _reserve(_guard(session), attempt_id)
+        except BudgetExceededError as exc:
+            await session.rollback()
+            assert str(exc) == "budget_exceeded"
+            return None
+        assert hold is not None and hold.budget_id == budget_id
+        await session.commit()
+        return hold
+
+    async with (
+        postgres_sessions() as writer,
+        postgres_sessions() as first,
+        postgres_sessions() as second,
+        asyncio.timeout(10),
+        asyncio.TaskGroup() as admissions,
+    ):
+        # Keep the original rows in both SQLAlchemy identity maps during admission.
+        cached_policies = [
+            await session.get(BudgetPolicyTable, budget_id) for session in (first, second)
+        ]
+        assert all(row is not None and row.limit_usd == 0.4 for row in cached_policies)
+        budgets = ControlPlaneStores(writer).budgets
+        assert await budgets.lock_company(COMPANY)
+        pid_query = text("SELECT pg_backend_pid()")
+        writer_pid = await writer.scalar(pid_query)
+        first_pid = await first.scalar(pid_query)
+        second_pid = await second.scalar(pid_query)
+        first_task = admissions.create_task(admit(first, "first"))
+        await _wait_for_blocked_admission(writer, first_pid, {writer_pid}, first_task)
+        second_task = admissions.create_task(admit(second, "second"))
+        await _wait_for_blocked_admission(writer, second_pid, {writer_pid, first_pid}, second_task)
+
+        settlement = await _guard(writer).settle(
+            company_id=COMPANY, attempt_id=original.attempt_id, cost_usd=0.2
+        )
+        assert settlement.applied and settlement.usage is not None
+        await budgets.update_budget_policy(budget_id, limit_usd=0.3)
+        if commit:
+            await writer.commit()
+        else:
+            await writer.rollback()
+
+    admitted = [hold for hold in (first_task.result(), second_task.result()) if hold is not None]
+    assert len(admitted) == int(commit)
+    async with postgres_sessions() as reader:
+        stores = ControlPlaneStores(reader)
+        saved_policy = await stores.budgets.get_budget_policy(budget_id)
+        assert saved_policy is not None and saved_policy.limit_usd == (0.3 if commit else 0.4)
+        open_holds = await _guard(reader).list_open_holds(company_id=COMPANY)
+        assert open_holds == (admitted if commit else [original])
+        assert sum(hold.estimated_cost_usd for hold in open_holds) == (0.1 if commit else 0.4)
+        usages = await stores.budgets.list_budget_usage(company_id=COMPANY)
+        assert usages == ([settlement.usage] if commit else [])
+        charged_query = select(BudgetHoldTable).where(BudgetHoldTable.state == "charged")
+        charged = (await reader.scalars(charged_query)).all()
+        audits = await stores.audit_events.list_audit_events(
+            company_id=COMPANY, target_type="budget_usage"
+        )
+        events = (await reader.scalars(select(ControlPlaneEventOutboxTable))).all()
+        assert len(charged) == len(audits) == len(events) == int(commit)
+        if commit:
+            charge, audit, event, record = charged[0], audits[0], events[0], usages[0]
+            assert charge.attempt_id == "original" and charge.usage_id == record.usage_id
+            assert event.event_type == audit.action == EventTypes.BUDGET_USAGE_RECORDED
+            assert event.schema_version == "1.0" and event.status == "pending"
+            assert event.correlation_id == event.payload["audit_event_id"] == audit.audit_event_id
+            assert event.payload["target_type"] == "budget_usage"
+            assert event.payload["target_id"] == audit.target_id == record.usage_id
+            payload = validate_event_payload(event.event_type, event.payload)
+            assert isinstance(payload, BudgetUsageRecordedPayload)
+            assert payload.company_id == charge.company_id == COMPANY
+            assert payload.budget_id == charge.budget_id == record.budget_id == budget_id
+            assert payload.usage_id == record.usage_id
+            assert payload.cost_usd == record.cost_usd == 0.2
 
 
 @pytest.mark.parametrize("estimate", [0.25, 0.25000000000000006], ids=["exact", "excess"])
