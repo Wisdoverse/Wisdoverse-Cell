@@ -75,7 +75,7 @@ class RequirementMutationWorkflow:
         logger.info(
             "requirement_confirmed",
             requirement_id=str(requirement_id),
-            confirmed_by=confirmed_by,
+            confirmed_by_hash=hash_identifier(confirmed_by),
         )
 
         event = create_requirement_confirmed_event(requirement, confirmed_by)
@@ -311,7 +311,7 @@ class RequirementMutationWorkflow:
                     logger.info(
                         "batch_requirement_confirmed",
                         requirement_id=str(req_id),
-                        confirmed_by=confirmed_by,
+                        confirmed_by_hash=hash_identifier(confirmed_by),
                     )
                 else:
                     results.append(
