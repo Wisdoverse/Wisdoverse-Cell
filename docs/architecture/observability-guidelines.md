@@ -92,8 +92,8 @@ The shared Python logger and the standalone scheduler worker install
 summaries can include user identifiers and query parameters. HTTP Core
 debug messages can include response headers. The filters suppress these
 records at their source. They also suppress urllib3 connection and retry
-debug records. Retry and full-pool warnings keep their category without
-the destination or exception arguments.
+debug records. Redirect, retry and full-pool messages retain their categories without addresses.
+Header parsing and certificate warnings omit header values, certificate details and exception traces.
 
 The filters depend on specific logger names and warning formats.
 Run the [client tests](../../shared/observability/tests/test_privacy.py)
