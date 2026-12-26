@@ -5544,10 +5544,12 @@ def test_evolution_health_check_uses_health_store_port() -> None:
     use_case_source = Path("shared/capabilities/evolution/core/health_use_cases.py").read_text()
     port_source = Path("shared/capabilities/evolution/core/health_ports.py").read_text()
     adapter_source = Path("shared/capabilities/evolution/db/health_store.py").read_text()
+    shared_health_source = Path("shared/db/health.py").read_text()
 
+    assert "async def database_is_ready" in shared_health_source
     assert "class EvolutionHealthStore" in port_source
     assert "SqlAlchemyEvolutionHealthStore" in adapter_source
-    assert 'text("SELECT 1")' in adapter_source
+    assert "database_is_ready(" in adapter_source
     assert "class EvolutionHealthUseCase" in use_case_source
     assert "class EvolutionEventBusHealthPort(Protocol)" in use_case_source
     assert "await self._health_store.is_database_ready()" in use_case_source
@@ -5579,7 +5581,7 @@ def test_analysis_and_sync_health_checks_use_health_store_ports() -> None:
 
     assert "class AnalysisHealthStore(Protocol)" in analysis_port
     assert "SqlAlchemyAnalysisHealthStore" in analysis_adapter
-    assert 'text("SELECT 1")' in analysis_adapter
+    assert "database_is_ready(" in analysis_adapter
     assert "class AnalysisHealthUseCase" in analysis_use_case
     assert "await self._health_store.is_database_ready()" in analysis_use_case
     assert '"event_bus": self._event_bus is not None' in analysis_use_case
@@ -5595,7 +5597,7 @@ def test_analysis_and_sync_health_checks_use_health_store_ports() -> None:
 
     assert "class SyncHealthStore(Protocol)" in sync_port
     assert "SqlAlchemySyncHealthStore" in sync_adapter
-    assert 'text("SELECT 1")' in sync_adapter
+    assert "database_is_ready(" in sync_adapter
     assert "class SyncHealthUseCase" in sync_use_case
     assert "await self._health_store.is_database_ready()" in sync_use_case
     assert "from sqlalchemy import text" not in sync_service
@@ -5622,7 +5624,7 @@ def test_qa_and_pjm_health_checks_use_health_store_ports() -> None:
 
     assert "class QAHealthStore(Protocol)" in qa_port
     assert "SqlAlchemyQAHealthStore" in qa_adapter
-    assert 'text("SELECT 1")' in qa_adapter
+    assert "database_is_ready(" in qa_adapter
     assert "class QAHealthUseCase" in qa_use_case
     assert "await self._health_store.is_database_ready()" in qa_use_case
     assert "from sqlalchemy import text" not in qa_service
@@ -5635,7 +5637,7 @@ def test_qa_and_pjm_health_checks_use_health_store_ports() -> None:
 
     assert "class PJMHealthStore(Protocol)" in pjm_port
     assert "SqlAlchemyPJMHealthStore" in pjm_adapter
-    assert 'text("SELECT 1")' in pjm_adapter
+    assert "database_is_ready(" in pjm_adapter
     assert "class PJMHealthUseCase" in pjm_use_case
     assert "await self._health_store.is_database_ready()" in pjm_use_case
     assert "def _config_has_members" in pjm_use_case
@@ -5666,7 +5668,7 @@ def test_requirement_and_user_interaction_health_checks_use_health_store_ports()
 
     assert "class RequirementHealthStore(Protocol)" in req_port
     assert "SqlAlchemyRequirementHealthStore" in req_adapter
-    assert 'text("SELECT 1")' in req_adapter
+    assert "database_is_ready(" in req_adapter
     assert "class RequirementHealthUseCase" in req_use_case
     assert "class RequirementEventBusHealthPort(Protocol)" in req_use_case
     assert "await self._health_store.is_database_ready()" in req_use_case
@@ -5683,7 +5685,7 @@ def test_requirement_and_user_interaction_health_checks_use_health_store_ports()
 
     assert "class ChatAgentHealthStore(Protocol)" in chat_port
     assert "SqlAlchemyChatAgentHealthStore" in chat_adapter
-    assert 'text("SELECT 1")' in chat_adapter
+    assert "database_is_ready(" in chat_adapter
     assert "class ChatAgentHealthUseCase" in chat_use_case
     assert "await self._health_store.is_database_ready()" in chat_use_case
     assert '"chat_service": self._chat_service is not None' in chat_use_case
@@ -5738,7 +5740,7 @@ def test_dev_and_coordinator_health_checks_use_health_store_ports() -> None:
     assert "class DevHealthStore(Protocol)" in dev_port
     assert "class DevHealthUseCase" in dev_use_case
     assert "SqlAlchemyDevHealthStore" in dev_adapter
-    assert 'text("SELECT 1")' in dev_adapter
+    assert "database_is_ready(" in dev_adapter
     assert "from sqlalchemy import text" not in dev_service
     assert 'text("SELECT 1")' not in dev_service
     assert "health_store" in dev_service
@@ -5752,7 +5754,7 @@ def test_dev_and_coordinator_health_checks_use_health_store_ports() -> None:
     assert "class CoordinatorHealthStore(Protocol)" in coordinator_port
     assert "SqlAlchemyCoordinatorHealthStore" in coordinator_adapter
     assert "class CoordinatorHealthUseCase" in coordinator_use_case
-    assert 'text("SELECT 1")' in coordinator_adapter
+    assert "database_is_ready(" in coordinator_adapter
     assert "from sqlalchemy import text" not in coordinator_service
     assert 'text("SELECT 1")' not in coordinator_service
     assert "health_store" in coordinator_service

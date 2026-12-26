@@ -1,7 +1,6 @@
 """SQLAlchemy adapter for Coordinator readiness checks."""
 
-from sqlalchemy import text
-
+from shared.db.health import database_is_ready
 from shared.utils.logger import get_logger
 
 from ..core.health_ports import CoordinatorHealthStore
@@ -17,14 +16,8 @@ class SqlAlchemyCoordinatorHealthStore(CoordinatorHealthStore):
         self._db_manager = db_manager
 
     async def is_database_ready(self) -> bool:
-        try:
-            async with self._db_manager.session() as session:
-                await session.execute(text("SELECT 1"))
-            return True
-        except Exception as exc:
-            logger.error(
-                "coordinator_health_check_db_failed",
-                error=str(exc),
-                error_type=type(exc).__name__,
-            )
-            return False
+        return await database_is_ready(
+            self._db_manager,
+            logger,
+            failure_event="coordinator_health_check_db_failed",
+        )
