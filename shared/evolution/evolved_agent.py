@@ -111,6 +111,7 @@ class EvolvedAgent(BaseAgent):
 
     async def _post_execution(self, trace: TraceHandle, *, eligible: bool) -> None:
         """Post-execution hooks: persist, score, record canary, optimize."""
+        eligible = eligible and trace.success is not None
         # 1. Persist trace (existing logic)
         if eligible:
             await self._persist_trace(trace)
