@@ -6,7 +6,7 @@ from decimal import Decimal, InvalidOperation, localcontext
 from typing import Any
 
 from sqlalchemy import func, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.selectable import ExecutableReturnsRows
 
@@ -77,6 +77,7 @@ class SqlAlchemyControlPlaneBudgetStore(ControlPlaneBudgetStore):
         return locked_id is not None
 
     async def lock_or_create_company(self, company: CompanyContext) -> None:
+        """Lock the company or insert its default context for a budget policy."""
         company_id = CompanyId(company.company_id)
         if await self.lock_company(company_id):
             return
@@ -84,17 +85,16 @@ class SqlAlchemyControlPlaneBudgetStore(ControlPlaneBudgetStore):
             # SQLite can commit the transaction when releasing a first-write savepoint.
             await self.create_company(company)
             return
-        try:
-            async with self._session.begin_nested():
-                await self.create_company(company)
-        except IntegrityError as exc:
-            driver_error = getattr(exc.orig, "__cause__", None)
-            if (
-                getattr(driver_error, "sqlstate", None) != "23505"
-                or getattr(driver_error, "constraint_name", None) != "control_plane_companies_pkey"
-                or not await self.lock_company(company_id)
-            ):
-                raise
+        async with self._session.begin_nested():
+            inserted_id = await self._session.scalar(
+                insert(CompanyContextTable)
+                .values(**model_values(company))
+                .on_conflict_do_nothing(index_elements=[CompanyContextTable.company_id])
+                .returning(CompanyContextTable.company_id)
+            )
+        # A concurrent insert can win outside the INSERT statement's snapshot.
+        if inserted_id is None and not await self.lock_company(company_id):
+            raise RuntimeError("Company disappeared during budget policy bootstrap")
 
     async def create_budget_policy(self, budget: BudgetPolicy) -> BudgetPolicy:
         row = BudgetPolicyTable(**model_values(budget))
