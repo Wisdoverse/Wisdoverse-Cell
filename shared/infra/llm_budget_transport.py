@@ -132,9 +132,17 @@ def _wire_usage(provider: str, body: Any) -> tuple[int, int] | None:
     usage = body.get(key)
     if not isinstance(usage, dict):
         return None
-    counts = [usage.get(field) for field in primary] + [usage.get(field, 0) for field in optional]
-    if any(type(value) is not int or value < 0 for value in counts):
-        return None
+    counts: list[int] = []
+    for field in primary:
+        value = usage.get(field)
+        if type(value) is not int or value < 0:
+            return None
+        counts.append(value)
+    for field in optional:
+        value = usage.get(field, 0)
+        if type(value) is not int or value < 0:
+            return None
+        counts.append(value)
     input_tokens, output_tokens, *auxiliary = counts
     if provider == "anthropic":
         input_tokens += sum(auxiliary)
