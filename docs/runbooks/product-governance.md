@@ -634,6 +634,9 @@ Leave the field empty for owner-only access.
 
 The list can contain up to 500 roles. Existing grants outside this list remain in the field.
 Enter missing role IDs manually if the lookup fails or the list is incomplete.
+Grant access to at most 100 distinct reader roles per reference.
+Remove a role before adding another at the limit.
+The form preserves longer pasted lists for correction.
 The server checks each submitted role against the selected company.
 
 Deploy the version-aware API before upgrading the operator console.

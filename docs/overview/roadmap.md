@@ -473,6 +473,7 @@ existing artifact/vector boundaries before proposing another memory service.
 The [browser case](../../frontend/e2e/control-plane-real-api.spec.ts) uses the displayed artifact ID to create a knowledge reference after report acceptance.
 The operator selects a [company reader role](../runbooks/product-governance.md#company-templates-and-knowledge) and verifies the stored grant.
 The lookup preserves manually entered IDs and grants outside the first 500 results.
+The access form enforces the limit of 100 distinct readers without truncating the draft.
 Deletion requires a new read and review after a version conflict.
 The [company tests](../../tests/integration/test_company_reuse_acceptance.py) verify the stored reference and tombstone on PostgreSQL.
 
