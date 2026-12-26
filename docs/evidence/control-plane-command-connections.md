@@ -321,6 +321,7 @@ The checks used simulated providers and handlers. Denied calls produced no dispa
 
 ### Concurrent spending
 
+**Before per-attempt reservations.**
 A PostgreSQL 18.7 probe started with $0.01 recorded per policy.
 It held each simulated response until every concurrent caller passed its check.
 Each successful call cost its estimate. The table shows final recorded totals in USD.
@@ -331,11 +332,25 @@ Each successful call cost its estimate. The table shows final recorded totals in
 | `complete` | 0.025639 | 0.025639 | 0.041278 | 0.072556 |
 | `create_messages` | 0.025639 | 0.025639 | 0.041278 | 0.072556 |
 
-These checks do not reserve funds. Each caller sees the same remaining balance until another usage record commits.
-With exactly one estimate remaining, `n` identical successful calls can exceed the limit by `(n - 1) × estimate`.
+These checks shared the same balance until another usage record committed.
+With exactly one estimate remaining, `n` identical successful calls could exceed the limit by `(n - 1) × estimate`.
 One additional tool trial recorded only the successful call when the other handler raised after starting.
-Missing usage, retry charges and provider billing delays preclude a general upper bound from these observations.
-No live provider received a request.
+
+**With enforced reservations.**
+The repeated PostgreSQL probe used the same policy limits, starting charges and simulated prices.
+Each entry point received one, two, four and eight simultaneous requests.
+The first admitted call waited while its competitors attempted admission.
+A separate session observed one committed hold before the response.
+An extra request during the wait and another after settlement both failed admission.
+
+Each of the twelve groups dispatched once and recorded one charge and one usage event.
+The metered tool finished at $0.11. Both model entry points finished at $0.025639.
+In a separate two-request trial, the admitted tool returned failure.
+Its hold remained open without a charge. Its competitor and both later requests could not dispatch.
+The [mixed-call tests](../../tests/control_plane/test_budget_holds.py) cover model and tool competition for one policy.
+
+Neither probe contacted a provider. The holds reserve estimates.
+Actual prices, additional billable activity and delayed provider invoices can still exceed those estimates.
 
 ## Failed executor charges
 

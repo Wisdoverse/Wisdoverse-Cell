@@ -264,7 +264,8 @@ Only one finalizer can commit the terminal status and evidence for the same runn
   The [failed execution cases](../evidence/control-plane-command-connections.md#failed-executor-charges)
   cover measured and estimated charges from HTTP and local processes.
   The [model and tool checks](../evidence/control-plane-command-connections.md#model-and-tool-budget-decisions)
-  compare recorded charges and estimates exactly. Concurrent calls can still spend the same remaining budget.
+  compare recorded charges and estimates exactly.
+  The [concurrency cases](../evidence/control-plane-command-connections.md#concurrent-spending) cover competing requests for the last available estimate.
   The [gateway retry tests](../../tests/unit/test_llm_control_plane_budget.py)
   keep the selected model under an active budget and check the message request cap before fallback.
 - The [call hold ledger](../runbooks/product-governance.md#recover-an-open-call-hold) serializes admission and settlement for a company.
