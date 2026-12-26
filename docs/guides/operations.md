@@ -903,7 +903,8 @@ A failed recording cannot borrow an outer run. Standalone agents can use the con
 The runtime adds missing ownership to the private trace copy. The original event stays unchanged.
 Excluded events still reach the agent and retain the existing skill execution reporting path.
 
-Only eligible executions advance the reflection counter.
+Only completed successes and failures with valid ownership advance the reflection counter.
+Cancelling the foreground handler leaves the counter unchanged and cannot start a new reflection.
 The optimizer filters the recent window before reflection.
 It excludes legacy rows without explicit ownership and skips empty results.
 Older rows outside the window do not replace discarded rows.
