@@ -329,6 +329,9 @@ describe("ControlPlaneWorkbenchPage", () => {
     ["measured near-micro usage", 0.00000099, false, false, /<\$0\.000001/],
     ["measured minimum usage", Number.MIN_VALUE, false, false, /<\$0\.000001/],
     ["measured micro usage", 0.000001, false, false, /(?<!<)\$0\.000001(?!\d)/],
+    ["exactly half a micro above", 0.0001145, false, false, /\$0\.000115(?!\d)/],
+    ["just below the floor", "9.99999999999999999e-7", false, false, /<\$0\.000001/],
+    ["just below a half micro", "0.000114499999999999999999", false, false, /\$0\.000114(?!\d)/],
     ["measured fractional usage", 0.025639, false, false, /\$0\.025639(?!\d)/],
     ["estimated partial usage", 0.03, true, true, /\$0\.03.*Estimate.*May be partial/],
   ] as const)("shows %s for the selected run", (_label, costUsd, costIsEstimate, costMayBePartial, expected) => {

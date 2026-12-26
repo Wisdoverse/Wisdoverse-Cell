@@ -74,6 +74,34 @@ describe("summarizeControlPlaneWorkbench cost", () => {
     expect(summarize(usage).costUsd).toBeCloseTo(0.04, 8);
   });
 
+  it.each([
+    { name: "larger charge first", charges: [0.000039, 0.00003775, 0.00003775], total: 0.0001145 },
+    { name: "larger charge in the middle", charges: [0.00003775, 0.000039, 0.00003775], total: 0.0001145 },
+    { name: "larger charge last", charges: [0.00003775, 0.00003775, 0.000039], total: 0.0001145 },
+    { name: "at the display floor", charges: [1e-7, 8.9e-7, 1e-8], total: 0.000001 },
+    { name: "below the display floor", charges: [1e-7, 8.9e-7], total: 0.00000099 },
+    { name: "tenths of a dollar", charges: [0.1, 0.2], total: 0.3 },
+  ])("sums independent selected-run charges exactly ($name)", ({ charges, total }) => {
+    const usage = charges.map((costUsd, index) =>
+      usageRow(`usage_${index}`, {
+        cost_usd: costUsd,
+        metadata: { execution_id: `execution_${index}` },
+      }),
+    );
+
+    expect(summarize(usage).costUsd?.toString()).toBe(String(total));
+  });
+
+  it.each([
+    [9.9e-7, "9.99999999999999999e-7"],
+    [0.00011449, "0.000114499999999999999999"],
+  ] as const)("keeps a sum just below a display boundary for %s", (amount, total) => {
+    const usage = [amount, 9.999999999999999e-9].map((cost_usd, i) =>
+      usageRow(String(i), { cost_usd, metadata: {} }),
+    );
+    expect(summarize(usage).costUsd?.toString()).toBe(total);
+  });
+
   it("distinguishes missing data and empty usage from an explicit zero", () => {
     expect(summarize().costUsd).toBeNull();
     expect(summarize([]).costUsd).toBeNull();
