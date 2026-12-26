@@ -1,8 +1,9 @@
 """Tests for shared.integrations.feishu.errors — FeishuAPIError, handle_feishu_response, feishu_error_handler."""
 
 import pytest
-from structlog.testing import capture_logs
+from structlog.testing import CapturingLogger
 
+from shared.integrations.feishu import errors
 from shared.integrations.feishu.errors import (
     FeishuAPIError,
     feishu_error_handler,
@@ -124,41 +125,26 @@ class TestFeishuErrorHandler:
         assert exc_info.value.message == "Server error"
 
     @pytest.mark.asyncio
-    async def test_generic_exception__wrapped_as_feishu_api_error(self):
-        @feishu_error_handler("create_doc")
+    async def test_generic_exception__wrapped_without_private_details(self, monkeypatch):
+        original_error = ValueError("SDK failed: synthetic-private-marker-7a94")
+        logger = CapturingLogger()
+        monkeypatch.setattr(errors, "logger", logger)
+
+        @feishu_error_handler("send_message")
         async def failing_op():
-            raise ValueError("connection reset")
+            raise original_error
 
         with pytest.raises(FeishuAPIError) as exc_info:
             await failing_op()
 
-        assert exc_info.value.code == -1
-        assert "connection reset" in exc_info.value.message
-        assert isinstance(exc_info.value.__cause__, ValueError)
-
-    @pytest.mark.asyncio
-    async def test_send_message__unexpected_exception_hides_private_details(self):
-        private_marker = "synthetic-private-marker-7a94"
-
-        @feishu_error_handler("send_message")
-        async def failing_op():
-            raise RuntimeError(f"SDK failed: {private_marker}")
-
-        with capture_logs() as logs:
-            with pytest.raises(FeishuAPIError) as exc_info:
-                await failing_op()
-
         error = exc_info.value
         assert error.code == -1
-        assert error.message.startswith("send_message failed")
-        assert str(error).startswith("FeishuAPIError [-1]: send_message failed")
-        assert error.__cause__ is not None
-        assert isinstance(error.__cause__, RuntimeError)
-        assert error.__cause__.__str__().endswith(private_marker)
-        assert logs[0]["event"] == "feishu_operation_error"
-        assert logs[0]["operation"] == "send_message"
-        assert logs[0]["error_type"] == "RuntimeError"
-        assert private_marker not in f"{logs!r} {error}"
+        assert error.message == "send_message failed"
+        assert str(error) == "FeishuAPIError [-1]: send_message failed"
+        assert error.__cause__ is original_error
+        assert logger.calls == [
+            ("error", ("feishu_operation_error",), {"operation": "send_message", "error_type": "ValueError"})
+        ]
 
     @pytest.mark.asyncio
     async def test_operation_name__preserved_in_wrapped_error(self):
@@ -169,4 +155,4 @@ class TestFeishuErrorHandler:
         with pytest.raises(FeishuAPIError) as exc_info:
             await failing_op()
 
-        assert exc_info.value.message == "upload_image failed: disk full"
+        assert exc_info.value.message == "upload_image failed"

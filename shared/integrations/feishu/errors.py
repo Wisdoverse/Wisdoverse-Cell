@@ -218,11 +218,7 @@ def feishu_error_handler(operation_name: str):
                     "feishu_operation_error",
                     operation=operation_name,
                     error_type=type(e).__name__,
-                    error=str(e)
                 )
-                raise FeishuAPIError(
-                    code=-1,
-                    message=f"{operation_name} failed: {str(e)}"
-                ) from e
+                raise FeishuAPIError(code=-1, message=f"{operation_name} failed") from e
         return wrapper
     return decorator
