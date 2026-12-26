@@ -18,6 +18,7 @@ from .domain.budget_amount import BUDGET_AMOUNT_CONTEXT, BudgetAmount
 from .domain.budget_policy import BUDGET_POLICY_STATUS_ACTIVE
 from .domain.budget_usage import BudgetUsage as BudgetUsageAggregate
 from .domain_records import budget_policy_record, budget_usage_record
+from .execution_models import ExecutionReservationTable
 from .models import (
     AuditEvent,
     BudgetPeriod,
@@ -52,6 +53,18 @@ async def accumulate_budget_groups(
                 )
     finally:
         await result.close()
+
+
+async def accumulate_open_execution_reservations(
+    session: AsyncSession, totals: dict[str, Decimal | None]
+) -> None:
+    reservation = ExecutionReservationTable
+    held = (
+        select(reservation.budget_id, reservation.amount_usd, func.count())
+        .where(reservation.budget_id.in_(totals), reservation.state == "reserved")
+        .group_by(reservation.budget_id, reservation.amount_usd)
+    )
+    await accumulate_budget_groups(session, held, totals)
 
 
 class SqlAlchemyControlPlaneBudgetStore(ControlPlaneBudgetStore):

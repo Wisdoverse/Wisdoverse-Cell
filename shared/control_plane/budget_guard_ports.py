@@ -25,6 +25,9 @@ class ControlPlaneBudgetGuardStore(Protocol):
     async def get_budget_usage_amount(self, budget_id: str) -> BudgetAmount:
         """Return all recorded spend for a budget policy."""
 
+    async def get_open_execution_reservation_amount(self, budget_id: str) -> BudgetAmount:
+        """Return the amount reserved by unsettled executions for a budget policy."""
+
     async def record_budget_usage(self, usage: BudgetUsage) -> BudgetUsage:
         """Record one budget usage row."""
 

@@ -65,8 +65,8 @@ class BudgetGuard:
             )
 
         limit = BudgetAmount.positive_usd(policy.limit_usd)
-        current = await self._repo.get_budget_usage_amount(policy.budget_id)
         if model and policy.model_allowlist and model not in policy.model_allowlist:
+            current = await self._repo.get_budget_usage_amount(policy.budget_id)
             return BudgetDecision(
                 allowed=False,
                 budget_id=policy.budget_id,
@@ -77,7 +77,10 @@ class BudgetGuard:
                 reason="model_not_allowed",
             )
 
-        estimated_total = current.plus(estimated_cost)
+        # Read holds first so a concurrent settlement cannot disappear from both reads.
+        held = await self._repo.get_open_execution_reservation_amount(policy.budget_id)
+        current = await self._repo.get_budget_usage_amount(policy.budget_id)
+        estimated_total = current.plus(held).plus(estimated_cost)
         allowed = not estimated_total.exceeds(limit)
         return BudgetDecision(
             allowed=allowed,
