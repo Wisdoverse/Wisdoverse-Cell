@@ -19,7 +19,7 @@ from shared.control_plane.models import (
     CompanyContext,
 )
 from shared.control_plane.store_factory import ControlPlaneStores
-from shared.control_plane.tables import CompanyContextTable
+from shared.control_plane.tables import AgentRunTable, CompanyContextTable
 from shared.infra.tool_registry import ToolContext, ToolResult, build_tool
 
 
@@ -53,12 +53,16 @@ async def test_expensive_tool_merges_cost_into_agent_run(
             trace_id="trace-tool-cost",
         )
     )
+    run_row = await db_session.get(AgentRunTable, run.run_id)
+    assert run_row is not None
     pending_write = CompanyContextTable(
         company_id="cmp_tool_cost_pending",
         name="Pending Caller Write",
     )
     db_session.add(pending_write)
     await db_session.flush()
+    run_row.last_successful_step = "caller-progress"
+    assert run_row in db_session.dirty
     caller_transaction = db_session.get_transaction()
 
     async def handler(_input: dict, _context: ToolContext) -> ToolResult:
@@ -86,6 +90,7 @@ async def test_expensive_tool_merges_cost_into_agent_run(
     assert result.success is True
     assert updated is not None
     assert updated.cost_usd == pytest.approx(1.25)
+    assert updated.last_successful_step == "caller-progress"
     caller_transaction_active = caller_transaction is not None and caller_transaction.is_active
     caller_transaction_preserved = db_session.get_transaction() is caller_transaction
 
@@ -98,6 +103,59 @@ async def test_expensive_tool_merges_cost_into_agent_run(
         caller_transaction_preserved,
         pending_write_rolled_back,
     ) == (True, True, True)
+
+
+@pytest.mark.asyncio
+async def test_expensive_tool_uses_primary_factory_when_enforcement_is_disabled(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(
+        "shared.infra.tool_registry.settings.control_plane_tool_budget_enforced",
+        False,
+    )
+    stores = ControlPlaneStores(db_session)
+    company = await stores.companies.create_company(
+        CompanyContext(company_id="cmp_tool_factory", name="Tool Factory Test")
+    )
+    run = await stores.agent_runs.create_agent_run(
+        AgentRun(
+            company_id=company.company_id,
+            agent_id="dev-agent",
+            status=AgentRunStatus.RUNNING,
+            trace_id="trace-tool-factory",
+        )
+    )
+    await db_session.commit()
+    session_factory = async_sessionmaker(db_session.bind, expire_on_commit=False)
+    monkeypatch.setattr(control_plane_db_manager, "async_session", session_factory)
+
+    async def handler(_input: dict, _context: ToolContext) -> ToolResult:
+        return ToolResult(success=True)
+
+    tool = build_tool(
+        name="agentforge_run",
+        description="Run an AgentForge workflow",
+        handler=handler,
+        estimated_cost_usd=1.25,
+    )
+
+    result = await tool.execute(
+        {},
+        ToolContext(
+            agent_id="dev-agent",
+            company_id=company.company_id,
+            run_id=run.run_id,
+            trace_id="trace-tool-factory",
+            control_plane_session_provider=session_factory,
+        ),
+    )
+
+    async with session_factory() as reader:
+        updated = await ControlPlaneStores(reader).agent_runs.get_agent_run(run.run_id)
+    assert result.success is True
+    assert updated is not None
+    assert updated.cost_usd == pytest.approx(1.25)
 
 
 @pytest.mark.asyncio
