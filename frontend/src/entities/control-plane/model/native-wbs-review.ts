@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import type { ControlPlaneApproval } from "./types";
+import { readUtcTimestamp } from "./utc-timestamp";
 
 const workPackageId = z.number().int().positive().max(2_147_483_647);
 const subject = (limit: number) => z.string().refine((value) => {
@@ -56,7 +57,7 @@ export function readNativeWbsReview(
     ![approval.company_id, approval.goal_id, approval.work_item_id, approval.run_id].every(
       (id) => typeof id === "string" && id.trim(),
     ) ||
-    (approval.expires_at !== null && !(Date.parse(approval.expires_at) > Date.now())) ||
+    (approval.expires_at !== null && readUtcTimestamp(approval.expires_at) === null) ||
     !Array.isArray(approval.affected_resources) ||
     approval.affected_resources.length !== resources.length ||
     !resources.every((resource, index) => approval.affected_resources[index] === resource)

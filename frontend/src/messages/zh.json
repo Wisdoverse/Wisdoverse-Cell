@@ -655,6 +655,7 @@
     "wakeupInterval": "间隔（秒）",
     "wakeupCeiling": "费用上限",
     "wakeupExpiry": "审批到期时间",
+    "reviewExpired": "本次审核已过期。",
     "wakeupAcknowledge": "我已核对这些唤醒详情。",
     "wakeupUnavailable": "审核详情不完整或格式不受支持。",
     "wbsPlan": "OpenProject 计划",

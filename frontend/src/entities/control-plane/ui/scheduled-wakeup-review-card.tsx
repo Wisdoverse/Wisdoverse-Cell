@@ -59,6 +59,7 @@ export function ScheduledWakeupReviewCard({
       <ApprovalReviewActions
         key={JSON.stringify(review)}
         intentHash={evidence?.intentHash ?? null}
+        expiresAt={evidence?.expiresAt ?? null}
         label={t("wakeupAcknowledge")}
         {...decision}
       />

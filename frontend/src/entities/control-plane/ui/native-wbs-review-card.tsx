@@ -4,6 +4,7 @@ import { useTranslations } from "next-intl";
 
 import type { NativeWbsReview } from "../model/native-wbs-review";
 import type { ControlPlaneApproval } from "../model/types";
+import { readUtcTimestamp } from "../model/utc-timestamp";
 import { ApprovalReviewActions, type ApprovalReviewDecisionProps } from "./approval-review-actions";
 
 type NativeWbsReviewCardProps = ApprovalReviewDecisionProps & {
@@ -13,6 +14,7 @@ type NativeWbsReviewCardProps = ApprovalReviewDecisionProps & {
 
 export function NativeWbsReviewCard({ approval, review, ...decision }: NativeWbsReviewCardProps) {
   const t = useTranslations("approvals");
+  const expiresAt = readUtcTimestamp(approval.expires_at);
   const fields = [
     ["approvalId", approval.approval_id],
     ["wakeupCompany", approval.company_id],
@@ -22,11 +24,11 @@ export function NativeWbsReviewCard({ approval, review, ...decision }: NativeWbs
     ["wbsIntakeRun", approval.run_id],
     ["wbsProject", review?.project_id],
     ["wbsParent", review?.parent_wp_id],
-    ["wakeupExpiry", approval.expires_at],
+    ["wakeupExpiry", expiresAt?.replace("T", " ").replace(/(?:Z|\+00:00)$/, " UTC")],
     ["risk", approval.risk],
     ["rollback", approval.rollback_note],
   ] as const;
-  const reviewKey = JSON.stringify([approval.proposed_action, approval.reason, fields, review]);
+  const reviewKey = JSON.stringify([approval.proposed_action, approval.reason, approval.expires_at, fields, review]);
 
   return (
     <article className="min-w-0 space-y-3 rounded-lg border bg-card p-4 wrap-anywhere">
@@ -75,6 +77,7 @@ export function NativeWbsReviewCard({ approval, review, ...decision }: NativeWbs
       <ApprovalReviewActions
         key={reviewKey}
         intentHash={review?.intent_hash ?? null}
+        expiresAt={expiresAt}
         label={t("wbsAcknowledge")}
         {...decision}
       />

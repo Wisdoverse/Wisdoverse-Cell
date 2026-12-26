@@ -655,6 +655,7 @@
     "wakeupInterval": "Interval (seconds)",
     "wakeupCeiling": "Cost ceiling",
     "wakeupExpiry": "Approval expires",
+    "reviewExpired": "This review has expired.",
     "wakeupAcknowledge": "I reviewed these wakeup details.",
     "wakeupUnavailable": "The review details are incomplete or use an unsupported format.",
     "wbsPlan": "OpenProject plan",

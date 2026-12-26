@@ -655,6 +655,7 @@
     "wakeupInterval": "間隔（秒）",
     "wakeupCeiling": "費用上限",
     "wakeupExpiry": "承認期限",
+    "reviewExpired": "このレビューの期限が切れました。",
     "wakeupAcknowledge": "ウェイクアップの詳細を確認しました。",
     "wakeupUnavailable": "確認に必要な情報が不足しているか、形式に対応していません。",
     "wbsPlan": "OpenProject の計画",
