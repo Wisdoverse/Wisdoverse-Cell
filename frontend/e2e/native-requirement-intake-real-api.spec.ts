@@ -136,8 +136,9 @@ test("delivers a native requirement through WBS approval, verified QA, artifact 
   await page.getByRole("tab", { name: "Approvals", exact: true }).click();
   const approvalsPanel = page.getByRole("tabpanel", { name: "Approvals", exact: true });
   const wbsCard = approvalsPanel.getByRole("article").filter({
-    hasText: "Write approved decomposition for OP WP#902",
+    has: page.getByText(String(approvalId), { exact: true }),
   });
+  await expect(wbsCard.getByRole("heading", { name: "Write approved decomposition for OP WP#902" })).toBeVisible();
   for (const text of ["Export approved evidence", "Implement export", "Test export", "8 h", "2 h", "1 h"]) {
     await expect(wbsCard.getByText(text, { exact: true })).toBeVisible();
   }

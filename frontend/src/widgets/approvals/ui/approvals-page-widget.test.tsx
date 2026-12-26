@@ -336,6 +336,33 @@ describe("ApprovalsPageWidget", () => {
     expect(decisionBody(nativeApproval, "approve")).toEqual({ reviewed_intent_hash: nextHash });
   });
 
+  it("approves only the native plan selected by its visible approval ID", async () => {
+    const firstApproval = nativeApproval;
+    const secondApproval = { ...nativeApproval, approval_id: "apr_01nkenpq800000000000000005" };
+    pending = [firstApproval, secondApproval];
+    renderInbox();
+
+    async function cardById(id: string) {
+      const label = await screen.findByText(id, { exact: true });
+      expect(label).toBeVisible();
+      const article = label.closest("article");
+      if (!article) throw new Error("Missing approval card");
+      return within(article);
+    }
+
+    const firstCard = await cardById(firstApproval.approval_id);
+    const firstAcknowledgement = firstCard.getByRole("checkbox", { name: /reviewed.*plan/i });
+    const card = await cardById(secondApproval.approval_id);
+    const acknowledgement = card.getByRole("checkbox", { name: /reviewed.*plan/i });
+    expect(acknowledgement).not.toBeChecked();
+    fireEvent.click(acknowledgement);
+    expect(firstAcknowledgement).not.toBeChecked();
+    expect(firstCard.getByRole("button", { name: /\bapprove\b/i })).toBeDisabled();
+    await act(async () => fireEvent.click(card.getByRole("button", { name: /\bapprove\b/i })));
+
+    expect(decisionBody(secondApproval, "approve")).toEqual({ reviewed_intent_hash: firstHash });
+  });
+
   it.each([
     { name: "missing snapshot", metadata: { native_wbs_review: null } },
     {
