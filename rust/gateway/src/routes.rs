@@ -37,7 +37,7 @@ use crate::{
         build_operation_result_card, build_private_chat_reply_card, build_requirements_list_card,
         build_requirements_search_card, CardRequirement, FeishuMessenger, NoopFeishuMessenger,
     },
-    matcher::{MatchType, Matcher, SkillMatch},
+    matcher::{is_command, MatchType, Matcher, SkillMatch},
     pjm_forward::{NoopPjmActionForwarder, PjmActionForwarder, PjmForwardError},
     rate_limit::RateLimiter,
     requirement_client::RequirementClient,
@@ -482,7 +482,9 @@ async fn handle_feishu_message_event(
     {
         if let (Some(chat_agent), Some(message)) = (
             state.chat_agent.clone(),
-            feishu::private_chat_text(&event.message.content),
+            feishu::private_chat_text(&event.message.content).filter(|message| {
+                !is_command(message) && state.matcher.match_message(message).is_none()
+            }),
         ) {
             let Ok(permit) = state.chat_turns.clone().try_acquire_owned() else {
                 warn!("Feishu private chat capacity exhausted");

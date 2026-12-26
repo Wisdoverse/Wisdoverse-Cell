@@ -127,12 +127,12 @@ struct TextContent {
 pub fn private_chat_text(content: &str) -> Option<String> {
     let content: Value = serde_json::from_str(content).ok()?;
     let mut text = content.get("text")?.as_str()?.trim();
-    let first = text.split_whitespace().next()?;
-    if first
-        .strip_prefix("@_user_")
-        .is_some_and(|index| !index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit()))
-    {
-        text = text[first.len()..].trim_start();
+    for mention in text.split_whitespace().take_while(|word| {
+        word.strip_prefix("@_user_").is_some_and(|index| {
+            !index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit())
+        })
+    }) {
+        text = text[mention.len()..].trim_start();
     }
     (!text.is_empty()).then(|| text.to_owned())
 }
