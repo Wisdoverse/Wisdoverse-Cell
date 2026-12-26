@@ -10,7 +10,7 @@ import pytest
 from fastapi import HTTPException
 
 from agents.pjm_agent.core.config import PJMCoreConfig
-from agents.pjm_agent.core.decompose import DecomposeError
+from agents.pjm_agent.core.decompose import DecomposeError, DecomposeService
 from agents.pjm_agent.core.decomposition_approval_workflow import (
     DecompositionApprovalWorkflow,
 )
@@ -1434,3 +1434,76 @@ async def test_native_decomposition_requests_review_of_the_ordered_write_plan():
     assert resources != wbs_approval_resources(654, 321, unmarked)
     tampered = {**saved, "native_write_target": "b" * 64}
     assert resources != wbs_approval_resources(654, 321, tampered)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("subject_length", "native", "expected_status"),
+    [
+        pytest.param(2000, True, "pending", id="native-2000"),
+        pytest.param(2001, True, "failed", id="native-2001"),
+        pytest.param(2001, False, "pending", id="legacy-2001"),
+    ],
+)
+async def test_story_subject_limit_applies_to_native_review(
+    subject_length, native, expected_status
+):
+    subject = "x" * subject_length
+    wbs = _wbs_result()
+    wbs.subtasks[0].subject = subject
+    llm = MagicMock(complete=AsyncMock(return_value=wbs.model_dump_json()))
+    gate = MagicMock(enabled=True, enforced=True)
+    gate.request_approval = AsyncMock(
+        return_value=SimpleNamespace(approval_id="appr_wbs", created_at=datetime.now(UTC))
+    )
+    transaction = _MutableDecompositionTransaction()
+    op_writer = MagicMock(write_target=WRITE_TARGET)
+    orchestrator = DecompositionOrchestrator(
+        db_manager=MagicMock(),
+        op_writer=op_writer,
+        decompose_service=DecomposeService(llm),
+        push_service=MagicMock(send_decompose_failure=AsyncMock()),
+        create_event_fn=_create_event,
+        event_publisher=MagicMock(),
+        approval_gate=gate,
+        decomposition_store=_mutable_decomposition_store(transaction),
+        config=PJMCoreConfig(company_id=COMPANY_ID),
+    )
+    intake = {"control_plane_run_id": "run_intake", "native_request_hash": "2" * 64}
+    event = _delivery_event(native_intake=intake if native else None)
+
+    with patch(
+        "agents.pjm_agent.core.decompose.resolve_agent_system_prompt",
+        new=AsyncMock(return_value="Generate a work breakdown."),
+    ):
+        (completion,) = await orchestrator.handle_decompose(event)
+
+    assert transaction.completed
+    assert transaction.record.status == expected_status
+    assert not op_writer.mock_calls
+    assert completion.event_type == EventTypes.PM_DECOMPOSE_COMPLETED
+    assert completion.metadata.trace_id == event.metadata.trace_id
+    planned_count = int(expected_status == "pending")
+    assert completion.payload == {
+        "wp_id": 321,
+        "status": expected_status,
+        "user_story_count": planned_count,
+        "task_count": planned_count,
+    }
+    saved = transaction.record.decompose_result
+    if expected_status == "failed":
+        gate.request_approval.assert_not_called()
+        assert saved["error_code"] == "pm.decomposition_failed"
+        assert saved["delivery_context"]["native_intake"] == intake
+        assert "control_plane_approval_id" not in saved
+        return
+
+    assert saved["control_plane_approval_id"] == "appr_wbs"
+    assert saved["subtasks"][0]["subject"] == subject
+    gate.request_approval.assert_awaited_once()
+    metadata = gate.request_approval.await_args.kwargs.get("metadata", {})
+    if native:
+        assert metadata["native_wbs_review"]["stories"][0]["subject"] == subject
+    else:
+        assert "native_wbs_review" not in metadata
+        assert saved["proposal_id"]
