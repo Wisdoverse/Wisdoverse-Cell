@@ -30,6 +30,7 @@ from services.orchestration.control_plane_worker.main import ENDPOINT
 from shared.config import settings
 from shared.control_plane.api import create_control_plane_router
 from shared.control_plane.execution_models import ExecutionLeaseTable, ExecutionReservationTable
+from shared.control_plane.outcome_models import OutcomeAcceptanceTable
 from shared.control_plane.tables import control_plane_metadata
 from shared.protocols.executor import ExecutorRequest
 
@@ -42,9 +43,11 @@ CEILING = 0.10
 INTERNAL_KEY = "local-recurring-internal"
 WORKER = "local-recurring-worker"
 OPERATOR = "local-recurring-operator"
+REVIEWER = "local-outcome-reviewer"
 SETUP = "local-recurring-setup"
 WORKER_ACTOR = "heartbeat-worker"
 OPERATOR_ACTOR = "recurring-operator"
+REVIEWER_ACTOR = "outcome-reviewer"
 T = TypeVar("T")
 
 
@@ -64,6 +67,7 @@ def _grants() -> str:
             for actor_id, token, companies, scopes in (
                 (WORKER_ACTOR, WORKER, [COMPANY], ["work:execute"]),
                 (OPERATOR_ACTOR, OPERATOR, [COMPANY], ["control-plane:read", "approval:resolve", "execution:recover"]),
+                (REVIEWER_ACTOR, REVIEWER, [COMPANY], ["work:write"]),
                 ("recurring-fixture-setup", SETUP, ["*"], ["company:directory", "work:write", "agent:write", "budget:write"]),
             )
         ]
@@ -602,6 +606,99 @@ async def test_real_workers_hold_effect_after_api_owner_death_for_operator_recon
                         row["action"] == "execution.reconciled" and row["actor_id"] == OPERATOR_ACTOR
                         for row in audits
                     )
+
+
+@pytest.mark.asyncio
+async def test_real_api_preserves_outcome_review_and_closure_across_restarts(runtime: Runtime) -> None:
+    from tests.control_plane.test_outcome_acceptance import _seed_reviewable, _versioned_output
+
+    async with runtime.sessions.begin() as session:
+        work, run, artifact = await _seed_reviewable(
+            session,
+            company_id=COMPANY,
+            output=_versioned_output("process", response={"report": "Ready"}),
+        )
+
+    work_path = f"/work-items/{work.work_item_id}"
+    review_path = f"{work_path}/accept"
+    close_path = f"{work_path}/close"
+    review_body = {"company_id": COMPANY, "artifact_id": artifact.artifact_id}
+    rejected_reason = "The report needs a second review."
+    accepted_reason = "The report meets the requirements."
+    close_body = {"company_id": COMPANY, "status": "completed", "reason": "Report accepted."}
+
+    async def review(url: str, verdict: str, reason: str) -> dict:
+        response = await runtime.request(
+            url, "POST", review_path, token=REVIEWER,
+            json={**review_body, "verdict": verdict, "reason": reason},
+        )
+        assert response.status_code == 200, response.text
+        return response.json()["acceptance"]
+
+    async with runtime.api("reject-api") as (api_url, reject_api):
+        rejected = await review(api_url, "rejected", rejected_reason)
+        rejection_id = rejected["acceptance_id"]
+
+    async with runtime.api("accept-api") as (api_url, accept_api):
+        blocked = await runtime.get(api_url, work_path)
+        assert blocked["status"] == "blocked"
+        assert blocked["metadata"]["last_outcome_review_id"] == rejection_id
+        assert {"acceptance_id", "accepted_artifact_id"}.isdisjoint(blocked["metadata"])
+        assert await review(api_url, "rejected", rejected_reason) == rejected
+        denied = await runtime.request(api_url, "POST", close_path, token=REVIEWER, json=close_body)
+        assert denied.status_code == 409, denied.text
+        assert denied.json()["detail"] == "accepted_artifact_required"
+
+        accepted = await review(api_url, "accepted", accepted_reason)
+        acceptance_id = accepted["acceptance_id"]
+        assert acceptance_id != rejection_id
+
+    async with runtime.api("close-api") as (api_url, close_api):
+        metadata = (await runtime.get(api_url, work_path))["metadata"]
+        assert metadata["last_outcome_review_id"] == metadata["acceptance_id"] == acceptance_id
+        assert metadata["accepted_artifact_id"] == artifact.artifact_id
+        assert await review(api_url, "accepted", accepted_reason) == accepted
+        closed = await runtime.request(api_url, "POST", close_path, token=REVIEWER, json=close_body)
+        assert closed.status_code == 200, closed.text
+        assert closed.json()["status"] == "completed"
+        completed = closed.json()
+
+    async with runtime.api("replay-close-api") as (api_url, replay_api):
+        assert len({reject_api.pid, accept_api.pid, close_api.pid, replay_api.pid}) == 4
+        persisted = await runtime.get(api_url, work_path)
+        assert persisted == completed
+        replay = await runtime.request(api_url, "POST", close_path, token=REVIEWER, json=close_body)
+        assert replay.status_code == 200, replay.text
+        assert replay.json() == persisted == await runtime.get(api_url, work_path)
+
+        audits = await _read_list(runtime, api_url, "/audit-events", "audit_events")
+        review_events = [row for row in audits if row["action"].startswith("outcome.")]
+        assert sorted((row["action"], row["detail"]["acceptance_id"]) for row in review_events) == [
+            ("outcome.accepted", acceptance_id), ("outcome.rejected", rejection_id),
+        ]
+        for event in review_events:
+            assert event["actor_id"] == REVIEWER_ACTOR and event["target_id"] == artifact.artifact_id
+            assert event["run_id"] == run.run_id and event["detail"]["artifact_hash"] == artifact.content_hash
+        closure, = (row for row in audits if row["detail"].get("command") == "close")
+        assert closure["actor_id"] == REVIEWER_ACTOR
+        assert closure["detail"]["reason"] == close_body["reason"]
+
+    review_query = select(OutcomeAcceptanceTable).where(
+        OutcomeAcceptanceTable.company_id == COMPANY,
+        OutcomeAcceptanceTable.work_item_id == work.work_item_id,
+    )
+    async with runtime.sessions() as session:
+        reviews = (await session.scalars(review_query)).all()
+    assert {row.acceptance_id: (row.verdict, row.reason) for row in reviews} == {
+        rejection_id: ("rejected", rejected_reason),
+        acceptance_id: ("accepted", accepted_reason),
+    }
+    for row in reviews:
+        assert row.actor_id == REVIEWER_ACTOR
+        assert row.artifact_id == artifact.artifact_id
+        assert row.run_id == run.run_id
+        assert row.artifact_hash == artifact.content_hash
+    assert not runtime.effects
 
 
 def _serve_api(fd: int) -> None:
