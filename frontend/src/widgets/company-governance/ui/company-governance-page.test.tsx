@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { CompanyKnowledgeRecord } from "@/features/company-knowledge";
@@ -108,13 +109,41 @@ describe("CompanyGovernancePage knowledge", () => {
     expect(payload.reader_role_ids.sort()).toEqual(grantedRoles);
   });
 
+  it("moves focus to retention on Escape from a reader choice", async () => {
+    const user = userEvent.setup();
+    const choices = Array.from({ length: 30 }, (_, index) => ({
+      ...readerA, agent_id: `agent-${index}`, role_id: `reader-${index}`,
+    }));
+    fetchMock.mockResolvedValueOnce(readerRolesResponse(...choices));
+    fireEvent.change(screen.getByLabelText("sourceArtifact"), { target: { value: recordA.source_artifact_id } });
+    loadReaderRoles();
+    const choice = await screen.findByRole("checkbox", { name: /reader-0$/ });
+    const roles = screen.getByRole("textbox", { name: "readerRoles" });
+    roles.focus();
+    await user.keyboard("manual-role, unlisted-role");
+    await user.tab();
+    await user.tab();
+    expect(choice).toHaveFocus();
+    await user.keyboard("[Space]");
+    expect(choice).toBeChecked();
+
+    await user.keyboard("{Escape}");
+
+    expect(screen.getByLabelText("retention")).toHaveFocus();
+    expect(roles).toHaveValue("manual-role, unlisted-role, reader-0");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("enforces the 100 distinct reader role limit across loaded choices and knowledge actions", async () => {
     const roleIds = Array.from({ length: 101 }, (_, index) => `reader-${index}`);
     const choices = [0, 1, 100].map((index) => ({
       ...readerA, agent_id: `agent-${index}`, role_id: roleIds[index],
     }));
-    const original = { ...recordA, reader_role_ids: roleIds.slice(0, 100) };
-    fetchMock.mockResolvedValueOnce(readResponse(original)).mockResolvedValueOnce(readerRolesResponse(...choices));
+    const original = { ...recordA, reader_role_ids: roleIds.slice(0, 100), version: 7 };
+    const revised = { ...original, reader_role_ids: roleIds.slice(1), version: 8 };
+    fetchMock.mockResolvedValueOnce(readResponse(original))
+      .mockResolvedValueOnce(readerRolesResponse(...choices))
+      .mockResolvedValueOnce(Response.json(revised));
     readKnowledge(original.knowledge_id);
     await screen.findByText(original.knowledge_id);
     loadReaderRoles();
@@ -147,6 +176,23 @@ describe("CompanyGovernancePage knowledge", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(create).toBeEnabled();
     expect(revise).toBeEnabled();
+
+    fireEvent.change(roles, { target: { value: original.reader_role_ids.join(", ") } });
+    fireEvent.click(removable);
+    expect(unchecked).toBeEnabled();
+    fireEvent.click(unchecked);
+    expect(roles).toHaveValue(revised.reader_role_ids.join(", "));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    fireEvent.click(revise);
+
+    expect(await within(screen.getByLabelText("record")).findByText("8")).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      `${knowledgePath}/${original.knowledge_id}/publish`,
+      expect.objectContaining({ method: "POST" }),
+    );
+    const payload = JSON.parse(String(fetchMock.mock.lastCall?.[1]?.body));
+    expect(payload.expected_version).toBe(7);
+    expect(payload.reader_role_ids).toEqual(revised.reader_role_ids);
   });
 
   it("preserves unlisted reader IDs and the reviewed version when revising access", async () => {
