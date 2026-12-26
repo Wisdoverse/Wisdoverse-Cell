@@ -141,6 +141,20 @@ test("delivers a native requirement through WBS approval, verified QA, artifact 
   for (const text of ["Export approved evidence", "Implement export", "Test export", "8 h", "2 h", "1 h"]) {
     await expect(wbsCard.getByText(text, { exact: true })).toBeVisible();
   }
+  for (const width of [320, 1280]) {
+    await page.setViewportSize({ width, height: 720 });
+    const overflow = await wbsCard.evaluate((card) => {
+      const root = document.documentElement;
+      const { left, right } = card.getBoundingClientRect();
+      return Math.max(
+        -left,
+        right - root.clientWidth,
+        card.scrollWidth - card.clientWidth,
+        root.scrollWidth - root.clientWidth,
+      );
+    });
+    expect.soft(overflow, `Horizontal overflow at ${width}px`).toBe(0);
+  }
   const approve = wbsCard.getByRole("button", { name: "Approve", exact: true });
   const reject = wbsCard.getByRole("button", { name: "Reject", exact: true });
   await expect(approve).toBeDisabled();
