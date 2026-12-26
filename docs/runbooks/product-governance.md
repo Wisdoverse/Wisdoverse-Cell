@@ -401,6 +401,7 @@ Repeat the original command without a review reason to check a recorded run.
 | `completed` | The service confirms the same acceptance and completed work. | Keep the checkpoint for later checks. |
 
 If a review exists without a matching run, the CLI refuses to start a replacement.
+This safeguard covers both acceptance and rejection.
 Check the work history before trying again.
 
 The private checkpoint retains setup and output timings across restarts.
