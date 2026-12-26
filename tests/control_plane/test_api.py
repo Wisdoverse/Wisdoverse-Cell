@@ -2708,6 +2708,8 @@ async def test_operator_confirms_native_wbs_review(
     "tampered_project", "tampered_resources", "wrong_requester", "wrong_source",
     "wrong_category", "wrong_action", "padded_action", "missing_lineage", "consumed", "fallback", "expired",
     "wrong_run_owner", "failed_intake", "missing_receipt", "nonobject_receipt", "wrong_trace", "wrong_work_item",
+    "invalid_ingest_input", "invalid_intake_payload", "invalid_intake_result", "invalid_intake_response",
+    "other_request_hash",
 ])
 async def test_native_wbs_review_denies_invalid_confirmation(
     native_wbs_review: tuple[AsyncClient, ApprovalRequest], db_session: AsyncSession,
@@ -2747,16 +2749,31 @@ async def test_native_wbs_review_denies_invalid_confirmation(
         "expired": {"expires_at": datetime.now(UTC) - timedelta(seconds=1)},
     }.get(case, {}).items():
         setattr(row, key, value)
-    if case in ("wrong_run_owner", "failed_intake", "missing_receipt", "nonobject_receipt"):
+    if case in (
+        "wrong_run_owner", "failed_intake", "missing_receipt", "nonobject_receipt", "other_request_hash",
+        "invalid_ingest_input", "invalid_intake_payload", "invalid_intake_result", "invalid_intake_response",
+    ):
         run = await db_session.get(AgentRunTable, review.run_id)
         assert run is not None
         if case == "wrong_run_owner":
             run.agent_id = "pjm-agent"
         elif case == "failed_intake":
             run.status = AgentRunStatus.FAILED.value
+        elif case == "invalid_ingest_input":
+            run.input_event["payload"]["input"] = None
+            flag_modified(run, "input_event")
         else:
-            response = run.output_events[-1]["payload"]["output"]["response"]
-            if case == "missing_receipt":
+            event = run.output_events[-1]
+            response = event["payload"]["output"]["response"]
+            if case == "invalid_intake_payload":
+                event["payload"] = []
+            elif case == "invalid_intake_result":
+                event["payload"]["output"] = None
+            elif case == "invalid_intake_response":
+                event["payload"]["output"]["response"] = False
+            elif case == "other_request_hash":
+                response["executor_receipt"]["request_hash"] = "e" * 64
+            elif case == "missing_receipt":
                 del response["executor_receipt"]
             else:
                 response["executor_receipt"] = "invalid-receipt"
