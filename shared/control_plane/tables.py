@@ -265,6 +265,12 @@ class ApprovalRequestTable(ControlPlaneBase):
 
     __table_args__ = (
         Index("ix_control_approvals_company_status_created", "company_id", "status", "created_at"),
+        Index(
+            "ix_control_approvals_run_id",
+            "run_id",
+            postgresql_where=run_id.is_not(None),
+            sqlite_where=run_id.is_not(None),
+        ),
     )
 
 
@@ -333,6 +339,12 @@ class BudgetUsageTable(ControlPlaneBase):
 
     __table_args__ = (
         Index("ix_control_budget_usage_budget_created", "budget_id", "created_at"),
+        Index(
+            "ix_control_budget_usage_run_id",
+            "run_id",
+            postgresql_where=run_id.is_not(None),
+            sqlite_where=run_id.is_not(None),
+        ),
     )
 
 
@@ -361,6 +373,12 @@ class AuditEventTable(ControlPlaneBase):
         UniqueConstraint("company_id", "idempotency_key", name="uq_control_audit_idempotency"),
         Index("ix_control_audit_company_created", "company_id", "created_at"),
         Index("ix_control_audit_target", "target_type", "target_id"),
+        Index(
+            "ix_control_audit_run_id",
+            "run_id",
+            postgresql_where=run_id.is_not(None),
+            sqlite_where=run_id.is_not(None),
+        ),
     )
 
 
