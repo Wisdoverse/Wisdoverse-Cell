@@ -98,8 +98,8 @@ async def feishu_webhook(
             if message_recorder and settings.feishu_message_recording_enabled:
                 try:
                     await message_recorder.record(event_data)
-                except Exception as e:
-                    logger.error("message_recording_error", error=str(e))
+                except Exception as exc:
+                    logger.error("message_recording_error", error_type=type(exc).__name__)
 
             # Bot handler for @mentions (existing logic)
             if bot_handler and settings.feishu_bot_enabled:
@@ -120,7 +120,7 @@ async def feishu_webhook(
             try:
                 result = await card_handler.handle_action(data)
             except Exception as exc:
-                logger.error("feishu_card_handler_error", error=str(exc))
+                logger.error("feishu_card_handler_error", error_type=type(exc).__name__)
                 return {
                     "toast": {
                         "type": "error",
@@ -150,8 +150,8 @@ async def feishu_health():
         client = feishu_client()
         token = await client.get_access_token()
         token_valid = token is not None
-    except Exception as e:
-        logger.error("feishu_health_check_failed", error=str(e))
+    except Exception as exc:
+        logger.error("feishu_health_check_failed", error_type=type(exc).__name__)
         token_valid = False
 
     return {

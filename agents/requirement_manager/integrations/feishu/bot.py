@@ -119,12 +119,9 @@ class BotHandler:
                 questions=result.questions_generated
             )
 
-        except Exception as e:
-            logger.error("bot_extraction_error", error=str(e))
-            await self.client.reply_message(
-                message_id,
-                f"处理失败: {str(e)}"
-            )
+        except Exception as exc:
+            logger.error("bot_extraction_error", error_type=type(exc).__name__)
+            await self.client.reply_message(message_id, "处理失败。")
 
     async def _send_help(self, chat_id: str, message_id: str) -> None:
         """Send help card"""
@@ -166,12 +163,9 @@ class BotHandler:
                 total_pages=total_pages
             )
 
-        except Exception as e:
-            logger.error("list_command_error", error=str(e))
-            await self.client.reply_message(
-                message_id,
-                f"获取需求列表失败: {str(e)}"
-            )
+        except Exception as exc:
+            logger.error("list_command_error", error_type=type(exc).__name__)
+            await self.client.reply_message(message_id, "获取需求列表失败。")
 
     async def _send_export(self, chat_id: str, message_id: str) -> None:
         """Export PRD"""
@@ -217,9 +211,6 @@ class BotHandler:
                 requirements_count=result.requirements_count
             )
 
-        except Exception as e:
-            logger.error("export_command_error", error=str(e))
-            await self.client.reply_message(
-                message_id,
-                f"导出 PRD 失败: {str(e)}"
-            )
+        except Exception as exc:
+            logger.error("export_command_error", error_type=type(exc).__name__)
+            await self.client.reply_message(message_id, "导出 PRD 失败。")
