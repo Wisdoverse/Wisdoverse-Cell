@@ -528,7 +528,10 @@ async fn handle_feishu_message_event(
 }
 
 fn is_valid_private_chat_id(id: &str) -> bool {
-    !id.is_empty() && id == id.trim() && !id.eq_ignore_ascii_case("anonymous")
+    !id.is_empty()
+        && id == id.trim()
+        && !id.eq_ignore_ascii_case("anonymous")
+        && !id.eq_ignore_ascii_case("unknown")
 }
 
 async fn record_feishu_message(
