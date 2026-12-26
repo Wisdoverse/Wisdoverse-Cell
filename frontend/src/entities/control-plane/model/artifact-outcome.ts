@@ -106,22 +106,6 @@ export function inspectArtifactOutcome(
   const output = readRecord(payload?.output);
   if (!output || Object.keys(output).length === 0 || output.status === "recorded") return {};
 
-  const isMatchingWalkthrough = artifact.artifact_type === "run_walkthrough" &&
-    artifact.created_by_agent_id === run.agent_id && artifact.goal_id === run.goal_id &&
-    (payload?.status === undefined || payload.status === "succeeded");
-  const response = readRecord(output.response);
-  const normalized = output.status === "ok" && (output.adapter === "http" || output.adapter === "process") &&
-    ("cost_is_estimate" in output || "artifact_references" in output);
-  const report = evidence && isMatchingWalkthrough ? readSyntheticOperatingReport(response) : undefined;
-  const executorEvidence = !report && normalized && evidence && isMatchingWalkthrough && payload &&
-    run.goal_id === work.goal_id && evidence.adapter_type === output.adapter &&
-    (run.metadata.adapter_type === undefined || run.metadata.adapter_type === output.adapter) &&
-    matchesRunLineage(evidence, run) && matchesRunLineage(payload, run)
-    ? readExecutorEvidence(output, response)
-    : undefined;
-  const preview = { report, executorEvidence };
-  if (run.run_id !== latestRunId || work.status === "completed" || work.status === "cancelled") return preview;
-
   const boundRunId = work.metadata.native_delivery_run_id;
   if (boundRunId && (
     run.run_id !== boundRunId || run.agent_id !== "pjm-agent" || run.goal_id !== work.goal_id ||
@@ -130,7 +114,22 @@ export function inspectArtifactOutcome(
     run.metadata.native_delivery_evidence_artifact_id !== artifact.artifact_id ||
     output.status !== "delivered" || evidence?.trigger !== "native_parent_delivery" ||
     !hasText(evidence.input_payload_hash) || !hasText(evidence.output_payload_hash)
-  )) return preview;
+  )) return {};
+
+  const isExecutorSuccess = output.status === "ok" && (output.adapter === "http" || output.adapter === "process");
+  const canPreview = isExecutorSuccess && evidence && payload &&
+    artifact.artifact_type === "run_walkthrough" && artifact.created_by_agent_id === run.agent_id &&
+    artifact.goal_id === run.goal_id && run.goal_id === work.goal_id &&
+    (payload.status === undefined || payload.status === "succeeded") &&
+    evidence.adapter_type === output.adapter &&
+    (run.metadata.adapter_type === undefined || run.metadata.adapter_type === output.adapter) &&
+    matchesRunLineage(evidence, run) && matchesRunLineage(payload, run);
+  const response = readRecord(output.response);
+  const normalized = isExecutorSuccess && ("cost_is_estimate" in output || "artifact_references" in output);
+  const report = canPreview ? readSyntheticOperatingReport(response) : undefined;
+  const executorEvidence = canPreview && normalized && !report ? readExecutorEvidence(output, response) : undefined;
+  const preview = { report, executorEvidence };
+  if (run.run_id !== latestRunId || work.status === "completed" || work.status === "cancelled") return preview;
 
   const hasExecutorEvidence = hasText(output.summary) || (response && Object.keys(response).length > 0) ||
     (Array.isArray(output.artifact_references) && output.artifact_references.some(hasText));
