@@ -32,10 +32,22 @@ def _session_provider(db_session: AsyncSession):
     return _provider
 
 
+@pytest.mark.parametrize(
+    ("suppress_autoflush", "target_pending", "expected_cost"),
+    [
+        (False, True, 1.25),
+        (True, True, 0.0),
+        (True, False, 1.25),
+    ],
+    ids=("ordinary", "suppressed-target-edit", "suppressed-unrelated-edit"),
+)
 @pytest.mark.asyncio
 async def test_expensive_tool_merges_cost_into_agent_run(
     db_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
+    suppress_autoflush: bool,
+    target_pending: bool,
+    expected_cost: float,
 ):
     monkeypatch.setattr(
         "shared.infra.tool_registry.settings.control_plane_tool_budget_enforced",
@@ -61,8 +73,12 @@ async def test_expensive_tool_merges_cost_into_agent_run(
     )
     db_session.add(pending_write)
     await db_session.flush()
-    run_row.last_successful_step = "caller-progress"
-    assert run_row in db_session.dirty
+    if target_pending:
+        run_row.last_successful_step = "caller-progress"
+        assert run_row in db_session.dirty
+    else:
+        pending_write.name = "caller-progress"
+        assert pending_write in db_session.dirty
     caller_transaction = db_session.get_transaction()
 
     async def handler(_input: dict, _context: ToolContext) -> ToolResult:
@@ -75,22 +91,29 @@ async def test_expensive_tool_merges_cost_into_agent_run(
         estimated_cost_usd=1.25,
     )
 
-    result = await tool.execute(
-        {},
-        ToolContext(
+    def context() -> ToolContext:
+        return ToolContext(
             agent_id="dev-agent",
             company_id=company.company_id,
             run_id=run.run_id,
             trace_id="trace-tool-cost",
             control_plane_session_provider=_session_provider(db_session),
-        ),
-    )
+        )
+
+    if suppress_autoflush:
+        with db_session.no_autoflush:
+            result = await tool.execute({}, context())
+    else:
+        result = await tool.execute({}, context())
 
     updated = await stores.agent_runs.get_agent_run(run.run_id)
     assert result.success is True
     assert updated is not None
-    assert updated.cost_usd == pytest.approx(1.25)
-    assert updated.last_successful_step == "caller-progress"
+    assert updated.cost_usd == pytest.approx(expected_cost)
+    assert updated.last_successful_step == ("caller-progress" if target_pending else None)
+    assert pending_write.name == (
+        "Pending Caller Write" if target_pending else "caller-progress"
+    )
     caller_transaction_active = caller_transaction is not None and caller_transaction.is_active
     caller_transaction_preserved = db_session.get_transaction() is caller_transaction
 
