@@ -336,6 +336,24 @@ def test_plain_resume_reports_existing_acceptance_without_closing(tmp_path: Path
     assert api.post_counts == counts
 
 
+@pytest.mark.parametrize("review_reason", (None, REVIEW_REASON))
+def test_orphaned_prior_acceptance_refuses_without_mutation(
+    tmp_path: Path, review_reason: str | None
+) -> None:
+    api = FakeControlPlaneApi()
+    initial = first_success.run_first_success(_options(tmp_path), api)
+    api.post(ACCEPT_PATH, {"artifact_id": initial["artifact_id"], "verdict": "accepted"})
+    _options(tmp_path).checkpoint.unlink()
+    api.run["input_event"]["payload"]["input"]["first_success_run_key"] = "different-report"
+    counts = dict(api.post_counts)
+
+    try:
+        with pytest.raises(first_success.FirstSuccessError):
+            first_success.run_first_success(_options(tmp_path, review_reason=review_reason), api)
+    finally:
+        assert api.post_counts == counts
+
+
 @pytest.mark.parametrize(
     "metadata",
     (
