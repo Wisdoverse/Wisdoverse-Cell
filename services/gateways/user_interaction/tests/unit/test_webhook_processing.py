@@ -38,7 +38,7 @@ def _messenger() -> MagicMock:
 
 
 @pytest.mark.asyncio
-async def test_process_message_without_reply_returns_card_sent_and_normalizes_request() -> None:
+async def test_process_message_without_reply_does_not_claim_delivery_and_normalizes_request() -> None:
     agent = _agent(result={"reply": ""})
     messenger = _messenger()
     build_reply_card = MagicMock(return_value={"kind": "reply"})
@@ -50,7 +50,7 @@ async def test_process_message_without_reply_returns_card_sent_and_normalizes_re
         build_reply_card=build_reply_card,
     )
 
-    assert result.status == "card_sent"
+    assert result.status not in {"replied", "card_sent"}
     assert result.elapsed >= 0
     messenger.add_reaction.assert_awaited_once_with("msg_1", "OnIt")
     agent.handle_request.assert_awaited_once_with(
