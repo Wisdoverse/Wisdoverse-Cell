@@ -3,6 +3,7 @@
 import hashlib
 import json
 from collections.abc import AsyncIterator, Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,7 @@ import pytest_asyncio
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from starlette.exceptions import HTTPException
 from structlog.testing import capture_logs
@@ -20,7 +22,7 @@ from shared.control_plane.budget_guard import BudgetGuard
 from shared.control_plane.budget_guard_store import SqlAlchemyControlPlaneBudgetGuardStore
 from shared.control_plane.models import BudgetPeriod, BudgetPolicy, BudgetScope, CompanyContext
 from shared.control_plane.store_factory import ControlPlaneStores
-from shared.control_plane.tables import BudgetUsageTable, control_plane_metadata
+from shared.control_plane.tables import BudgetHoldTable, BudgetUsageTable, control_plane_metadata
 from shared.infra.event_publisher import EventBusEventPublisher
 from shared.middleware.error_handler import http_exception_handler, validation_exception_handler
 from shared.schemas.event import Event, EventTypes
@@ -152,7 +154,7 @@ async def _reserve(guard: BudgetGuard, attempt_id: str, company_id: str = COMPAN
 async def test_budget_hold_list_is_available(client: AsyncClient) -> None:
     response = await client.get(HOLDS, params={"company_id": COMPANY}, headers=_token("reader"))
     assert response.status_code == 200
-    assert response.json() == {"items": []}
+    assert response.json() == {"items": [], "next_cursor": None}
 
     missing = await client.post(RECONCILE, json=RELEASE)
     assert missing.status_code == 404
@@ -160,24 +162,69 @@ async def test_budget_hold_list_is_available(client: AsyncClient) -> None:
 
 
 @pytest.mark.asyncio
-async def test_budget_hold_list_is_company_scoped_and_bounded(
+@pytest.mark.parametrize(
+    "settlement",
+    [
+        pytest.param({}, id="release"),
+        pytest.param({"action": "charge", "cost_usd": 1}, id="charge"),
+    ],
+)
+async def test_budget_hold_cursor_is_stable_and_company_scoped(
     client: AsyncClient, db_session: AsyncSession, hold_guard: BudgetGuard,
+    settlement: dict[str, object],
 ) -> None:
-    newer_attempt, foreign_attempt = "a" * 32, "c" * 32
-    await _reserve(hold_guard, ATTEMPT)
-    await _reserve(hold_guard, newer_attempt)
+    first_attempt, tied_attempt = "a" * 32, "c" * 32
+    newer_attempt, foreign_attempt = "0" * 32, "d" * 32
+    for attempt_id in (tied_attempt, ATTEMPT, first_attempt):
+        await _reserve(hold_guard, attempt_id)
     await _reserve(hold_guard, foreign_attempt, FOREIGN)
+    await db_session.execute(
+        update(BudgetHoldTable).values(created_at=datetime(2026, 1, 1, tzinfo=UTC))
+    )
+    await _reserve(hold_guard, newer_attempt)
+    await db_session.execute(
+        update(BudgetHoldTable)
+        .where(BudgetHoldTable.attempt_id == newer_attempt)
+        .values(created_at=datetime(2026, 1, 2, tzinfo=UTC))
+    )
     await db_session.commit()
 
-    for limit, expected in ((1, [ATTEMPT]), (100, [ATTEMPT, newer_attempt])):
-        response = await client.get(HOLDS, params={"company_id": COMPANY, "limit": limit})
-        assert response.status_code == 200
-        items = response.json()["items"]
-        assert [item["attempt_id"] for item in items] == expected
-        assert all(item["state"] == "open" and "evidence_ref" not in item for item in items)
+    params = {"company_id": COMPANY, "limit": 2}
+    first = await client.get(HOLDS, params=params)
+    assert first.status_code == 200
+    first_page = first.json()
+    assert [item["attempt_id"] for item in first_page["items"]] == [first_attempt, ATTEMPT]
+    assert first_page["next_cursor"] == ATTEMPT
+
+    continuation = params | {"cursor": first_page["next_cursor"]}
+    second = await client.get(HOLDS, params=continuation)
+    assert second.status_code == 200
+    second_page = second.json()
+    assert [item["attempt_id"] for item in second_page["items"]] == [tied_attempt, newer_attempt]
+    assert second_page["next_cursor"] == newer_attempt
+    assert all(
+        item["state"] == "open" and "evidence_ref" not in item
+        for item in first_page["items"] + second_page["items"]
+    )
+    end = await client.get(HOLDS, params=params | {"cursor": second_page["next_cursor"], "limit": 1})
+    assert end.status_code == 200
+    assert end.json() == {"items": [], "next_cursor": None}
+
+    settled = await client.post(RECONCILE, json=RELEASE | settlement)
+    assert settled.status_code == 200
+    resumed = await client.get(HOLDS, params=continuation | {"limit": 100})
+    assert resumed.status_code == 200
+    assert resumed.json() == {"items": second_page["items"], "next_cursor": None}
+
+    for cursor in (foreign_attempt, "f" * 32):
+        rejected = await client.get(
+            HOLDS, params=params | {"cursor": cursor}, headers=_token("board"),
+        )
+        assert rejected.status_code == 400
+        assert rejected.json()["detail"] == "budget_hold_cursor_invalid"
 
     for limit in (0, 101):
-        response = await client.get(HOLDS, params={"company_id": COMPANY, "limit": limit})
+        response = await client.get(HOLDS, params=params | {"limit": limit})
         assert response.status_code == 422
 
 
@@ -329,7 +376,7 @@ async def test_budget_hold_recovery_replays_and_audits(
 
     opened = await client.get(HOLDS, params={"company_id": COMPANY})
     assert opened.status_code == 200
-    assert opened.json() == {"items": []}
+    assert opened.json() == {"items": [], "next_cursor": None}
 
     usage = await client.get(f"{API}/budgets/usage", params={"company_id": COMPANY})
     assert usage.status_code == 200
@@ -387,3 +434,20 @@ async def test_budget_hold_reconcile_rejects_duplicate_json_keys(
     assert (await client.get(HOLDS, params={"company_id": COMPANY})).json()["items"][0]["state"] == "open"
     assert (await client.get(f"{API}/budgets/usage", params={"company_id": COMPANY})).json()["usage"] == []
     assert direct_events == []
+
+
+@pytest.mark.asyncio
+async def test_budget_hold_attempt_ids_are_url_safe(
+    client: AsyncClient, db_session: AsyncSession, hold_guard: BudgetGuard,
+) -> None:
+    for attempt_id in ("slash/id", ".", "..", "has space", "percent%", "fragment#", "café"):
+        with pytest.raises(ValueError, match="^budget_hold_invalid_attempt_id$"):
+            await _reserve(hold_guard, attempt_id)
+
+    attempt_id = "hold.v1_~ok-01"
+    await _reserve(hold_guard, attempt_id)
+    await db_session.commit()
+    result = await client.post(f"{HOLDS}/{attempt_id}/reconcile", json=RELEASE)
+    assert result.status_code == 200
+    assert result.json()["attempt_id"] == attempt_id
+    assert result.json()["state"] == "released"
