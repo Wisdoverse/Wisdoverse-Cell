@@ -616,6 +616,11 @@ class TestSignedCardDecisions:
         if actor_key == "rejected_by":
             expected["reason"] = "Review reason"
         getattr(mock_requirement_agent, command).assert_awaited_once_with(**expected)
+        decisions = {
+            "confirm_requirement", "reject_requirement", "batch_confirm_requirements", "batch_reject_requirements",
+        }
+        for other in decisions - {command}:
+            getattr(mock_requirement_agent, other).assert_not_called()
         mock_feishu_client.send_card.assert_not_awaited()
         mock_feishu_client.reply_message.assert_not_awaited()
 
