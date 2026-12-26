@@ -8,14 +8,17 @@ from typing import Any
 
 from sqlalchemy import and_, case, func, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.selectable import Subquery
 
 from .execution_models import ExecutionLeaseTable, ExecutionReservationTable
 from .outcome_models import OutcomeAcceptanceTable
 from .tables import (
     AgentRunTable,
     ApprovalRequestTable,
+    ArtifactTable,
     BudgetUsageTable,
     ControlPlaneEventOutboxTable,
+    GoalTable,
     WorkItemTable,
 )
 
@@ -39,6 +42,110 @@ def _p95(values: list[float]) -> float | None:
         return None
     values.sort()
     return values[max(0, math.ceil(0.95 * len(values)) - 1)]
+
+
+def _work_item_totals(company_id: str, captured_at: datetime) -> Subquery:
+    work = WorkItemTable
+    run = AgentRunTable
+    review = OutcomeAcceptanceTable
+    artifact = ArtifactTable
+    approval = ApprovalRequestTable
+    ranked_runs = (
+        select(
+            run.run_id,
+            run.work_item_id,
+            run.goal_id,
+            run.status,
+            func.row_number()
+            .over(partition_by=run.work_item_id, order_by=(run.started_at.desc(), run.run_id.desc()))
+            .label("rank"),
+            func.max(case((run.status.in_(("running", *TERMINAL_RUN_STATUSES)), 1), else_=0))
+            .over(partition_by=run.work_item_id)
+            .label("attempted"),
+        )
+        .where(run.company_id == company_id, run.work_item_id.is_not(None))
+        .subquery()
+    )
+    latest = ranked_runs.c
+    approval_unexpired = approval.expires_at > captured_at
+    approval_blocked = (
+        select(1)
+        .where(
+            approval.company_id == work.company_id,
+            approval.work_item_id == work.work_item_id,
+            approval.goal_id.is_not_distinct_from(work.goal_id),
+            approval.status == "pending",
+            or_(
+                and_(
+                    work.status == "awaiting_approval",
+                    work.owner_agent_id == approval.source_agent_id,
+                    approval.category == "technical",
+                    approval.metadata_json["execution_intent_hash"].as_string() != "",
+                    approval_unexpired,
+                ),
+                and_(
+                    work.status.in_(("queued", "ready", "running", "blocked", "awaiting_approval")),
+                    approval.category == "customer",
+                    approval.source_agent_id == "pjm-agent",
+                    approval.requested_by == "agent:pjm-agent",
+                    approval.metadata_json[("native_wbs_review", "intent_hash")].as_string() != "",
+                    or_(approval.expires_at.is_(None), approval_unexpired),
+                ),
+            ),
+        )
+        .correlate(work)
+        .exists()
+    )
+    return (
+        select(
+            func.count().filter(latest.attempted == 1).label("attempted"),
+            func.count()
+            .filter(
+                review.verdict == "accepted",
+                review.acceptance_id == work.metadata_json["acceptance_id"].as_string(),
+                artifact.artifact_id == work.metadata_json["accepted_artifact_id"].as_string(),
+                GoalTable.goal_id == latest.goal_id,
+                GoalTable.goal_id == artifact.goal_id,
+            )
+            .label("accepted"),
+            func.count()
+            .filter(review.verdict == "rejected", artifact.artifact_id.is_not(None))
+            .label("rejected"),
+            func.count().filter(work.status == "failed").label("failed"),
+            func.count().filter(work.status == "cancelled").label("cancelled"),
+            func.count().filter(approval_blocked).label("approval_blocked"),
+        )
+        .select_from(work)
+        .outerjoin(ranked_runs, and_(latest.work_item_id == work.work_item_id, latest.rank == 1))
+        .outerjoin(
+            review,
+            and_(
+                review.acceptance_id == work.metadata_json["last_outcome_review_id"].as_string(),
+                review.company_id == work.company_id,
+                review.work_item_id == work.work_item_id,
+                review.run_id == latest.run_id,
+                latest.status == "succeeded",
+                work.status.not_in(("failed", "cancelled")),
+            ),
+        )
+        .outerjoin(
+            artifact,
+            and_(
+                artifact.artifact_id == review.artifact_id,
+                artifact.company_id == work.company_id,
+                artifact.work_item_id == work.work_item_id,
+                artifact.run_id == review.run_id,
+                artifact.content_hash == review.artifact_hash,
+                artifact.content_hash != "",
+            ),
+        )
+        .outerjoin(
+            GoalTable,
+            and_(GoalTable.goal_id == work.goal_id, GoalTable.company_id == work.company_id),
+        )
+        .where(work.company_id == company_id)
+        .subquery()
+    )
 
 
 class SqlAlchemyOperatingMetricsStore:
@@ -235,13 +342,17 @@ class SqlAlchemyOperatingMetricsStore:
             .where(AgentRunTable.company_id == company_id)
             .subquery()
         )
-        # All cost summaries and the outcome count must share one statement snapshot.
+        work_item_totals = _work_item_totals(company_id, captured_at)
+        # Work item and cost summaries must share one statement snapshot.
         totals = (
             await self._session.execute(
-                select(accepted_totals, reservation_totals, usage_totals, run_totals).select_from(
+                select(
+                    accepted_totals, reservation_totals, usage_totals, run_totals, work_item_totals
+                ).select_from(
                     accepted_totals.join(reservation_totals, true())
                     .join(usage_totals, true())
                     .join(run_totals, true())
+                    .join(work_item_totals, true())
                 )
             )
         ).one()
@@ -304,6 +415,15 @@ class SqlAlchemyOperatingMetricsStore:
                 "pending": pending_approvals,
                 "oldest_pending_age_seconds": _age_seconds(captured_at, oldest_pending_approval),
             },
+            "work_items": {
+                "attempted": totals.attempted,
+                "accepted": totals.accepted,
+                "acceptance_rate": totals.accepted / totals.attempted if totals.attempted else None,
+                "rejected": totals.rejected,
+                "failed": totals.failed,
+                "cancelled": totals.cancelled,
+                "approval_blocked": totals.approval_blocked,
+            },
             "costs": {
                 "accepted_outcome_count": accepted_count,
                 "full_cost_usd_total": full_cost_total,
@@ -353,6 +473,7 @@ def render_prometheus_metrics(metrics: dict[str, Any]) -> str:
         "control_plane_adapter_errors_total": metrics["runs"]["adapter_errors"],
         "control_plane_work_queue_delay_p95_seconds": metrics["queue_delay"]["p95_seconds"],
         "control_plane_run_success_rate": metrics["runs"]["success_rate"],
+        "control_plane_work_item_acceptance_rate": metrics["work_items"]["acceptance_rate"],
         "control_plane_full_cost_usd_per_accepted_outcome": metrics["costs"][
             "full_cost_usd_per_accepted_outcome"
         ],
