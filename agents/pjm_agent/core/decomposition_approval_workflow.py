@@ -54,6 +54,14 @@ if TYPE_CHECKING:
 logger = get_logger("pjm_agent.decomposition_approval_workflow")
 
 
+def _approval_expired(expiry: datetime | None) -> bool:
+    if expiry is None:
+        return False
+    if expiry.utcoffset() is None:
+        expiry = expiry.replace(tzinfo=UTC)
+    return expiry <= datetime.now(UTC)
+
+
 class PJMOpenProjectWriterPort(Protocol):
     @property
     def uses_default_types(self) -> bool: ...
@@ -161,7 +169,7 @@ class DecompositionApprovalWorkflow:
             or approval.affected_resources != resources
         ):
             return None
-        if approval.expires_at and approval.expires_at.astimezone(UTC) <= datetime.now(UTC):
+        if _approval_expired(approval.expires_at):
             return None
         if "native_wbs_review_version" in result or "native_wbs_review" in approval.metadata:
             try:
@@ -413,8 +421,7 @@ class DecompositionApprovalWorkflow:
             }
         ):
             return None
-        expiry = approval.expires_at
-        if expiry and (expiry if expiry.tzinfo else expiry.replace(tzinfo=UTC)) <= datetime.now(UTC):
+        if _approval_expired(approval.expires_at):
             return None
         return approval
 
