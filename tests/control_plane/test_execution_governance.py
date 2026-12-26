@@ -10,6 +10,7 @@ import asyncio
 import hashlib
 import json
 import os
+import signal
 import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -87,7 +88,7 @@ async def execution_session_factory() -> AsyncIterator[async_sessionmaker[AsyncS
 
 @asynccontextmanager
 async def _postgres_schema_factory(
-    prefix: str,
+    prefix: str, **engine_options,
 ) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
     raw_url = os.getenv("TEST_DATABASE_URL")
     if not raw_url:
@@ -99,7 +100,7 @@ async def _postgres_schema_factory(
         url = url.set(drivername="postgresql+asyncpg")
 
     schema = f"{prefix}_{uuid4().hex}"
-    root_engine = create_async_engine(url)
+    root_engine = create_async_engine(url, **engine_options)
     async with root_engine.begin() as connection:
         await connection.execute(text(f'CREATE SCHEMA "{schema}"'))
     scoped_engine = root_engine.execution_options(schema_translate_map={None: schema})
@@ -1169,14 +1170,14 @@ async def test_postgres_claims_serialize_same_resource_in_generated_schema() -> 
 
 
 async def _seed_budgeted_report(
-    session: AsyncSession, company_id: CompanyId,
+    session: AsyncSession, company_id: CompanyId, *, command: list[str] | None = None,
 ) -> tuple[WorkItem, BudgetPolicy]:
     stores = ControlPlaneStores(session)
     agent, _ = await _seed_agent(
         session,
         company_id=company_id,
         agent_id="report-runner",
-        command=[sys.executable, "-c", "pass"],
+        command=command if command is not None else [sys.executable, "-c", "pass"],
         ceiling=0.3,
     )
     work = await stores.work_items.create_work_item(
@@ -1193,6 +1194,140 @@ async def _seed_budgeted_report(
     )
     await session.commit()
     return work, policy
+
+
+@pytest.mark.asyncio
+async def test_postgres_process_poll_releases_connection_for_operator_termination(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    company_id = CompanyId("cmp_poll_control")
+    reason = "Stop the synthetic report."
+    caplog.set_level("WARNING", logger="httpx")
+    _enable_process(monkeypatch, "report-runner")
+    monkeypatch.setattr(settings, "control_plane_operators_json", json.dumps([
+        {
+            "actor_id": token,
+            "token_sha256": hashlib.sha256(token.encode()).hexdigest(),
+            "companies": [company_id],
+            "scopes": [scope],
+        }
+        for token, scope in [
+            ("report-requester", "work:execute"),
+            ("report-operator", "execution:control"),
+        ]
+    ]))
+
+    children = []
+    spawn = asyncio.create_subprocess_exec
+
+    async def observe_spawn(*args, **kwargs):
+        child = await spawn(*args, **kwargs)
+        children.append(child)
+        return child
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", observe_spawn)
+    first_poll = asyncio.get_running_loop().create_future()
+    release_poll = asyncio.Event()
+    control_action = SqlAlchemyExecutionGovernanceStore.control_action
+
+    async def observe_poll(store, ticket):
+        if first_poll.done():
+            await release_poll.wait()
+        else:
+            assert pool.checkedout() == 0
+        action = await control_action(store, ticket)
+        if not first_poll.done():
+            assert action == "resume"
+            first_poll.set_result(ticket)
+        return action
+
+    monkeypatch.setattr(SqlAlchemyExecutionGovernanceStore, "control_action", observe_poll)
+    async with _postgres_schema_factory("test_process_poll", pool_size=1, max_overflow=0) as factory:
+        pool = factory.kw["bind"].pool
+        async with factory() as session:
+            work, _ = await _seed_budgeted_report(
+                session, company_id, command=[sys.executable, "-c", "import signal; signal.pause()"],
+            )
+
+        app = FastAPI()
+        app.include_router(create_control_plane_router(session_provider=factory))
+        api = "http://test/api/v1/control-plane"
+        async with (
+            AsyncClient(
+                transport=ASGITransport(app=app), base_url=api,
+                headers={"X-Control-Plane-Operator-Token": "report-requester"},
+            ) as requester,
+            AsyncClient(
+                transport=ASGITransport(app=app), base_url=api,
+                headers={"X-Control-Plane-Operator-Token": "report-operator"},
+            ) as operator,
+        ):
+            execution = asyncio.create_task(requester.post(
+                f"work-items/{work.work_item_id}/run", json={"company_id": company_id},
+            ))
+            try:
+                ticket = await asyncio.wait_for(asyncio.shield(first_poll), timeout=5)
+                child, = children
+                assert child.returncode is None and not execution.done()
+                held_after_poll = pool.checkedout()
+                path = f"executions/{ticket.run_id}/control"
+                body = {"company_id": company_id, "action": "terminate", "reason": reason}
+                try:
+                    async with asyncio.timeout(3):
+                        denied = await requester.post(path, json=body)
+                        assert denied.status_code == 403
+                        decision = await operator.post(path, json=body)
+                except TimeoutError:
+                    pytest.fail(
+                        f"Terminate timed out with {held_after_poll} connection held after the first poll",
+                        pytrace=False,
+                    )
+                assert decision.status_code == 200
+                assert decision.json() == {
+                    "run_id": ticket.run_id, "requested_action": "terminate", "state": "requested",
+                }
+                assert held_after_poll == 0
+
+                async with factory() as reader:
+                    lease = await reader.get(ExecutionLeaseTable, ticket.execution_id)
+                    assert lease is not None and lease.control_action == "terminate"
+                    audits = await ControlPlaneStores(reader).audit_events.list_audit_events(
+                        company_id=company_id, target_type="execution",
+                    )
+                    audit, = [event for event in audits if event.action.endswith("_requested")]
+                    assert audit.action == "execution.terminate_requested"
+                    assert audit.actor_id == "report-operator"
+                    assert audit.detail == {"run_id": ticket.run_id, "reason": reason}
+
+                release_poll.set()
+                response = await asyncio.wait_for(execution, timeout=5)
+            finally:
+                release_poll.set()
+                if not execution.done():
+                    execution.cancel()
+                await asyncio.wait_for(asyncio.gather(execution, return_exceptions=True), timeout=5)
+                assert all(child.returncode == -signal.SIGKILL for child in children)
+
+        assert response.status_code == 409
+        assert response.json()["detail"] == "execution_terminated"
+        async with factory() as reader:
+            stores = ControlPlaneStores(reader)
+            run, = await stores.agent_runs.list_agent_runs(company_id=company_id)
+            assert (run.run_id, run.status) == (ticket.run_id, AgentRunStatus.CANCELLED)
+            audits = await stores.audit_events.list_audit_events(
+                company_id=company_id, run_id=run.run_id,
+            )
+            assert [event.action for event in audits if event.target_type == "agent_run"] == [
+                "agent_run.cancelled", EventTypes.AGENT_RUN_STARTED,
+            ]
+            assert await reader.scalar(select(ExecutionReservationTable.state)) == "settled"
+            charge, = await stores.budgets.list_budget_usage(company_id=company_id)
+            assert (charge.run_id, charge.cost_usd) == (run.run_id, pytest.approx(0.3))
+            artifact, = await stores.artifacts.list_artifacts(company_id=company_id, run_id=run.run_id)
+            assert artifact.metadata["evidence"]["status"] == "cancelled"
+            saved_work = await stores.work_items.get_work_item(work.work_item_id)
+            assert saved_work is not None and saved_work.status == WorkItemStatus.CANCELLED
+            assert "accepted_artifact_id" not in saved_work.metadata
 
 
 async def _assert_report_settlement(
