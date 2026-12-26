@@ -131,6 +131,34 @@ The public Python suite includes the three real-child process cases.
 The PostgreSQL gate checks one connection, two concurrent workers without barriers and four aligned workers with a partial final batch.
 The [CI workflow](../../.github/workflows/ci.yml) rejects missing, skipped or failing cases.
 
+## Operator control between process polls
+
+The [termination case](../../tests/control_plane/test_execution_governance.py) uses one PostgreSQL connection, zero overflow and an allowlisted child.
+The first control read left that connection checked out while the child waited.
+An authorized terminate request timed out after three seconds.
+
+Each poll now finishes its own read transaction before waiting again.
+It preserves a transaction that was already open, including uncommitted changes.
+The query still checks the execution and owner. A missing match still stops the process.
+The regression checks a denied request, a committed termination decision, child exit, one settlement and a cancelled outcome without acceptance.
+A separate local probe exercised pause, resume and termination with zero connections held between polls.
+
+The [driver](../../scripts/measure_control_plane_commands.py) compared `895ffaf` with the poll change on PostgreSQL 18.7.
+Each series used eight pool slots, two warmups per batch and no barriers.
+Four batches per revision alternated in forward and reverse order across two blocks.
+The table gives median and nearest-rank p95 times through acceptance.
+
+| Clients | Attempts per batch | Verified per revision | Before (ms) | After (ms) |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 8 | 32 | 544 / 836 | 541 / 932 |
+| 4 | 8 | 32 | 1,234 / 3,026 | 1,948 / 3,640 |
+| 4 | 16 | 64 | 1,078 / 1,928 | 950 / 2,006 |
+
+All 256 measured workflows started one local process and recorded one $0.02 charge each. All 48 warmups passed.
+Run used 46 statements in both revisions. Checkouts and commits rose from two to three for these short runs.
+Each independent poll adds a transaction. The four-client medians moved in opposite directions across series on this shared host.
+The result establishes control availability under the tested contention. It establishes no general latency improvement.
+
 ## Reassignment and blocking under concurrent writes
 
 On `d9cd12628`, reassigning an item read its status before taking the write
