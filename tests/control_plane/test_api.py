@@ -13,6 +13,7 @@ import pytest_asyncio
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import flag_modified
 
 from shared.api import ERROR_CODE_HEADER
 from shared.config import settings
@@ -2647,7 +2648,7 @@ async def test_operator_confirms_native_wbs_review(
 @pytest.mark.parametrize("case", [
     "bare", "wrong_digest", "missing_snapshot", "unsupported", "mixed", "malformed",
     "tampered_project", "tampered_resources", "wrong_requester", "wrong_source",
-    "wrong_category", "wrong_action", "missing_lineage", "consumed", "fallback",
+    "wrong_category", "wrong_action", "padded_action", "missing_lineage", "consumed", "fallback",
 ])
 async def test_native_wbs_review_denies_invalid_confirmation(
     native_wbs_review: tuple[AsyncClient, ApprovalRequest], db_session: AsyncSession,
@@ -2672,16 +2673,24 @@ async def test_native_wbs_review_denies_invalid_confirmation(
         "mixed": {"heartbeat_review_version": 1},
         "consumed": {"consumed_execution_id": "exec_prior_review"},
     }.get(case, {})}
+    if case == "malformed":
+        # Python considers 8.0 equal to 8. Persist the changed JSON type.
+        flag_modified(row, "metadata_json")
     for key, value in {
         "tampered_resources": {"affected_resources": list(reversed(row.affected_resources))},
         "wrong_requester": {"requested_by": "agent:dev-agent"},
         "wrong_source": {"source_agent_id": "dev-agent"},
         "wrong_category": {"category": "technical"},
         "wrong_action": {"proposed_action": "Update work package"},
+        "padded_action": {"proposed_action": f"{review.proposed_action} "},
         "missing_lineage": {"run_id": None},
     }.get(case, {}).items():
         setattr(row, key, value)
     await db_session.commit()
+    if case == "malformed":
+        await db_session.refresh(row, ["metadata_json"])
+        stored = row.metadata_json["native_wbs_review"]["stories"][0]
+        assert type(stored["estimated_hours"]) is float
 
     if case == "fallback":
         monkeypatch.setattr(settings, "control_plane_operators_json", "")
