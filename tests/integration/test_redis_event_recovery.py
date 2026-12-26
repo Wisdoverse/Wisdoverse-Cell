@@ -106,7 +106,7 @@ async def test_subscriber_reclaims_past_a_full_scan_of_live_entries(bus, monkeyp
 @pytest.mark.parametrize("stream_sizes", [(3,), (2, 1)], ids=["one-stream", "two-streams"])
 @pytest.mark.parametrize("claim_count", [1, 3])
 @pytest.mark.parametrize("yield_count", [1, 2])
-async def test_interrupted_reclaim_keeps_unyielded_entries_eligible(
+async def test_pr476_interrupted_reclaim_keeps_unyielded_entries_eligible(
     bus, monkeypatch, stream_sizes, claim_count, yield_count
 ):
     claim_idle_ms = 30_000
