@@ -157,7 +157,8 @@ company operations as well as software delivery.
 
 - The [first-success guide](../runbooks/product-governance.md#synthetic-operating-report)
   separates the synthetic fixture run from explicit review and closure.
-  Record time through acceptance separately from the CLI setup and output timings.
+  The CLI records `workflow_to_acceptance_seconds` separately from setup and output times.
+  This interval includes the operator's review and excludes closure.
 - The [isolated real-browser recovery case](../../frontend/e2e/control-plane-real-api.spec.ts)
   creates work, runs a subprocess that exits unsuccessfully, reassigns the
   work and retries with the report executor. It confirms two distinct runs

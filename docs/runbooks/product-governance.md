@@ -382,7 +382,14 @@ Compare the report with the [synthetic fixture](../../scripts/fixtures/operating
 Repeat the same command with `--review-reason` and your reason only after approving the report.
 The CLI checks report values, evidence identity and zero cost before review or closure.
 Acceptance binds the artifact hash and latest run. A later run invalidates that acceptance.
-The private checkpoint retains setup and output timings across restarts. Measure time through human acceptance separately.
+The CLI checks the company, work item, accepted artifact and acceptance ID before reporting completion.
+If closure fails, verify the recorded acceptance before repeating the reviewed command.
+After closure, the original command can confirm completion without another write to the service.
+
+The private checkpoint retains setup and output timings across restarts.
+`timings.workflow_to_acceptance_seconds` measures wall time from the run request through the verified acceptance response.
+It includes human review and excludes closure.
+The CLI omits the interval when either observation is missing or the clock moves backwards.
 
 The optional `--workflow agent-http` mode reports pending delivery.
 Public health probes send no credentials. Detailed readiness uses only the configured API key and internal key.
