@@ -6,6 +6,7 @@ import asyncio
 import os
 import sys
 from collections.abc import AsyncIterator
+from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -19,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from shared.config import settings
 from shared.control_plane.budget_guard import BudgetExceededError, BudgetGuard
 from shared.control_plane.budget_guard_store import SqlAlchemyControlPlaneBudgetGuardStore
+from shared.control_plane.budget_use_cases import update_budget_policy_with_audit
 from shared.control_plane.database import control_plane_db_manager
 from shared.control_plane.domain.execution_policy import ExecutionDenied
 from shared.control_plane.execution_models import ExecutionReservationTable
@@ -86,21 +88,31 @@ def _guard(session: AsyncSession) -> BudgetGuard:
     return BudgetGuard(SqlAlchemyControlPlaneBudgetGuardStore(session))
 
 
-def _policy(company_id: CompanyId, limit: float) -> BudgetPolicy:
+def _policy(
+    company_id: CompanyId, limit: float, *, period: BudgetPeriod = PERIOD
+) -> BudgetPolicy:
     return BudgetPolicy(
-        company_id=company_id, scope=BudgetScope.COMPANY, period=PERIOD, limit_usd=limit
+        company_id=company_id, scope=BudgetScope.COMPANY, period=period, limit_usd=limit
     )
 
 
-async def _seed(session: AsyncSession, *, limit: float, other_limit: float | None = None):
+async def _seed(
+    session: AsyncSession,
+    *,
+    limit: float,
+    other_limit: float | None = None,
+    period: BudgetPeriod = PERIOD,
+):
     stores = ControlPlaneStores(session)
     await stores.companies.create_company(CompanyContext(company_id=COMPANY, name="Hold Company"))
     await stores.companies.create_company(
         CompanyContext(company_id=OTHER_COMPANY, name="Other Hold Company")
     )
     if other_limit is not None:
-        await stores.budgets.create_budget_policy(_policy(OTHER_COMPANY, other_limit))
-    return await stores.budgets.create_budget_policy(_policy(COMPANY, limit))
+        await stores.budgets.create_budget_policy(
+            _policy(OTHER_COMPANY, other_limit, period=period)
+        )
+    return await stores.budgets.create_budget_policy(_policy(COMPANY, limit, period=period))
 
 
 async def _reserve(guard: BudgetGuard, attempt_id: str, estimate: float = 0.1, **overrides):
@@ -397,37 +409,45 @@ async def test_postgres_waiting_admissions_use_committed_settlement_and_policy_l
             assert payload.cost_usd == record.cost_usd == 0.2
 
 
+async def _seed_executor(session: AsyncSession) -> tuple[AgentRole, AgentRun]:
+    stores = ControlPlaneStores(session)
+    agent = await stores.agent_registry.create_agent_role(
+        AgentRole(
+            company_id=COMPANY,
+            agent_id=AGENT,
+            display_name="Budget Worker",
+            adapter_type="process",
+            adapter_config={"command": [sys.executable, "-c", "pass"], "max_cost_usd": 0.75},
+            permissions=["work.execute", "adapter:process", "tool:wakeup"],
+        )
+    )
+    run = await stores.agent_runs.create_agent_run(
+        AgentRun(company_id=COMPANY, agent_id=AGENT, status=AgentRunStatus.RUNNING)
+    )
+    return agent, run
+
+
+def _claim_executor(session: AsyncSession, agent: AgentRole, run: AgentRun):
+    return ControlPlaneStores(session).executions.claim(
+        agent,
+        run_id=run.run_id,
+        payload={"task": "report"},
+        work_item_id=None,
+        goal_id=None,
+        actor_id="human:operator",
+        idempotency_key="report-claim",
+    )
+
+
 @pytest.mark.parametrize("estimate", [0.25, 0.25000000000000006], ids=["exact", "excess"])
 async def test_postgres_executor_claim_counts_open_call_holds(postgres_sessions, estimate) -> None:
     async with postgres_sessions.begin() as session:
         policy = await _seed(session, limit=1.0)
-        stores = ControlPlaneStores(session)
-        agent = await stores.agent_registry.create_agent_role(
-            AgentRole(
-                company_id=COMPANY,
-                agent_id=AGENT,
-                display_name="Budget Worker",
-                adapter_type="process",
-                adapter_config={"command": [sys.executable, "-c", "pass"], "max_cost_usd": 0.75},
-                permissions=["work.execute", "adapter:process", "tool:wakeup"],
-            )
-        )
-        run = await stores.agent_runs.create_agent_run(
-            AgentRun(company_id=COMPANY, agent_id=AGENT, status=AgentRunStatus.RUNNING)
-        )
+        agent, run = await _seed_executor(session)
         assert await _reserve(_guard(session), "paid-call", estimate) is not None
 
     async with postgres_sessions() as session:
-        stores = ControlPlaneStores(session)
-        claim = stores.executions.claim(
-            agent,
-            run_id=run.run_id,
-            payload={"task": "report"},
-            work_item_id=None,
-            goal_id=None,
-            actor_id="human:operator",
-            idempotency_key="report-claim",
-        )
+        claim = _claim_executor(session, agent, run)
         if estimate > 0.25:
             with pytest.raises(ExecutionDenied, match="execution_budget_exceeded"):
                 await claim
@@ -447,6 +467,129 @@ async def test_postgres_executor_claim_counts_open_call_holds(postgres_sessions,
             await _reserve(guard, "excess", 0.0000000000000001)
         with pytest.raises(BudgetExceededError):
             await _reserve(guard, "executor-owned", 0, run_id=run.run_id)
+
+
+@pytest.mark.parametrize("commit_limit", [True, False], ids=["limit-commit", "limit-rollback"])
+@pytest.mark.parametrize("commit_settlement", [True, False], ids=["charge-commit", "charge-rollback"])
+async def test_postgres_executor_claim_after_independent_policy_and_settlement_transactions(
+    postgres_sessions, commit_limit: bool, commit_settlement: bool
+) -> None:
+    async with postgres_sessions.begin() as session:
+        policy = await _seed(session, limit=1.25, period=BudgetPeriod.TOTAL)
+        agent, run = await _seed_executor(session)
+        guard = _guard(session)
+        first = await _reserve(guard, "first", 0.125, run_id=run.run_id, period=policy.period)
+        assert first is not None
+        assert await _reserve(guard, "second", 0.25, period=policy.period) is not None
+
+    budget_id = BudgetPolicyId(policy.budget_id)
+    facts = {"company_id": COMPANY, "attempt_id": "first", "cost_usd": 0.25}
+    expected_limit = 1.125 if commit_limit else 1.25
+    first_cost = 0.25 if commit_settlement else 0.125
+    denied = first_cost + 0.25 + 0.75 > expected_limit
+    execution_id = None
+    async with postgres_sessions() as claimant:
+        cached_policy = await claimant.get(BudgetPolicyTable, budget_id)
+        assert cached_policy is not None and cached_policy.limit_usd == 1.25
+        async with postgres_sessions() as writer:
+            await update_budget_policy_with_audit(
+                ControlPlaneStores(writer).budgets,
+                company_id=COMPANY,
+                budget_id=budget_id,
+                limit_usd=1.125,
+                actor_id="human:finance",
+                changed_fields=["limit_usd"],
+            )
+            if commit_limit:
+                await writer.commit()
+            else:
+                await writer.rollback()
+        async with postgres_sessions() as writer:
+            settlement = await _guard(writer).settle(**facts)
+            usage = settlement.usage
+            assert settlement.applied and usage is not None
+            assert (usage.budget_id, usage.run_id, usage.cost_usd) == (budget_id, run.run_id, 0.25)
+            if commit_settlement:
+                await writer.commit()
+            else:
+                await writer.rollback()
+        # Equal charge and hold groups must both count toward the claim.
+        if denied:
+            with pytest.raises(ExecutionDenied, match="execution_budget_exceeded"):
+                await _claim_executor(claimant, agent, run)
+        else:
+            execution_id = (await _claim_executor(claimant, agent, run)).execution_id
+            await claimant.commit()
+
+    if commit_settlement:
+        async with postgres_sessions.begin() as writer:
+            replay = await _guard(writer).settle(**facts)
+            assert not replay.applied and replay.usage == usage
+            assert replay.hold == settlement.hold
+
+    async with postgres_sessions() as reader:
+        stores = ControlPlaneStores(reader)
+        saved_policy = await stores.budgets.get_budget_policy(budget_id)
+        assert saved_policy is not None
+        assert saved_policy.limit_usd == expected_limit
+        assert await stores.budgets.list_budget_usage(company_id=COMPANY) == (
+            [usage] if commit_settlement else []
+        )
+        first_state = ("charged", usage.usage_id) if commit_settlement else ("open", None)
+        holds = (await reader.scalars(select(BudgetHoldTable))).all()
+        assert {
+            hold.attempt_id: (hold.budget_id, hold.estimated_cost_usd, hold.state, hold.usage_id)
+            for hold in holds
+        } == {
+            "first": (budget_id, 0.125, *first_state),
+            "second": (budget_id, 0.25, "open", None),
+        }
+        saved_run = await stores.agent_runs.get_agent_run(AgentRunId(run.run_id))
+        assert saved_run is not None and saved_run.cost_usd == (0.25 if commit_settlement else 0)
+
+        reservations = (await reader.scalars(select(ExecutionReservationTable))).all()
+        assert [(r.execution_id, r.budget_id, r.amount_usd, r.state) for r in reservations] == (
+            [] if denied else [(execution_id, budget_id, Decimal("0.75"), "reserved")]
+        )
+        audits = await stores.audit_events.list_audit_events(company_id=COMPANY)
+        (execution_audit,) = [audit for audit in audits if audit.target_type == "execution"]
+        assert execution_audit.target_id == f"agent:{AGENT}"
+        if denied:
+            assert execution_audit.action == "execution.denied"
+            assert execution_audit.detail == {
+                "reason": "execution_budget_exceeded",
+                "external_dispatch": False,
+            }
+        else:
+            assert execution_audit.action == "execution.claimed"
+            assert execution_audit.detail["execution_id"] == execution_id
+
+        snapshots = {}
+        if commit_limit:
+            snapshots[EventTypes.BUDGET_POLICY_UPDATED] = (
+                "budget_policy", budget_id, "limit_usd", 1.125
+            )
+        if commit_settlement:
+            snapshots[EventTypes.BUDGET_USAGE_RECORDED] = (
+                "budget_usage", usage.usage_id, "cost_usd", 0.25
+            )
+        budget_audits = [
+            audit for audit in audits if audit.target_type in {"budget_policy", "budget_usage"}
+        ]
+        events = (await reader.scalars(select(ControlPlaneEventOutboxTable))).all()
+        assert len(budget_audits) == len(events) == len(snapshots)
+        events_by_audit = {event.correlation_id: event for event in events}
+        for audit in budget_audits:
+            target_type, target_id, amount_field, amount = snapshots.pop(audit.action)
+            event = events_by_audit.pop(audit.audit_event_id)
+            assert event.event_type == audit.action
+            assert event.schema_version == "1.0" and event.status == "pending"
+            assert event.payload["audit_event_id"] == audit.audit_event_id
+            assert event.payload["target_type"] == audit.target_type == target_type
+            assert event.payload["target_id"] == audit.target_id == target_id
+            assert event.payload["company_id"] == COMPANY and event.payload["budget_id"] == budget_id
+            assert event.payload[amount_field] == amount
+            validate_event_payload(event.event_type, event.payload)
 
 
 async def test_postgres_settlement_is_atomic_and_replays_original_policy(postgres_sessions) -> None:

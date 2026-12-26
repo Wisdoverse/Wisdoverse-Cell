@@ -311,6 +311,9 @@ Only one finalizer can commit the terminal status and evidence for the same runn
 
 The [budget event tests](../../tests/control_plane/test_event_outbox_store.py) validate staged policy and usage snapshots against the v1 contracts.
 The [event catalog](../guides/event-catalog.md#budget-event-snapshots) describes pending records and separate usage notifications.
+The [model retry tests](../../tests/control_plane/test_llm_budget_events.py) check committed and rolled-back policy edits across both model APIs.
+The [PostgreSQL claim tests](../../tests/control_plane/test_budget_holds.py) vary policy and settlement commits independently.
+An equal charge and open hold both count toward the limit. Replaying settlement adds no charge or event.
 
 Exit requires fault tests and an observed recurring-work pilot within
 declared thresholds. Do not infer distributed ownership from a `RUNNING`
