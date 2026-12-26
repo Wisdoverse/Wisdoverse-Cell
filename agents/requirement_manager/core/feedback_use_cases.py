@@ -117,7 +117,7 @@ class RequirementFeedbackUseCase:
 
         for result in mutation_results:
             await self._side_effects.publish_requirement_mutation_side_effects(result)
-        return _summarize_batch(results)
+        return summarize_batch(results)
 
     async def batch_reject_requirements(
         self,
@@ -139,10 +139,10 @@ class RequirementFeedbackUseCase:
 
         for result in mutation_results:
             await self._side_effects.publish_requirement_mutation_side_effects(result)
-        return _summarize_batch(results)
+        return summarize_batch(results)
 
 
-def _summarize_batch(results: list[dict]) -> BatchOperationSummary:
+def summarize_batch(results: list[dict]) -> BatchOperationSummary:
     succeeded = sum(1 for result in results if result["success"])
     failed = len(results) - succeeded
     return BatchOperationSummary(

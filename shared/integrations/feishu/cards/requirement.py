@@ -554,7 +554,10 @@ def build_batch_result_card(
     """
     builder = CardBuilder()
 
-    if action_type == "confirm":
+    if failed_count and not success_count:
+        verb = "确认" if action_type == "confirm" else "拒绝"
+        builder.set_header(f"❌ 批量{verb}失败", template="red")
+    elif action_type == "confirm":
         builder.set_header("✅ 批量确认完成", template="green")
     else:
         builder.set_header("❌ 批量拒绝完成", template="red")
