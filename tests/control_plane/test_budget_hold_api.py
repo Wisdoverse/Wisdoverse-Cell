@@ -437,17 +437,22 @@ async def test_budget_hold_reconcile_rejects_duplicate_json_keys(
 
 
 @pytest.mark.asyncio
-async def test_budget_hold_attempt_ids_are_url_safe(
-    client: AsyncClient, db_session: AsyncSession, hold_guard: BudgetGuard,
-) -> None:
+async def test_budget_hold_attempt_ids_are_url_safe(hold_guard: BudgetGuard) -> None:
     for attempt_id in ("slash/id", ".", "..", "has space", "percent%", "fragment#", "café"):
         with pytest.raises(ValueError, match="^budget_hold_invalid_attempt_id$"):
             await _reserve(hold_guard, attempt_id)
 
-    attempt_id = "hold.v1_~ok-01"
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("attempt_id", ["knowledge-01", "agents-01", "hold.v1_~ok-01"])
+async def test_budget_operator_can_release_each_attempt(
+    client: AsyncClient, db_session: AsyncSession, hold_guard: BudgetGuard, attempt_id: str,
+) -> None:
     await _reserve(hold_guard, attempt_id)
     await db_session.commit()
-    result = await client.post(f"{HOLDS}/{attempt_id}/reconcile", json=RELEASE)
+    result = await client.post(
+        f"{HOLDS}/{attempt_id}/reconcile", json=RELEASE, headers=_token("writer"),
+    )
     assert result.status_code == 200
     assert result.json()["attempt_id"] == attempt_id
     assert result.json()["state"] == "released"
