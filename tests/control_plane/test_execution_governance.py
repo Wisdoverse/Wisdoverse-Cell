@@ -1734,6 +1734,87 @@ async def test_postgres_process_poll_releases_connection_for_operator_terminatio
             assert "accepted_artifact_id" not in saved_work.metadata
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "extra_periods",
+    [
+        pytest.param((), id="one-policy"),
+        pytest.param(
+            (BudgetPeriod.DAILY, BudgetPeriod.MONTHLY, BudgetPeriod.QUARTERLY),
+            id="four-policies",
+        ),
+    ],
+)
+async def test_postgres_execution_settlement_flushes_budget_usage_once(
+    monkeypatch: pytest.MonkeyPatch, extra_periods: tuple[BudgetPeriod, ...],
+) -> None:
+    company_id = CompanyId("cmp_settlement_batch")
+    idempotency_key = "report-settlement-batch"
+    execution_id = execution_identifier(company_id, idempotency_key)
+    usage_flushes: list[set[str]] = []
+
+    async def execute_report(*_args, **_kwargs):
+        return {"summary": "Report generated", "cost_usd": "0.10"}
+
+    def record_usage_flush(sync_session, _flush_context, _instances):
+        usage_ids = {row.usage_id for row in sync_session.new if isinstance(row, BudgetUsageTable)}
+        if usage_ids:
+            usage_flushes.append(usage_ids)
+
+    monkeypatch.setattr(ControlPlaneAgentRunner, "_execute_adapter", execute_report)
+    async with _postgres_schema_factory("test_settlement_batch") as factory:
+        async with factory() as session:
+            work, policy = await _seed_budgeted_report(session, company_id)
+            stores = ControlPlaneStores(session)
+            budget_ids = {policy.budget_id}
+            for period in extra_periods:
+                extra_policy = await stores.budgets.create_budget_policy(
+                    BudgetPolicy(
+                        company_id=company_id, scope=BudgetScope.COMPANY, period=period, limit_usd=1,
+                    )
+                )
+                budget_ids.add(extra_policy.budget_id)
+            await session.commit()
+
+            event.listen(session.sync_session, "before_flush", record_usage_flush)
+            try:
+                result = await run_work_item_with_agent(
+                    stores.work_items, stores.agent_operations,
+                    company_id=company_id, work_item_id=work.work_item_id,
+                    actor_id="human:operator", idempotency_key=idempotency_key,
+                )
+                await session.commit()
+            finally:
+                event.remove(session.sync_session, "before_flush", record_usage_flush)
+
+        async with factory() as reader:
+            stores = ControlPlaneStores(reader)
+            run_id = result.agent_wakeup.wakeup.run_id
+            run = await stores.agent_runs.get_agent_run(AgentRunId(run_id))
+            assert run is not None and run.status == AgentRunStatus.SUCCEEDED
+            assert run.cost_usd == pytest.approx(0.10)
+            assert run.metadata["cost_is_estimate"] is False
+            (lease,) = (await reader.scalars(select(ExecutionLeaseTable))).all()
+            assert (lease.execution_id, lease.run_id) == (execution_id, run_id)
+            reservations = (await reader.scalars(select(ExecutionReservationTable))).all()
+            assert {row.budget_id for row in reservations} == budget_ids
+            for row in reservations:
+                assert (row.execution_id, row.state, row.amount_usd) == (
+                    execution_id, "settled", Decimal("0.30"),
+                )
+            usage = await stores.budgets.list_budget_usage(company_id=company_id)
+            assert len(usage) == len(budget_ids)
+            assert {charge.budget_id for charge in usage} == budget_ids
+            for charge in usage:
+                assert charge.usage_id
+                assert charge.run_id == run_id
+                assert charge.metadata["execution_id"] == execution_id
+                assert charge.cost_usd == pytest.approx(0.10)
+                assert charge.metadata["charged_ceiling"] is False
+
+    assert usage_flushes == [{charge.usage_id for charge in usage}]
+
+
 async def _assert_report_settlement(
     reader: AsyncSession, work: WorkItem, policy: BudgetPolicy, execution_id: str, run_id: str,
     *, recover: bool,
