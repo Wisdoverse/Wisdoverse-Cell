@@ -182,6 +182,183 @@ def test_configured_logger_redacts_exc_info_traceback(capsys) -> None:
     assert "[REDACTED_EMAIL]" in rendered
 
 
+@pytest.mark.parametrize("level", ["INFO", "DEBUG"])
+def test_outbound_http_logs_omit_request_and_connection_details(level: str) -> None:
+    script = dedent(r"""
+        import asyncio
+        import json
+        import logging
+        import sys
+        from contextlib import redirect_stderr, redirect_stdout
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from io import StringIO
+        from threading import Thread
+
+        import httpx
+        import requests
+        from requests.adapters import HTTPAdapter
+        from urllib3 import HTTPConnectionPool, PoolManager, connection
+
+        debug = sys.argv[1] == "DEBUG"
+        sync_path = "/sync-fixture?q=query-fixture"
+        async_path = "/async-fixture?q=query-fixture"
+        requests_path = "/requests-fixture?q=query-fixture"
+        malformed_path = "/malformed-fixture?q=malformed-search-fixture"
+        redirect_path = "/redirect-source-fixture?q=redirect-source-query"
+        destination_path = "/redirect-target-fixture?q=redirect-target-query"
+        certificate = {"subjectAltName": (("DNS", "certificate-fixture.invalid"),)}
+        expected_hostname = "expected-host-fixture.invalid"
+        received = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                received.append(self.path)
+                if self.path == requests_path and received.count(requests_path) == 1:
+                    self.close_connection = True
+                    return
+                if self.path == malformed_path:
+                    self.wfile.write(
+                        b"HTTP/1.0 200 OK\r\nContent-Length: 0\r\nmalformed-header-fixture\r\n\r\n"
+                    )
+                    return
+                if self.path == redirect_path:
+                    self.send_response(302)
+                    self.send_header("Location", destination_path)
+                    self.end_headers()
+                    return
+                self.send_response(207, "reason-fixture")
+                self.send_header("Set-Cookie", "session=cookie-fixture")
+                self.end_headers()
+
+            def log_message(self, *_):
+                pass
+
+        async def fetch_async(url):
+            async with httpx.AsyncClient(trust_env=False, timeout=2) as client:
+                return await client.get(url)
+
+        with redirect_stdout(StringIO()) as stdout, redirect_stderr(StringIO()) as stderr:
+            if debug:
+                logging.basicConfig(level=logging.DEBUG, format="%(levelname)s %(message)s")
+                for name in (
+                    "httpx", "httpcore.connection", "httpcore.http11",
+                    "urllib3.connection", "urllib3.connectionpool", "urllib3.poolmanager",
+                    "urllib3.util.retry",
+                ):
+                    logging.getLogger(name).setLevel(logging.DEBUG)
+
+            from shared.utils.logger import get_logger, setup_logging
+
+            if debug:
+                setup_logging(level="DEBUG")
+                setup_logging(level="DEBUG")
+
+            with HTTPServer(("127.0.0.1", 0), Handler) as server:
+                thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+                thread.start()
+                base_url = f"http://127.0.0.1:{server.server_port}"
+                try:
+                    with httpx.Client(trust_env=False, timeout=2) as client:
+                        sync_response = client.get(base_url + sync_path)
+                    async_response = asyncio.run(fetch_async(base_url + async_path))
+                    with requests.Session() as session:
+                        session.trust_env = False
+                        session.mount("http://", HTTPAdapter(max_retries=1))
+                        requests_response = session.get(base_url + requests_path, timeout=2)
+                        malformed_response = session.get(base_url + malformed_path, timeout=2)
+                    with PoolManager() as manager:
+                        redirect_response = manager.request("GET", base_url + redirect_path, timeout=2)
+                    pool = HTTPConnectionPool("fixture-marker.invalid", maxsize=1)
+                    pool._put_conn(None)
+                    pool._put_conn(None)
+                finally:
+                    server.shutdown()
+                    thread.join()
+
+            try:
+                connection._match_hostname(certificate, expected_hostname)
+            except connection.CertificateError as exc:
+                certificate_rejected = exc._peer_cert is certificate
+            else:
+                certificate_rejected = False
+
+            logging.getLogger("httpx").info("client diagnostic")
+            logging.getLogger("httpcore.http11").warning("transport diagnostic")
+            logging.getLogger("urllib3.connection").warning("connection diagnostic")
+            logging.getLogger("urllib3.connectionpool").error("pool diagnostic")
+            logging.getLogger("urllib3.poolmanager").info("pool manager diagnostic")
+            get_logger("privacy-test").debug("application_debug_diagnostic")
+
+        rendered = stdout.getvalue() + stderr.getvalue()
+        responses = (sync_response, async_response, requests_response)
+        warning_prefix = "WARNING " if debug else ""
+        checks = {
+            "Deliver requests, retry the closed connection, and follow the redirect":
+                received == [
+                    sync_path, async_path, requests_path, requests_path,
+                    malformed_path, redirect_path, destination_path,
+                ],
+            "Keep original status and cookie on all responses": all(
+                response.status_code == 207
+                and response.headers.get("Set-Cookie") == "session=cookie-fixture"
+                for response in responses
+            ),
+            "Keep malformed response status": malformed_response.status_code == 200,
+            "Keep redirected response status": redirect_response.status == 207,
+            "Reject the mismatched certificate": certificate_rejected,
+            "Keep client INFO": "client diagnostic" in rendered,
+            "Keep transport warning": "transport diagnostic" in rendered,
+            "Keep connection warning": "connection diagnostic" in rendered,
+            "Keep pool error": "pool diagnostic" in rendered,
+            "Keep pool manager INFO": "pool manager diagnostic" in rendered,
+            "Keep pool-full warning": "Connection pool is full, discarding connection" in rendered,
+            "Keep header parse warning": f"{warning_prefix}Failed to parse headers" in rendered,
+            "Keep certificate mismatch warning":
+                f"{warning_prefix}Certificate did not match expected hostname" in rendered,
+            "Omit warning traceback": "Traceback (" not in rendered,
+            "Keep application DEBUG at its configured level":
+                ("application_debug_diagnostic" in rendered) == debug,
+            "Keep retry warning": any(
+                "retry" in line.lower() and (not debug or line.startswith("WARNING "))
+                for line in rendered.splitlines()
+            ),
+        }
+        for field, marker in {
+            "sync HTTPX path": "/sync-fixture",
+            "async HTTPX path": "/async-fixture",
+            "Requests path": "/requests-fixture",
+            "query": "query-fixture",
+            "response reason": "reason-fixture",
+            "response cookie": "cookie-fixture",
+            "connection host": "127.0.0.1",
+            "urllib3 pool host": "fixture-marker.invalid",
+            "malformed response path": "/malformed-fixture",
+            "malformed response query": "malformed-search-fixture",
+            "malformed response header": "malformed-header-fixture",
+            "redirect source path": "/redirect-source-fixture",
+            "redirect source query": "redirect-source-query",
+            "redirect target path": "/redirect-target-fixture",
+            "redirect target query": "redirect-target-query",
+            "certificate name": "certificate-fixture.invalid",
+            "expected hostname": expected_hostname,
+        }.items():
+            checks[f"Omit {field}"] = marker not in rendered
+        print(json.dumps(checks))
+    """)
+    result = subprocess.run(
+        [sys.executable, "-c", script, level],
+        cwd=Path(__file__).resolve().parents[3],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    if result.returncode:
+        pytest.fail(f"HTTP logging subprocess exited with code {result.returncode}.")
+    failed = [check for check, passed in json.loads(result.stdout).items() if not passed]
+    if failed:
+        pytest.fail(", ".join(failed), pytrace=False)
+
+
 def test_agent_app_keeps_uvicorn_logs_private() -> None:
     script = dedent(r"""
         import json

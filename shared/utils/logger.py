@@ -9,7 +9,11 @@ from typing import Optional
 
 import structlog
 
-from shared.observability.privacy import hash_identifier, redact_for_observability
+from shared.observability.privacy import (
+    configure_http_client_logging,
+    hash_identifier,
+    redact_for_observability,
+)
 
 
 def redact_log_event(logger, method_name: str, event_dict: dict) -> dict:
@@ -93,6 +97,7 @@ def setup_logging(
         stream=sys.stdout,
         level=getattr(logging, level.upper(), logging.INFO),
     )
+    configure_http_client_logging()
 
     # Minimal processor list.
     processors = [

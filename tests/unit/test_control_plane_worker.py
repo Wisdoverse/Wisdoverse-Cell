@@ -3,7 +3,10 @@
 import asyncio
 import os
 import stat
+import subprocess
+import sys
 from pathlib import Path
+from textwrap import dedent
 
 import httpx
 import pytest
@@ -201,3 +204,37 @@ def test_worker_logs_do_not_include_credentials(caplog, tmp_path):
     assert "internal-test-secret" not in caplog.text
     assert "operator-test-secret" not in caplog.text
     assert "body includes secret" not in caplog.text
+
+
+@pytest.mark.public
+def test_worker_startup_suppresses_httpx_url_logs_without_shared_logger():
+    script = dedent("""
+        import sys
+        from unittest.mock import patch
+        import httpx
+        import services.orchestration.control_plane_worker.main as worker
+
+        async def serve(config):
+            transport = httpx.MockTransport(lambda request: httpx.Response(200))
+            async with httpx.AsyncClient(transport=transport) as client:
+                response = await client.get("https://worker.invalid/path-marker?query-marker=opaque")
+                worker.LOGGER.warning("safe worker status %d", response.status_code)
+
+        with patch.object(worker.WorkerConfig, "from_env"):
+            worker.serve = serve
+            assert worker.main() == 0
+            assert "shared.utils.logger" not in sys.modules
+    """)
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=Path(__file__).resolve().parents[2],
+        env={**os.environ, "LOG_LEVEL": "DEBUG"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0
+    logs = result.stdout + result.stderr
+    assert "safe worker status 200" in logs
+    for marker in ("worker.invalid", "path-marker", "query-marker"):
+        assert marker not in logs

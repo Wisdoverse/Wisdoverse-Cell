@@ -273,7 +273,9 @@ receipt is not accepted delivery. No new bus events were introduced.
 Python agent apps use [route templates in HTTP telemetry](../architecture/observability-guidelines.md#http-request-privacy).
 The [runtime checks](../../tests/integration/test_runtime_error_contract.py)
 cover successful requests, rejected requests and failures without recording
-raw request paths.
+raw request paths. Python services and the standalone worker also filter
+outbound HTTP client logs. Local checks cover request URLs, response
+headers, retry warnings and full connection pools.
 
 The default-off Requirement Manager handoff binds a confirmed native
 requirement to the selected Control Plane run and to existing OpenProject

@@ -87,6 +87,19 @@ traces. Shared request failures report the exception type. Check the
 [server log tests](../../shared/observability/tests/test_privacy.py) when
 upgrading the server. Review proxy logs and custom handlers separately.
 
+The shared Python logger and the standalone scheduler worker install
+[outbound log filters](../../shared/observability/privacy.py). HTTPX request
+summaries can include user identifiers and query parameters. HTTP Core
+debug messages can include response headers. The filters suppress these
+records at their source. They also suppress urllib3 connection and retry
+debug records. Redirect, retry and full-pool messages retain their categories without addresses.
+Header parsing and certificate warnings omit header values, certificate details and exception traces.
+
+The filters depend on specific logger names and warning formats.
+Run the [client tests](../../shared/observability/tests/test_privacy.py)
+after changing HTTP dependencies. Check the [worker startup
+test](../../tests/unit/test_control_plane_worker.py) separately.
+
 ---
 
 ## 4. Tracing

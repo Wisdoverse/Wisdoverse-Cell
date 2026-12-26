@@ -1,6 +1,7 @@
 """PII-safe helpers for logs, metrics, traces, and LLM boundaries."""
 
 import hashlib
+import logging
 import re
 from collections.abc import Mapping
 from typing import Any
@@ -53,6 +54,63 @@ _SENSITIVE_KEY_NAMES = {
     "signature",
     "token",
 }
+
+_URLLIB3_LOG_MESSAGES = {
+    "urllib3.connection": {
+        "Failed to parse headers (url=%s): %s": "Failed to parse headers in HTTP response",
+        "Certificate did not match expected hostname: %s. Certificate: %s": (
+            "Certificate did not match expected hostname"
+        ),
+    },
+    "urllib3.connectionpool": {
+        "Retrying (%r) after connection broken by '%r': %s": (
+            "Retrying HTTP request after a connection failure"
+        ),
+        "Connection pool is full, discarding connection: %s. Connection pool size: %s": (
+            "Connection pool is full, discarding connection"
+        ),
+    },
+    "urllib3.poolmanager": {
+        "Redirecting %s -> %s": "Redirecting HTTP request",
+    },
+}
+
+
+def _filter_httpx_request(record: logging.LogRecord) -> bool:
+    return not (isinstance(record.msg, str) and record.msg.startswith("HTTP Request:"))
+
+
+def _filter_http_wire_log(record: logging.LogRecord) -> bool:
+    return record.levelno > logging.DEBUG
+
+
+def _filter_urllib3_log(record: logging.LogRecord) -> bool:
+    if isinstance(record.msg, str):
+        message = _URLLIB3_LOG_MESSAGES[record.name].get(record.msg)
+        if message is not None:
+            record.msg = message
+            record.args = ()
+            record.exc_info = None
+            record.exc_text = None
+    return True
+
+
+def configure_http_client_logging() -> None:
+    """Keep request and connection details out of HTTP client logs."""
+    logging.getLogger("httpx").addFilter(_filter_httpx_request)
+    # Logger filters only apply on the logger that emits the record.
+    for name in (
+        "httpcore.connection",
+        "httpcore.http11",
+        "httpcore.http2",
+        "httpcore.proxy",
+        "httpcore.socks",
+        "urllib3.connectionpool",
+        "urllib3.util.retry",
+    ):
+        logging.getLogger(name).addFilter(_filter_http_wire_log)
+    for name in _URLLIB3_LOG_MESSAGES:
+        logging.getLogger(name).addFilter(_filter_urllib3_log)
 
 
 def _is_sensitive_key(key: Any) -> bool:

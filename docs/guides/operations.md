@@ -475,6 +475,12 @@ Scaling signals:
 The observability stack includes Prometheus, Alertmanager, Grafana, Loki, Tempo,
 Promtail, and database/cache exporters.
 
+Use application events and response status codes to investigate outbound
+HTTP failures. The shared Python logger and worker suppress raw HTTPX
+request summaries and transport debug records. See the [HTTP privacy
+rules](../architecture/observability-guidelines.md#http-request-privacy).
+Review collector and proxy settings independently.
+
 Start it with:
 
 ```bash
