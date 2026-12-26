@@ -35,6 +35,15 @@ def _pid_is_running(pid: int) -> bool:
     return len(fields) > 2 and fields[2] != "Z"
 
 
+def test_process_reaped_during_stat_read_is_stopped(monkeypatch: pytest.MonkeyPatch) -> None:
+    def read_reaped_process_stat(path: Path, **_kwargs: object) -> str:
+        assert path == Path("/proc/12345/stat")
+        raise ProcessLookupError
+
+    monkeypatch.setattr(Path, "read_text", read_reaped_process_stat)
+    assert not _pid_is_running(12345)
+
+
 @pytest.mark.asyncio
 async def test_process_executor_does_not_inherit_parent_secrets(
     monkeypatch: pytest.MonkeyPatch,
