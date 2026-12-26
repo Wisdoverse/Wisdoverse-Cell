@@ -2265,35 +2265,44 @@ async def test_postgres_heartbeat_review_keeps_original_slot_through_denial_and_
 
 
 @pytest.mark.parametrize(
-    ("old_status", "review_overrides"),
+    ("action", "old_status", "review_overrides"),
     [
-        pytest.param("pending", None, id="legacy-pending"),
-        pytest.param("approved", None, id="legacy-approved"),
+        pytest.param("wakeup", "pending", None, id="legacy-pending"),
+        pytest.param("wakeup", "approved", None, id="legacy-approved"),
         pytest.param(
-            "approved", {"reviewed_intent_hash": None}, id="missing-confirmation",
+            "wakeup", "approved", {"reviewed_intent_hash": None}, id="missing-confirmation",
         ),
         pytest.param(
-            "approved", {"reviewed_intent_hash": "0" * 64}, id="mismatched-confirmation",
+            "wakeup", "approved", {"reviewed_intent_hash": "0" * 64}, id="mismatched-confirmation",
         ),
-        pytest.param("approved", {"cost_ceiling_usd": "0.200000"}, id="modified-ceiling"),
-        pytest.param("approved", {"reviewed_action": "status"}, id="modified-action"),
+        pytest.param("wakeup", "approved", {"cost_ceiling_usd": "0.200000"}, id="modified-ceiling"),
+        pytest.param("wakeup", "approved", {"reviewed_action": "status"}, id="modified-action"),
         pytest.param(
-            "pending", {"execution_intent_hash": "0" * 64}, id="foreign-scheduler-stale-digest",
+            "wakeup", "pending", {"execution_intent_hash": "0" * 64},
+            id="foreign-scheduler-stale-digest",
         ),
+        pytest.param("summarize", "pending", None, id="legacy-custom-pending"),
+        pytest.param(
+            "summarize", "pending", {"execution_intent_hash": "0" * 64},
+            id="legacy-custom-pending-stale-digest",
+        ),
+        pytest.param("summarize", "approved", None, id="legacy-custom-approved"),
     ],
 )
 @pytest.mark.asyncio
 async def test_postgres_scheduler_replaces_unverified_http_wakeup_review(
     monkeypatch: pytest.MonkeyPatch,
+    action: str,
     old_status: str,
     review_overrides: dict[str, str | None] | None,
 ) -> None:
     company_id, agent_id = CompanyId("cmp_unverified_heartbeat"), "heartbeat-runner"
+    is_custom = action != "wakeup"
     base = datetime.now(UTC)
     calls = []
 
-    async def execute(_runner, _agent, *, input_payload, **_kwargs):
-        calls.append(input_payload)
+    async def execute(_runner, agent, *, input_payload, **_kwargs):
+        calls.append((agent.adapter_config.get("action", "wakeup"), input_payload))
         return {"summary": "Dispatched", "cost_usd": "0.10"}
 
     monkeypatch.setattr(ControlPlaneAgentRunner, "_execute_adapter", execute)
@@ -2308,11 +2317,12 @@ async def test_postgres_scheduler_replaces_unverified_http_wakeup_review(
                     display_name=agent_id,
                     adapter_type="http",
                     adapter_config={
+                        **({"action": action} if is_custom else {}),
                         "heartbeat_enabled": True,
                         "heartbeat_interval_seconds": 60,
                         "max_cost_usd": 0.1,
                     },
-                    permissions=["work.execute", "adapter:http", "tool:wakeup"],
+                    permissions=["work.execute", "adapter:http", f"tool:{action}"],
                     escalation_policy={"approval_required": True},
                 )
             )
@@ -2336,18 +2346,19 @@ async def test_postgres_scheduler_replaces_unverified_http_wakeup_review(
             metadata = {
                 **previous.metadata_json,
                 "heartbeat_review_version": None,
+                "heartbeat_custom_action": None,
                 "reviewed_action": None,
                 "reviewed_intent_hash": None,
             }
-            if review_overrides is not None:
+            if review_overrides is not None and not is_custom:
                 metadata.update(
                     heartbeat_review_version=1,
                     reviewed_action="wakeup",
                 )
                 if old_status == "approved":
                     metadata["reviewed_intent_hash"] = metadata["execution_intent_hash"]
-                metadata.update(review_overrides)
-            # Seed rows that the approval gate would reject.
+            metadata.update(review_overrides or {})
+            # Seed legacy or invalid review rows.
             stored_metadata = {
                 field: value for field, value in metadata.items() if value is not None
             }
@@ -2361,7 +2372,10 @@ async def test_postgres_scheduler_replaces_unverified_http_wakeup_review(
             await session.commit()
 
         next_tick = base + timedelta(minutes=3)
-        if review_overrides is not None and "execution_intent_hash" in review_overrides:
+        if (
+            (is_custom and old_status == "pending")
+            or "execution_intent_hash" in (review_overrides or {})
+        ):
             token = _current_operator.set(
                 OperatorPrincipal("scheduler:b", frozenset({company_id}), frozenset())
             )
@@ -2371,11 +2385,15 @@ async def test_postgres_scheduler_replaces_unverified_http_wakeup_review(
                 _current_operator.reset(token)
             assert foreign_outcome.error == "execution_approval_owned_by_another_actor"
             async with factory() as session:
-                preserved = await ControlPlaneStores(session).approvals.get_approval(previous_id)
+                stores = ControlPlaneStores(session)
+                (preserved,) = await stores.approvals.list_approvals(company_id=company_id)
+                assert preserved.approval_id == previous_id
                 assert preserved.requested_by == "control-plane:scheduler"
                 assert preserved.status == "pending"
-                assert preserved.metadata["execution_intent_hash"] == "0" * 64
-                assert "reviewed_intent_hash" not in preserved.metadata
+                assert preserved.metadata == stored_metadata
+                stored_role = await session.get(AgentRoleTable, role.role_id)
+                assert stored_role is not None
+                assert stored_role.heartbeat_approval_id == previous_id
         (outcome,) = await _tick_heartbeat(factory, company_id, next_tick)
         assert calls == []
         assert outcome.error == "execution_approval_required"
@@ -2389,8 +2407,14 @@ async def test_postgres_scheduler_replaces_unverified_http_wakeup_review(
             next_key, next_payload = heartbeat_slot(agent_id, 60, next_tick)
             assert fresh.metadata["execution_key"] == next_key
             assert fresh.metadata["reviewed_parameters"] == next_payload
-            assert fresh.metadata["heartbeat_review_version"] == 1
-            assert fresh.metadata["reviewed_action"] == "wakeup"
+            if is_custom:
+                assert fresh.metadata["heartbeat_custom_action"] is True
+                assert "heartbeat_review_version" not in fresh.metadata
+                assert "reviewed_action" not in fresh.metadata
+                assert action not in json.dumps(fresh.metadata)
+            else:
+                assert fresh.metadata["heartbeat_review_version"] == 1
+                assert fresh.metadata["reviewed_action"] == "wakeup"
             assert fresh.metadata["cost_ceiling_usd"] == "0.100000"
             assert "reviewed_intent_hash" not in fresh.metadata
             stored_role = await session.get(AgentRoleTable, role.role_id)
@@ -2407,6 +2431,37 @@ async def test_postgres_scheduler_replaces_unverified_http_wakeup_review(
             else:
                 assert retired.status == "cancelled"
             assert not await stores.agent_operations.list_agent_runs(company_id=company_id)
+
+        if is_custom:
+            (pending,) = await _tick_heartbeat(factory, company_id, next_tick)
+            assert pending.error == "execution_approval_required"
+            assert calls == []
+            async with factory() as session:
+                stores = ControlPlaneStores(session)
+                assert not await stores.budgets.list_budget_usage(company_id=company_id)
+                assert await session.scalar(select(ExecutionReservationTable).limit(1)) is None
+                decision = await ApprovalGate(stores.approvals).approve(
+                    fresh.approval_id, resolved_by="reviewer",
+                )
+                assert decision.approved
+                await session.commit()
+
+            (resumed,) = await _tick_heartbeat(factory, company_id, next_tick)
+            assert resumed.status == "succeeded"
+            await _tick_heartbeat(factory, company_id, next_tick)
+            assert calls == [(action, next_payload)]
+            async with factory() as session:
+                stores = ControlPlaneStores(session)
+                reviews = await stores.approvals.list_approvals(company_id=company_id)
+                assert len(reviews) == 2
+                consumed = await stores.approvals.get_approval(fresh.approval_id)
+                assert consumed is not None
+                assert consumed.status == "approved"
+                assert consumed.run_id == resumed.run_id
+                assert "reviewed_intent_hash" not in consumed.metadata
+                (run,) = await stores.agent_operations.list_agent_runs(company_id=company_id)
+                assert run.run_id == resumed.run_id
+                assert len(await stores.budgets.list_budget_usage(company_id=company_id)) == 1
 
 
 @pytest.mark.parametrize(

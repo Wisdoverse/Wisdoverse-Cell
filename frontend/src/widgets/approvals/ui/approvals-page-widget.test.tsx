@@ -159,6 +159,7 @@ describe("ApprovalsPageWidget", () => {
     { execution_intent_hash: undefined },
     { reviewed_parameters: undefined },
     { heartbeat_review_version: 2 },
+    { heartbeat_custom_action: true },
     { cost_ceiling_usd: "1000000.000001" },
     { execution_key: "heartbeat:dev-agent:360:1910268360" },
   ])("keeps rejection available when review evidence is invalid (%o)", async (metadata) => {
@@ -212,6 +213,24 @@ describe("ApprovalsPageWidget", () => {
       }
     }
     expect(decisionBody(unsupported, "reject")).not.toHaveProperty("reviewed_intent_hash");
+  });
+
+  it("keeps explicitly marked custom HTTP actions on the generic approval path", async () => {
+    const custom = {
+      ...scheduledApproval,
+      metadata: {
+        execution_namespace: "scheduled_heartbeat",
+        reviewed_adapter_type: "http",
+        heartbeat_custom_action: true,
+      },
+    };
+    pending = [custom];
+    renderInbox();
+
+    expect(await screen.findByText(custom.proposed_action)).toBeVisible();
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    await act(async () => fireEvent.click(approveButton()));
+    expect(decisionBody(custom, "approve")).not.toHaveProperty("reviewed_intent_hash");
   });
 
   it("preserves the generic approval card and decision request", async () => {

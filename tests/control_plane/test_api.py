@@ -2397,7 +2397,9 @@ async def test_operator_confirms_scheduled_http_wakeup_approval(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["missing", "empty", "wrong", "prior", "version", "slot", "incomplete"])
+@pytest.mark.parametrize(
+    "case", ["missing", "empty", "wrong", "prior", "version", "slot", "incomplete", "custom"],
+)
 async def test_scheduled_http_wakeup_approval_denies_invalid_confirmation(
     scheduled_http_review: tuple[AsyncClient, dict], db_session: AsyncSession, case: str,
 ):
@@ -2417,6 +2419,7 @@ async def test_scheduled_http_wakeup_approval_denies_invalid_confirmation(
         "version": {"heartbeat_review_version": 2},
         "slot": {"execution_key": metadata["execution_key"] + "-invalid"},
         "incomplete": {"reviewed_action": None},
+        "custom": {"heartbeat_custom_action": True},
     }
     await _set_heartbeat_review_metadata(db_session, approval_id, **overrides.get(case, {}))
     body = {"resolved_by": "other-actor"}
