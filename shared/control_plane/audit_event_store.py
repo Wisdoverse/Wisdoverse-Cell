@@ -69,17 +69,18 @@ class SqlAlchemyControlPlaneAuditEventStore:
         query = select(AuditEventTable).where(AuditEventTable.company_id == company_id)
         if trace_id:
             query = query.where(AuditEventTable.trace_id == trace_id)
+        query = query.order_by(AuditEventTable.created_at.desc())
         if run_id:
-            query = query.where(AuditEventTable.run_id == run_id)
+            query = query.where(AuditEventTable.run_id == run_id).order_by(
+                AuditEventTable.audit_event_id.desc()
+            )
         if work_item_id:
             query = query.where(AuditEventTable.work_item_id == work_item_id)
         if target_type:
             query = query.where(AuditEventTable.target_type == target_type)
         if target_id:
             query = query.where(AuditEventTable.target_id == target_id)
-        result = await self._session.execute(
-            query.order_by(AuditEventTable.created_at.desc()).limit(limit)
-        )
+        result = await self._session.execute(query.limit(limit))
         return [audit_event_record(row) for row in result.scalars().all()]
 
     async def _get_audit_by_idempotency(

@@ -226,13 +226,14 @@ class SqlAlchemyControlPlaneBudgetStore(ControlPlaneBudgetStore):
         query = select(BudgetUsageTable).where(BudgetUsageTable.company_id == company_id)
         if budget_id:
             query = query.where(BudgetUsageTable.budget_id == budget_id)
+        query = query.order_by(BudgetUsageTable.created_at.desc())
         if run_id:
-            query = query.where(BudgetUsageTable.run_id == run_id)
+            query = query.where(BudgetUsageTable.run_id == run_id).order_by(
+                BudgetUsageTable.usage_id.desc()
+            )
         if trace_id:
             query = query.where(BudgetUsageTable.trace_id == trace_id)
-        result = await self._session.execute(
-            query.order_by(BudgetUsageTable.created_at.desc()).limit(limit)
-        )
+        result = await self._session.execute(query.limit(limit))
         return [budget_usage_record(row) for row in result.scalars().all()]
 
     async def get_budget_usage_amount(self, budget_id: str) -> BudgetAmount:
