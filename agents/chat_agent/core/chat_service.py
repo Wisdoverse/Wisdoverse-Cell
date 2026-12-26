@@ -200,7 +200,8 @@ class ChatService:
             "Reply concisely and professionally in Simplified Chinese unless the user asks otherwise."
         )
 
-        card_sent = False
+        proposal_count = 0
+        delivered_proposal_count = 0
 
         # Chat-specific state for tool_search deferred loading
         active_deferred: set[str] = set()
@@ -210,7 +211,7 @@ class ChatService:
 
         # Build tool executor callback wrapping all chat-specific logic
         async def _chat_tool_executor(tool_name: str, tool_input: dict, ctx: dict) -> str:
-            nonlocal card_sent
+            nonlocal proposal_count, delivered_proposal_count
             # tool_search: deferred tool loading
             if tool_name == "tool_search":
                 query = tool_input.get("query", "")
@@ -221,6 +222,10 @@ class ChatService:
                     {r["name"] for r in search_results},
                 )
                 return json.dumps(search_results, ensure_ascii=False)
+
+            is_proposal = tool_name.startswith("propose_")
+            if is_proposal:
+                proposal_count += 1
 
             # E4: Denial check before propose_bitable_* tools
             if tool_name.startswith("propose_bitable_"):
@@ -264,21 +269,23 @@ class ChatService:
             result = await ToolExecutor.execute(
                 tool_name, tool_input, context=context,
             )
-            audit_log(
-                action=AuditAction.TOOL_EXECUTED,
-                agent_id="chat-agent",
-                detail={"tool": tool_name, "success": True},
-            )
-            if not card_sent and tool_name.startswith("propose_"):
+            success = True
+            if is_proposal:
                 try:
                     delivery = json.loads(result)
                 except (TypeError, ValueError):
                     delivery = None
-                card_sent = (
+                success = (
                     isinstance(delivery, dict)
                     and delivery.get("success") is True
                     and delivery.get("card_sent") is True
                 )
+                delivered_proposal_count += success
+            audit_log(
+                action=AuditAction.TOOL_EXECUTED,
+                agent_id="chat-agent",
+                detail={"tool": tool_name, "success": success},
+            )
             return result
 
         try:
@@ -303,8 +310,10 @@ class ChatService:
                 if hasattr(event, "text") and event.text:
                     text = event.text
 
-            # Card was sent → suppress duplicate text
-            if card_sent:
+            all_proposals_delivered = (
+                proposal_count > 0 and delivered_proposal_count == proposal_count
+            )
+            if all_proposals_delivered:
                 text = ""
 
             # Persist history
@@ -315,12 +324,10 @@ class ChatService:
                     for msg in final_messages
                     if msg.get("content") != untrusted_context_message
                 ]
-            if not text and not card_sent:
-                # Replace engine's placeholder with a descriptive one
-                if final_messages and final_messages[-1].get("role") == "assistant":
-                    final_messages[-1]["content"] = "（已达到工具调用上限）"
-            elif card_sent and final_messages and final_messages[-1].get("role") == "assistant":
-                final_messages[-1]["content"] = "[card_sent]"
+            if not text and final_messages and final_messages[-1].get("role") == "assistant":
+                final_messages[-1]["content"] = (
+                    "[card_sent]" if all_proposals_delivered else "（已达到工具调用上限）"
+                )
 
             await self._save_history(user_id, final_messages)
             return text
