@@ -252,10 +252,24 @@ def test_walkthrough_waits_for_explicit_review_and_checkpoint_is_private(tmp_pat
 
 @pytest.mark.parametrize("legacy_output", (False, True))
 def test_review_is_explicit_and_resuming_does_not_repeat_completed_effects(
-    tmp_path: Path, legacy_output: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, legacy_output: bool
 ) -> None:
     api = FakeControlPlaneApi()
-    first_success.run_first_success(_options(tmp_path), api)
+    clock_seconds = 1_800_000_000
+    elapsed_seconds = {"/companies": 3, RUN_PATH: 2, ACCEPT_PATH: 5, CLOSE_PATH: 11}
+    post = api.post
+
+    def post_with_elapsed_time(path: str, body: dict[str, Any]) -> dict[str, Any]:
+        nonlocal clock_seconds
+        response = post(path, body)
+        clock_seconds += elapsed_seconds.get(path, 0)
+        return response
+
+    monkeypatch.setattr(first_success.time, "time_ns", lambda: clock_seconds * 1_000_000_000)
+    monkeypatch.setattr(first_success.time, "perf_counter", lambda: float(clock_seconds))
+    monkeypatch.setattr(api, "post", post_with_elapsed_time)
+    pending = first_success.run_first_success(_options(tmp_path), api)
+    assert "workflow_to_acceptance_seconds" not in pending["timings"]
     output = api.run["output_events"][-1]["payload"]["output"]
     if legacy_output:
         del output["cost_is_estimate"]
@@ -268,6 +282,7 @@ def test_review_is_explicit_and_resuming_does_not_repeat_completed_effects(
     metrics = fixture["metrics"]
     income = round(metrics["recognized_revenue_usd"] - metrics["operating_expense_usd"], 2)
 
+    clock_seconds += 17
     options = _options(tmp_path, review_reason=REVIEW_REASON)
     reviewed = first_success.run_first_success(options, api)
     repeated = first_success.run_first_success(options, api)
@@ -281,6 +296,10 @@ def test_review_is_explicit_and_resuming_does_not_repeat_completed_effects(
     assert reviewed["accepted"] is True
     assert reviewed["closed"] is True
     assert reviewed["budget_usage_id"] == api.budget_usage["usage_id"]
+    assert reviewed["timings"]["setup_time_seconds"] == 3.0
+    assert reviewed["timings"]["output_time_seconds"] == 2.0
+    assert reviewed["timings"]["workflow_to_acceptance_seconds"] == 24.0
+    assert repeated["timings"] == reviewed["timings"]
     assert repeated["acceptance_id"] == "acc_1"
     assert [api.post_counts[path] for path in (RUN_PATH, ACCEPT_PATH, CLOSE_PATH)] == [1, 1, 1]
 
@@ -423,6 +442,7 @@ def test_wrong_artifact_in_acceptance_receipt_cannot_close_work(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     api = FakeControlPlaneApi()
+    options = _options(tmp_path, review_reason=REVIEW_REASON)
     post = api.post
 
     def post_with_stale_receipt(path: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -433,10 +453,83 @@ def test_wrong_artifact_in_acceptance_receipt_cannot_close_work(
 
     monkeypatch.setattr(api, "post", post_with_stale_receipt)
     with pytest.raises(first_success.FirstSuccessError):
-        first_success.run_first_success(_options(tmp_path, review_reason=REVIEW_REASON), api)
+        first_success.run_first_success(options, api)
 
+    checkpoint = json.loads(options.checkpoint.read_text(encoding="utf-8"))
+    assert "workflow_to_acceptance_seconds" not in checkpoint["timings"]
     assert api.post_counts[ACCEPT_PATH] == 1
     assert not api.post_counts.get(CLOSE_PATH)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        pytest.param({"status": "blocked"}, id="blocked"),
+        pytest.param(None, id="missing-row"),
+        pytest.param({"company_id": "cmp_stale"}, id="wrong-company"),
+        pytest.param({"work_item_id": "work_stale"}, id="wrong-work-item"),
+        pytest.param(
+            {"metadata": {"accepted_artifact_id": "art_stale", "acceptance_id": "acc_1"}},
+            id="wrong-artifact",
+        ),
+        pytest.param(
+            {"metadata": {"accepted_artifact_id": "art_1", "acceptance_id": "acc_stale"}},
+            id="wrong-acceptance",
+        ),
+    ],
+)
+def test_invalid_close_receipt_preserves_acceptance_for_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changes: dict[str, Any] | None
+) -> None:
+    api = FakeControlPlaneApi()
+    first_success.run_first_success(_options(tmp_path), api)
+    options = _options(tmp_path, review_reason=REVIEW_REASON)
+    post = api.post
+
+    def post_with_invalid_close_receipt(path: str, body: dict[str, Any]) -> dict[str, Any]:
+        if path != CLOSE_PATH:
+            return post(path, body)
+        row = post(path, {**body, "status": "blocked"})
+        if changes is None:
+            return {}
+        return {**row, "status": "completed", **changes}
+
+    with monkeypatch.context() as patch:
+        patch.setattr(api, "post", post_with_invalid_close_receipt)
+        with pytest.raises(first_success.FirstSuccessError):
+            first_success.run_first_success(options, api)
+
+    checkpoint = json.loads(options.checkpoint.read_text(encoding="utf-8"))
+    assert checkpoint["acceptance_id"] == "acc_1"
+    assert checkpoint["closed"] is False
+    assert checkpoint["status"] != "completed"
+    assert [api.post_counts[path] for path in (RUN_PATH, ACCEPT_PATH, CLOSE_PATH)] == [1, 1, 1]
+
+    recovered = first_success.run_first_success(options, api)
+    repeated = first_success.run_first_success(options, api)
+
+    for result in (recovered, repeated):
+        assert result["status"] == "completed"
+        assert result["closed"] is True
+        assert result["acceptance_id"] == checkpoint["acceptance_id"]
+    assert [api.post_counts[path] for path in (RUN_PATH, ACCEPT_PATH, CLOSE_PATH)] == [1, 1, 2]
+
+
+@pytest.mark.parametrize("recovery", ("missing-start", "prior-acceptance"))
+def test_recovery_does_not_invent_workflow_duration(tmp_path: Path, recovery: str) -> None:
+    api = FakeControlPlaneApi()
+    options = _options(tmp_path, review_reason=REVIEW_REASON)
+    first_success.run_first_success(_options(tmp_path), api)
+    if recovery == "missing-start":
+        options.checkpoint.unlink()
+    else:
+        api.post(ACCEPT_PATH, {"artifact_id": "art_1", "verdict": "accepted"})
+
+    reviewed = first_success.run_first_success(options, api)
+
+    assert reviewed["status"] == "completed"
+    assert "workflow_to_acceptance_seconds" not in reviewed["timings"]
+    assert [api.post_counts[path] for path in (RUN_PATH, ACCEPT_PATH, CLOSE_PATH)] == [1, 1, 1]
 
 
 @pytest.mark.parametrize("record", ("stored_report", "acceptance_id"))
