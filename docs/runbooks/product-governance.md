@@ -177,6 +177,9 @@ A redirect or ambiguous response can leave the outcome unknown.
 Check the destination before retrying a write. Follow the [Bitable recovery
 procedure](#recover-a-bitable-decision) for a consumed approval.
 
+The incoming webhook adapter reports HTTP success separately from SDK receipts.
+It logs the exception type on failure. Keep the webhook URL private.
+
 ## Recover requirement intake
 
 1. Check the original meeting source, identifier and recorded outcome in the authorized system.
