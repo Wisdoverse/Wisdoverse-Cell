@@ -331,7 +331,7 @@ describe("ControlPlaneWorkbenchPage", () => {
     state.summary = { ...state.summary, costUsd, costIsEstimate, costMayBePartial };
     useControlPlaneWorkbenchMock.mockReturnValue(state);
     render(<ControlPlaneWorkbenchPage />, englishMessages);
-    const metric = screen.getByText("Cost", { exact: true }).parentElement;
+    const metric = screen.getByText("Selected run budget usage", { exact: true }).parentElement;
     expect(metric).toHaveTextContent(expected);
     if (costUsd === null) expect(metric).not.toHaveTextContent(/\$\d/);
   });

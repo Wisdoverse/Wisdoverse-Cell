@@ -249,14 +249,16 @@ function progressValue(goal: ControlPlaneGoal): number | undefined {
 function SummaryMetric({
   label,
   value,
+  qualifier,
   icon: Icon,
 }: {
   label: string;
   value: string | number;
+  qualifier?: string;
   icon: typeof Workflow;
 }) {
   return (
-    <div className="flex h-20 items-center justify-between rounded-lg border border-white/70 bg-white/70 px-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)] backdrop-blur-xl dark:border-white/10 dark:bg-zinc-950/50">
+    <div className="flex min-h-20 items-center justify-between gap-2 rounded-lg border border-white/70 bg-white/70 px-4 py-2 shadow-[0_1px_2px_rgba(15,23,42,0.04)] backdrop-blur-xl dark:border-white/10 dark:bg-zinc-950/50">
       <div>
         <div className="text-[1.65rem] font-semibold leading-none tracking-normal tabular-nums">
           {value}
@@ -264,8 +266,11 @@ function SummaryMetric({
         <div className="mt-2 text-[11px] font-medium uppercase text-muted-foreground">
           {label}
         </div>
+        {qualifier && (
+          <div className="text-xs text-muted-foreground">{qualifier}</div>
+        )}
       </div>
-      <div className="flex size-9 items-center justify-center rounded-lg border border-zinc-200/70 bg-white/80 text-zinc-600 dark:border-white/10 dark:bg-white/5 dark:text-zinc-300">
+      <div className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-zinc-200/70 bg-white/80 text-zinc-600 dark:border-white/10 dark:bg-white/5 dark:text-zinc-300">
         <Icon className="size-4" />
       </div>
     </div>
@@ -1786,8 +1791,15 @@ export function ControlPlaneWorkbenchPage() {
         icon: ShieldCheck,
       },
       {
-        label: t("cost"),
-        value: `$${formatCost(workbench.summary.costUsd)}`,
+        label: t("selectedRunBudgetUsage"),
+        value:
+          workbench.summary.costUsd === null
+            ? t("budgetUsageNoData")
+            : `$${formatCost(workbench.summary.costUsd)}`,
+        qualifier: [
+          workbench.summary.costIsEstimate && t("budgetUsageEstimate"),
+          workbench.summary.costMayBePartial && t("budgetUsageMayBePartial"),
+        ].filter(Boolean).join(" · "),
         icon: CircleDollarSign,
       },
     ],
@@ -1831,6 +1843,7 @@ export function ControlPlaneWorkbenchPage() {
                 key={item.label}
                 label={item.label}
                 value={item.value}
+                qualifier={item.qualifier}
                 icon={item.icon}
               />
             ))}

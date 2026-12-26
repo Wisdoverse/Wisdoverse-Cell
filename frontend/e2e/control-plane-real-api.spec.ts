@@ -196,7 +196,7 @@ test("recovers a failed run and closes work only after a persisted artifact acce
       run_id: runId, cost_usd: 0.02, metadata: { execution_id: first.metadata.execution_id },
     });
   }
-  const costSummary = page.getByText("Cost", { exact: true }).locator("..");
+  const costSummary = page.getByText("Selected run budget usage", { exact: true }).locator("..");
   await expect(costSummary.getByText("$0.02", { exact: true })).toBeVisible();
   await expect(costSummary).not.toContainText("$0.04");
 
