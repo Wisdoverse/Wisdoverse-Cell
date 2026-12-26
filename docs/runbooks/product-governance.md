@@ -505,6 +505,12 @@ Keep Dev consumers paused if a rollback restores the old release checks.
 
 A successful executor can report its status and cost without producing reviewable content.
 Inspect the summary, output or linked artifacts before accepting a result.
+Open the **Artifacts** tab to inspect the synthetic operating report.
+Check the period, revenue, expenses, operating income and work counts.
+These sample figures are independent of the execution charge.
+Match the run ID, artifact ID and hash to the output you reviewed.
+Earlier runs and failed diagnostics remain available for inspection.
+The latest run must succeed before you can review its output.
 A structured value of zero can be meaningful. Judge it against the requested outcome.
 An earlier acceptance of an empty v1 result cannot authorize completion.
 For open work, record a rejection with a reason before arranging a new attempt.

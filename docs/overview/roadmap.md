@@ -165,9 +165,11 @@ company operations as well as software delivery.
 - The [isolated real-browser recovery case](../../frontend/e2e/control-plane-real-api.spec.ts)
   creates work, runs a subprocess that exits unsuccessfully, reassigns the
   work and retries with the report executor. It confirms two distinct runs
-  and evidence for each, verifies that the API refuses to accept failed-run
-  diagnostics, and reads both review reasons and artifact hashes after
-  browser reload. The API refuses closure after rejection and the operator
+  and evidence for each. The operator checks the sample period, three amounts,
+  two work counts, artifact ID and hash before review. Failed diagnostics
+  have no review actions. The API refuses to accept them.
+  The test reads the review reasons and artifact hashes after browser reload.
+  The API refuses closure after rejection and the operator
   closes the work after acceptance. The company and
   local-process output are synthetic. Backend restart is a separate gate.
 - The [outcome checks](../../tests/control_plane/test_outcome_acceptance.py)

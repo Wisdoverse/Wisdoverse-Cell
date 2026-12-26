@@ -231,7 +231,7 @@ Mounted at `/api/v1/control-plane` when `CONTROL_PLANE_ENABLED=true`.
 | `POST` | `/evolution-proposals` | Create a proposal and optional technical approval |
 | `GET` | `/evolution-proposals/{proposal_id}` | Read one proposal |
 | `PATCH` | `/evolution-proposals/{proposal_id}/status` | Update approval or rollout state |
-| `GET` | `/runs` | List agent runs |
+| `GET` | `/runs` | List runs by descending start time, then descending run ID, before applying the limit |
 | `GET` | `/runs/{run_id}` | Read one run |
 | `GET` | `/agents` | List `AgentRole` records |
 | `POST` | `/agents` | Create an `AgentRole` record |
