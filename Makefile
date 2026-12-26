@@ -69,6 +69,8 @@ PYTEST_PUBLIC_PATHS = \
 	agents/requirement_manager/tests/unit/test_meeting_ingest_workflow.py \
 	agents/requirement_manager/tests/unit/test_meeting_source_metadata.py \
 	agents/requirement_manager/tests/unit/test_requirement_extractor.py \
+	agents/requirement_manager/tests/unit/test_requirement_mutation_workflow.py \
+	agents/requirement_manager/tests/test_requirement_mutation_api.py \
 	agents/requirement_manager/tests/unit/test_request_use_cases.py \
 	services/orchestration/coordinator/tests/unit/test_agent_compat.py \
 	agents/requirement_manager/tests/integrations/feishu \

@@ -251,8 +251,8 @@ They verify the proposer, operation and exact field values, including member lin
 The provider is simulated. Live card delivery and Redis failover remain open.
 
 [Feishu decisions](../runbooks/product-governance.md#verify-feishu-decisions)
-require verified callbacks and attributable operators. The Rust gateway
-also checks the sender before reading requirements. Python requirement
+require verified callbacks and attributable operators. The Rust gateway and
+the direct Python bot check the sender before reading requirements. Python requirement
 cards keep display names separate from workflow actor IDs. Reviewer
 eligibility and live delivery require separate checks.
 

@@ -109,6 +109,8 @@ exposure but do not establish native executor conformance or certify a runtime.
 7. Check that the response card hides the ID.
 8. Send a request with an invalid signature.
 9. Verify that no requirement or proposal changed.
+10. Check confirmation logs for `confirmed_by_hash`.
+11. Verify that failure cards omit service errors and operator IDs.
 
 Both entry points can acknowledge callbacks while verification is disabled.
 They skip business processing in that mode. Treat an acknowledgement as

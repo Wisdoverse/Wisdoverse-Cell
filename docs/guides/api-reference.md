@@ -562,6 +562,12 @@ Its Python handler rejects conflicting nested and legacy IDs. Single, list
 and batch decisions now pass the exact ID to the requirement workflow.
 Displayed names can change without changing reviewer identity.
 
+The direct Python bot requires a user sender with a valid nested
+`sender.sender_id.open_id` before listing, exporting or extracting requirements.
+Confirmation logs use `confirmed_by_hash`. The workflow still records the exact ID.
+The Rust gateway hides backend details on failed confirmation and rejection cards.
+Check the requirement state before retrying an uncertain decision.
+
 ### Bitable card decisions
 
 The gateway verifies Feishu callbacks before forwarding decisions to the Chat Agent.
