@@ -15,15 +15,16 @@ test.describe("Requirements page", () => {
     await expect(page.getByText("All Status")).toBeVisible();
     await expect(page.getByText("All Priority")).toBeVisible();
     await expect(page.getByText("All Category")).toBeVisible();
-    await expect(page.getByPlaceholder("Semantic search...")).toBeVisible();
+    await expect(page.getByRole("textbox", { name: "Search current view...", exact: true })).toBeVisible();
     await expect(page.getByRole("table")).toBeVisible();
   });
 
   test("keeps the operator on the list when changing a filter", async ({ page }) => {
-    await page.getByText("All Status").click();
-    await page.getByRole("option", { name: "Pending" }).click();
+    const filters = page.getByRole("main").getByRole("combobox");
+    await filters.filter({ hasText: /^All Status$/ }).click();
+    await page.getByRole("option", { name: "Pending", exact: true }).click();
 
     await expect(page).toHaveURL(/\/en\/requirements/);
-    await expect(page.getByText("Pending")).toBeVisible();
+    await expect(filters.filter({ hasText: /^Pending$/ })).toBeVisible();
   });
 });
