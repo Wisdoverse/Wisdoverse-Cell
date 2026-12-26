@@ -519,12 +519,11 @@ class ControlPlaneAgentRunner:
                     raise AgentWakeupError("executor_output_limit_exceeded", status_code=502)
             return bytes(chunks)
 
-        wait_for_exit = asyncio.create_task(process.wait())
         tasks = (
             asyncio.create_task(feed_stdin()),
             asyncio.create_task(read_bounded(process.stdout)),
             asyncio.create_task(read_bounded(process.stderr)),
-            wait_for_exit,
+            asyncio.create_task(process.wait()),
         )
         communication = asyncio.gather(*tasks)
         try:
@@ -561,7 +560,7 @@ class ControlPlaneAgentRunner:
                 pipe = process._transport.get_pipe_transport(fd)
                 if pipe is not None:
                     pipe.close()
-            await wait_for_exit
+            await process.wait()
             if isinstance(exc, asyncio.TimeoutError):
                 raise AgentWakeupError(
                     "local_adapter_timeout",

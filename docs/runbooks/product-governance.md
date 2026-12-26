@@ -139,6 +139,7 @@ If the group disappears during a pause or resume check, the runner preserves the
 Explicit termination still takes precedence.
 
 On interruption, the runner closes the output pipes before waiting for the process to exit.
+The runner waits directly for exit before removing the workspace, even when loop shutdown cancels the original wait task.
 This cleanup uses the asyncio subprocess transport because paused pipes can block that wait.
 Run the pipe and process group checks when changing Python or the event loop.
 
