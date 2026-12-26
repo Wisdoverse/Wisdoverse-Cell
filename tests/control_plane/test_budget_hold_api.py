@@ -358,3 +358,26 @@ async def test_budget_hold_recovery_replays_and_audits(
         row["target_id"] for row in audits if row["action"] == EventTypes.BUDGET_USAGE_RECORDED
     ] == ([] if cost is None else [usage_id])
     assert len(direct_events) == expected_events
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prefix,body", [
+    pytest.param(r'"\u0061ction":"charge",', RELEASE, id="escaped-action"),
+    pytest.param('"company_id":"cmp_hold_api_foreign",', RELEASE, id="company"),
+    pytest.param('"dispatcher_stopped":false,', RELEASE, id="dispatcher"),
+    pytest.param('"reason":"first",', RELEASE, id="reason"),
+    pytest.param('"evidence_ref":"receipt:other",', RELEASE, id="evidence"),
+    pytest.param('"cost_usd":2,', RELEASE | {"action": "charge", "cost_usd": 1}, id="cost"),
+])
+async def test_budget_hold_reconcile_rejects_duplicate_json_keys(
+    client: AsyncClient, db_session: AsyncSession, hold_guard: BudgetGuard,
+    direct_events: list, prefix: str, body: dict[str, object],
+) -> None:
+    await _reserve(hold_guard, ATTEMPT)
+    await db_session.commit()
+    response = await client.post(RECONCILE, content="{" + prefix + json.dumps(body)[1:],
+                                 headers={"Content-Type": "application/json"})
+    assert response.status_code == 422
+    assert (await client.get(HOLDS, params={"company_id": COMPANY})).json()["items"][0]["state"] == "open"
+    assert (await client.get(f"{API}/budgets/usage", params={"company_id": COMPANY})).json()["usage"] == []
+    assert direct_events == []
