@@ -751,6 +751,7 @@ def _ensure_run_and_evidence(
             or not isinstance(metadata, dict)
             or "accepted_artifact_id" in metadata
             or "acceptance_id" in metadata
+            or "last_outcome_review_id" in metadata
             or checkpoint.get("acceptance_id") is not None
         ):
             raise FirstSuccessError("The work item review state requires a matching prior run.")
