@@ -646,3 +646,41 @@ With 100 distinct dependencies, creation and claim together issued two dependenc
 The six commands used 80 SQL statements after the change and 278 before it.
 Creation used five and execution used 47. The zero-dependency control used 78 statements on both revisions.
 The PostgreSQL integration test checks the creation and execution limits separately.
+
+## Operating metrics and concurrent charges
+
+The [cost snapshot test](../../tests/control_plane/test_operating_metrics.py) uses two PostgreSQL sessions under Read Committed.
+The first reads a failed run with no reported cost or usage.
+The second commits a $0.125 ceiling charge after the first usage query.
+The first report must retain the unmetered run. The next report must include the charge and remove the coverage gap.
+
+The previous implementation read the usage ledger eight times.
+Committing after each read in separate trials produced seven inconsistent reports.
+One showed a ceiling charge count of one and a ceiling amount of zero.
+One statement now reconciles run costs, charges and their coverage.
+Approval, acceptance and reservation queries still have separate snapshots.
+
+### Local scorecard measurements
+
+One client called `get_metrics` on PostgreSQL 18.7 using one session per dataset and a fixed observation time.
+The [store](../../shared/control_plane/operating_metrics_store.py) had these SHA-256 digests during the comparison.
+
+- A, previous, `10c63682a2561337d9cc6a64f9517f319595c0fed622c30893c9e75724ee1764`
+- B, combined, `1921bf94d5d836f06af7b940a6c22e7afc872f6fc58e907e0d291aec5eb2566d`
+
+Each four-row group included two policy rows for one execution and two separate charges.
+Every eighth group omitted the run ID. Another company had one failed run and one charge.
+Both versions returned identical metrics on these fixtures.
+
+After checking query counts, the client warmed up with ABBA and repeated ABBA BAAB six times.
+Each column reports 24 measured calls per dataset. Times are milliseconds. The p95 uses the nearest rank.
+
+| Usage rows | Runs | A median | B median | A p95 | B p95 |
+|-----------:|-----:|---------:|---------:|------:|------:|
+| 0 | 0 | 34.9 | 23.2 | 73.3 | 40.1 |
+| 40 | 10 | 36.2 | 25.2 | 64.7 | 40.0 |
+| 10,000 | 2,500 | 216.9 | 75.5 | 373.1 | 116.4 |
+| 100,000 | 25,000 | 1,850.8 | 579.6 | 2,185.7 | 688.9 |
+
+Total statements fell from 22 to 12 in each dataset. One statement read usage.
+The shared host had variable load. These measurements exclude HTTP, browser rendering, provider calls and outcome execution.

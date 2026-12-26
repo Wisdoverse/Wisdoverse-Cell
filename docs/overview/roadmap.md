@@ -335,6 +335,9 @@ The local 100-dependency workflow used two dependency queries across both steps.
 The [adapter error count](../runbooks/control-plane-metrics.md#interpret-adapter-errors) includes failed process exits, timeouts, unsupported adapters and executor cost violations.
 The [replay checks](../../tests/control_plane/test_api.py) verify one failed attempt after a successful retry, with and without artifact acceptance.
 
+The [cost snapshot](../evidence/control-plane-command-connections.md#operating-metrics-and-concurrent-charges) reads run costs, usage and coverage together.
+The [database tests](../../tests/control_plane/test_operating_metrics.py) distinguish a zero charge from missing usage and retain unmatched charges.
+
 The [budget event tests](../../tests/control_plane/test_event_outbox_store.py) validate staged policy and usage snapshots against the v1 contracts.
 The [event catalog](../guides/event-catalog.md#budget-event-snapshots) describes pending records and separate usage notifications.
 The [model retry tests](../../tests/control_plane/test_llm_budget_events.py) check committed and rolled-back policy edits across both model APIs.
