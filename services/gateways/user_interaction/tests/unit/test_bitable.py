@@ -8,19 +8,21 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from agents.chat_agent.api import bitable as bitable_api
 from agents.chat_agent.api.bitable import (
     ConfirmRequest,
     CreateRequest,
     confirm_update,
     create_record,
 )
+from agents.chat_agent.core.approval_ports import PendingBitableOperationStore
 from agents.chat_agent.core.bitable_operations import (
     sanitize_fields as _sanitize_fields,
 )
 from agents.chat_agent.core.card_ports import (
     configure_tool_card_renderer,
 )
-from agents.chat_agent.core.config import ChatAgentCoreConfig
+from agents.chat_agent.core.domain.pending_bitable_operation import PendingBitableOperation
 from shared.integrations.feishu.cards.tools import (
     FeishuToolCardRenderer,
 )
@@ -123,57 +125,75 @@ def test_sanitize_fields_empty_dict():
     assert _sanitize_fields({}) == {}
 
 
-# ---------------------------------------------------------------------------
-# Async endpoint: confirm_update error handling
-# ---------------------------------------------------------------------------
-
-@pytest.mark.asyncio
-async def test_confirm_update_returns_error_card_on_failure():
-    """When bitable update raises, a failure card should be returned (not an exception)."""
-    with patch("agents.chat_agent.api.bitable.bitable_service") as mock_svc, \
-         patch("agents.chat_agent.api.bitable.build_chat_agent_core_config", return_value=ChatAgentCoreConfig()), \
-         patch("agents.chat_agent.api.bitable.record_op", new_callable=AsyncMock):
-        mock_svc.update_record = AsyncMock(side_effect=Exception("API timeout"))
-
-        req = ConfirmRequest(record_id="rec_test", fields={"状态": "已完成"})
-        result = await confirm_update(req)
-
-        assert isinstance(result, dict)
-        assert "header" in result
-        # Should be a failure card, not a success
-        title = result["header"]["title"]
-        assert "失败" in title.get("content", "")
+@pytest.fixture
+def pending_store():
+    return AsyncMock(spec=PendingBitableOperationStore)
 
 
 @pytest.mark.asyncio
-async def test_create_record_returns_error_card_on_failure():
-    """When bitable create raises, a failure card should be returned."""
-    with patch("agents.chat_agent.api.bitable.bitable_service") as mock_svc, \
-         patch("agents.chat_agent.api.bitable.build_chat_agent_core_config", return_value=ChatAgentCoreConfig()), \
-         patch("agents.chat_agent.api.bitable.record_op", new_callable=AsyncMock):
-        mock_svc.create_record = AsyncMock(side_effect=Exception("API timeout"))
+async def test_confirm_update_returns_uncertain_result_on_failure(pending_store):
+    """Report a provider exception as an uncertain write."""
+    pending_store.claim.return_value = PendingBitableOperation(
+        operation="update",
+        proposer_id="ou_1",
+        table_id="task-table",
+        record_id="rec_test",
+        approved_fields={"状态": "已完成"},
+    )
+    with (
+        patch.object(bitable_api, "bitable_service", new=AsyncMock()) as service,
+        patch.object(bitable_api, "record_op", new_callable=AsyncMock),
+    ):
+        service.update_record.side_effect = TimeoutError("API timeout")
+        req = ConfirmRequest(user_id="ou_1", action_id="act_1")
+        result = await confirm_update(req, pending_store)
 
-        req = CreateRequest(fields={"任务": "测试任务"})
-        result = await create_record(req)
-
-        assert isinstance(result, dict)
-        assert "header" in result
-        title = result["header"]["title"]
-        assert "失败" in title.get("content", "")
+        assert result["header"]["title"]["content"] == "⚠️ 更新结果未确认"
+        service.update_record.assert_awaited_once_with(
+            "rec_test", {"状态": "已完成"}, table_id="task-table"
+        )
 
 
 @pytest.mark.asyncio
-async def test_confirm_update_success_returns_success_card():
-    """Successful update should return a green success card."""
-    with patch("agents.chat_agent.api.bitable.bitable_service") as mock_svc, \
-         patch("agents.chat_agent.api.bitable.build_chat_agent_core_config", return_value=ChatAgentCoreConfig()), \
-         patch("agents.chat_agent.api.bitable.record_op", new_callable=AsyncMock):
-        mock_svc.update_record = AsyncMock(return_value=None)
+async def test_create_record_returns_uncertain_result_on_failure(pending_store):
+    """Report a provider exception as an uncertain write."""
+    pending_store.claim.return_value = PendingBitableOperation(
+        operation="create",
+        proposer_id="ou_1",
+        table_id="task-table",
+        approved_fields={"任务": "测试任务"},
+    )
+    with (
+        patch.object(bitable_api, "bitable_service", new=AsyncMock()) as service,
+        patch.object(bitable_api, "record_op", new_callable=AsyncMock),
+    ):
+        service.create_record.side_effect = TimeoutError("API timeout")
+        req = CreateRequest(user_id="ou_1", action_id="act_1")
+        result = await create_record(req, pending_store)
 
-        req = ConfirmRequest(record_id="rec_ok", fields={"状态": "已完成"})
-        result = await confirm_update(req)
+        assert result["header"]["title"]["content"] == "⚠️ 创建结果未确认"
+        service.create_record.assert_awaited_once_with({"任务": "测试任务"}, table_id="task-table")
 
-        assert isinstance(result, dict)
-        assert "header" in result
-        title = result["header"]["title"]
-        assert "更新" in title.get("content", "") or "已" in title.get("content", "")
+
+@pytest.mark.asyncio
+async def test_confirm_update_success_returns_success_card(pending_store):
+    """A successful update returns a green success card."""
+    pending_store.claim.return_value = PendingBitableOperation(
+        operation="update",
+        proposer_id="ou_1",
+        table_id="task-table",
+        record_id="rec_ok",
+        approved_fields={"状态": "已完成"},
+    )
+    with (
+        patch.object(bitable_api, "bitable_service", new=AsyncMock()) as service,
+        patch.object(bitable_api, "record_op", new_callable=AsyncMock),
+    ):
+        service.update_record.return_value = True
+        req = ConfirmRequest(user_id="ou_1", action_id="act_1")
+        result = await confirm_update(req, pending_store)
+
+        assert result["header"]["template"] == "green"
+        service.update_record.assert_awaited_once_with(
+            "rec_ok", {"状态": "已完成"}, table_id="task-table"
+        )

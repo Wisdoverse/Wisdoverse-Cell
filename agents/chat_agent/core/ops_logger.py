@@ -59,5 +59,5 @@ async def record_op(
                 user_hash=hash_identifier(event.user_id),
                 result_status=event.result.value,
             )
-    except Exception as e:
-        logger.error("op_record_failed", action=action, error=str(e))
+    except Exception:
+        logger.error("op_record_failed", action=action)

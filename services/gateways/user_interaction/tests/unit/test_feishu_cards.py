@@ -9,27 +9,36 @@ def test_build_bitable_update_confirmation_contains_action_id():
     card = FeishuToolCardRenderer().build_bitable_update_confirmation(
         title="Task A",
         record_id="rec_1",
-        field_lines="- **Status**: Done",
+        table_id="task-table",
+        field_lines="- Status: Done",
         action_id="action_1",
         is_group_chat=True,
     )
 
     assert card["header"]["title"]["content"] == "📝 表格修改确认"
-    actions = card["elements"][2]["actions"]
-    assert actions[0]["value"]["action_id"] == "action_1"
+    actions = next(element["actions"] for element in card["elements"] if element["tag"] == "action")
+    assert [action["value"]["action_id"] for action in actions] == ["action_1", "action_1"]
+    assert "task-table" in card["elements"][0]["text"]["content"]
+    assert "rec_1" in card["elements"][0]["text"]["content"]
+    assert card["elements"][1]["text"]["tag"] == "plain_text"
+    assert "- Status: Done" in card["elements"][1]["text"]["content"]
     assert any(el.get("tag") == "note" for el in card["elements"])
 
 
 def test_build_bitable_create_confirmation_contains_action_id():
     card = FeishuToolCardRenderer().build_bitable_create_confirmation(
-        field_lines="- **Task**: Write docs",
+        table_id="task-table",
+        field_lines="- Task: Write docs",
         action_id="action_2",
         is_group_chat=False,
     )
 
     assert card["header"]["title"]["content"] == "📋 新建任务确认"
-    actions = card["elements"][2]["actions"]
-    assert actions[0]["value"]["action_id"] == "action_2"
+    actions = next(element["actions"] for element in card["elements"] if element["tag"] == "action")
+    assert [action["value"]["action_id"] for action in actions] == ["action_2", "action_2"]
+    assert "task-table" in card["elements"][0]["text"]["content"]
+    assert card["elements"][1]["text"]["tag"] == "plain_text"
+    assert "- Task: Write docs" in card["elements"][1]["text"]["content"]
 
 
 def test_build_bitable_update_result_cards():

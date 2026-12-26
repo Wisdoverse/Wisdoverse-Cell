@@ -6,40 +6,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from agents.chat_agent.core.approval_ports import PendingBitableOperationStore
 from agents.chat_agent.core.config import ChatAgentCoreConfig
-
-
-class FakeToolCardRenderer:
-    def build_bitable_update_confirmation(
-        self,
-        *,
-        title: str,
-        record_id: str,
-        field_lines: str,
-        action_id: str,
-        is_group_chat: bool,
-    ) -> dict:
-        return {
-            "kind": "update",
-            "title": title or record_id,
-            "field_lines": field_lines,
-            "action_id": action_id,
-            "is_group_chat": is_group_chat,
-        }
-
-    def build_bitable_create_confirmation(
-        self,
-        *,
-        field_lines: str,
-        action_id: str,
-        is_group_chat: bool,
-    ) -> dict:
-        return {
-            "kind": "create",
-            "field_lines": field_lines,
-            "action_id": action_id,
-            "is_group_chat": is_group_chat,
-        }
+from shared.integrations.feishu.cards.builder import CARD_SIZE_LIMIT
+from shared.integrations.feishu.cards.tools import FeishuToolCardRenderer
 
 
 class FakeApprovalGate:
@@ -56,13 +26,16 @@ def tool_dependencies():
 
     mock_op = AsyncMock()
     mock_bitable = AsyncMock()
+    mock_bitable.list_fields.return_value = [{"field_name": "Assignee", "type": 11}]
     mock_messenger = AsyncMock()
     mock_contact_lookup = AsyncMock()
     mock_event_publisher = AsyncMock()
     mock_event_publisher.publish_sync_trigger = AsyncMock(return_value=True)
     mock_card_operation_store = AsyncMock()
     mock_daily_progress_store = AsyncMock()
-    card_renderer = FakeToolCardRenderer()
+    pending_bitable_store = AsyncMock(spec=PendingBitableOperationStore)
+    pending_bitable_store.save.return_value = True
+    card_renderer = FeishuToolCardRenderer()
     approval_gate = FakeApprovalGate()
     configure_tool_dependencies(
         ToolDependencies(
@@ -74,6 +47,7 @@ def tool_dependencies():
             event_publisher=mock_event_publisher,
             card_operation_store=mock_card_operation_store,
             daily_progress_store=mock_daily_progress_store,
+            pending_bitable_store=pending_bitable_store,
             approval_gate=approval_gate,
             config=ChatAgentCoreConfig.from_values(
                 redis_url="redis://redis:6379/2",
@@ -94,6 +68,7 @@ def tool_dependencies():
         "event_publisher": mock_event_publisher,
         "card_operation_store": mock_card_operation_store,
         "daily_progress_store": mock_daily_progress_store,
+        "pending_bitable_store": pending_bitable_store,
         "approval_gate": approval_gate,
     }
     configure_tool_dependencies(None)
@@ -496,3 +471,202 @@ async def test_query_pm_table_uses_injected_report_table_config(
         table_id="report-table",
         page_size=2,
     )
+
+
+@pytest.mark.asyncio
+async def test_failed_bitable_card_delivery_does_not_activate_approval(
+    executor, tool_dependencies
+):
+    """A card delivery error leaves no pending proposal."""
+    store = tool_dependencies["pending_bitable_store"]
+    messenger = tool_dependencies["messenger"]
+    messenger.send_message.side_effect = TimeoutError("Private request details")
+
+    result = json.loads(await executor.execute(
+        "propose_bitable_update",
+        {"record_id": "rec_1", "fields": {"状态": "已完成"}},
+        context={"user_id": "ou_1"},
+    ))
+
+    messenger.send_message.assert_awaited_once()
+    store.save.assert_not_awaited()
+    tool_dependencies["bitable"].update_record.assert_not_awaited()
+    assert "error" in result
+    assert "Private request details" not in result["error"]
+    assert "card_sent" not in result
+
+
+@pytest.mark.asyncio
+async def test_oversized_bitable_proposal_never_sends_or_activates_a_truncated_card(
+    executor, tool_dependencies
+):
+    """The Feishu card must show the whole proposal before it can be approved."""
+    store = tool_dependencies["pending_bitable_store"]
+
+    result = json.loads(await executor.execute(
+        "propose_bitable_update",
+        {"record_id": "rec_1", "fields": {"状态": "完" * CARD_SIZE_LIMIT}},
+        context={"user_id": "ou_1"},
+    ))
+
+    tool_dependencies["messenger"].send_message.assert_not_awaited()
+    store.save.assert_not_awaited()
+    assert "error" in result
+    assert "card_sent" not in result
+
+
+@pytest.fixture
+def bitable_proposal(executor, tool_dependencies, monkeypatch):
+    from agents.chat_agent.core import ops_logger
+
+    store = tool_dependencies["pending_bitable_store"]
+    monkeypatch.setattr(ops_logger, "_operation_log_store", AsyncMock())
+    send_message = tool_dependencies["messenger"].send_message
+    send_message.return_value = "msg_reviewed"
+
+    async def propose(operation, fields):
+        arguments = {"fields": fields}
+        if operation == "update":
+            arguments["record_id"] = "rec_reviewed"
+        result = await executor.execute(
+            f"propose_bitable_{operation}", arguments, context={"user_id": "ou_proposer"}
+        )
+        return json.loads(result)
+
+    return propose, send_message, store.save
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["create", "update"])
+@pytest.mark.parametrize(
+    "first, second",
+    [
+        (
+            {"Assignee": [{"id": "ou_alex_1", "name": "Alex"}]},
+            {"Assignee": [{"id": "ou_alex_2", "name": "Alex"}]},
+        ),
+        ({"Due": 1709251200000}, {"Due": 1709251200001}),
+        ({"Score": 42}, {"Score": "42"}),
+        ({"Note": "Ready\n- Priority: Urgent"}, {"Note": "Ready", "Priority": "Urgent"}),
+    ],
+    ids=["assignee-identity", "timestamp-precision", "number-type", "field-boundary"],
+)
+async def test_bitable_proposals_show_distinct_reviewed_values(
+    bitable_proposal, operation, first, second
+):
+    propose, send_message, save = bitable_proposal
+    for fields in (first, second):
+        assert (await propose(operation, fields))["card_sent"] is True
+
+    assert save.await_count == 2
+    cards = [json.loads(call.kwargs["content"]) for call in send_message.await_args_list]
+    assert len(cards) == 2
+    for card in cards:
+        for element in card["elements"]:
+            for button in element.get("actions", []):
+                button["value"].pop("action_id")
+
+    assert cards[0] != cards[1]
+    visible_text = [
+        [element["text"]["content"] for element in card["elements"] if "text" in element]
+        for card in cards
+    ]
+    assert visible_text[0] != visible_text[1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["create", "update"])
+@pytest.mark.parametrize(
+    "fields, approved_fields",
+    [
+        pytest.param({"Note": None}, None, id="null-only"),
+        pytest.param({"Link": [{"record_ids": []}]}, None, id="discarded-link-only"),
+        pytest.param(
+            {"Link": {"link": "https://example.test/task", "text": None}},
+            None,
+            id="null-in-object",
+        ),
+        pytest.param({"Tags": ["Ready", None]}, None, id="null-in-array"),
+        pytest.param({"Details": [{"Tags": [None]}]}, None, id="null-in-mixed-containers"),
+        pytest.param(
+            {"Note": None, "Active": False, "Rank": 0, "Watchers": [], "Text": "null"},
+            {"Active": False, "Rank": 0, "Watchers": [], "Text": "null"},
+            id="effective-falsy-values",
+        ),
+    ],
+)
+async def test_bitable_proposals_require_valid_effective_fields(
+    bitable_proposal, operation, fields, approved_fields
+):
+    propose, send_message, save = bitable_proposal
+
+    result = await propose(operation, fields)
+
+    if approved_fields is None:
+        assert (send_message.await_count, save.await_count) == (0, 0)
+        assert "error" in result
+        assert not result.get("card_sent")
+    else:
+        assert result["card_sent"] is True
+        send_message.assert_awaited_once()
+        save.assert_awaited_once()
+        card = json.loads(send_message.await_args.kwargs["content"])
+        visible = json.loads(card["elements"][1]["text"]["content"].split("\n", 1)[1])
+        proposal = save.await_args.args[1]
+        for reviewed_fields in (visible, proposal.approved_fields):
+            assert json.dumps(reviewed_fields, sort_keys=True) == json.dumps(
+                approved_fields, sort_keys=True
+            )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lookup", ["missing", "ambiguous"])
+async def test_duplex_proposal_requires_every_member_to_resolve_uniquely(
+    bitable_proposal, tool_dependencies, lookup
+):
+    propose, send_message, save = bitable_proposal
+    bitable = tool_dependencies["bitable"]
+    bitable.list_fields.return_value = [{"field_name": "Assignee", "type": 21}]
+
+    def member(record_id, open_id):
+        return {"record_id": record_id, "fields": {"Member": [{"id": open_id}]}}
+
+    rows = [member("rec_one", "ou_one")]
+    if lookup == "ambiguous":
+        bitable.list_records.side_effect = [
+            {"items": rows, "has_more": True, "page_token": "next"},
+            {"items": [member("rec_duplicate", "ou_one"), member("rec_two", "ou_two")]},
+        ]
+    else:
+        bitable.list_records.return_value = {"items": rows}
+
+    result = await propose("create", {"Assignee": [{"id": "ou_one"}, {"id": "ou_two"}]})
+
+    assert "error" in result
+    bitable.list_records.assert_awaited()
+    send_message.assert_not_awaited()
+    save.assert_not_awaited()
+    bitable.create_record.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fields, expect_metadata",
+    [
+        ({"Summary": "Reviewed", "Attachments": [{"id": "file_example"}]}, False),
+        ({"Assignee": [{"id": "ou_person"}]}, True),
+    ],
+)
+async def test_simple_bitable_proposal_preserves_values_without_member_lookup(
+    bitable_proposal, tool_dependencies, fields, expect_metadata
+):
+    propose, send_message, save = bitable_proposal
+    bitable = tool_dependencies["bitable"]
+
+    assert (await propose("create", fields))["card_sent"] is True
+
+    send_message.assert_awaited_once()
+    save.assert_awaited_once()
+    assert save.await_args.args[1].approved_fields == fields
+    assert bitable.list_fields.await_count == int(expect_metadata)
+    bitable.list_records.assert_not_awaited()

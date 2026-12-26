@@ -3,6 +3,7 @@ Unit Tests - ChatAgent
 
 Core ChatAgent behavior tests.
 """
+from importlib import import_module
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -28,6 +29,33 @@ async def test_agent_init(mock_event_bus, mock_chat_service):
         EventTypes.COORDINATOR_COMMAND,
         EventTypes.SYNC_TRIGGER,
     ]
+
+
+@pytest.mark.asyncio
+async def test_startup_shares_bitable_store_with_decision_routes(monkeypatch, mock_event_bus):
+    """Provide one approval store to tools and routes at runtime startup."""
+    from agents.chat_agent.adapters.pending_bitable_store import RedisPendingBitableStore
+    from agents.chat_agent.api.bitable import get_pending_bitable_store
+    from agents.chat_agent.core import tools
+    service = import_module("agents.chat_agent.service.agent")
+    redis = MagicMock()
+    get_redis = MagicMock(return_value=redis)
+    monkeypatch.setattr(service, "_get_redis", get_redis)
+    monkeypatch.setattr(service, "get_feishu_client", MagicMock())
+    monkeypatch.setattr(service, "get_op_client", MagicMock())
+    monkeypatch.setattr(service, "ChatService", MagicMock())
+    monkeypatch.setattr(service, "configure_operation_log_store", MagicMock())
+    monkeypatch.setattr(service, "configure_tool_card_renderer", MagicMock())
+    monkeypatch.setattr(service, "configure_daily_task_dependencies", MagicMock())
+    monkeypatch.setattr(tools, "_tool_dependencies", None)
+    agent = service.ChatAgent(db=MagicMock(create_tables=AsyncMock()), bus=mock_event_bus)
+
+    await agent.startup()
+
+    dependencies = tools._require_dependencies()
+    get_redis.assert_called_once_with(dependencies.config)
+    assert isinstance(dependencies.pending_bitable_store, RedisPendingBitableStore)
+    assert get_pending_bitable_store() is dependencies.pending_bitable_store
 
 
 @pytest.mark.asyncio

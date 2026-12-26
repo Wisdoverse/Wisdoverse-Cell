@@ -230,6 +230,7 @@ jobs:
             tests/integration/test_recurring_worker_runtime.py \
             tests/integration/test_recurring_work_acceptance.py \
             tests/integration/test_outbox_delivery.py \
+            tests/integration/test_bitable_approval.py \
             tests/integration/test_physical_retention.py \
             tests/integration/test_requirement_delivery_handoff.py \
             tests/integration/test_dev_qa_delivery.py \
@@ -241,10 +242,10 @@ jobs:
           import xml.etree.ElementTree as ET
 
           cases = ET.parse('/tmp/roadmap-acceptance.xml').findall('.//testcase')
-          if len(cases) != 135 or any(case.find('skipped') is not None for case in cases):
-              sys.exit('Roadmap PostgreSQL acceptance was skipped or not collected')
+          if len(cases) != 169 or any(case.find('skipped') is not None for case in cases):
+              sys.exit('Roadmap PostgreSQL or Redis acceptance was skipped or not collected')
           if any(case.find('failure') is not None or case.find('error') is not None for case in cases):
-              sys.exit('Roadmap PostgreSQL acceptance failed')
+              sys.exit('Roadmap PostgreSQL or Redis acceptance failed')
           PYTEST_GATE
       - name: PostgreSQL PJM lifecycle property must run
         env:

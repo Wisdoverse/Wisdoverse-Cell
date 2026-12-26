@@ -1,16 +1,16 @@
 use async_trait::async_trait;
-use serde_json::{json, Map, Value};
+use serde::Serialize;
 use std::{error::Error, fmt, time::Duration};
 
 use crate::feishu_outbound::Card;
 
 #[async_trait]
 pub trait BitableActionForwarder: Send + Sync {
-    async fn confirm_update(&self, value: &Value, operator: &str) -> Result<Card, BitableError>;
-    async fn create_record(&self, value: &Value, operator: &str) -> Result<Card, BitableError>;
+    async fn confirm_update(&self, action_id: &str, operator: &str) -> Result<Card, BitableError>;
+    async fn create_record(&self, action_id: &str, operator: &str) -> Result<Card, BitableError>;
     async fn reject_operation(
         &self,
-        value: &Value,
+        action_id: &str,
         operator: &str,
         action_type: &str,
     ) -> Result<Card, BitableError>;
@@ -21,17 +21,21 @@ pub struct NoopBitableActionForwarder;
 
 #[async_trait]
 impl BitableActionForwarder for NoopBitableActionForwarder {
-    async fn confirm_update(&self, _value: &Value, _operator: &str) -> Result<Card, BitableError> {
+    async fn confirm_update(
+        &self,
+        _action_id: &str,
+        _operator: &str,
+    ) -> Result<Card, BitableError> {
         Err(BitableError::NotConfigured)
     }
 
-    async fn create_record(&self, _value: &Value, _operator: &str) -> Result<Card, BitableError> {
+    async fn create_record(&self, _action_id: &str, _operator: &str) -> Result<Card, BitableError> {
         Err(BitableError::NotConfigured)
     }
 
     async fn reject_operation(
         &self,
-        _value: &Value,
+        _action_id: &str,
         _operator: &str,
         _action_type: &str,
     ) -> Result<Card, BitableError> {
@@ -43,11 +47,16 @@ impl BitableActionForwarder for NoopBitableActionForwarder {
 pub struct HttpBitableActionForwarder {
     base_url: String,
     internal_key: String,
+    api_key: String,
     http: reqwest::Client,
 }
 
 impl HttpBitableActionForwarder {
-    pub fn new(chat_agent_addr: impl Into<String>, internal_key: impl Into<String>) -> Self {
+    pub fn new(
+        chat_agent_addr: impl Into<String>,
+        internal_key: impl Into<String>,
+        api_key: impl Into<String>,
+    ) -> Self {
         let chat_agent_addr = chat_agent_addr.into();
         let base_url =
             if chat_agent_addr.starts_with("http://") || chat_agent_addr.starts_with("https://") {
@@ -59,25 +68,49 @@ impl HttpBitableActionForwarder {
         Self {
             base_url,
             internal_key: internal_key.into(),
+            api_key: api_key.into(),
             http: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
                 .timeout(Duration::from_secs(12))
                 .build()
                 .expect("build Bitable forward HTTP client"),
         }
     }
 
-    async fn post_card(&self, path: &str, payload: Value) -> Result<Card, BitableError> {
-        let mut request = self
-            .http
-            .post(format!("{}{}", self.base_url, path))
-            .header("content-type", "application/json")
-            .json(&payload);
+    async fn post_card(
+        &self,
+        path: &str,
+        action_id: &str,
+        operator: &str,
+        action_type: Option<&str>,
+    ) -> Result<Card, BitableError> {
+        let mut request =
+            self.http
+                .post(format!("{}{}", self.base_url, path))
+                .json(&BitableDecisionRequest {
+                    action_id,
+                    user_id: operator,
+                    action_type,
+                });
 
-        if !self.internal_key.is_empty() {
-            request = request.header("x-internal-key", self.internal_key.as_str());
+        let credentials = [
+            ("x-internal-key", self.internal_key.as_str()),
+            ("x-api-key", self.api_key.as_str()),
+        ];
+        for (name, value) in credentials {
+            if !value.is_empty() {
+                request = request.header(name, value);
+            }
         }
 
-        let response = request.send().await?;
+        let mut request = request.build()?;
+        for (name, _) in credentials {
+            if let Some(value) = request.headers_mut().get_mut(name) {
+                value.set_sensitive(true);
+            }
+        }
+        let response = self.http.execute(request).await?;
         let status = response.status();
         if !status.is_success() {
             return Err(BitableError::Status(status.as_u16()));
@@ -93,48 +126,27 @@ impl HttpBitableActionForwarder {
 
 #[async_trait]
 impl BitableActionForwarder for HttpBitableActionForwarder {
-    async fn confirm_update(&self, value: &Value, operator: &str) -> Result<Card, BitableError> {
-        self.post_card(
-            "/api/bitable/confirm",
-            json!({
-                "record_id": string_field(value, "record_id"),
-                "fields": object_field(value, "fields"),
-                "table_id": string_field(value, "table_id"),
-                "user_id": operator,
-                "action_id": string_field(value, "action_id"),
-            }),
-        )
-        .await
+    async fn confirm_update(&self, action_id: &str, operator: &str) -> Result<Card, BitableError> {
+        self.post_card("/api/bitable/confirm", action_id, operator, None)
+            .await
     }
 
-    async fn create_record(&self, value: &Value, operator: &str) -> Result<Card, BitableError> {
-        self.post_card(
-            "/api/bitable/create",
-            json!({
-                "fields": object_field(value, "fields"),
-                "table_id": string_field(value, "table_id"),
-                "user_id": operator,
-                "action_id": string_field(value, "action_id"),
-            }),
-        )
-        .await
+    async fn create_record(&self, action_id: &str, operator: &str) -> Result<Card, BitableError> {
+        self.post_card("/api/bitable/create", action_id, operator, None)
+            .await
     }
 
     async fn reject_operation(
         &self,
-        value: &Value,
+        action_id: &str,
         operator: &str,
         action_type: &str,
     ) -> Result<Card, BitableError> {
         self.post_card(
             "/api/bitable/reject",
-            json!({
-                "action_type": action_type,
-                "user_id": operator,
-                "fields": object_field(value, "fields"),
-                "table_id": string_field(value, "table_id"),
-                "record_id": string_field(value, "record_id"),
-            }),
+            action_id,
+            operator,
+            Some(action_type),
         )
         .await
     }
@@ -143,22 +155,18 @@ impl BitableActionForwarder for HttpBitableActionForwarder {
 #[derive(Debug)]
 pub enum BitableError {
     NotConfigured,
-    Http(reqwest::Error),
+    Http,
+    Timeout,
     Status(u16),
     EmptyCard,
-}
-
-impl BitableError {
-    pub fn is_timeout(&self) -> bool {
-        matches!(self, Self::Http(err) if err.is_timeout())
-    }
 }
 
 impl fmt::Display for BitableError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotConfigured => write!(f, "chat service is not configured"),
-            Self::Http(err) => write!(f, "bitable forward http error: {err}"),
+            Self::Http => write!(f, "bitable forward HTTP error"),
+            Self::Timeout => write!(f, "bitable forward timed out"),
             Self::Status(status) => write!(f, "bitable service returned HTTP {status}"),
             Self::EmptyCard => write!(f, "bitable service returned an empty card"),
         }
@@ -169,31 +177,26 @@ impl Error for BitableError {}
 
 impl From<reqwest::Error> for BitableError {
     fn from(value: reqwest::Error) -> Self {
-        Self::Http(value)
+        if value.is_timeout() {
+            Self::Timeout
+        } else {
+            Self::Http
+        }
     }
 }
 
-fn string_field(value: &Value, field: &str) -> String {
-    value
-        .get(field)
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string()
-}
-
-fn object_field(value: &Value, field: &str) -> Value {
-    value
-        .get(field)
-        .and_then(Value::as_object)
-        .cloned()
-        .map(Value::Object)
-        .unwrap_or_else(|| Value::Object(Map::new()))
+#[derive(Serialize)]
+struct BitableDecisionRequest<'a> {
+    action_id: &'a str,
+    user_id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    action_type: Option<&'a str>,
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{BitableActionForwarder, HttpBitableActionForwarder};
-    use axum::{extract::State, http::HeaderMap, routing::post, Json, Router};
+    use super::{BitableActionForwarder, BitableError, HttpBitableActionForwarder};
+    use axum::{extract::State, http::HeaderMap, response::Redirect, routing::post, Json, Router};
     use serde_json::{json, Value};
     use std::{
         net::SocketAddr,
@@ -201,63 +204,80 @@ mod tests {
     };
     use tokio::net::TcpListener;
 
+    const ACTION_ID: &str = "0ceb5272-6afc-47b6-9b71-bcc9f2d03806";
+    const INTERNAL_KEY: &str = "fixture-internal-key";
+    const API_KEY: &str = "fixture-api-key";
+    const OPERATOR: &str = "ou_operator";
+
     #[tokio::test]
-    async fn forwards_confirm_update_payload_and_parses_card() {
+    async fn bitable_forwarder_sends_only_approval_reference_and_operator() {
         let recorder = Arc::new(Mutex::new(RecordedBitableForward::default()));
         let addr = spawn_bitable_recorder(recorder.clone()).await;
-        let forwarder = HttpBitableActionForwarder::new(addr.to_string(), "secret-key");
+        let forwarder = HttpBitableActionForwarder::new(addr.to_string(), INTERNAL_KEY, API_KEY);
+        let expected = json!({"user_id": OPERATOR, "action_id": ACTION_ID});
 
         let card = forwarder
-            .confirm_update(
-                &json!({
-                    "record_id": "rec_1",
-                    "table_id": "tbl_1",
-                    "fields": {"状态": "已完成"},
-                }),
-                "ou_user",
-            )
+            .confirm_update(ACTION_ID, OPERATOR)
             .await
-            .expect("forward confirm update");
-
+            .expect("forward update approval");
         assert_eq!(card.header.unwrap()["template"], "green");
-        let recorded = recorder.lock().unwrap();
-        assert_eq!(recorded.path, "/api/bitable/confirm");
-        assert_eq!(recorded.internal_key, "secret-key");
-        assert_eq!(recorded.body["record_id"], "rec_1");
-        assert_eq!(recorded.body["table_id"], "tbl_1");
-        assert_eq!(recorded.body["user_id"], "ou_user");
-        assert_eq!(recorded.body["fields"]["状态"], "已完成");
+        assert_bitable_forward(&recorder, "/api/bitable/confirm", &expected);
+
+        forwarder
+            .create_record(ACTION_ID, OPERATOR)
+            .await
+            .expect("forward create approval");
+        assert_bitable_forward(&recorder, "/api/bitable/create", &expected);
     }
 
     #[tokio::test]
-    async fn forwards_reject_operation_payload() {
+    async fn bitable_forwarder_sends_only_rejection_reference_operator_and_type() {
         let recorder = Arc::new(Mutex::new(RecordedBitableForward::default()));
         let addr = spawn_bitable_recorder(recorder.clone()).await;
-        let forwarder = HttpBitableActionForwarder::new(addr.to_string(), "secret-key");
+        let forwarder = HttpBitableActionForwarder::new(addr.to_string(), INTERNAL_KEY, API_KEY);
 
-        forwarder
-            .reject_operation(
+        for action_type in ["create", "update"] {
+            forwarder
+                .reject_operation(ACTION_ID, OPERATOR, action_type)
+                .await
+                .expect("forward rejection");
+            assert_bitable_forward(
+                &recorder,
+                "/api/bitable/reject",
                 &json!({
-                    "record_id": "rec_2",
-                    "table_id": "tbl_2",
-                    "fields": {"标题": "Task"},
+                    "user_id": OPERATOR,
+                    "action_id": ACTION_ID,
+                    "action_type": action_type,
                 }),
-                "ou_user",
-                "update",
-            )
-            .await
-            .expect("forward reject update");
+            );
+        }
+    }
 
+    #[tokio::test]
+    async fn bitable_forwarder_does_not_follow_redirects() {
+        let recorder = Arc::new(Mutex::new(RecordedBitableForward::default()));
+        let addr = spawn_bitable_recorder(recorder.clone()).await;
+        let forwarder =
+            HttpBitableActionForwarder::new(format!("{addr}/redirect"), INTERNAL_KEY, API_KEY);
+
+        let result = forwarder.confirm_update(ACTION_ID, OPERATOR).await;
+
+        assert!(recorder.lock().unwrap().path.is_empty());
+        assert!(matches!(result, Err(BitableError::Status(307))));
+    }
+
+    fn assert_bitable_forward(recorder: &Mutex<RecordedBitableForward>, path: &str, body: &Value) {
         let recorded = recorder.lock().unwrap();
-        assert_eq!(recorded.path, "/api/bitable/reject");
-        assert_eq!(recorded.body["action_type"], "update");
-        assert_eq!(recorded.body["record_id"], "rec_2");
+        assert_eq!(recorded.path, path);
+        assert_eq!(recorded.headers["x-internal-key"], INTERNAL_KEY);
+        assert_eq!(recorded.headers["x-api-key"], API_KEY);
+        assert_eq!(&recorded.body, body);
     }
 
     #[derive(Default)]
     struct RecordedBitableForward {
         path: String,
-        internal_key: String,
+        headers: HeaderMap,
         body: Value,
     }
 
@@ -268,6 +288,10 @@ mod tests {
             .route("/api/bitable/confirm", post(record_bitable_forward))
             .route("/api/bitable/create", post(record_bitable_forward))
             .route("/api/bitable/reject", post(record_bitable_forward))
+            .route(
+                "/redirect/api/bitable/confirm",
+                post(|| async { Redirect::temporary("/api/bitable/confirm") }),
+            )
             .with_state(recorder);
 
         tokio::spawn(async move {
@@ -286,11 +310,7 @@ mod tests {
     ) -> Json<Value> {
         let mut recorded = recorder.lock().unwrap();
         recorded.path = uri.path().to_string();
-        recorded.internal_key = headers
-            .get("x-internal-key")
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or_default()
-            .to_string();
+        recorded.headers = headers;
         recorded.body = body;
         Json(json!({
             "header": {

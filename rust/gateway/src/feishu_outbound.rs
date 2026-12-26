@@ -283,28 +283,22 @@ pub fn build_decomposition_error_card(message: &str) -> Card {
         .add_markdown(message)
 }
 
-pub fn build_decomposition_processing_card() -> Card {
-    Card::new()
-        .set_header("正在处理中", "blue")
-        .add_markdown("请求正在后台处理，请稍候刷新查看结果...")
-}
-
 pub fn build_bitable_error_card(message: &str) -> Card {
     Card::new()
         .set_header("操作失败", "red")
         .add_markdown(message)
 }
 
-pub fn build_bitable_cancel_card() -> Card {
+pub fn build_bitable_uncertain_card() -> Card {
     Card::new()
-        .set_header("已取消", "grey")
-        .add_markdown("操作已取消")
+        .set_header("操作结果待确认", "blue")
+        .add_markdown("无法确认表格操作结果，请检查当前状态。")
 }
 
 pub fn build_bitable_duplicate_card() -> Card {
     Card::new()
-        .set_header("已处理", "green")
-        .add_markdown("该操作已执行，请勿重复点击")
+        .set_header("重复请求", "blue")
+        .add_markdown("已收到相同的操作请求，请检查当前状态。")
 }
 
 fn button(text: &str, button_type: &str, value: Value) -> Value {

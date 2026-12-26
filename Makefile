@@ -57,6 +57,10 @@ PYTEST_PUBLIC_PATHS = \
 	agents/pjm_agent/tests/unit/test_openproject_write_workflow.py \
 	agents/pjm_agent/tests/unit/test_outbox.py \
 	agents/dev_agent/tests/unit/test_result_collector.py \
+	agents/chat_agent/tests/test_pending_bitable_store.py \
+	services/gateways/user_interaction/tests/unit/test_bitable.py \
+	services/gateways/user_interaction/tests/unit/test_bitable_operations.py \
+	services/gateways/user_interaction/tests/unit/test_tools.py \
 	agents/requirement_manager/tests/contracts/test_events.py::TestAgentEventContracts::test_update_publishes_valid_event \
 	agents/requirement_manager/tests/unit/test_event_use_cases.py \
 	agents/requirement_manager/tests/unit/test_ingest_side_effect_use_cases.py \
@@ -122,6 +126,7 @@ PYTEST_ROADMAP_PATHS = \
 	tests/integration/test_recurring_worker_runtime.py \
 	tests/integration/test_recurring_work_acceptance.py \
 	tests/integration/test_outbox_delivery.py \
+	tests/integration/test_bitable_approval.py \
 	tests/integration/test_physical_retention.py \
 	tests/integration/test_requirement_delivery_handoff.py \
 	tests/integration/test_dev_qa_delivery.py \
