@@ -118,7 +118,7 @@ export function summarizeControlPlaneWorkbench(input: {
     costUsd: charges.size
       ? [...charges.values()]
           .reduce((total, cost) => total.plus(String(cost)), new BudgetDecimal(0))
-          .toString() as `${number}`
+          .toString()
       : null,
     costIsEstimate: usage.some(
       ({ metadata }) => metadata.charged_ceiling === true || metadata.cost_is_estimate === true,

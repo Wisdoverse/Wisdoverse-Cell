@@ -170,7 +170,7 @@ function getString(
   return fallback;
 }
 
-function formatCost(value: number | `${number}`): string {
+function formatCost(value: number | string): string {
   const minimum = 0.000001;
   const cost = new Decimal(value);
   if (cost.gt(Number.MAX_VALUE)) return `$${cost.toDecimalPlaces(6)}`;
@@ -179,7 +179,7 @@ function formatCost(value: number | `${number}`): string {
     minimumFractionDigits: 2,
     maximumFractionDigits: 6,
     roundingMode: "halfExpand",
-  }).format(belowMinimum ? minimum : value);
+  }).format(belowMinimum ? minimum : cost.toString() as Intl.StringNumericLiteral);
   return `${belowMinimum ? "<" : ""}$${amount}`;
 }
 
