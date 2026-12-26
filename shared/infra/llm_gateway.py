@@ -707,7 +707,7 @@ class LLMGateway:
         allow_model_fallback: bool = True,
         check_model_cost: Callable[[str], None] | None = None,
         *,
-        owner: "PaidAttempt | None" = None,
+        owner: "PaidAttempt",
         estimated_input_tokens: int = 0,
         on_dispatch: Callable[[], None] | None = None,
     ) -> Any:
@@ -742,25 +742,23 @@ class LLMGateway:
             attempt = 0
             while attempt < strategy.max_attempts:
                 attempt += 1
-                hold = None
                 dispatch_kwargs = create_kwargs
                 model = create_kwargs["model"]
-                if owner is not None:
-                    self._check_circuit_breaker(agent_id)
-                    hold = await owner.reserve(
-                        model=model,
-                        estimated_cost_usd=self.estimate_cost(
-                            estimated_input_tokens, create_kwargs["max_tokens"], model
-                        ),
-                        required_budget_id=required_budget_id,
-                        validate_route=partial(
-                            self.validate_budget_route, temperature=create_kwargs.get("temperature")
-                        ),
-                    )
-                    if hold is not None:
-                        if required_budget_id is None:
-                            required_budget_id = hold.budget_id
-                        dispatch_kwargs = {**create_kwargs, "_budget_bound": True}
+                self._check_circuit_breaker(agent_id)
+                hold = await owner.reserve(
+                    model=model,
+                    estimated_cost_usd=self.estimate_cost(
+                        estimated_input_tokens, create_kwargs["max_tokens"], model
+                    ),
+                    required_budget_id=required_budget_id,
+                    validate_route=partial(
+                        self.validate_budget_route, temperature=create_kwargs.get("temperature")
+                    ),
+                )
+                if hold is not None:
+                    if required_budget_id is None:
+                        required_budget_id = hold.budget_id
+                    dispatch_kwargs = {**create_kwargs, "_budget_bound": True}
                 if on_dispatch is not None:
                     on_dispatch()
                     on_dispatch = None
@@ -809,18 +807,17 @@ class LLMGateway:
                     )
                     await asyncio.sleep(delay)
                 else:
-                    if owner is not None:
-                        self._circuit_breaker.record_success()
-                        counts = self._reported_usage(response)
-                        if counts is not None:
-                            input_tokens, output_tokens = counts
-                            await owner.record(
-                                hold=hold,
-                                cost_usd=self.estimate_cost(input_tokens, output_tokens, model),
-                                input_tokens=input_tokens,
-                                output_tokens=output_tokens,
-                                publish=publish_budget_usage_recorded,
-                            )
+                    self._circuit_breaker.record_success()
+                    counts = self._reported_usage(response)
+                    if counts is not None:
+                        input_tokens, output_tokens = counts
+                        await owner.record(
+                            hold=hold,
+                            cost_usd=self.estimate_cost(input_tokens, output_tokens, model),
+                            input_tokens=input_tokens,
+                            output_tokens=output_tokens,
+                            publish=publish_budget_usage_recorded,
+                        )
                     return response
 
             # All attempts for this strategy exhausted.
@@ -877,23 +874,6 @@ class LLMGateway:
             if last_exc:
                 raise last_exc
             raise RuntimeError("_call_with_recovery: unexpected state")
-
-    async def _call_with_retry(
-        self,
-        prompt: str,
-        model: str,
-        max_tokens: int,
-        temperature: float,
-        system_prompt: Optional[str],
-    ):
-        """LLM call with retry; delegates to _call_with_recovery."""
-        return await self._call_with_recovery({
-            "model": model,
-            "max_tokens": max_tokens,
-            "temperature": temperature,
-            "system": [{"type": "text", "text": system_prompt or "You are a helpful assistant."}],
-            "messages": [{"role": "user", "content": prompt}],
-        })
 
     async def create_messages(
         self,
