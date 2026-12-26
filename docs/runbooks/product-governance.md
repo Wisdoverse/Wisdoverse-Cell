@@ -747,10 +747,14 @@ Keep historical evaluations intact after an eligibility rule changes.
 Check the original cases and policy when a displayed total equals a limit.
 A small overrun can disappear from rounded metrics.
 An earlier rejection remains binding even when a new comparison would pass.
-For a frozen release, reconcile the original proposal before requesting a rollback.
-Use its original evaluation report ID and version hashes for the approved rollback.
-Check the selected report ID before submitting the command. The newest report can differ from the frozen report.
-Use the release API with the original ID if the panel selects another report.
+Select an evaluation report in the proposal panel.
+Check the full report ID and both skill versions below the selector.
+The panel selects the linked report when the proposal records a frozen release.
+Other reports remain available for inspection.
+If the linked report is missing, verify the original proposal and its evidence before proceeding.
+Reconcile an uncertain release on the original proposal before requesting a rollback.
+Reconciliation and recovery require separate operator actions.
+Use the original evaluation report ID and version hashes for the approved rollback.
 Submit corrected evidence on a new proposal after the release has been frozen.
 
 Task-time skill selection is a separate opt-in path, disabled by default with
