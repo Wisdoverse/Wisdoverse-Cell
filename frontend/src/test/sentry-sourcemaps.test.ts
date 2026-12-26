@@ -18,7 +18,7 @@ it("selects only matching source-map artifacts through the Next.js Sentry plugin
     }
     const matches = await globFiles(["/**/*.js", "/**/*.map"], {
       root,
-      ignore: ["**/ignored.js.map"],
+      ignore: ["/**/ignored.js.map"],
     });
     expect(new Set(matches)).toEqual(new Set([join(root, "app.js"), join(root, "app.js.map")]));
   } finally {
