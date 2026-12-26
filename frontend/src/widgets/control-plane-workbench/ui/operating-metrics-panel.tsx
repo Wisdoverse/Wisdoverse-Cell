@@ -11,6 +11,13 @@ function formatNumber(value: number | null | undefined, locale: string, unknown:
   return new Intl.NumberFormat(locale, { maximumFractionDigits: fractionDigits }).format(value);
 }
 
+function formatAcceptanceRate(attempted: number, rate: number | null, locale: string, unknown: string): string {
+  if (!Number.isFinite(attempted) || attempted <= 0) return unknown;
+  if (rate == null || !Number.isFinite(rate) || rate < 0 || rate > 1) return unknown;
+  if (rate === 0) return "0%";
+  return `${formatNumber(rate * 100, locale, unknown)}%`;
+}
+
 function formatAmount(value: number | null | undefined, locale: string, unknown: string): string {
   if (value == null || !Number.isFinite(value)) return unknown;
   return formatCost(value, locale);
@@ -37,6 +44,7 @@ export function OperatingMetricsPanel({ companyId }: { companyId?: string }) {
   const query = useControlPlaneOperatingMetrics(companyId);
   const unknown = t("unknown");
   const secondsUnit = t("secondsUnit");
+  const workItems = query.data?.work_items;
 
   return (
     <section className="rounded-lg border border-white/70 bg-white/80 p-4 shadow-[0_18px_50px_rgba(15,23,42,0.08)] backdrop-blur-xl dark:border-white/10 dark:bg-zinc-950/50 dark:shadow-none" aria-label={t("title")}>
@@ -94,6 +102,34 @@ export function OperatingMetricsPanel({ companyId }: { companyId?: string }) {
             value={formatNumber(query.data.pending_outbox.count, locale, unknown, 0)}
             detail={t("oldestOutboxAge", { age: formatAge(query.data.pending_outbox.oldest_age_seconds, locale, unknown, secondsUnit) })}
           />
+          {workItems && (
+            <Metric
+              label={t("goalAcceptance")}
+              value={formatAcceptanceRate(workItems.attempted, workItems.acceptance_rate, locale, unknown)}
+              detail={(
+                <>
+                  <span className="block wrap-anywhere">
+                    {t("attemptedWork", {
+                      accepted: formatNumber(workItems.accepted, locale, unknown, 0),
+                      attempted: formatNumber(workItems.attempted, locale, unknown, 0),
+                    })}
+                  </span>
+                  <span className="mt-1 block wrap-anywhere">
+                    {t("failedAndRejected", {
+                      failed: formatNumber(workItems.failed, locale, unknown, 0),
+                      rejected: formatNumber(workItems.rejected, locale, unknown, 0),
+                    })}
+                  </span>
+                  <span className="mt-1 block wrap-anywhere">
+                    {t("cancelledAndBlocked", {
+                      cancelled: formatNumber(workItems.cancelled, locale, unknown, 0),
+                      blocked: formatNumber(workItems.approval_blocked, locale, unknown, 0),
+                    })}
+                  </span>
+                </>
+              )}
+            />
+          )}
         </div>
       ) : !query.error ? <p className="text-sm text-muted-foreground">{t("unknown")}</p> : null}
     </section>
