@@ -111,10 +111,26 @@ An executor reservation belongs to its execution lease and follows the separate 
 3. Use the same primary PostgreSQL database at `READ COMMITTED` for every writer.
 4. Drain older writers before enabling call admission.
 
-This release adds the ledger and recovery commands. The model and tool wrappers still use advisory checks.
-Those checks can count both a hold and its charge during settlement.
-An advisory result does not authorize a new call.
-A policy change can move later admissions to another budget. A charge stays with its original policy.
+Enable model and tool enforcement independently.
+Check the [model route restrictions](../guides/operations.md#32-model-calls-with-budget-holds) first.
+Each enforced attempt checks its company, scope, period and run ownership in a fresh transaction.
+A matching policy requires a committed hold before dispatch.
+Multiple matches block admission. No match leaves the call outside the ledger.
+An advisory check can count a hold and its charge during settlement. It does not authorize dispatch.
+
+Retries need fresh admission under the original policy once a call acquires a hold.
+A paused or replaced policy stops those retries. A successful retry settles only its own hold.
+An enforced paid call inside a native handler cannot reuse the parent execution's reservation.
+Check background evolution charges by actor and trace ID.
+The [gateway guide](../guides/operations.md#32-model-calls-with-budget-holds) lists the two actors and their supported scopes.
+Use the configured primary session factory for enforced tool calls.
+The wrapper refuses an alternate session provider before dispatch.
+
+The admission and settlement commands each have a five-second timeout.
+The database session closes before the provider call. A direct notification has a separate two-second timeout after commit.
+Unknown commit outcomes require a ledger check before retry.
+Without enforcement, tracking through a borrowed session remains part of the caller's transaction.
+Tracking skips a modified run when the caller suppresses automatic flushing.
 
 For rollback, pause affected dispatchers first.
 Resolve outstanding calls before returning to readers that ignore holds.
@@ -124,6 +140,14 @@ Keep the ledger and its evidence. Downgrade refuses to drop a populated table, i
 
 Assign a budget owner to monitor the oldest open attempt for each company.
 Review holds older than the configured call timeout and expected provider reporting delay.
+
+A successful tool records its declared estimate.
+Automatic model charges require a completed reply and matching token counts from the provider and the SDK.
+The gateway applies estimated rates. An explicit zero reading can settle a hold.
+Missing or partial counts, duplicate JSON keys and provider errors leave the hold open, even on HTTP 200.
+Cancellation, failed dispatch or a failed settlement can also leave an open hold.
+A successful response can reach the caller before an operator resolves the accounting gap.
+An estimate can understate actual charges. Admission cannot cap a provider invoice.
 A timeout alone cannot establish that the call cost nothing.
 
 1. List open attempts with `GET /api/v1/control-plane/budgets/holds?company_id=cmp_example`.
@@ -152,6 +176,8 @@ Reconcile by usage ID before replaying staged events. No dispatcher is enabled b
 ### Local recovery evidence
 
 The [hold tests](../../tests/control_plane/test_budget_holds.py) cover competing model, tool and executor claims.
+The [gateway tests](../../tests/control_plane/test_llm_budget_events.py) check each retry against its own committed hold.
+The [tool tests](../../tests/control_plane/test_tool_budget_registry.py) verify transaction ownership and run progress.
 The [operator cases](../../tests/control_plane/test_budget_hold_api.py) check scope, invalid input, replay and notification failure.
 A separate PostgreSQL exercise paired automatic charges, verified zero charges and releases in both orders.
 Each first writer committed or rolled back. All 18 histories preserved the winning receipt and run counters.

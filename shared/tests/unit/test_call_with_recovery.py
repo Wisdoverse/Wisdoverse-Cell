@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
+from shared.control_plane.paid_attempt import PaidAttempt
 from shared.infra.llm_errors import (
     ContentSizeError,
 )
@@ -52,6 +53,13 @@ def _make_gateway(**overrides):
             setattr(s, k, v)
         gw = LLMGateway(api_key="test-key")
     return gw
+
+
+def _disabled_owner(agent_id: str = "unknown") -> PaidAttempt:
+    return PaidAttempt(
+        company_id=None, source_agent_id=agent_id, run_id=None, trace_id=None,
+        scope="company", scope_id=None, period="daily", enforced=False,
+    )
 
 
 class TestCallWithRecoveryBasic:
@@ -384,6 +392,7 @@ class TestPersistentModeTimeCap:
                 await gw._call_with_recovery(
                     {"model": "test", "max_tokens": 100, "messages": [{"role": "user", "content": "hi"}]},
                     retry_config=config,
+                    owner=_disabled_owner(),
                 )
 
     @pytest.mark.asyncio
@@ -404,6 +413,7 @@ class TestPersistentModeTimeCap:
             await gw._call_with_recovery(
                 {"model": "test", "max_tokens": 100, "messages": [{"role": "user", "content": "hi"}]},
                 retry_config=config,
+                owner=_disabled_owner(),
             )
 
         assert gw.async_client.messages.create.call_count == 1
@@ -430,6 +440,7 @@ class TestAgentIdMetric:
         result = await gw._call_with_recovery(
             {"model": "test", "max_tokens": 100, "messages": [{"role": "user", "content": "hi"}]},
             agent_id="chat-agent",
+            owner=_disabled_owner("chat-agent"),
         )
         assert result.content[0].text == "OK"
 

@@ -10,8 +10,18 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from shared.app.native_executor import NativeExecutorUseCase
 from shared.config import settings
+from shared.control_plane.database import control_plane_db_manager
+from shared.control_plane.models import CompanyContext
+from shared.control_plane.store_factory import ControlPlaneStores
+from shared.control_plane.tables import (
+    BudgetHoldTable,
+    BudgetPolicyTable,
+    CompanyContextTable,
+    control_plane_metadata,
+)
 from shared.core.native_executor import NativeExecutorError
 from shared.infra.native_executor_store import SqlAlchemyNativeExecutorLedger
+from shared.infra.tool_registry import ToolContext, ToolResult, build_tool
 from shared.protocols.executor import ExecutorRequest
 
 OWNERS = [
@@ -72,6 +82,81 @@ async def owner_client(request, tmp_path, monkeypatch):
     ) as client:
         yield client, module, handler, _command(action, fields)
     await engine.dispose()
+
+
+@pytest.fixture
+async def native_tool_primary(owner_client, monkeypatch):
+    _, _, _, command = owner_client
+    engine = create_async_engine("sqlite+aiosqlite://")
+    sessions = async_sessionmaker(engine)
+    monkeypatch.setattr(control_plane_db_manager, "async_session", sessions)
+    monkeypatch.setattr(control_plane_db_manager, "session", sessions)
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(
+                control_plane_metadata.create_all,
+                tables=[
+                    CompanyContextTable.__table__,
+                    BudgetPolicyTable.__table__,
+                    BudgetHoldTable.__table__,
+                ],
+            )
+        async with sessions.begin() as session:
+            await ControlPlaneStores(session).companies.create_company(
+                CompanyContext(company_id=command["company_id"], name="Native tool test")
+            )
+        yield
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owner_client", OWNERS[:1], indirect=True)
+@pytest.mark.parametrize("handler_fails", [False, True], ids=["success", "error"])
+async def test_native_handler_refuses_nested_paid_tool_without_policy(
+    owner_client, native_tool_primary, monkeypatch, handler_fails
+):
+    _, module, _, command = owner_client
+    monkeypatch.setattr(settings, "control_plane_tool_budget_enforced", True)
+    request = ExecutorRequest.model_validate(command)
+    context = ToolContext(agent_id=request.agent_id, company_id=request.company_id)
+    free_effect = AsyncMock(return_value=ToolResult(success=True))
+    paid_effect = AsyncMock(return_value=ToolResult(success=True))
+    free = build_tool("free", "Free tool", free_effect)
+    paid = build_tool(
+        "paid", "Paid tool", paid_effect, estimated_cost_usd=0.1, budget_scope="company"
+    )
+    denials = []
+
+    async def handler(_):
+        await free.execute({}, context)
+        try:
+            await paid.execute({}, context)
+        except PermissionError as exc:
+            denials.append(exc.args)
+        if handler_fails:
+            raise RuntimeError("Synthetic native failure")
+        return {"status": "ok"}
+
+    use_case = NativeExecutorUseCase(
+        module.executor_ledger,
+        handler,
+        runtime_id="requirement-manager",
+        company_id=request.company_id,
+        allowed_actions=frozenset({"ingest"}),
+    )
+    if handler_fails:
+        with pytest.raises(NativeExecutorError, match="executor_effects_uncertain"):
+            await use_case.execute(request, request.run_id)
+    else:
+        receipt = await use_case.execute(request, request.run_id)
+        assert receipt.cost_usd == request.max_cost_usd
+
+    free_effect.assert_awaited_once()
+    paid_effect.assert_not_awaited()
+    assert denials == [("budget_native_nested_attempt",)]
+    assert (await paid.execute({}, context)).success
+    paid_effect.assert_awaited_once()
 
 
 @pytest.mark.asyncio

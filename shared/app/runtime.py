@@ -18,12 +18,15 @@ import asyncio
 import time
 from contextlib import aclosing
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from shared.config import settings
 from shared.observability.metrics import EVENT_PROCESSING_ERRORS
 from shared.schemas.agent import BaseAgent, RetryableEventError
 from shared.utils.logger import get_logger
+
+if TYPE_CHECKING:
+    from shared.infra.llm_gateway import LLMGateway
 
 logger = get_logger("agent.runtime")
 
@@ -92,6 +95,54 @@ class RuntimePlugin:
 # ── Built-in Plugins ────────────────────────────────────────────────────────
 
 
+class _EvolutionBackgroundLLM:
+    def __init__(self, gateway: "LLMGateway", parent_agent_id: str) -> None:
+        self._gateway = gateway
+        self._parent_agent_id = parent_agent_id
+
+    async def complete(
+        self, *, prompt: str, agent_id: str, task_type: str, max_tokens: int, temperature: float
+    ) -> str:
+        from shared.control_plane.budget_guard import BudgetExceededError
+        from shared.control_plane.context import (
+            get_current_run_context,
+            reset_current_run_context,
+            set_current_run_context,
+        )
+
+        if (agent_id, task_type) not in {
+            ("evolution-reflector", "self_reflect"),
+            ("evolution-optimizer", "generate_skill"),
+        }:
+            raise PermissionError("invalid_evolution_background_actor_task")
+
+        parent = get_current_run_context()
+        company_id = settings.control_plane_company_id
+        scope = settings.control_plane_llm_budget_scope
+        scope_id = None
+        if parent is not None:
+            if parent.agent_id != self._parent_agent_id or parent.company_id != company_id:
+                raise BudgetExceededError("budget_context_invalid")
+            scope_id = {"goal": parent.goal_id, "work_item": parent.work_item_id}.get(scope)
+
+        # The background actor owns its budget charge independently of the foreground run.
+        token = set_current_run_context(None)
+        try:
+            return await self._gateway.complete(
+                prompt=prompt,
+                agent_id=agent_id,
+                task_type=task_type,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                company_id=company_id,
+                trace_id=parent.trace_id if parent is not None else None,
+                budget_scope=scope,
+                budget_scope_id=scope_id,
+            )
+        finally:
+            reset_current_run_context(token)
+
+
 class EvolutionPlugin(RuntimePlugin):
     """Wraps agent with EvolvedAgent for trace collection + self-optimization."""
 
@@ -121,7 +172,7 @@ class EvolutionPlugin(RuntimePlugin):
             from shared.evolution.prompt_safety_scanner import PromptSafetyScanner
             from shared.evolution.self_reflector import SelfReflector
             from shared.evolution.skill_optimizer import SkillOptimizer
-            from shared.infra.llm_gateway import llm_gateway as _llm
+            from shared.infra.llm_gateway import llm_gateway
 
             company_id = settings.control_plane_company_id
 
@@ -135,13 +186,14 @@ class EvolutionPlugin(RuntimePlugin):
 
             db = EvolutionDatabaseManager()
             evaluator = Evaluator()
-            reflector = SelfReflector(llm_gateway=_llm)
+            background_llm = _EvolutionBackgroundLLM(llm_gateway, agent.agent_id)
+            reflector = SelfReflector(llm_gateway=background_llm)
             scanner = PromptSafetyScanner()
             memory = AgentMemory(agent_id=agent.agent_id)
             canary = CanaryRouter(db_manager=db)
             optimizer = SkillOptimizer(
                 db_manager=db,
-                llm_gateway=_llm,
+                llm_gateway=background_llm,
                 reflector=reflector,
                 scanner=scanner,
                 evaluator=evaluator,

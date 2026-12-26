@@ -120,13 +120,19 @@ All agents call models through `shared.infra.llm_gateway.LLMGateway`. LiteLLM is
 the only supported runtime provider boundary.
 
 ```bash
-# Multi-provider path through LiteLLM.
+# Use a funded route compatible with built-in chat, summary and evolution temperatures.
 LLM_PROVIDER=litellm
-DEFAULT_MODEL=openai/gpt-5
-CHAT_MODEL=openai/gpt-5
-SUMMARY_MODEL=openai/gpt-5-mini
+DEFAULT_MODEL=openai/gpt-4o-mini
+CHAT_MODEL=openai/gpt-4o-mini
+SUMMARY_MODEL=openai/gpt-4o-mini
 OPENAI_API_KEY=<openai-api-key>
 ```
+
+Production checks the decomposition model separately.
+The [default configuration](../../shared/config.py) selects Claude for decomposition.
+Provide `ANTHROPIC_API_KEY` for that default, even with the three OpenAI settings above.
+For OpenAI-only deployments, also pass `DECOMPOSE_MODEL=openai/gpt-4o-mini` to the runtime.
+The bundled Compose environment does not forward `DECOMPOSE_MODEL` automatically.
 
 Model names follow LiteLLM's `provider/model-name` convention, for example
 `openai/gpt-5`, `anthropic/claude-sonnet-4-20250514`, or
@@ -138,6 +144,47 @@ Docker Compose passes the common LiteLLM provider keys into Python agent
 containers: `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `GEMINI_API_KEY`, and
 `GOOGLE_API_KEY`. Add additional provider keys to the Compose `x-llm-env`
 anchor when a new provider is promoted to production use.
+
+### 3.2 Model calls with budget holds
+
+Set `CONTROL_PLANE_LLM_BUDGET_ENFORCED=true` only after the [ledger upgrade](../runbooks/product-governance.md#upgrade-and-rollback).
+Choose a company, scope and period that match one active policy.
+The default scope is the agent. The default period is daily.
+Without a matching policy, the gateway does not reserve funds.
+
+For a matching policy, `complete` and `create_messages` use the following nonstreaming routes.
+
+| Provider | Model name | Public endpoint |
+| --- | --- | --- |
+| Anthropic | Native or provider-prefixed Claude models | `api.anthropic.com/v1/messages` |
+| OpenAI | `openai/gpt-5`, `openai/gpt-5-mini`, `openai/gpt-4o-mini` | `api.openai.com/v1/chat/completions` |
+| Gemini | `gemini/gemini-*` | `generativelanguage.googleapis.com/v1beta/models/{model}:generateContent` |
+| OpenRouter | `openrouter/{provider}/{model}` | `openrouter.ai/api/v1/chat/completions` |
+
+Use the provider's own credential and a positive finite timeout.
+Choose a finite temperature.
+Use GPT-5 and GPT-5 mini only when the caller sets temperature to `1` or omits it.
+The gateway defaults to `0`. Chat and summaries use that default.
+Reflection and candidate generation normally request `0.2` and `0.3`.
+The funded gateway refuses incompatible models and temperatures before dispatch.
+Check the frozen model and temperature for each skill before enabling enforcement.
+The gateway converts tool definitions before committing a hold.
+A local conversion error stops the request without reserving funds.
+Each attempt permits one POST to the selected endpoint. SDK retries and redirect following are disabled.
+Custom proxies, routing overrides and unqualified models can cause admission refusal.
+Only isolated tests should use the HTTP loopback exception. Use synthetic credentials in those tests.
+
+The [transport tests](../../tests/unit/test_llm_budget_transport.py) use the pinned LiteLLM version and local HTTP servers.
+Repeat them before upgrading LiteLLM or its provider clients.
+They establish request counts and response handling. They do not measure provider billing or model availability.
+
+Automatic evolution makes separate background calls for reflection and candidate generation.
+For agent budgets, configure policies for `evolution-reflector` and `evolution-optimizer`.
+Both actors use the deployment company and retain the triggering trace ID when available.
+Goal and work item budgets require a matching scope from the triggering run.
+An enforced call without that scope stops before dispatch.
+Background charges omit the foreground run ID. They never increase the completed run's cost.
+Native execution still blocks nested paid calls.
 
 ## 4. Service Topology
 
@@ -753,9 +800,11 @@ scheduler -> POST /api/v1/control-plane/scheduler/heartbeats/run-once
 
 Budget policy:
 
-- LLM usage is recorded through `LLMGateway`.
-- Tool usage is recorded when `ToolRegistry` entries declare
-  `estimated_cost_usd`.
+- `LLMGateway` uses provider token counts and a local price estimate.
+  Models without a matching rate use the Claude Sonnet estimate.
+- `CONTROL_PLANE_TOOL_BUDGET_ENFORCED=true` covers registered tool handlers with a positive `estimated_cost_usd`.
+  Direct handlers outside the registry require their own admission checks.
+- [Investigate open attempts](../runbooks/product-governance.md#investigate-and-reconcile) before repeating an uncertain operation.
 - When budget enforcement is enabled, `BudgetGuard` must approve the estimated
   cost before the call runs.
 - A call with a matching budget policy retries only the approved model.

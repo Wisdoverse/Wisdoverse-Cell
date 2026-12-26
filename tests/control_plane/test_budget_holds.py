@@ -6,6 +6,8 @@ import asyncio
 import os
 import sys
 from collections.abc import AsyncIterator
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -14,8 +16,10 @@ from sqlalchemy import select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from shared.config import settings
 from shared.control_plane.budget_guard import BudgetExceededError, BudgetGuard
 from shared.control_plane.budget_guard_store import SqlAlchemyControlPlaneBudgetGuardStore
+from shared.control_plane.database import control_plane_db_manager
 from shared.control_plane.domain.execution_policy import ExecutionDenied
 from shared.control_plane.execution_models import ExecutionReservationTable
 from shared.control_plane.models import (
@@ -35,7 +39,10 @@ from shared.control_plane.tables import (
     control_plane_metadata,
 )
 from shared.core.identifiers import AgentRunId, BudgetPolicyId, CompanyId
-from shared.schemas.event import EventTypes
+from shared.infra.event_publisher import EventBusEventPublisher
+from shared.infra.llm_gateway import LLMGateway
+from shared.infra.tool_registry import ToolContext, ToolRegistry, ToolResult, build_tool
+from shared.schemas.event import Event, EventTypes
 from shared.schemas.event_payloads import BudgetUsageRecordedPayload, validate_event_payload
 
 pytestmark = pytest.mark.asyncio
@@ -118,6 +125,133 @@ async def _wait_for_blocked_admission(
             admission.result()
             pytest.fail("Admission completed while the company row was locked")
         await asyncio.sleep(0.01)
+
+
+@pytest.mark.parametrize(
+    ("first_call", "competing_call"),
+    [("complete", "tool"), ("create_messages", "tool"), ("tool", "complete")],
+    ids=["complete-before-tool", "messages-before-tool", "tool-before-complete"],
+)
+async def test_postgres_paid_dispatch_commits_hold_before_mixed_competitor(
+    postgres_sessions, monkeypatch: pytest.MonkeyPatch, first_call: str, competing_call: str
+) -> None:
+    monkeypatch.setattr(control_plane_db_manager, "async_session", postgres_sessions)
+    monkeypatch.setattr(control_plane_db_manager, "session", postgres_sessions.begin)
+    monkeypatch.setattr(settings, "control_plane_llm_budget_enforced", True)
+    monkeypatch.setattr(settings, "control_plane_tool_budget_enforced", True)
+    monkeypatch.setattr(settings, "llm_per_request_cost_cap_usd", 0.01)
+
+    async with postgres_sessions.begin() as session:
+        policy = await _seed(session, limit=0.001)
+        run = await ControlPlaneStores(session).agent_runs.create_agent_run(
+            AgentRun(company_id=COMPANY, agent_id=AGENT, status=AgentRunStatus.RUNNING)
+        )
+
+    entered, release = asyncio.Event(), asyncio.Event()
+    effects = []
+
+    async def dispatch(model: str) -> None:
+        effects.append(model)
+        if len(effects) == 1:
+            entered.set()
+            await release.wait()
+
+    gateway = LLMGateway(api_key="synthetic-test")
+    model = "claude-sonnet-4-6"
+    response = SimpleNamespace(
+        content=[SimpleNamespace(type="text", text="ok")],
+        usage=SimpleNamespace(input_tokens=10, output_tokens=20, reported=True),
+        stop_reason="end_turn",
+    )
+
+    async def provider_call(kwargs):
+        await dispatch(kwargs["model"])
+        return response
+
+    tool_cost = 0.0008
+    tool_result = ToolResult(success=True)
+
+    async def tool_handler(_input, _context):
+        await dispatch(TOOL)
+        return tool_result
+
+    monkeypatch.setattr(gateway, "_litellm_messages_create", provider_call)
+    monkeypatch.setattr(gateway, "_get_redis", AsyncMock(return_value=None))
+    registry = ToolRegistry()
+    registry.register(
+        build_tool("report", "Build a report", tool_handler, estimated_cost_usd=tool_cost)
+    )
+    tool = registry.get("report")
+    assert tool is not None
+
+    published = []
+
+    async def record_publish(_publisher: EventBusEventPublisher, event: Event) -> bool:
+        async with postgres_sessions() as reader:
+            stores = ControlPlaneStores(reader)
+            committed = await stores.budgets.list_budget_usage(company_id=COMPANY)
+        published.append((event, [usage.usage_id for usage in committed]))
+        return True
+
+    monkeypatch.setattr(EventBusEventPublisher, "publish", record_publish)
+    scope = dict(
+        company_id=COMPANY, run_id=run.run_id, budget_scope="company", budget_period=PERIOD.value
+    )
+
+    async def call(kind: str):
+        if kind == "tool":
+            return await tool.execute({}, ToolContext(agent_id=AGENT, **scope))
+        if kind == "complete":
+            return await gateway.complete("hello", AGENT, model=model, max_tokens=50, **scope)
+        return await gateway.create_messages(
+            agent_id=AGENT,
+            model=model,
+            max_tokens=50,
+            messages=[{"role": "user", "content": "hello"}],
+            **scope,
+        )
+
+    first = asyncio.create_task(call(first_call))
+    expected_model = TOOL if first_call == "tool" else model
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=10)
+        async with postgres_sessions() as reader:
+            stores = ControlPlaneStores(reader)
+            holds = await _guard(reader).list_open_holds(company_id=COMPANY)
+            assert len(holds) == 1, "Dispatch must start with one committed hold"
+            (hold,) = holds
+            assert (hold.budget_id, hold.model, hold.run_id) == (
+                policy.budget_id, expected_model, run.run_id
+            )
+            assert await stores.budgets.list_budget_usage(company_id=COMPANY) == []
+            assert await stores.agent_runs.get_agent_run(AgentRunId(run.run_id)) == run
+        assert published == []
+        with pytest.raises(BudgetExceededError, match="budget_exceeded"):
+            await asyncio.wait_for(call(competing_call), timeout=10)
+        assert effects == [expected_model]
+    finally:
+        release.set()
+        result = await asyncio.wait_for(first, timeout=10)
+
+    expected_results = {"complete": "ok", "create_messages": response, "tool": tool_result}
+    assert result == expected_results[first_call]
+    expected_cost = tool_cost if first_call == "tool" else gateway.estimate_cost(10, 20, model)
+    async with postgres_sessions() as reader:
+        stores = ControlPlaneStores(reader)
+        (usage,) = await stores.budgets.list_budget_usage(company_id=COMPANY)
+        assert usage.cost_usd == pytest.approx(expected_cost)
+        assert usage.metadata["cost_is_estimate"] is True
+        assert usage.metadata["attempt_id"] == hold.attempt_id
+        assert await _guard(reader).list_open_holds(company_id=COMPANY) == []
+        (charged,) = (await reader.scalars(select(BudgetHoldTable))).all()
+        assert (charged.state, charged.usage_id) == ("charged", usage.usage_id)
+        updated = await stores.agent_runs.get_agent_run(AgentRunId(run.run_id))
+        assert updated is not None and updated.cost_usd == pytest.approx(expected_cost)
+
+    ((event, visible_usage_ids),) = published
+    assert visible_usage_ids == [usage.usage_id]
+    assert event.event_type == EventTypes.BUDGET_USAGE_RECORDED
+    assert event.payload["usage_id"] == usage.usage_id
 
 
 @pytest.mark.parametrize("commit", [True, False], ids=["commit", "rollback"])
