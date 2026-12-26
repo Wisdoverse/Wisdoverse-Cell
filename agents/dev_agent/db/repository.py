@@ -1,5 +1,6 @@
 """Repository layer for dev_agent."""
 import inspect
+import json
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import func, or_, select, update
@@ -294,11 +295,20 @@ class DevWorkflowLogRepository:
                 or_(history.c.created_at.is_(None), history.c.created_at == history.c.ordered_at)
             )
         )).all()
-        if not candidates:
-            return None
-        if any(data != candidates[0] for data in candidates[1:]):
+        if len(candidates) < 2:
+            return candidates[0] if candidates else None
+        first = candidates[0]
+        if isinstance(first, str):
+            ambiguous = any(data != first for data in candidates[1:])
+        else:
+            # Sorted JSON preserves the scalar representation used for approval.
+            first_json = json.dumps(first, sort_keys=True)
+            ambiguous = any(
+                json.dumps(data, sort_keys=True) != first_json for data in candidates[1:]
+            )
+        if ambiguous:
             raise AmbiguousWorkflowLogError("Conflicting Dev workflow logs")
-        return candidates[0]
+        return first
 
 
 class DevEventOutboxRepository:

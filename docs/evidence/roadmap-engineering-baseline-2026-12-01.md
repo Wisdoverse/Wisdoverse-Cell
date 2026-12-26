@@ -610,9 +610,9 @@ and the last qualifying trace for a task. On public trunk `d9cd12628` the
 repository transferred every matching payload. PostgreSQL now computes the
 minimum or maximum timestamp over the same task and predicate in one statement.
 Only rows at that timestamp and rows with unknown timestamps reach Python.
-For an all-undated history every matching row remains a candidate. The same
-Python equality check rejects conflicting candidates. Neither query defines
-an ordering between ties. The [PostgreSQL regression](../../tests/integration/test_dev_qa_delivery.py)
+For an all-undated history every matching row remains a candidate.
+The original comparison used Python equality, which allowed distinct JSON values to compare equal.
+Neither query defines an ordering between ties. The [PostgreSQL regression](../../tests/integration/test_dev_qa_delivery.py)
 checks the three readers, ambiguity and the number of rows actually returned.
 
 Paired loopback measurements used PostgreSQL 18.7 and the same session and
@@ -632,6 +632,30 @@ measurement runs favored the old reader on the four-plan fixture, and the
 32-plan result changed direction between runs. The shared host had variable
 load. The deterministic gain is reduced transfer at depth. Production history
 depths and workflow-to-accepted-artifact p50 and p95 remain separate measurements.
+
+### Dev history identity on 2026-12-26
+
+On `77563b1`, two plans with identical timestamps differed only in a nested configuration value.
+Reversing insertion order changed the returned value and the approval hash for both `true` versus `1` and `1` versus `1.0`.
+The same comparison affected original intake.
+
+For a fixed task and predicate, a dated row can qualify only at the selected minimum or maximum timestamp.
+An undated row can precede or follow every dated row.
+The query returns all these candidates in one statement.
+An empty result gives no history.
+Any ordering returns the same projected value if all candidates agree.
+Otherwise the reader raises an ambiguity error before it returns any candidate.
+
+The [reader](../../agents/dev_agent/db/repository.py) compares decoded intake and plan values as sorted JSON.
+Object key order does not matter. Array order and scalar types matter.
+The trace reader compares only nonempty trace strings.
+These checks apply to decoded values within one statement. They cannot recover differences lost during storage or decoding.
+
+The PostgreSQL test checks 259 ordered histories per reader.
+It combines zero to three rows with two values and three timestamp choices, including an unknown time.
+An independent pairwise test selects rows without an earlier or later competitor, as applicable.
+Forty additional histories cover typed conflicts and dominated rows for plans and intake.
+Each read must issue one query and transfer the predicted number of candidates.
 
 ## Chat transcript trimming
 

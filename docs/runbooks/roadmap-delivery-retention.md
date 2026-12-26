@@ -110,6 +110,10 @@ Record how to handle the original MR. Dev assigns one task per work package.
 `retry_task` schedules another Forge execution and can run with only a title if
 no original task input exists. Dev uses the original sanitized input and trace when they exist.
 Approval uses the most recent plan. Conflicting tied or undated logs stop a start or approval.
+The [history check](../evidence/roadmap-engineering-baseline-2026-12-01.md#dev-history-identity-on-2026-12-26) distinguishes `true`, `1` and `1.0`.
+An ambiguous plan returns `workflow_plan_ambiguous` on approval.
+An ambiguous intake can leave a native dispatch pending or send a repeated handoff to the dead-letter queue.
+Inspect the matching Dev records before replaying a handoff.
 Review the original input and plans before resuming the task. Use the replacement path for cutover.
 Keep the original row and callback history. Each replacement must pass the normal
 approval and QA gates.

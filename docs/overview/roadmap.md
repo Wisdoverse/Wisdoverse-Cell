@@ -179,6 +179,8 @@ company operations as well as software delivery.
   The selected providers are deterministic loopback fixtures.
 - The [native evidence tests](../../tests/control_plane/test_parent_delivery.py) check all 24 type and creator combinations on SQLite and PostgreSQL.
   Delivery lookup, review, review replay and closure require the same PJM walkthrough.
+- Dev rejects conflicting intake records or plans when their timestamps cannot establish the selection.
+  The [history tests](../evidence/roadmap-engineering-baseline-2026-12-01.md#dev-history-identity-on-2026-12-26) distinguish values that lead to different approval hashes.
 - [Requirement intake recovery](../evidence/requirement-intake-recovery.md)
   distinguishes an empty extraction from a failed attempt.
   Concurrent Feishu deliveries with the same source ID use one committed meeting.

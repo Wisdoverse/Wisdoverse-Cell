@@ -6,6 +6,7 @@ import os
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from itertools import product
 from threading import Thread
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -594,6 +595,7 @@ async def test_postgres_workflow_log_reads_use_timestamps_and_reject_ambiguous_h
 
     async with database.session() as session:
         store = SqlAlchemyDevWorkflowLogStore(session)
+        assert await store.get_trace_id(task_id) == "trace-qa-delivery"
         for data, timestamp in (
             (intake, first_date), (intake, first_date), ({"task_input": {"title": "later"}}, last_date),
             ({"name": "old", "nodes": []}, first_date), (plan, last_date), (plan, last_date),
@@ -610,29 +612,35 @@ async def test_postgres_workflow_log_reads_use_timestamps_and_reject_ambiguous_h
         with pytest.raises(AmbiguousWorkflowLogError):
             await store.get_original_intake(task_id)
 
+        await store.create_log(
+            task_id, workflow_json={"task_input": {}}, created_at=first_date - timedelta(seconds=1),
+        )
+        assert await store.get_trace_id(task_id) is None
+
 
 @pytest.mark.parametrize(
-    ("reader", "latest", "candidate", "equal", "conflict", "nonmatch", "expected"),
+    ("reader", "latest", "make_payload", "nonmatch"),
     [
         (
-            "get_original_intake", False, {"task_input": {"x": 1}},
-            {"task_input": {"x": True}}, {"task_input": {"x": 2}}, {"nodes": []},
-            {"task_input": {"x": 1}},
+            "get_original_intake", False,
+            lambda value: {"task_input": {"x": value}, "metadata": {"trace_id": "intake"}},
+            {"nodes": []},
         ),
         (
-            "get_latest_plan", True, {"nodes": [1]}, {"nodes": [True]}, {"nodes": [2]},
-            {"task_input": {}}, {"nodes": [1]},
+            "get_latest_plan", True,
+            lambda value: {"name": "review", "nodes": [{"name": "verify", "config": {"x": value}}]},
+            {"task_input": {}},
         ),
         (
-            "get_legacy_trace_id", True, {"metadata": {"trace_id": "selected"}},
-            {"metadata": {"trace_id": "selected"}, "nodes": []},
-            {"metadata": {"trace_id": "different"}}, {"metadata": {"trace_id": 123}},
-            "selected",
+            "get_legacy_trace_id", True,
+            lambda value: {"metadata": {"trace_id": value}},
+            {"metadata": {"trace_id": 123}},
         ),
     ],
+    ids=("intake", "plan", "legacy-trace"),
 )
 async def test_postgres_workflow_history_transfers_only_candidates(
-    dev_database, reader, latest, candidate, equal, conflict, nonmatch, expected,
+    dev_database, reader, latest, make_payload, nonmatch,
 ):
     from agents.dev_agent.core.repositories import AmbiguousWorkflowLogError
     from agents.dev_agent.db.repository import DevWorkflowLogRepository
@@ -641,6 +649,35 @@ async def test_postgres_workflow_history_transfers_only_candidates(
     task_id = "history-task"
     first_at = datetime(2026, 1, 1, tzinfo=UTC)
     step = timedelta(seconds=-1 if latest else 1)
+    trace_only = reader == "get_legacy_trace_id"
+    values = ("selected", "different") if trace_only else (1, 2, True, 1.0)
+    payloads = tuple(map(make_payload, values))
+    projections = values if trace_only else payloads
+    candidate, conflict = payloads[:2]
+    equivalent = {**candidate, "nodes": [True]} if trace_only else dict(reversed(candidate.items()))
+    candidate_wire = json.dumps(projections[0], sort_keys=True)
+
+    history_rows = tuple(product((first_at, first_at + step, None), (0, 1)))
+    ordered_histories = (
+        history for length in range(4) for history in product(history_rows, repeat=length)
+    )
+    histories = {f"bounded-{index}": history for index, history in enumerate(ordered_histories)}
+    assert len(histories) == 259
+
+    if not trace_only:
+        for label, name in ((2, "bool"), (3, "float")):
+            for left, right in ((0, label), (label, 0)):
+                order = "int-first" if left == 0 else f"{name}-first"
+                for dates, left_at, right_at in (
+                    ("tied", first_at, first_at),
+                    ("undated", None, None),
+                    ("left-undated", None, first_at),
+                    ("right-undated", first_at, None),
+                ):
+                    histories[f"{name}-{dates}-{order}"] = ((left_at, left), (right_at, right))
+                histories[f"{name}-overshadowed-{order}"] = (
+                    (first_at, 0), (first_at + step, left), (first_at + step, right),
+                )
 
     async with database.session() as session:
         session.add_all([
@@ -648,6 +685,22 @@ async def test_postgres_workflow_history_transfers_only_candidates(
             DevAgentTask(id="other-task", wp_id=43),
         ])
         await session.flush()
+        await session.execute(insert(DevAgentTask), [
+            {"id": owner, "wp_id": index} for index, owner in enumerate(histories, start=44)
+        ])
+        history_logs = []
+        for owner, history in histories.items():
+            logs = [(None, nonmatch), *((timestamp, payloads[label]) for timestamp, label in history)]
+            history_logs.extend(
+                {
+                    "id": f"{owner}-row-{index}", "task_id": owner,
+                    "workflow_json": data, "created_at": timestamp,
+                }
+                for index, (timestamp, data) in enumerate(logs)
+            )
+        # Core binds None as SQL NULL instead of applying the timestamp default.
+        await session.execute(insert(DevAgentWorkflowLog.__table__), history_logs)
+
         repository = DevWorkflowLogRepository(session)
         read = getattr(repository, reader)
         row_counts = []
@@ -662,14 +715,14 @@ async def test_postgres_workflow_history_transfers_only_candidates(
             assert row_counts == [0]
 
             await repository.create_log(task_id, workflow_json=candidate, created_at=null())
-            await repository.create_log(task_id, workflow_json=equal, created_at=null())
+            await repository.create_log(task_id, workflow_json=equivalent, created_at=null())
             row_counts.clear()
-            assert await read(task_id) == expected
+            assert json.dumps(await read(task_id), sort_keys=True) == candidate_wire
             assert row_counts == [2]
 
             staged = [
                 (task_id, candidate, first_at),
-                (task_id, equal, first_at),
+                (task_id, equivalent, first_at),
                 (task_id, nonmatch, first_at - step),
                 ("other-task", conflict, first_at - step),
                 *[
@@ -685,7 +738,7 @@ async def test_postgres_workflow_history_transfers_only_candidates(
                 for index, (owner, data, timestamp) in enumerate(staged)
             ])
             row_counts.clear()
-            assert await read(task_id) == expected
+            assert json.dumps(await read(task_id), sort_keys=True) == candidate_wire
             assert row_counts == [4]
 
             await repository.create_log(task_id, workflow_json=conflict, created_at=null())
@@ -693,6 +746,29 @@ async def test_postgres_workflow_history_transfers_only_candidates(
             with pytest.raises(AmbiguousWorkflowLogError):
                 await read(task_id)
             assert row_counts == [5]
+
+            mismatches = []
+            for owner, history in histories.items():
+                survivors = [
+                    projections[label]
+                    for timestamp, label in history
+                    if timestamp is None or not any(
+                        other_at is not None
+                        and (other_at > timestamp if latest else other_at < timestamp)
+                        for other_at, _ in history
+                    )
+                ]
+                wires = {json.dumps(value, sort_keys=True) for value in survivors}
+                expected = "ambiguity error" if len(wires) > 1 else next(iter(wires), "null")
+                row_counts.clear()
+                try:
+                    actual = json.dumps(await read(owner), sort_keys=True)
+                except AmbiguousWorkflowLogError:
+                    actual = "ambiguity error"
+                assert row_counts == [len(survivors)], owner
+                if actual != expected:
+                    mismatches.append(f"{owner} returned {actual}, expected {expected}")
+            assert not mismatches, "\n".join(mismatches)
         finally:
             event.remove(connection.sync_connection, "after_cursor_execute", record_row_count)
 
