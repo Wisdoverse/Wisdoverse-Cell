@@ -155,9 +155,13 @@ playbook is the current Requirement Manager → PJM → Dev → QA delivery path
 Add a synthetic operating-report case to keep the acceptance scope tied to
 company operations as well as software delivery.
 
-- Provide a minimal first-success guide and synthetic company/work fixtures.
-  Record setup time and time to accepted output separately. A fixture is not
-  general company-template export/import.
+- The [first-success guide](../runbooks/product-governance.md#synthetic-operating-report)
+  separates the synthetic fixture run from explicit review and closure.
+  The CLI records `workflow_to_acceptance_seconds` separately from setup and output times.
+  This interval includes the operator's review and excludes closure.
+  A restart can distinguish a pending review from accepted work awaiting closure.
+  A local PostgreSQL check restarted the API after acceptance and after closure.
+  Each completed replay read the same receipt without another write.
 - The [isolated real-browser recovery case](../../frontend/e2e/control-plane-real-api.spec.ts)
   creates work, runs a subprocess that exits unsuccessfully, reassigns the
   work and retries with the report executor. It confirms two distinct runs

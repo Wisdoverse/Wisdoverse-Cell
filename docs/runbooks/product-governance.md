@@ -355,13 +355,6 @@ Keep Dev consumers paused if a rollback restores the old release checks.
 
 ## Review and accept work
 
-The first-success CLI currently demonstrates a synthetic report through a real
-local process boundary. It is not a native four-runtime delivery acceptance.
-Inspect the produced run and linked artifact, then use the explicit review
-reason before accepting. Acceptance records the artifact hash and run and is
-valid only while that run remains the work item's latest run. A later run
-invalidates prior acceptance. Empty or placeholder output is not acceptable.
-
 A successful executor can report its status and cost without producing reviewable content.
 Inspect the summary, output or linked artifacts before accepting a result.
 A structured value of zero can be meaningful. Judge it against the requested outcome.
@@ -369,6 +362,57 @@ An earlier acceptance of an empty v1 result cannot authorize completion.
 For open work, record a rejection with a reason before arranging a new attempt.
 Completed work stays closed. A repeated completion check still rejects the empty result.
 Preserve the previous run and review history.
+
+### Synthetic operating report
+
+The [first-success CLI](../../scripts/first_success.py) runs a synthetic report through a local process.
+Use an isolated development company with an authorized operator.
+Run the CLI where the Control Plane process can access the same Python executable and script paths.
+Use a reviewed test environment with `CONTROL_PLANE_LOCAL_ADAPTER_ENABLED=true` and `process:first-success-operating-report` in `CONTROL_PLANE_LOCAL_ADAPTER_ALLOWLIST`.
+Keep local execution disabled elsewhere.
+
+Supply `PM_API_KEY`, `INTERNAL_SERVICE_KEY` and `CONTROL_PLANE_OPERATOR_TOKEN` through the environment as configured by the service.
+Setup can require `control-plane:read`, `work:write`, `work:execute`, `agent:write` and `budget:write` for the selected company.
+Creating a company also requires global `company:directory` access.
+Use the final service origin directly. The CLI refuses redirects.
+
+Run the example against a local test service.
+Replace the example company ID with your isolated company ID.
+
+```bash
+python scripts/first_success.py --base-url http://127.0.0.1:8000 \
+  --company-id cmp_first_success_demo --run-key operating-report-demo \
+  --checkpoint .artifacts/first-success-report-demo.json
+```
+
+Inspect the run, linked artifact and recorded usage.
+Compare the report with the [synthetic fixture](../../scripts/fixtures/operating_report.json).
+Repeat the same command with `--review-reason` and your reason only after approving the report.
+The CLI checks report values, evidence identity and zero cost before review or closure.
+Acceptance binds the artifact hash and latest run. A later run invalidates that acceptance.
+The CLI checks the company, work item, accepted artifact and acceptance ID before reporting completion.
+
+Repeat the original command without a review reason to check a recorded run.
+
+| Status | Meaning | Next action |
+| --- | --- | --- |
+| `awaiting_explicit_review` | Evidence is available. The work has no recorded acceptance. | Review the report before supplying a reason. |
+| `awaiting_closure` | The service recorded acceptance. Closure remains pending. | Check the acceptance ID. Repeat the reviewed command to close the work. |
+| `completed` | The service confirms the same acceptance and completed work. | Keep the checkpoint for later checks. |
+
+If a review exists without a matching run, the CLI refuses to start a replacement.
+This safeguard covers both acceptance and rejection.
+Check the work history before trying again.
+
+The private checkpoint retains setup and output timings across restarts.
+Losing the checkpoint makes these timings describe recovery.
+`timings.workflow_to_acceptance_seconds` measures wall time from the run request through the verified acceptance response.
+It includes human review and excludes closure.
+The CLI omits the interval when either observation is missing or the clock moves backwards.
+
+The optional `--workflow agent-http` mode reports pending delivery.
+Public health probes send no credentials. Detailed readiness uses only the configured API key and internal key.
+Successful probes establish neither a four-runtime delivery nor business acceptance.
 
 ## Company templates and knowledge
 
