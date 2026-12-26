@@ -12,6 +12,7 @@ import pytest
 import pytest_asyncio
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -2758,7 +2759,13 @@ async def test_native_wbs_review_denies_invalid_confirmation(
         if case == "wrong_run_owner":
             run.agent_id = "pjm-agent"
         elif case == "failed_intake":
-            run.status = AgentRunStatus.FAILED.value
+            await db_session.execute(
+                update(AgentRunTable)
+                .where(AgentRunTable.run_id == run.run_id)
+                .values(status=AgentRunStatus.FAILED.value)
+                .execution_options(synchronize_session=False)
+            )
+            assert run.status == AgentRunStatus.SUCCEEDED.value
         elif case == "invalid_ingest_input":
             run.input_event["payload"]["input"] = None
             flag_modified(run, "input_event")
