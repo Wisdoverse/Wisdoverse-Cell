@@ -70,6 +70,7 @@ from shared.control_plane.store_factory import ControlPlaneStores
 from shared.control_plane.tables import (
     AgentRunTable,
     ApprovalRequestTable,
+    BudgetHoldTable,
     BudgetPolicyTable,
     BudgetUsageTable,
     CompanyContextTable,
@@ -1239,11 +1240,20 @@ async def _assert_budget_windows_and_denial_order(
 
         assert not marker.exists()
         grouped_reads = dict.fromkeys(
-            (BudgetUsageTable.__tablename__, ExecutionReservationTable.__tablename__), 0,
+            (
+                BudgetUsageTable.__tablename__,
+                ExecutionReservationTable.__tablename__,
+                BudgetHoldTable.__tablename__,
+            ),
+            0,
         )
+        grouped_statements = 0
 
         def count_grouped_reads(_conn, _cursor, statement, _params, _context, _executemany):
+            nonlocal grouped_statements
             if "GROUP BY" in statement:
+                if any(table in statement for table in grouped_reads):
+                    grouped_statements += 1
                 for table in grouped_reads:
                     if table in statement:
                         grouped_reads[table] += 1
@@ -1255,7 +1265,8 @@ async def _assert_budget_windows_and_denial_order(
         finally:
             event.remove(connection, "before_cursor_execute", count_grouped_reads)
 
-        assert list(grouped_reads.values()) == [2, 2]
+        assert list(grouped_reads.values()) == [2, 2, 2]
+        assert grouped_statements == 4
         assert marker.read_text(encoding="utf-8").splitlines() == ["effect"]
         reservation_ids = await session.scalars(
             select(ExecutionReservationTable.budget_id)
