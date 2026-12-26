@@ -9,9 +9,8 @@ from threading import Thread
 
 import pytest
 
+from shared.infra.llm_budget_transport import validate_budget_route
 from shared.infra.llm_gateway import LLMGateway
-
-pytestmark = pytest.mark.asyncio(loop_scope="module")
 
 OPENAI = "openai/gpt-5-mini"
 CLAUDE = "claude-sonnet-4-20250514"
@@ -24,6 +23,7 @@ ROUTES = {
     OPENROUTER: ("/api/v1", "/api/v1/chat/completions"),
 }
 REPLY = "Synthetic reply"
+SYNTHETIC_API_KEY = "synthetic-test-key"
 
 
 @pytest.fixture(autouse=True)
@@ -32,6 +32,42 @@ def local_litellm(monkeypatch):
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
     monkeypatch.setenv("no_proxy", "127.0.0.1")
     import_module("litellm")
+
+
+@pytest.mark.parametrize(
+    ("model", "temperature"),
+    [
+        ("openai/gpt-4o-mini", 0),
+        ("openai/gpt-4o-mini", 0.2),
+        ("openai/gpt-4o-mini", 0.3),
+        ("openai/gpt-5", 1),
+        ("openai/gpt-5", None),
+        ("openai/gpt-5-mini", 1),
+        ("openai/gpt-5-mini", None),
+    ],
+)
+def test_validate_budget_route_accepts_supported_openai_temperatures(model, temperature):
+    route, api_key = validate_budget_route(
+        model, api_base="", api_key=SYNTHETIC_API_KEY, timeout=1, temperature=temperature
+    )
+
+    assert route.provider == "openai"
+    assert api_key == SYNTHETIC_API_KEY
+
+
+@pytest.mark.parametrize("model", ["openai/gpt-5", "openai/gpt-5-mini"])
+def test_validate_budget_route_rejects_zero_temperature_for_gpt5(model):
+    with pytest.raises(ValueError, match="requires a temperature of 1 or omission"):
+        validate_budget_route(
+            model, api_base="", api_key=SYNTHETIC_API_KEY, timeout=1, temperature=0
+        )
+
+
+def test_validate_budget_route_rejects_unsupported_openai_model():
+    with pytest.raises(ValueError, match="model route does not support funded calls"):
+        validate_budget_route(
+            "openai/gpt-4o", api_base="", api_key=SYNTHETIC_API_KEY, timeout=1, temperature=0
+        )
 
 
 @contextmanager
@@ -133,6 +169,7 @@ async def budget_bound_call(model, base_url):
     ("model", "first_status"),
     [(OPENAI, 503), *((model, 307) for model in ROUTES)],
 )
+@pytest.mark.asyncio(loop_scope="module")
 async def test_budget_bound_call_sends_one_post_on_overload_or_redirect(model, first_status):
     with loopback(reply(model, (11, 7)), first_status) as (base_url, requests):
         try:
@@ -158,6 +195,7 @@ async def test_budget_bound_call_sends_one_post_on_overload_or_redirect(model, f
         (OPENROUTER, None, False),
     ],
 )
+@pytest.mark.asyncio(loop_scope="module")
 async def test_budget_bound_usage_tracks_complete_wire_counters(model, counts, reported):
     with loopback(reply(model, counts)) as (base_url, requests):
         response = await budget_bound_call(model, base_url)
@@ -176,6 +214,7 @@ async def test_budget_bound_usage_tracks_complete_wire_counters(model, counts, r
     ],
     ids=["duplicate-usage", "duplicate-escaped-token-count"],
 )
+@pytest.mark.asyncio(loop_scope="module")
 async def test_budget_bound_usage_rejects_duplicate_wire_fields(model, field, duplicate):
     body = json.dumps(reply(model, (11, 7))).encode().replace(field, duplicate + field, 1)
     with loopback(body) as (base_url, requests):
@@ -209,6 +248,7 @@ async def test_budget_bound_usage_rejects_duplicate_wire_fields(model, field, du
         pytest.param(GEMINI, "candidates", None, id="gemini-missing-candidates"),
     ],
 )
+@pytest.mark.asyncio(loop_scope="module")
 async def test_budget_bound_usage_rejects_failed_response_envelopes(model, field, value):
     response_validation_error = import_module("openai").APIResponseValidationError
     body = reply(model, (11, 7))
@@ -227,6 +267,7 @@ async def test_budget_bound_usage_rejects_failed_response_envelopes(model, field
             assert requests == [("POST", ROUTES[model][1])]
 
 
+@pytest.mark.asyncio(loop_scope="module")
 async def test_budget_bound_usage_reports_tool_only_reply():
     body = reply(OPENROUTER, (11, 7))
     choice = body["choices"][0]

@@ -120,11 +120,11 @@ All agents call models through `shared.infra.llm_gateway.LLMGateway`. LiteLLM is
 the only supported runtime provider boundary.
 
 ```bash
-# Multi-provider path through LiteLLM.
+# Use a funded route compatible with built-in chat, summary and evolution temperatures.
 LLM_PROVIDER=litellm
-DEFAULT_MODEL=openai/gpt-5
-CHAT_MODEL=openai/gpt-5
-SUMMARY_MODEL=openai/gpt-5-mini
+DEFAULT_MODEL=openai/gpt-4o-mini
+CHAT_MODEL=openai/gpt-4o-mini
+SUMMARY_MODEL=openai/gpt-4o-mini
 OPENAI_API_KEY=<openai-api-key>
 ```
 
@@ -157,8 +157,11 @@ For a matching policy, `complete` and `create_messages` use the following nonstr
 
 Use the provider's own credential and a positive finite timeout.
 Choose a finite temperature.
-Set the temperature to `1` for the two GPT-5 models. The gateway default of `0` is incompatible.
-Check frozen skill settings before enabling enforcement.
+Use GPT-5 and GPT-5 mini only when the caller sets temperature to `1` or omits it.
+The gateway defaults to `0`. Chat and summaries use that default.
+Reflection and candidate generation normally request `0.2` and `0.3`.
+The funded gateway refuses incompatible models and temperatures before dispatch.
+Check the frozen model and temperature for each skill before enabling enforcement.
 The gateway converts tool definitions before committing a hold.
 A local conversion error stops the request without reserving funds.
 Each attempt permits one POST to the selected endpoint. SDK retries and redirect following are disabled.
