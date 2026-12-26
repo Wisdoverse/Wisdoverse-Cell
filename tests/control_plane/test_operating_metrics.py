@@ -3,6 +3,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+import pytest_asyncio
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,9 +26,21 @@ from shared.control_plane.tables import (
     ControlPlaneEventOutboxTable,
     WorkItemTable,
 )
+from tests.control_plane.test_execution_governance import _postgres_schema_factory
 
 COMPANY = "cmp_metrics_test"
 OTHER_COMPANY = "cmp_metrics_other"
+
+
+@pytest_asyncio.fixture(params=["sqlite", "postgres"])
+async def cost_session(
+    request: pytest.FixtureRequest, db_session: AsyncSession,
+) -> AsyncGenerator[AsyncSession, None]:
+    if request.param == "sqlite":
+        yield db_session
+        return
+    async with _postgres_schema_factory("test_cost_metrics") as factory, factory() as session:
+        yield session
 
 
 def _run(
@@ -85,11 +98,11 @@ def _acceptance(
 
 @pytest.mark.asyncio
 async def test_full_cost_includes_failed_attempts_and_deduplicates_policy_charges(
-    db_session: AsyncSession,
+    cost_session: AsyncSession,
 ) -> None:
     now = datetime(2025, 1, 1, 12, tzinfo=UTC)
-    await _add_company(db_session, COMPANY)
-    await _add_company(db_session, OTHER_COMPANY)
+    await _add_company(cost_session, COMPANY)
+    await _add_company(cost_session, OTHER_COMPANY)
     successful = _run(
         COMPANY,
         "run-success",
@@ -106,8 +119,8 @@ async def test_full_cost_includes_failed_attempts_and_deduplicates_policy_charge
         error_category="adapter_disabled",
     )
     foreign = _run(OTHER_COMPANY, "run-foreign", now - timedelta(minutes=3), cost=100)
-    db_session.add_all([successful, failed, foreign])
-    db_session.add_all(
+    cost_session.add_all([successful, failed, foreign])
+    cost_session.add_all(
         [
             WorkItemTable(
                 work_item_id="work-success",
@@ -171,7 +184,7 @@ async def test_full_cost_includes_failed_attempts_and_deduplicates_policy_charge
             ),
         ]
     )
-    db_session.add_all(
+    cost_session.add_all(
         [
             BudgetPolicyTable(
                 budget_id="budget-one",
@@ -190,7 +203,7 @@ async def test_full_cost_includes_failed_attempts_and_deduplicates_policy_charge
             ),
         ]
     )
-    db_session.add_all(
+    cost_session.add_all(
         [
             ExecutionLeaseTable(
                 execution_id="exec-success",
@@ -287,9 +300,9 @@ async def test_full_cost_includes_failed_attempts_and_deduplicates_policy_charge
             ),
         ]
     )
-    await db_session.flush()
+    await cost_session.flush()
 
-    metrics = await SqlAlchemyOperatingMetricsStore(db_session).get_metrics(COMPANY, now=now)
+    metrics = await SqlAlchemyOperatingMetricsStore(cost_session).get_metrics(COMPANY, now=now)
     assert metrics["runs"]["total"] == 2
     assert metrics["runs"]["by_status"] == {"failed": 1, "succeeded": 1}
     assert metrics["runs"]["adapter_errors"] == 1
@@ -309,11 +322,11 @@ async def test_full_cost_includes_failed_attempts_and_deduplicates_policy_charge
 
 @pytest.mark.asyncio
 async def test_distinct_usage_rows_with_same_trace_are_both_counted(
-    db_session: AsyncSession,
+    cost_session: AsyncSession,
 ) -> None:
     now = datetime(2025, 1, 1, 12, tzinfo=UTC)
-    await _add_company(db_session, COMPANY)
-    db_session.add_all(
+    await _add_company(cost_session, COMPANY)
+    cost_session.add_all(
         [
             _run(COMPANY, "run-a", now - timedelta(minutes=1), cost=0),
             WorkItemTable(
@@ -363,9 +376,9 @@ async def test_distinct_usage_rows_with_same_trace_are_both_counted(
             ),
         ]
     )
-    await db_session.flush()
+    await cost_session.flush()
 
-    metrics = await SqlAlchemyOperatingMetricsStore(db_session).get_metrics(COMPANY, now=now)
+    metrics = await SqlAlchemyOperatingMetricsStore(cost_session).get_metrics(COMPANY, now=now)
     assert metrics["costs"]["deduplicated_budget_usage_usd_total"] == 1.25
     assert metrics["costs"]["full_cost_usd_per_accepted_outcome"] == 1.25
     assert metrics["costs"]["unmetered_run_count"] == 0
@@ -487,11 +500,11 @@ class _FakeMetricsStore:
 
 @pytest.mark.asyncio
 async def test_full_cost_sums_disjoint_run_and_usage_ledger_costs(
-    db_session: AsyncSession,
+    cost_session: AsyncSession,
 ) -> None:
     now = datetime(2025, 1, 1, 12, tzinfo=UTC)
-    await _add_company(db_session, COMPANY)
-    db_session.add_all(
+    await _add_company(cost_session, COMPANY)
+    cost_session.add_all(
         [
             _run(COMPANY, "run-a", now - timedelta(minutes=2), cost=2),
             _run(COMPANY, "run-b", now - timedelta(minutes=1), cost=0),
@@ -530,8 +543,8 @@ async def test_full_cost_sums_disjoint_run_and_usage_ledger_costs(
             ),
         ]
     )
-    await db_session.flush()
+    await cost_session.flush()
 
-    metrics = await SqlAlchemyOperatingMetricsStore(db_session).get_metrics(COMPANY, now=now)
+    metrics = await SqlAlchemyOperatingMetricsStore(cost_session).get_metrics(COMPANY, now=now)
     assert metrics["costs"]["full_cost_usd_total"] == 3
     assert metrics["costs"]["full_cost_usd_per_accepted_outcome"] == 3
