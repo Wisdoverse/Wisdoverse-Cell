@@ -187,6 +187,7 @@ company operations as well as software delivery.
 - The [native Chromium case](../../frontend/e2e/native-requirement-intake-real-api.spec.ts)
   confirms a requirement and reviews the linked [OpenProject plan](../guides/api-reference.md#review-a-native-openproject-plan).
   Approval requires explicit confirmation of the displayed stories, tasks and estimates.
+  The Control Plane verifies the intake receipt and trace before accepting the decision.
   The operator starts a budgeted parent run, inspects the released children's evidence,
   accepts the artifact and closes the work. On restart the
   [worker cases](../../tests/integration/test_dev_qa_delivery.py) exercise

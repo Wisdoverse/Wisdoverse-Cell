@@ -181,6 +181,7 @@ requires the internal key on the review and handoff requests.
    `company_id`, `intake_run_id` and `parent_wp_id`.
    Open the linked WBS request in **Approvals**.
    Match its approval ID to the ID in **Delivery progress**.
+   Match the intake run to the successful Requirement Manager run for this work item.
    Verify the project, parent, ordered stories, tasks and estimates.
    Select the confirmation checkbox only after reviewing the plan.
    Approve using an authenticated account with `approval:resolve`.

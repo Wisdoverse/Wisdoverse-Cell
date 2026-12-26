@@ -345,8 +345,10 @@ the project, parent work package, stories, nested tasks, estimated hours and int
 
 The authenticated operator needs `approval:resolve`.
 The development fallback cannot confirm a native plan.
+The approval must reference a successful Requirement Manager intake for the same company, goal and work item.
+The Control Plane verifies the intake receipt and matches the approval trace to the intake trace.
 A missing or mismatched confirmation returns HTTP 409 with `native_wbs_review_mismatch`.
-An expired native plan returns the same conflict. Native plans usually have no deadline.
+An invalid intake or expired native plan returns the same conflict. Native plans usually have no deadline.
 The request remains pending. The denial audit omits the submitted value.
 Rejection uses the existing reject endpoint without a digest.
 
