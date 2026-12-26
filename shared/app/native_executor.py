@@ -5,6 +5,7 @@ import json
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from shared.control_plane.context import native_paid_attempt_active
 from shared.core.native_executor import NativeExecutorError, NativeExecutorLedger, request_digest
 from shared.protocols.executor import ExecutorRequest, ExecutorResponse
 from shared.utils.logger import get_logger
@@ -68,7 +69,11 @@ class NativeExecutorUseCase:
         logger.info("native_executor_started", **context)
         try:
             async with asyncio.timeout(self._timeout):
-                result = await self._handler(native)
+                token = native_paid_attempt_active.set(True)
+                try:
+                    result = await self._handler(native)
+                finally:
+                    native_paid_attempt_active.reset(token)
             if not isinstance(result, dict):
                 raise ValueError("native_executor_result_not_object")
             failed = bool(result.get("error")) or result.get("status") in {"error", "failed"}
