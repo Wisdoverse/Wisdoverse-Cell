@@ -237,6 +237,19 @@ function buildWorkbenchState(): ControlPlaneWorkbenchState {
   };
 }
 
+function workbenchWithConsumedApproval(status: "ready" | "queued" | "awaiting_approval") {
+  const state = buildWorkbenchState();
+  const item = state.selectedWorkItem!;
+  item.status = status;
+  item.approval_required = true;
+  state.approvals[0].status = "approved";
+  state.approvals[0].metadata = {
+    execution_key: "consumed-execution-key",
+    consumed_execution_id: "a".repeat(64),
+  };
+  return state;
+}
+
 const sampleReport = {
   synthetic: true,
   metric_classification: "synthetic_sample",
@@ -768,6 +781,50 @@ describe("ControlPlaneWorkbenchPage", () => {
     expect(screen.queryByRole("button", { name: "runWork" })).not.toBeInTheDocument();
     expect(screen.getByText("approvedExecutionKeyMissing")).toBeInTheDocument();
     expect(state.runWorkItem).not.toHaveBeenCalled();
+  });
+
+  it.each(["ready", "queued"] as const)("runs %s work without a consumed approval key", async (status) => {
+    const user = userEvent.setup();
+    const state = workbenchWithConsumedApproval(status);
+    useControlPlaneWorkbenchMock.mockReturnValue(state);
+    render(<ControlPlaneWorkbenchPage />);
+
+    await user.click(screen.getByRole("button", { name: "runWork" }));
+    expect(state.runWorkItem).toHaveBeenCalledExactlyOnceWith("work_alpha", {
+      company_id: "company_1", actor_id: "human:operator",
+    }, undefined);
+  });
+
+  it("keeps work awaiting approval when its only approval is consumed", () => {
+    const state = workbenchWithConsumedApproval("awaiting_approval");
+    useControlPlaneWorkbenchMock.mockReturnValue(state);
+    render(<ControlPlaneWorkbenchPage />);
+
+    expect(screen.queryByRole("button", { name: "runWork" })).not.toBeInTheDocument();
+    expect(screen.getByText("approvalRequiredState")).toBeVisible();
+    expect(screen.queryByText(/approvedExecutionBound|approvedExecutionKeyMissing/)).not.toBeInTheDocument();
+    expect(state.runWorkItem).not.toHaveBeenCalled();
+  });
+
+  it("shows the reusable approval and submits its key after an older approval is consumed", async () => {
+    const user = userEvent.setup();
+    const state = workbenchWithConsumedApproval("awaiting_approval");
+    state.approvals.push({
+      ...state.approvals[0],
+      approval_id: "approval_current",
+      run_id: null,
+      created_at: "2026-05-01T10:14:00Z",
+      updated_at: "2026-05-01T10:14:00Z",
+      metadata: { execution_key: "reusable-execution-key" },
+    });
+    useControlPlaneWorkbenchMock.mockReturnValue(state);
+    render(<ControlPlaneWorkbenchPage />);
+
+    expect(screen.getByText("approvedExecutionBound")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "runWork" }));
+    expect(state.runWorkItem).toHaveBeenCalledExactlyOnceWith("work_alpha", {
+      company_id: "company_1", actor_id: "human:operator",
+    }, "reusable-execution-key");
   });
 
   it("routes reassignment through the reassignment action", async () => {
