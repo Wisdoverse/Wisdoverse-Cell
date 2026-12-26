@@ -58,7 +58,7 @@ async def accumulate_budget_groups(
     result = await session.stream(statement.execution_options(yield_per=512))
     try:
         with localcontext(BUDGET_AMOUNT_CONTEXT):
-            async for budget_id, amount, count in result.tuples():
+            async for budget_id, amount, count in result:
                 total = totals[budget_id]
                 if total is None:
                     continue
