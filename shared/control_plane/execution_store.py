@@ -555,12 +555,16 @@ class SqlAlchemyExecutionGovernanceStore:
         return True
 
     async def control_action(self, ticket: ExecutionTicket) -> str:
-        value = await self._session.scalar(
-            select(ExecutionLeaseTable.control_action).where(
-                ExecutionLeaseTable.execution_id == ticket.execution_id,
-                ExecutionLeaseTable.owner_id == ticket.owner_id,
-            )
+        statement = select(ExecutionLeaseTable.control_action).where(
+            ExecutionLeaseTable.execution_id == ticket.execution_id,
+            ExecutionLeaseTable.owner_id == ticket.owner_id,
         )
+        if self._session.in_transaction():
+            value = await self._session.scalar(statement)
+        else:
+            # Return the connection before the next process poll.
+            async with self._session.begin():
+                value = await self._session.scalar(statement)
         return str(value or "terminate")
 
     async def mark_uncertain(self, ticket: ExecutionTicket) -> None:
