@@ -67,13 +67,21 @@ def _work_item_totals(company_id: str, captured_at: datetime) -> Subquery:
         .subquery()
     )
     latest = ranked_runs.c
+    acceptance_id = work.metadata_json["acceptance_id"].as_string()
     approval_unexpired = approval.expires_at > captured_at
     approval_blocked = (
-        select(1)
+        select(func.count(approval.work_item_id.distinct()))
+        .select_from(approval)
+        .join(
+            work,
+            and_(
+                approval.work_item_id == work.work_item_id,
+                approval.company_id == work.company_id,
+                approval.goal_id.is_not_distinct_from(work.goal_id),
+            ),
+        )
         .where(
-            approval.company_id == work.company_id,
-            approval.work_item_id == work.work_item_id,
-            approval.goal_id.is_not_distinct_from(work.goal_id),
+            approval.company_id == company_id,
             approval.status == "pending",
             or_(
                 and_(
@@ -93,8 +101,8 @@ def _work_item_totals(company_id: str, captured_at: datetime) -> Subquery:
                 ),
             ),
         )
-        .correlate(work)
-        .exists()
+        .correlate(None)
+        .scalar_subquery()
     )
     return (
         select(
@@ -102,7 +110,7 @@ def _work_item_totals(company_id: str, captured_at: datetime) -> Subquery:
             func.count()
             .filter(
                 review.verdict == "accepted",
-                review.acceptance_id == work.metadata_json["acceptance_id"].as_string(),
+                review.acceptance_id == acceptance_id,
                 artifact.artifact_id == work.metadata_json["accepted_artifact_id"].as_string(),
                 GoalTable.goal_id == latest.goal_id,
                 GoalTable.goal_id == artifact.goal_id,
@@ -113,14 +121,17 @@ def _work_item_totals(company_id: str, captured_at: datetime) -> Subquery:
             .label("rejected"),
             func.count().filter(work.status == "failed").label("failed"),
             func.count().filter(work.status == "cancelled").label("cancelled"),
-            func.count().filter(approval_blocked).label("approval_blocked"),
+            approval_blocked.label("approval_blocked"),
         )
         .select_from(work)
         .outerjoin(ranked_runs, and_(latest.work_item_id == work.work_item_id, latest.rank == 1))
         .outerjoin(
             review,
             and_(
-                review.acceptance_id == work.metadata_json["last_outcome_review_id"].as_string(),
+                review.acceptance_id
+                == func.coalesce(
+                    work.metadata_json["last_outcome_review_id"].as_string(), acceptance_id
+                ),
                 review.company_id == work.company_id,
                 review.work_item_id == work.work_item_id,
                 review.run_id == latest.run_id,
