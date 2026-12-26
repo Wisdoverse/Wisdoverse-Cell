@@ -62,6 +62,7 @@ const OPEN_WORK_STATUSES: WorkItemStatus[] = [
   "failed",
 ];
 const BUDGET_USAGE_LIMIT = 50;
+// Match BudgetAmount's precision across the full range of finite USD charges.
 const BudgetDecimal = Decimal.clone({ precision: 660 });
 
 export function withIdempotencyKey(

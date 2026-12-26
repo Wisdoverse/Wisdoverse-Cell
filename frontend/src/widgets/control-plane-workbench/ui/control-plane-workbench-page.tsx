@@ -172,10 +172,9 @@ function getString(
 
 function formatCost(value: number | `${number}`): string {
   const minimum = 0.000001;
-  const cost = typeof value === "string" ? new Decimal(value) : value;
-  const belowMinimum = typeof cost === "number"
-    ? cost > 0 && cost < minimum
-    : cost.gt(0) && cost.lt(minimum);
+  const cost = new Decimal(value);
+  if (cost.gt(Number.MAX_VALUE)) return `$${cost.toDecimalPlaces(6)}`;
+  const belowMinimum = cost.gt(0) && cost.lt(minimum);
   const amount = new Intl.NumberFormat(undefined, {
     minimumFractionDigits: 2,
     maximumFractionDigits: 6,
