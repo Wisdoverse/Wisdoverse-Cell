@@ -350,7 +350,7 @@ class ChatService:
             not isinstance(identifier, str)
             or not identifier
             or identifier != identifier.strip()
-            or identifier.casefold() == "anonymous"
+            or identifier.casefold() in {"anonymous", "unknown"}
             for identifier in (user_id, chat_id)
         ):
             return ""
