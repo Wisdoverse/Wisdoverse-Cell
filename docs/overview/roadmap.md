@@ -243,6 +243,8 @@ verify that an operator's recovery survives a late success, failure or uncertain
   rather than promising an unenforceable exact billing limit.
   The [failed execution cases](../evidence/control-plane-command-connections.md#failed-executor-charges)
   cover measured and estimated charges from HTTP and local processes.
+  The [model and tool checks](../evidence/control-plane-command-connections.md#model-and-tool-budget-decisions)
+  compare recorded charges and estimates exactly. Concurrent calls can still spend the same remaining budget.
 - Prove pause/terminate and safe recovery on each supported adapter before
   advertising those controls. Preserve pending human decisions across restart.
   The [local process check](../evidence/control-plane-command-connections.md#operator-control-between-process-polls)
