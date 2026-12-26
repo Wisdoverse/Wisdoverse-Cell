@@ -40,6 +40,23 @@ def test_budget_amount_adds_and_compares_totals() -> None:
     assert current.plus(estimate).exceeds(limit)
 
 
+def test_budget_amount_adds_canonical_decimal_costs() -> None:
+    current = BudgetAmount.non_negative_usd(0.1)
+    estimate = BudgetAmount.non_negative_usd(0.2)
+    limit = BudgetAmount.positive_usd(0.3)
+
+    assert current.plus(estimate) == limit
+
+
+def test_budget_amount_counts_the_smallest_positive_float() -> None:
+    limit = BudgetAmount.positive_usd(1)
+    estimate = BudgetAmount.non_negative_usd(5e-324)
+    total = limit.plus(estimate)
+
+    assert total.as_float() == 1
+    assert total.exceeds(limit)
+
+
 def test_budget_warning_threshold_is_immutable_ratio() -> None:
     threshold = BudgetWarningThreshold.from_ratio(0.8)
 
