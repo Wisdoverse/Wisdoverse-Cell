@@ -2287,6 +2287,10 @@ async def test_postgres_heartbeat_review_keeps_original_slot_through_denial_and_
             id="legacy-custom-pending-stale-digest",
         ),
         pytest.param("summarize", "approved", None, id="legacy-custom-approved"),
+        pytest.param("wakeup", "rejected", None, id="legacy-rejected"),
+        pytest.param("wakeup", "expired", None, id="legacy-expired"),
+        pytest.param("summarize", "rejected", None, id="legacy-custom-rejected"),
+        pytest.param("summarize", "expired", None, id="legacy-custom-expired"),
     ],
 )
 @pytest.mark.asyncio
@@ -2364,12 +2368,24 @@ async def test_postgres_scheduler_replaces_unverified_http_wakeup_review(
             }
             previous.metadata_json = stored_metadata
             resolved_at = datetime.now(UTC)
-            if old_status == "approved":
+            if old_status == "expired":
+                previous.expires_at = base - timedelta(seconds=1)
+            elif old_status in {"approved", "rejected"}:
                 previous.status = old_status
                 previous.resolved_by = "reviewer"
                 previous.resolved_at = resolved_at
                 previous.updated_at = resolved_at
             await session.commit()
+
+        if old_status in {"rejected", "expired"}:
+            (same_slot,) = await _tick_heartbeat(factory, company_id, base)
+            assert same_slot.error == "heartbeat_occurrence_closed"
+            assert calls == []
+            async with factory() as session:
+                (closed,) = await ControlPlaneStores(session).approvals.list_approvals(company_id=company_id)
+                assert closed.approval_id == previous_id
+                assert closed.status == old_status
+            return
 
         next_tick = base + timedelta(minutes=3)
         if (
