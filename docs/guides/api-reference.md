@@ -257,7 +257,7 @@ Mounted at `/api/v1/control-plane` when `CONTROL_PLANE_ENABLED=true`.
 | `GET` | `/audit-events` | List append-only audit events |
 | `GET` | `/timeline` | Merge audit, approval, and budget evidence |
 | `GET` | `/companies/{company_id}/template` | Export a portable company template with secret scrubbing |
-| `POST` | `/company-templates/import` | Import a template into a company; created runtime roles begin paused pending review |
+| `POST` | `/company-templates/import` | Create a company with paused roles and budgets from a reviewed template |
 | `POST` | `/knowledge` | Register company knowledge as an existing same-company artifact URI reference |
 | `POST` | `/knowledge/{knowledge_id}/publish` | Publish or revise a knowledge reference using an expected version |
 | `GET` | `/knowledge/{knowledge_id}` | Read an unexpired record if caller is owner or has a granted company-local reader role |
@@ -289,6 +289,14 @@ Template v1 exports contain up to 500 goals, 200 roles, and 500 portable budget
 policies. Work-item-scoped budget policies are excluded before applying the
 budget limit. If a company exceeds a limit, the export returns HTTP 422 with
 `company_template_export_limit_exceeded` and omits the template payload.
+
+For import, send the [v1 example](../examples/company-playbooks-v1.json) as `template`.
+Set `permissions_reviewed` to `true` only after reviewing the exact draft.
+The operator needs `template:import` and global `company:directory` access.
+HTTP 201 returns the new company, goal and role IDs. Requested permissions remain inactive.
+An unreviewed draft or company name conflict returns HTTP 409.
+Missing scope returns HTTP 403. Blank required fields and blank reference keys return HTTP 422.
+The [operator procedure](../runbooks/product-governance.md#company-templates-and-knowledge) covers review and activation.
 
 Send the reviewed knowledge version when deleting a reference.
 If it changed, the owner receives HTTP 409 with `knowledge_version_conflict`.

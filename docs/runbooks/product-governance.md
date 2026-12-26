@@ -679,10 +679,25 @@ Successful probes establish neither a four-runtime delivery nor business accepta
 
 ## Company templates and knowledge
 
-Company template export/import scrubs secrets. Imported runtime roles start
-paused and require explicit review before activation. Preserve semantic role
-keys when reviewing an import; a successful serialization round trip alone is
-not proof that the resulting operating model is correct.
+The [v1 example](../examples/company-playbooks-v1.json) covers software delivery and operating reports.
+It assigns 20 review and delivery steps to five roles. It requests no permissions.
+The monthly USD 25 Dev limit and the `skill:software-delivery-v1` reference are illustrative.
+Import stores the playbooks as company metadata. It grants no permissions and starts no work.
+
+1. Choose a unique company name.
+2. Remove secrets, contacts and environment identifiers from the draft.
+3. Check role keys, reporting lines, goal owners, budget limits and skill references.
+4. Review the permissions in the exact JSON draft.
+5. Import with `template:import` and global `company:directory` access.
+6. Export the new company and compare the portable records by local key.
+7. Verify the step order within each playbook.
+
+Editing the JSON clears the review checkbox. A name conflict requires a new name and another review.
+Imported roles and budgets remain paused. Requested permissions stay in metadata.
+Obtain separate human approval before enabling roles, granting permissions or authorizing spending.
+For older imports, compare the stored links with the original draft before activation.
+Earlier imports could lose links when a key contained only whitespace.
+Reconcile any missing links manually.
 
 Knowledge records point to an existing artifact in the same company. They
 store a URI reference and provenance rather than copied raw content. Provenance
