@@ -7,6 +7,7 @@ around ``handle_event`` calls.
 """
 
 import asyncio
+from collections.abc import Callable
 from random import random
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -17,7 +18,7 @@ from shared.utils.logger import get_logger
 from .config import evolution_settings
 from .skill_execution_contract import SkillExecutionResult, current_evolution_trace
 from .skill_execution_gateway import HttpSkillExecutionGateway
-from .trace_collector import TraceCollector, TraceHandle
+from .trace_collector import TraceCollector, TraceHandle, trace_input_owned_by
 
 if TYPE_CHECKING:
     from shared.evolution.canary_router import CanaryRouter
@@ -47,6 +48,8 @@ class EvolvedAgent(BaseAgent):
         evaluator: Optional["Evaluator"] = None,
         canary_router: Optional["CanaryRouter"] = None,
         skill_optimizer: Optional["SkillOptimizer"] = None,
+        *,
+        resolve_trace_company: Callable[[str], str | None] | None = None,
     ):
         super().__init__(
             agent_id=agent.agent_id,
@@ -62,6 +65,7 @@ class EvolvedAgent(BaseAgent):
         self._evaluator = evaluator
         self._canary_router = canary_router
         self._skill_optimizer = skill_optimizer
+        self._resolve_trace_company = resolve_trace_company
         self._trace_collector = TraceCollector(agent.agent_id)
         self._background_tasks: set[asyncio.Task[None]] = set()
 
@@ -82,6 +86,12 @@ class EvolvedAgent(BaseAgent):
 
         # Start trace
         trace = self._trace_collector.start(event)
+        eligible = True
+        if self._resolve_trace_company is not None:
+            company_id = self._resolve_trace_company(self.agent_id)
+            eligible = company_id is not None and trace_input_owned_by(
+                trace.input_event, company_id, stamp_missing=True,
+            )
         token = current_evolution_trace.set(trace)
         try:
             results = await self._agent.handle_event(event)
@@ -93,16 +103,17 @@ class EvolvedAgent(BaseAgent):
         finally:
             current_evolution_trace.reset(token)
             # Fire-and-forget: persist trace + Phase 2 hooks in background
-            task = asyncio.create_task(self._post_execution(trace))
+            task = asyncio.create_task(self._post_execution(trace, eligible=eligible))
             self._background_tasks.add(task)
             task.add_done_callback(self._background_tasks.discard)
 
     # ── Post-execution hooks ─────────────────────────────────────────────
 
-    async def _post_execution(self, trace: TraceHandle) -> None:
+    async def _post_execution(self, trace: TraceHandle, *, eligible: bool) -> None:
         """Post-execution hooks: persist, score, record canary, optimize."""
         # 1. Persist trace (existing logic)
-        await self._persist_trace(trace)
+        if eligible:
+            await self._persist_trace(trace)
 
         # 2. Score trace via evaluator (if configured)
         if self._evaluator and evolution_settings.auto_optimize:
@@ -150,7 +161,7 @@ class EvolvedAgent(BaseAgent):
                 logger.warning("canary_record_failed", error=str(e))
 
         # 4. Trigger optimization check (if configured)
-        if self._skill_optimizer and evolution_settings.auto_optimize:
+        if eligible and self._skill_optimizer and evolution_settings.auto_optimize:
             try:
                 self._skill_optimizer.increment_execution(self.agent_id, trace.skill_used or "")
                 await self._skill_optimizer.maybe_optimize(self.agent_id, trace.skill_used or "")
