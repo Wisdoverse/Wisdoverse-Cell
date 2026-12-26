@@ -2432,6 +2432,7 @@ mod tests {
                     "reject_decomposition",
                 ]
                 .into_iter()
+                .chain((!verify_signature).then_some("list_page"))
                 .chain(BITABLE_ACTIONS)
                 {
                     for &(sign, actor) in cases {
@@ -2445,6 +2446,7 @@ mod tests {
                                 "wp_id": 42,
                                 "proposal_id": "Proposal-Mixed_Case",
                                 "reason": "Review reason",
+                                "page": 2,
                                 "action_id": BITABLE_ACTION_ID
                             }}),
                         );
@@ -2485,7 +2487,7 @@ mod tests {
     async fn feishu_card_action_list_page_returns_list_card() {
         let (requirement_addr, calls) = spawn_recording_requirement_server().await;
         let app = router_with_components(
-            feishu_test_config(false),
+            feishu_test_config(true),
             Arc::new(InMemoryStateStore::new()),
             GatewayComponents {
                 requirement_client: Some(test_requirement_client(requirement_addr)),
@@ -2498,7 +2500,7 @@ mod tests {
             serde_json::json!({"value": {"action": "list_page", "page": 2}}),
         );
 
-        let (status, json) = feishu_callback_response(&app, FEISHU_PATHS[0], &body, false).await;
+        let (status, json) = feishu_callback_response(&app, FEISHU_PATHS[0], &body, true).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(json["header"]["template"], "blue");
         assert!(json["elements"].to_string().contains("req_list_1"));
