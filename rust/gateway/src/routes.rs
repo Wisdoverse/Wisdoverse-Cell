@@ -35,12 +35,13 @@ use crate::{
         build_bitable_duplicate_card, build_bitable_error_card, build_bitable_uncertain_card,
         build_decomposition_action_result_card, build_decomposition_error_card, build_help_card,
         build_operation_result_card, build_private_chat_reply_card, build_requirements_list_card,
-        build_requirements_search_card, CardRequirement, FeishuMessenger, NoopFeishuMessenger,
+        build_requirements_search_card, Card, CardRequirement, FeishuMessenger,
+        NoopFeishuMessenger,
     },
     matcher::{is_command, MatchType, Matcher, SkillMatch},
     pjm_forward::{NoopPjmActionForwarder, PjmActionForwarder, PjmForwardError},
     rate_limit::RateLimiter,
-    requirement_client::RequirementClient,
+    requirement_client::{proto::OperationResponse, RequirementClient},
     state::{Deduplicator, GatewayStateStore, InMemoryStateStore, SessionManager},
     wecom::WecomCrypto,
     wecom_outbound::{
@@ -677,64 +678,25 @@ async fn dispatch_feishu_card_action(
     }
 
     match action_context.action_type.as_str() {
-        "confirm" => {
-            if action_context.requirement_id.is_empty() {
+        operation @ ("confirm" | "reject") => {
+            let requirement_id = &action_context.requirement_id;
+            if requirement_id.is_empty() {
                 return None;
             }
-            let card = match state.requirement_client.as_ref() {
-                Some(client) => match client
-                    .confirm_requirement(&action_context.requirement_id, operator)
+            let client = state.requirement_client.as_ref()?;
+            let result = if operation == "confirm" {
+                client.confirm_requirement(requirement_id, operator).await
+            } else {
+                let reason = action_context
+                    .action_value
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                client
+                    .reject_requirement(requirement_id, reason, operator)
                     .await
-                {
-                    Ok(response) if response.success => {
-                        let requirement = response
-                            .requirement
-                            .as_ref()
-                            .map(card_requirement_from_proto);
-                        build_operation_result_card("confirm", true, requirement.as_ref(), "")
-                    }
-                    Ok(response) => {
-                        build_operation_result_card("confirm", false, None, &response.error)
-                    }
-                    Err(err) => {
-                        build_operation_result_card("confirm", false, None, &err.to_string())
-                    }
-                },
-                None => return None,
             };
-            Some(card)
-        }
-        "reject" => {
-            if action_context.requirement_id.is_empty() {
-                return None;
-            }
-            let reason = action_context
-                .action_value
-                .get("reason")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let card = match state.requirement_client.as_ref() {
-                Some(client) => match client
-                    .reject_requirement(&action_context.requirement_id, reason, operator)
-                    .await
-                {
-                    Ok(response) if response.success => {
-                        let requirement = response
-                            .requirement
-                            .as_ref()
-                            .map(card_requirement_from_proto);
-                        build_operation_result_card("reject", true, requirement.as_ref(), "")
-                    }
-                    Ok(response) => {
-                        build_operation_result_card("reject", false, None, &response.error)
-                    }
-                    Err(err) => {
-                        build_operation_result_card("reject", false, None, &err.to_string())
-                    }
-                },
-                None => return None,
-            };
-            Some(card)
+            Some(build_feishu_requirement_decision_card(operation, result))
         }
         "list_page" => {
             let client = state.requirement_client.as_ref()?;
@@ -906,69 +868,31 @@ async fn execute_feishu_requirement_skill(
                 .send_card("chat_id", chat_id, &card)
                 .await;
         }
-        "confirm" => {
+        operation @ ("confirm" | "reject") => {
             let Some(requirement_id) = skill_match.parameters.get("requirement_id") else {
                 return;
             };
-            let card = match state.requirement_client.as_ref() {
-                Some(client) => match client.confirm_requirement(requirement_id, user_id).await {
-                    Ok(response) if response.success => {
-                        let requirement = response
-                            .requirement
-                            .as_ref()
-                            .map(card_requirement_from_proto);
-                        build_operation_result_card("confirm", true, requirement.as_ref(), "")
-                    }
-                    Ok(response) => {
-                        build_operation_result_card("confirm", false, None, &response.error)
-                    }
-                    Err(err) => {
-                        build_operation_result_card("confirm", false, None, &err.to_string())
-                    }
-                },
-                None => build_operation_result_card(
-                    "confirm",
+            let card = if let Some(client) = state.requirement_client.as_ref() {
+                let result = if operation == "confirm" {
+                    client.confirm_requirement(requirement_id, user_id).await
+                } else {
+                    let reason = skill_match
+                        .parameters
+                        .get("reason")
+                        .map(String::as_str)
+                        .unwrap_or_default();
+                    client
+                        .reject_requirement(requirement_id, reason, user_id)
+                        .await
+                };
+                build_feishu_requirement_decision_card(operation, result)
+            } else {
+                build_operation_result_card(
+                    operation,
                     false,
                     None,
                     "requirement service is not configured",
-                ),
-            };
-            let _ = state.feishu_messenger.reply_card(message_id, &card).await;
-        }
-        "reject" => {
-            let Some(requirement_id) = skill_match.parameters.get("requirement_id") else {
-                return;
-            };
-            let reason = skill_match
-                .parameters
-                .get("reason")
-                .map(String::as_str)
-                .unwrap_or_default();
-            let card = match state.requirement_client.as_ref() {
-                Some(client) => match client
-                    .reject_requirement(requirement_id, reason, user_id)
-                    .await
-                {
-                    Ok(response) if response.success => {
-                        let requirement = response
-                            .requirement
-                            .as_ref()
-                            .map(card_requirement_from_proto);
-                        build_operation_result_card("reject", true, requirement.as_ref(), "")
-                    }
-                    Ok(response) => {
-                        build_operation_result_card("reject", false, None, &response.error)
-                    }
-                    Err(err) => {
-                        build_operation_result_card("reject", false, None, &err.to_string())
-                    }
-                },
-                None => build_operation_result_card(
-                    "reject",
-                    false,
-                    None,
-                    "requirement service is not configured",
-                ),
+                )
             };
             let _ = state.feishu_messenger.reply_card(message_id, &card).await;
         }
@@ -1007,6 +931,24 @@ async fn execute_feishu_requirement_skill(
             let _ = state.feishu_messenger.reply_card(message_id, &card).await;
         }
         _ => {}
+    }
+}
+
+fn build_feishu_requirement_decision_card(
+    operation: &str,
+    result: Result<OperationResponse, tonic::Status>,
+) -> Card {
+    match result {
+        Ok(response) if response.success => {
+            let requirement = response
+                .requirement
+                .as_ref()
+                .map(card_requirement_from_proto);
+            build_operation_result_card(operation, true, requirement.as_ref(), "")
+        }
+        Ok(_) | Err(_) => {
+            build_operation_result_card(operation, false, None, "无法确认需求操作结果。")
+        }
     }
 }
 

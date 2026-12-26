@@ -235,10 +235,11 @@ class RequirementServicer(pb2_grpc.RequirementServiceServicer):
                 )
 
         except Exception as e:
-            logger.error("grpc_confirm_requirement_error", error=str(e))
+            logger.error("grpc_confirm_requirement_error", error_type=type(e).__name__)
+            message = "Could not verify the requirement confirmation"
             context.set_code(grpc.StatusCode.INTERNAL)
-            context.set_details(str(e))
-            return pb2.OperationResponse(success=False, error=str(e))
+            context.set_details(message)
+            return pb2.OperationResponse(success=False, error=message)
 
     async def RejectRequirement(self, request: pb2.RejectRequest, context) -> pb2.OperationResponse:
         """
@@ -288,10 +289,11 @@ class RequirementServicer(pb2_grpc.RequirementServiceServicer):
                 )
 
         except Exception as e:
-            logger.error("grpc_reject_requirement_error", error=str(e))
+            logger.error("grpc_reject_requirement_error", error_type=type(e).__name__)
+            message = "Could not verify the requirement rejection"
             context.set_code(grpc.StatusCode.INTERNAL)
-            context.set_details(str(e))
-            return pb2.OperationResponse(success=False, error=str(e))
+            context.set_details(message)
+            return pb2.OperationResponse(success=False, error=message)
 
     async def SearchRequirements(self, request: pb2.SearchRequest, context) -> pb2.SearchResponse:
         """
