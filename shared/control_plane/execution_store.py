@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, Inexact, localcontext
 from typing import Any
 from uuid import uuid4
 
@@ -412,41 +412,13 @@ class SqlAlchemyExecutionGovernanceStore:
             p.budget_id == current.budget_policy_id for p in selected
         ):
             raise ExecutionDenied("execution_budget_inactive", 403)
-        reservations = []
-        for policy in selected:
+        if selected:
             model = str(
                 current.adapter_config.get("model")
                 or current.adapter_config.get("target_model")
                 or ""
             )
-            if policy.model_allowlist and model not in policy.model_allowlist:
-                raise ExecutionDenied("execution_model_not_allowed", 403)
-            start = period_start(policy.period, now)
-            consumed = await self._session.scalar(
-                select(func.coalesce(func.sum(BudgetUsageTable.cost_usd), 0)).where(
-                    BudgetUsageTable.budget_id == policy.budget_id,
-                    BudgetUsageTable.created_at >= start,
-                )
-            )
-            reserved = await self._session.scalar(
-                select(func.coalesce(func.sum(ExecutionReservationTable.amount_usd), 0)).where(
-                    ExecutionReservationTable.budget_id == policy.budget_id,
-                    ExecutionReservationTable.state == "reserved",
-                )
-            )
-            if Decimal(str(consumed or 0)) + Decimal(str(reserved or 0)) + ceiling > Decimal(
-                str(policy.limit_usd)
-            ):
-                raise ExecutionDenied("execution_budget_exceeded", 403)
-            reservations.append(
-                ExecutionReservationTable(
-                    execution_id=execution_id,
-                    budget_id=policy.budget_id,
-                    amount_usd=ceiling,
-                    state="reserved",
-                    created_at=now,
-                )
-            )
+            await self._check_budget_amounts(selected, model, now, ceiling)
         self._session.add(lease)
         if approved is not None:
             approved.metadata_json = {
@@ -457,7 +429,16 @@ class SqlAlchemyExecutionGovernanceStore:
         if scheduled_heartbeat:
             row.heartbeat_approval_id = None
         await self._session.flush()
-        self._session.add_all(reservations)
+        self._session.add_all(
+            ExecutionReservationTable(
+                execution_id=execution_id,
+                budget_id=policy.budget_id,
+                amount_usd=ceiling,
+                state="reserved",
+                created_at=now,
+            )
+            for policy in selected
+        )
         if work:
             await self._transition_work(work, "running", actor_id)
             metadata = dict(work.metadata_json or {})
@@ -475,6 +456,77 @@ class SqlAlchemyExecutionGovernanceStore:
             execution_id, run_id, lease.owner_id, ceiling,
             heartbeat_payload=payload if scheduled_heartbeat else None,
         )
+
+    async def _check_budget_amounts(
+        self, policies: list[BudgetPolicyTable], model: str, now: datetime, ceiling: Decimal
+    ) -> None:
+        with localcontext() as context:
+            # Cover binary64 decimal exponents, 64-bit counts, and carry.
+            context.prec = 660
+            context.traps[Inexact] = True
+            for offset in range(0, len(policies), 512):
+                eligible: list[BudgetPolicyTable] = []
+                windows: dict[datetime, list[str]] = {}
+                denial = None
+                for policy in policies[offset : offset + 512]:
+                    try:
+                        if policy.model_allowlist and model not in policy.model_allowlist:
+                            raise ExecutionDenied("execution_model_not_allowed", 403)
+                        start = period_start(policy.period, now)
+                    except ExecutionDenied as exc:
+                        # Earlier policies still take precedence over this denial.
+                        denial = exc
+                        break
+                    windows.setdefault(start, []).append(policy.budget_id)
+                    eligible.append(policy)
+
+                totals = await self._budget_totals(eligible, windows) if eligible else {}
+                for policy in eligible:
+                    total = totals[policy.budget_id]
+                    limit = Decimal(str(policy.limit_usd))
+                    if total is None or not limit.is_finite() or total + ceiling > limit:
+                        raise ExecutionDenied("execution_budget_exceeded", 403)
+                if denial is not None:
+                    raise denial
+
+    async def _budget_totals(
+        self, policies: list[BudgetPolicyTable], windows: dict[datetime, list[str]]
+    ) -> dict[str, Decimal | None]:
+        usage = BudgetUsageTable
+        reservation = ExecutionReservationTable
+        totals: dict[str, Decimal | None] = dict.fromkeys(
+            (policy.budget_id for policy in policies), Decimal(0)
+        )
+        charges = (
+            select(usage.budget_id, usage.cost_usd, func.count())
+            .where(
+                or_(
+                    *(
+                        and_(usage.budget_id.in_(ids), usage.created_at >= start)
+                        for start, ids in windows.items()
+                    )
+                )
+            )
+            .group_by(usage.budget_id, usage.cost_usd)
+        )
+        held = (
+            select(reservation.budget_id, reservation.amount_usd, func.count())
+            .where(reservation.budget_id.in_(totals), reservation.state == "reserved")
+            .group_by(reservation.budget_id, reservation.amount_usd)
+        )
+        for statement in (charges, held):
+            result = await self._session.stream(statement.execution_options(yield_per=512))
+            try:
+                async for budget_id, amount, count in result.tuples():
+                    total = totals[budget_id]
+                    if total is not None:
+                        value = Decimal(str(amount))
+                        totals[budget_id] = (
+                            total + value * count if value.is_finite() and value >= 0 else None
+                        )
+            finally:
+                await result.close()
+        return totals
 
     async def _heartbeat_review(
         self, row: AgentRoleTable, agent: Any, *, actor_id: str, candidate_key: str
