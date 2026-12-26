@@ -2440,8 +2440,64 @@ async def _exercise_native_delivery(
     assert denied.status_code == 403, denied.text
     assert not calls
 
-    approval = await client.post(f"{cp}/approvals/{approval_id}/approve", json={})
+    approval_list_url = f"{cp}/approvals"
+    approval_scope = {
+        "company_id": work.company_id,
+        "status": "pending",
+        "run_id": run["run_id"],
+        "work_item_id": work.work_item_id,
+    }
+    bare_approval = await client.post(f"{approval_list_url}/{approval_id}/approve", json={})
+    assert bare_approval.status_code == 409, bare_approval.text
+    assert not calls
+    pending_approvals = await client.get(approval_list_url, params=approval_scope)
+    assert pending_approvals.status_code == 200, pending_approvals.text
+    [approval_row] = [
+        row
+        for row in pending_approvals.json()["approvals"]
+        if row["approval_id"] == approval_id
+    ]
+    native_review = approval_row["metadata"]["native_wbs_review"]
+    assert native_review.keys() == {"version", "project_id", "parent_wp_id", "intent_hash", "stories"}
+    assert native_review == {
+        "version": 1,
+        "project_id": 71,
+        "parent_wp_id": 902,
+        "intent_hash": native_review["intent_hash"],
+        "stories": [
+            {
+                "subject": "Export story",
+                "estimated_hours": 8,
+                "tasks": [
+                    {"subject": "Implement export", "estimated_hours": 2},
+                    {"subject": "Add the schema", "estimated_hours": 1},
+                    {"subject": "Test export", "estimated_hours": 3},
+                ],
+            }
+        ],
+    }
+    assert re.fullmatch(r"[0-9a-f]{64}", native_review["intent_hash"])
+    assert approval_row["affected_resources"] == [
+        "openproject:project:71",
+        "openproject:wp:902",
+        f"pjm:wbs:sha256:{native_review['intent_hash']}",
+    ]
+    approval = await client.post(
+        f"{approval_list_url}/{approval_id}/approve",
+        json={"reviewed_intent_hash": native_review["intent_hash"]},
+    )
     assert approval.status_code == 200, approval.text
+    approved_approvals = await client.get(
+        approval_list_url,
+        params={**approval_scope, "status": "approved"},
+    )
+    assert approved_approvals.status_code == 200, approved_approvals.text
+    [approved_row] = [
+        row
+        for row in approved_approvals.json()["approvals"]
+        if row["approval_id"] == approval_id
+    ]
+    assert approved_row["metadata"]["reviewed_intent_hash"] == native_review["intent_hash"]
     legacy = await pjm_client.post(
         f"/api/v1/pm/decompose/{wp_id}/approve", json={"operator": "synthetic-legacy-operator"}
     )

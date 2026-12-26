@@ -4,6 +4,7 @@ from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -14,6 +15,7 @@ from .approval_ports import ControlPlaneApprovalStore
 from .approval_store import SqlAlchemyControlPlaneApprovalStore
 from .context import get_current_run_context
 from .domain.agent_wakeup_adapter import is_scheduled_heartbeat_approval
+from .domain.approval_request import NATIVE_WBS_REVIEW
 from .domain.approval_request import ApprovalRequest as ApprovalRequestAggregate
 from .domain.approval_request import ApprovalRequiredError as ApprovalRequiredError
 from .domain_event_audit import (
@@ -54,6 +56,7 @@ class ApprovalGate:
         goal_id: str | None = None,
         trace_id: str | None = None,
         expires_at: datetime | None = None,
+        metadata: dict[str, Any] | None = None,
     ) -> ApprovalRequest:
         return await self._store.request_approval(
             ApprovalRequest(
@@ -72,6 +75,7 @@ class ApprovalGate:
                 goal_id=goal_id,
                 trace_id=trace_id,
                 expires_at=expires_at,
+                metadata=metadata or {},
             )
         )
 
@@ -87,7 +91,11 @@ class ApprovalGate:
         if existing is None:
             raise ApprovalRequiredError(f"approval_not_found: {approval_id}")
         expiry = existing.expires_at
-        if expiry and expiry.replace(tzinfo=expiry.tzinfo or UTC) <= datetime.now(UTC):
+        if (
+            NATIVE_WBS_REVIEW not in existing.metadata
+            and expiry is not None
+            and expiry.replace(tzinfo=expiry.tzinfo or UTC) <= datetime.now(UTC)
+        ):
             raise ApprovalRequiredError("approval_expired")
         aggregate = ApprovalRequestAggregate.from_record(existing)
         aggregate.transition_to(ApprovalStatus.APPROVED)
@@ -117,7 +125,7 @@ class ApprovalGate:
                     "goal_id": row.goal_id,
                     **(
                         {"reviewed_intent_hash": row.metadata["reviewed_intent_hash"]}
-                        if "heartbeat_review_version" in row.metadata
+                        if NATIVE_WBS_REVIEW in row.metadata or "heartbeat_review_version" in row.metadata
                         else {}
                     ),
                 },
@@ -172,6 +180,8 @@ class ApprovalGate:
         row = await self._store.get_approval(ApprovalRequestId(approval_id))
         if row is None:
             raise ApprovalRequiredError(f"approval_not_found: {approval_id}")
+        if NATIVE_WBS_REVIEW in row.metadata:
+            raise ApprovalRequiredError("native_wbs_approval_is_scoped")
         if is_scheduled_heartbeat_approval(row.metadata):
             raise ApprovalRequiredError("scheduled_heartbeat_approval_is_scoped")
         aggregate = ApprovalRequestAggregate.from_record(row)
@@ -234,6 +244,7 @@ class ApprovalGateService:
         goal_id: str | None = None,
         trace_id: str | None = None,
         expires_at: datetime | None = None,
+        metadata: dict[str, Any] | None = None,
     ) -> ApprovalRequest | None:
         if not self.enabled:
             return None
@@ -270,6 +281,7 @@ class ApprovalGateService:
                 goal_id=resolved_goal_id,
                 trace_id=resolved_trace_id,
                 expires_at=expires_at,
+                metadata=metadata,
             )
 
     async def approve_for_sensitive_action(

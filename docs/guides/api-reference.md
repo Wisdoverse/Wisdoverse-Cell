@@ -330,6 +330,34 @@ reads a versioned skill configuration. Control Plane release/reconcile
 endpoints call this receiver over HTTP; they do not access Evolution-owned
 tables.
 
+### Review a native OpenProject plan
+
+`GET /approvals` includes the ordered plan in `metadata.native_wbs_review`
+for new native work breakdown structure (WBS) requests.
+Readers need `control-plane:read` for the company.
+The [version 1 schema](../../shared/schemas/native_delivery.py) contains
+the project, parent work package, stories, nested tasks, estimated hours and intent hash.
+
+1. Verify the company, goal, work item and intake run.
+2. Verify the project and parent work package.
+3. Review each story, task and estimate in order.
+4. Send `POST /approvals/{approval_id}/approve` with `reviewed_intent_hash` set to the plan's `intent_hash`.
+
+The authenticated operator needs `approval:resolve`.
+The development fallback cannot confirm a native plan.
+The approval must reference a successful Requirement Manager intake for the same company, goal and work item.
+The Control Plane verifies the intake receipt and matches the approval trace to the intake trace.
+A missing or mismatched confirmation returns HTTP 409 with `native_wbs_review_mismatch`.
+An invalid intake or expired native plan returns the same conflict. Native plans usually have no deadline.
+The request remains pending. The denial audit omits the submitted value.
+Rejection uses the existing reject endpoint without a digest.
+
+Approval alone creates no OpenProject children.
+The [separate delivery command](../runbooks/native-executor.md#review-a-native-requirement-manager-intake)
+requires `work:execute` and reserves the delivery budget.
+PJM compares the confirmed plan with its stored write operations before release.
+Older requests without the version marker retain their original review path.
+
 ### Active budget policies
 
 Each company can have one active policy per scope, scope ID and period.
@@ -364,6 +392,9 @@ The server records the authenticated operator and confirmed hash. The developmen
 Missing or mismatched confirmation on a pending versioned review returns HTTP 409 with `heartbeat_review_mismatch`.
 The same response applies to older scheduled HTTP requests without an action marker.
 Only the requesting scheduler can replace those requests on its next poll.
+Expired scheduled requests return HTTP 404 with `approval_expired`.
+Both review cards interpret timestamps without offsets as UTC.
+At expiry, the cards clear consent and disable approval. Rejection remains available.
 New scheduled HTTP requests for other actions carry `metadata.heartbeat_custom_action` equal to `true`.
 They retain the ordinary approval flow without exposing the configured action.
 The denial audit records the reason without the submitted value.

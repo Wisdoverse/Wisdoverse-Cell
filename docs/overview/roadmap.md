@@ -185,9 +185,11 @@ company operations as well as software delivery.
   10,000 and 50,000 historical rows per table. Empty-history medians increased slightly.
   The [upgrade](../guides/operations.md#92-run-evidence-indexes) requires a maintenance window.
 - The [native Chromium case](../../frontend/e2e/native-requirement-intake-real-api.spec.ts)
-  confirms a requirement, resolves the linked human WBS approval, starts a
-  budgeted parent run, inspects the exact released children's evidence,
-  accepts the resulting artifact and closes the work. On restart the
+  confirms a requirement and reviews the linked [OpenProject plan](../guides/api-reference.md#review-a-native-openproject-plan).
+  Approval requires explicit confirmation of the displayed stories, tasks and estimates.
+  The Control Plane verifies the intake receipt and trace before accepting the decision.
+  The operator starts a budgeted parent run, inspects the released children's evidence,
+  accepts the artifact and closes the work. On restart the
   [worker cases](../../tests/integration/test_dev_qa_delivery.py) exercise
   current-source checks, safe retry and unknown provider responses.
   The selected providers are deterministic loopback fixtures.

@@ -12,7 +12,9 @@ import pytest
 import pytest_asyncio
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import flag_modified
 
 from shared.api import ERROR_CODE_HEADER
 from shared.config import settings
@@ -20,6 +22,11 @@ from shared.control_plane.api import create_control_plane_router
 from shared.control_plane.approval_gate import ApprovalGate, ApprovalRequiredError
 from shared.control_plane.approval_use_cases import resolve_approval
 from shared.control_plane.domain.agent_wakeup_adapter import canonical_heartbeat_slot
+from shared.control_plane.domain.lifecycle.agent_run_lifecycle import (
+    complete_agent_wakeup_run,
+    start_agent_wakeup_run,
+)
+from shared.control_plane.domain.parent_delivery import verify_intake
 from shared.control_plane.evolution_proposal_use_cases import (
     EvolutionProposalApprovalNotFoundError,
     apply_approval_resolution_event_to_linked_proposal,
@@ -39,10 +46,11 @@ from shared.control_plane.models import (
     CompanyContext,
     EvolutionProposal,
     EvolutionTier,
+    Goal,
     WorkItem,
 )
 from shared.control_plane.store_factory import ControlPlaneStores
-from shared.control_plane.tables import ApprovalRequestTable
+from shared.control_plane.tables import AgentRunTable, ApprovalRequestTable
 from shared.middleware import internal_auth as _internal_auth_mod
 from shared.schemas.event import EventTypes, event_from_outbox_row
 
@@ -2071,11 +2079,11 @@ async def test_control_plane_api_runs_due_heartbeat_scheduler(
     assert audit_details[EventTypes.AGENT_RUN_SUCCEEDED]["trigger"] == ("scheduled_heartbeat")
 
 
-_HEARTBEAT_REVIEW_COMPANY = "cmp_heartbeat_review"
+_REVIEW_COMPANY = "cmp_operator_review"
+_REVIEW_ACTOR = "test-review-operator"
 _HEARTBEAT_REVIEW_AGENT = "reviewed-http-role"
-_HEARTBEAT_REVIEW_ACTOR = "test-review-operator"
 _HEARTBEAT_REVIEW_ROLE = {
-    "company_id": _HEARTBEAT_REVIEW_COMPANY,
+    "company_id": _REVIEW_COMPANY,
     "agent_id": _HEARTBEAT_REVIEW_AGENT,
     "display_name": "Reviewed HTTP role",
     "adapter_type": "http",
@@ -2102,25 +2110,25 @@ async def _request_heartbeat_review(client: AsyncClient) -> dict:
 
 
 @pytest_asyncio.fixture
-async def scheduled_http_review(
+async def approval_review_client(
     db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
-) -> AsyncIterator[tuple[AsyncClient, dict]]:
+) -> AsyncIterator[AsyncClient]:
     stores = ControlPlaneStores(db_session)
     await stores.companies.create_company(
-        CompanyContext(company_id=_HEARTBEAT_REVIEW_COMPANY, name="Heartbeat review")
+        CompanyContext(company_id=_REVIEW_COMPANY, name="Operator review")
     )
-    token = "synthetic-heartbeat-review-operator"
-    monkeypatch.setattr(settings, "control_plane_company_id", _HEARTBEAT_REVIEW_COMPANY)
+    token = "synthetic-review-operator"
+    monkeypatch.setattr(settings, "control_plane_company_id", _REVIEW_COMPANY)
     monkeypatch.setattr(settings, "control_plane_operators_json", json.dumps([{
-        "actor_id": _HEARTBEAT_REVIEW_ACTOR,
+        "actor_id": _REVIEW_ACTOR,
         "token_sha256": hashlib.sha256(token.encode()).hexdigest(),
-        "companies": [_HEARTBEAT_REVIEW_COMPANY],
+        "companies": [_REVIEW_COMPANY],
         "scopes": [
             "control-plane:read", "approval:resolve", "work:execute", "agent:write",
             "evolution:write",
         ],
     }]))
-    monkeypatch.setattr(settings, "internal_service_key", "synthetic-heartbeat-review-internal")
+    monkeypatch.setattr(settings, "internal_service_key", "synthetic-review-internal")
     monkeypatch.setattr(settings, "control_plane_http_adapter_allowlist", "")
     app = FastAPI()
     app.include_router(create_control_plane_router(session_provider=_session_provider(db_session)))
@@ -2131,12 +2139,17 @@ async def scheduled_http_review(
             "X-Internal-Key": settings.internal_service_key,
         },
     ) as client:
-        created = await client.post("agents", json=_HEARTBEAT_REVIEW_ROLE)
-        assert created.status_code == 201
-        yield client, await _request_heartbeat_review(client)
+        yield client
 
 
-async def _heartbeat_approval_audits(client: AsyncClient, approval_id: str) -> list[dict]:
+@pytest_asyncio.fixture
+async def scheduled_http_review(approval_review_client: AsyncClient) -> tuple[AsyncClient, dict]:
+    created = await approval_review_client.post("agents", json=_HEARTBEAT_REVIEW_ROLE)
+    assert created.status_code == 201
+    return approval_review_client, await _request_heartbeat_review(approval_review_client)
+
+
+async def _approval_audits(client: AsyncClient, approval_id: str) -> list[dict]:
     response = await client.get(
         "audit-events", params={"target_type": "approval", "target_id": approval_id}
     )
@@ -2217,7 +2230,7 @@ async def test_agent_record_rejects_scheduled_evolution_proposal_approval(
     with pytest.raises(EvolutionProposalApprovalNotFoundError):
         await record_evolution_proposal_with_audit(
             ControlPlaneStores(db_session).evolution_proposals,
-            company_id=_HEARTBEAT_REVIEW_COMPANY,
+            company_id=_REVIEW_COMPANY,
             **_PROPOSAL_REVIEW,
             evidence={},
             approval_state="pending",
@@ -2245,7 +2258,7 @@ async def test_scheduled_approval_decision_preserves_linked_evolution_proposal(
     stores = ControlPlaneStores(db_session)
     store = stores.evolution_proposals
     proposal = await store.create_evolution_proposal(EvolutionProposal(
-        company_id=_HEARTBEAT_REVIEW_COMPANY, approval_id=approval_id, **_PROPOSAL_REVIEW,
+        company_id=_REVIEW_COMPANY, approval_id=approval_id, **_PROPOSAL_REVIEW,
     ))
     await db_session.commit()
     uri = f"evolution-proposals/{proposal.proposal_id}"
@@ -2261,7 +2274,7 @@ async def test_scheduled_approval_decision_preserves_linked_evolution_proposal(
         decision = await resolve_approval(
             stores.approvals,
             approval_id=approval_id,
-            resolved_by=_HEARTBEAT_REVIEW_ACTOR,
+            resolved_by=_REVIEW_ACTOR,
             approved=direction == "approve",
             reviewed_intent_hash=review["metadata"]["execution_intent_hash"],
         )
@@ -2311,7 +2324,7 @@ async def test_evolution_rollout_with_persisted_scheduled_approval(
 
     stores = ControlPlaneStores(db_session)
     proposal = await stores.evolution_proposals.create_evolution_proposal(EvolutionProposal(
-        company_id=_HEARTBEAT_REVIEW_COMPANY,
+        company_id=_REVIEW_COMPANY,
         approval_id=approval_id,
         approval_state="approved",
         **({} if current is None else {"rollout_state": current}),
@@ -2324,7 +2337,7 @@ async def test_evolution_rollout_with_persisted_scheduled_approval(
     body = {"approval_state": "approved"} if target is None else {"rollout_state": target}
     if replacement:
         generic = await ApprovalGate(stores.approvals).request_approval(
-            company_id=_HEARTBEAT_REVIEW_COMPANY,
+            company_id=_REVIEW_COMPANY,
             category=ApprovalCategory.TECHNICAL,
             requested_by="agent:evolution-module",
             source_agent_id="evolution-module",
@@ -2361,14 +2374,14 @@ async def test_operator_confirms_scheduled_http_wakeup_approval(
     metadata = review["metadata"]
     digest = metadata["execution_intent_hash"]
     assert len(digest) == 64 and set(digest) <= set("0123456789abcdef")
-    assert review["company_id"] == _HEARTBEAT_REVIEW_COMPANY
+    assert review["company_id"] == _REVIEW_COMPANY
     assert review["source_agent_id"] == _HEARTBEAT_REVIEW_AGENT
     decision = {"reviewed_intent_hash": digest, "resolved_by": "other-actor"}
     approved = await client.post(f"approvals/{approval_id}/approve", json=decision)
     assert approved.status_code == 200
     assert approved.json() == {"approval_id": approval_id, "status": "approved", "approved": True}
     persisted, = (await client.get("approvals")).json()["approvals"]
-    assert persisted["resolved_by"] == _HEARTBEAT_REVIEW_ACTOR
+    assert persisted["resolved_by"] == _REVIEW_ACTOR
     assert persisted["metadata"]["reviewed_intent_hash"] == digest
     assert metadata == {
         "heartbeat_review_version": 1,
@@ -2387,13 +2400,22 @@ async def test_operator_confirms_scheduled_http_wakeup_approval(
     replay = await client.post(f"approvals/{approval_id}/approve", json=decision)
     assert replay.status_code == 400
     assert replay.json()["detail"] == "invalid_approval_transition"
-    audit, = await _heartbeat_approval_audits(client, approval_id)
+    audit, = await _approval_audits(client, approval_id)
     assert audit["action"] == EventTypes.APPROVAL_GRANTED
-    assert audit["actor_id"] == _HEARTBEAT_REVIEW_ACTOR
+    assert audit["actor_id"] == _REVIEW_ACTOR
     assert audit["detail"]["reviewed_intent_hash"] == digest
 
     with pytest.raises(ApprovalRequiredError):
         await ApprovalGate(ControlPlaneStores(db_session).approvals).ensure_approved(approval_id)
+
+
+def test_approval_openapi_documents_review_conflict_details() -> None:
+    app = FastAPI()
+    app.include_router(create_control_plane_router())
+    operation = app.openapi()["paths"]["/api/v1/control-plane/approvals/{approval_id}/approve"]["post"]
+    description = operation["responses"]["409"]["description"]
+    assert "heartbeat_review_mismatch" in description
+    assert "native_wbs_review_mismatch" in description
 
 
 @pytest.mark.asyncio
@@ -2432,9 +2454,9 @@ async def test_scheduled_http_wakeup_approval_denies_invalid_confirmation(
     assert pending["approval_id"] == approval_id
     assert pending["resolved_by"] is None
     assert "reviewed_intent_hash" not in pending["metadata"]
-    audit, = await _heartbeat_approval_audits(client, approval_id)
+    audit, = await _approval_audits(client, approval_id)
     assert audit["action"] == "approval.review_denied"
-    assert audit["actor_id"] == _HEARTBEAT_REVIEW_ACTOR
+    assert audit["actor_id"] == _REVIEW_ACTOR
     assert audit["detail"] == {"reason": "heartbeat_review_mismatch"}
 
     rejected = await client.post(f"approvals/{approval_id}/reject", json={})
@@ -2465,9 +2487,9 @@ async def test_legacy_scheduled_http_wakeup_requires_a_new_review(
     assert denied.json()["detail"] == "heartbeat_review_mismatch"
     pending, = (await client.get("approvals", params={"status": "pending"})).json()["approvals"]
     assert pending == {**review, "metadata": legacy_metadata}
-    audit, = await _heartbeat_approval_audits(client, approval_id)
+    audit, = await _approval_audits(client, approval_id)
     assert audit["action"] == "approval.review_denied"
-    assert audit["actor_id"] == _HEARTBEAT_REVIEW_ACTOR
+    assert audit["actor_id"] == _REVIEW_ACTOR
     assert audit["detail"] == {"reason": "heartbeat_review_mismatch"}
     outbox = ControlPlaneStores(db_session).event_outbox
     assert all(
@@ -2512,7 +2534,10 @@ async def test_scheduled_http_wakeup_approval_preserves_expiry(
     assert expired.json()["detail"] == "approval_expired"
     pending, = (await client.get("approvals", params={"status": "pending"})).json()["approvals"]
     assert pending["approval_id"] == approval_id
-    assert not await _heartbeat_approval_audits(client, approval_id)
+    assert not await _approval_audits(client, approval_id)
+    rejected = await client.post(f"approvals/{approval_id}/reject", json={})
+    assert rejected.status_code == 200
+    assert rejected.json()["status"] == "rejected"
 
 
 @pytest.mark.asyncio
@@ -2543,9 +2568,325 @@ async def test_status_only_approval_gate_cannot_resolve_scheduled_http_wakeup(
     await _set_heartbeat_review_metadata(db_session, approval_id)
     gate = ApprovalGate(ControlPlaneStores(db_session).approvals)
     with pytest.raises(ApprovalRequiredError):
-        await gate.approve(approval_id, resolved_by=_HEARTBEAT_REVIEW_ACTOR)
+        await gate.approve(approval_id, resolved_by=_REVIEW_ACTOR)
     pending, = (await client.get("approvals", params={"status": "pending"})).json()["approvals"]
     assert pending["approval_id"] == approval_id
+
+
+_WBS_INTENT_HASH = "a" * 64
+_WBS_STORY_SUBJECT = "Private draft for the export workflow"
+_WBS_SUBMITTED_VALUE = "private-submitted-approval-value"
+
+
+@pytest_asyncio.fixture
+async def native_wbs_review(
+    approval_review_client: AsyncClient, db_session: AsyncSession,
+) -> tuple[AsyncClient, ApprovalRequest]:
+    stores = ControlPlaneStores(db_session)
+    goal = await stores.goals.create_goal(Goal(company_id=_REVIEW_COMPANY, title="Export goal"))
+    work_item = await stores.work_items.create_work_item(WorkItem(
+        company_id=_REVIEW_COMPANY, goal_id=goal.goal_id, title="Export workflow",
+    ))
+    requirement_manager = AgentRole(
+        company_id=_REVIEW_COMPANY, agent_id="requirement-manager",
+        display_name="Requirement Manager", adapter_type="http",
+    )
+    lineage = {
+        "goal_id": goal.goal_id,
+        "work_item_id": work_item.work_item_id,
+        "trace_id": "trace-wbs-intake",
+    }
+    intake = await start_agent_wakeup_run(
+        stores.agent_operations, requirement_manager, input_payload={"action": "ingest"},
+        actor_id=_REVIEW_ACTOR, trigger="work_item_run", **lineage,
+    )
+    run_id = intake.run.run_id
+    intake_hash = "b" * 64
+    await complete_agent_wakeup_run(
+        stores.agent_operations, requirement_manager, run_id=run_id, input_event=intake.input_event,
+        output={
+            "status": "recorded",
+            "adapter": "http",
+            "native_request_hash": intake_hash,
+            "response": {"executor_receipt": {
+                **lineage,
+                "company_id": _REVIEW_COMPANY,
+                "run_id": run_id,
+                "agent_id": requirement_manager.agent_id,
+                "runtime_id": requirement_manager.agent_id,
+                "request_hash": intake_hash,
+            }},
+        },
+        actor_id=_REVIEW_ACTOR, trigger="work_item_run", **lineage,
+    )
+    run = await stores.agent_runs.get_agent_run(run_id)
+    assert run is not None
+    verified = verify_intake(
+        run, company_id=_REVIEW_COMPANY, goal_id=goal.goal_id, work_item_id=work_item.work_item_id,
+    )
+    assert verified["trace_id"] == lineage["trace_id"]
+    review = await stores.approvals.request_approval(ApprovalRequest(
+        company_id=_REVIEW_COMPANY,
+        category=ApprovalCategory.CUSTOMER,
+        requested_by="agent:pjm-agent",
+        source_agent_id="pjm-agent",
+        proposed_action="Write approved decomposition for OP WP#902",
+        reason="Review the export changes.",
+        risk="Creates work packages.",
+        rollback_note="Remove the created work packages.",
+        affected_resources=[
+            "openproject:project:71", "openproject:wp:902", f"pjm:wbs:sha256:{_WBS_INTENT_HASH}",
+        ],
+        run_id=run_id,
+        **lineage,
+        metadata={"native_wbs_review": {
+            "version": 1,
+            "project_id": 71,
+            "parent_wp_id": 902,
+            "intent_hash": _WBS_INTENT_HASH,
+            "stories": [
+                {"subject": _WBS_STORY_SUBJECT, "estimated_hours": 8, "tasks": [
+                    {"subject": "Write export adapter", "estimated_hours": 3},
+                    {"subject": "Connect export status", "estimated_hours": 1},
+                ]},
+                {"subject": "Check export results", "estimated_hours": 16, "tasks": [
+                    {"subject": "Verify exported rows", "estimated_hours": 4},
+                ]},
+            ],
+        }},
+    ))
+    await db_session.commit()
+    return approval_review_client, review
+
+
+@pytest.mark.asyncio
+async def test_operator_confirms_native_wbs_review(
+    native_wbs_review: tuple[AsyncClient, ApprovalRequest],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    client, review = native_wbs_review
+    uri = f"approvals/{review.approval_id}/approve"
+    confirmation = {"reviewed_intent_hash": _WBS_INTENT_HASH, "resolved_by": _WBS_SUBMITTED_VALUE}
+    grants = json.loads(settings.control_plane_operators_json)
+    grants[0]["scopes"] = ["control-plane:read"]
+    with monkeypatch.context() as reader:
+        reader.setattr(settings, "control_plane_operators_json", json.dumps(grants))
+        listed = await client.get("approvals", params={"status": "pending"})
+        assert listed.status_code == 200
+        visible, = listed.json()["approvals"]
+        assert visible["metadata"] == review.metadata
+        assert visible["affected_resources"] == review.affected_resources
+        forbidden = await client.post(uri, json=confirmation)
+        assert forbidden.status_code == 403
+        assert forbidden.json()["detail"] == "operator_scope_denied"
+
+    approved = await client.post(uri, json=confirmation)
+    assert approved.status_code == 200
+    assert approved.json() == {"approval_id": review.approval_id, "status": "approved", "approved": True}
+
+    duplicate = await client.post(uri, json=confirmation)
+    assert duplicate.status_code == 400
+    assert duplicate.json()["detail"] == "invalid_approval_transition"
+    rejected = await client.post(f"approvals/{review.approval_id}/reject", json={})
+    assert rejected.status_code == 400
+    assert rejected.json()["detail"] == "invalid_approval_transition"
+
+    saved, = (await client.get("approvals", params={"status": "approved"})).json()["approvals"]
+    assert saved["resolved_by"] == _REVIEW_ACTOR
+    assert saved["metadata"] == {**review.metadata, "reviewed_intent_hash": _WBS_INTENT_HASH}
+    audit, = await _approval_audits(client, review.approval_id)
+    assert audit["action"] == EventTypes.APPROVAL_GRANTED
+    assert audit["actor_id"] == _REVIEW_ACTOR
+    assert audit["detail"]["reviewed_intent_hash"] == _WBS_INTENT_HASH
+    assert "native_wbs_review" not in audit["detail"]
+    assert _WBS_STORY_SUBJECT not in json.dumps(audit)
+    assert _WBS_SUBMITTED_VALUE not in json.dumps(audit)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", [
+    "bare", "wrong_digest", "missing_snapshot", "unsupported", "mixed", "malformed",
+    "tampered_project", "tampered_resources", "wrong_requester", "wrong_source",
+    "wrong_category", "wrong_action", "padded_action", "missing_lineage", "consumed", "fallback", "expired",
+    "wrong_run_owner", "failed_intake", "missing_receipt", "nonobject_receipt", "wrong_trace", "wrong_work_item",
+    "invalid_ingest_input", "invalid_intake_payload", "invalid_intake_result", "invalid_intake_response",
+    "other_request_hash",
+])
+async def test_native_wbs_review_denies_invalid_confirmation(
+    native_wbs_review: tuple[AsyncClient, ApprovalRequest], db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch, case: str,
+):
+    client, review = native_wbs_review
+    approval_id = review.approval_id
+    row = await db_session.get(ApprovalRequestTable, approval_id)
+    assert row is not None
+    base_snapshot = review.metadata["native_wbs_review"]
+    first_story, *remaining_stories = base_snapshot["stories"]
+    snapshot = {
+        **base_snapshot,
+        **{
+            "unsupported": {"version": 2},
+            "malformed": {"stories": [{**first_story, "estimated_hours": 8.0}, *remaining_stories]},
+            "tampered_project": {"project_id": 72},
+        }.get(case, {}),
+    }
+    row.metadata_json = {"native_wbs_review": None if case == "missing_snapshot" else snapshot}
+    row.metadata_json = {**row.metadata_json, **{
+        "mixed": {"heartbeat_review_version": 1},
+        "consumed": {"consumed_execution_id": "exec_prior_review"},
+    }.get(case, {})}
+    if case == "malformed":
+        # Python considers 8.0 equal to 8. Persist the changed JSON type.
+        flag_modified(row, "metadata_json")
+    for key, value in {
+        "tampered_resources": {"affected_resources": list(reversed(row.affected_resources))},
+        "wrong_requester": {"requested_by": "agent:dev-agent"},
+        "wrong_source": {"source_agent_id": "dev-agent"},
+        "wrong_category": {"category": "technical"},
+        "wrong_action": {"proposed_action": "Update work package"},
+        "padded_action": {"proposed_action": f"{review.proposed_action} "},
+        "missing_lineage": {"run_id": None},
+        "wrong_trace": {"trace_id": "trace-other-intake"},
+        "expired": {"expires_at": datetime.now(UTC) - timedelta(seconds=1)},
+    }.get(case, {}).items():
+        setattr(row, key, value)
+    if case in (
+        "wrong_run_owner", "failed_intake", "missing_receipt", "nonobject_receipt", "other_request_hash",
+        "invalid_ingest_input", "invalid_intake_payload", "invalid_intake_result", "invalid_intake_response",
+    ):
+        run = await db_session.get(AgentRunTable, review.run_id)
+        assert run is not None
+        if case == "wrong_run_owner":
+            run.agent_id = "pjm-agent"
+        elif case == "failed_intake":
+            await db_session.execute(
+                update(AgentRunTable)
+                .where(AgentRunTable.run_id == run.run_id)
+                .values(status=AgentRunStatus.FAILED.value)
+                .execution_options(synchronize_session=False)
+            )
+            assert run.status == AgentRunStatus.SUCCEEDED.value
+        elif case == "invalid_ingest_input":
+            run.input_event["payload"]["input"] = None
+            flag_modified(run, "input_event")
+        else:
+            event = run.output_events[-1]
+            response = event["payload"]["output"]["response"]
+            if case == "invalid_intake_payload":
+                event["payload"] = []
+            elif case == "invalid_intake_result":
+                event["payload"]["output"] = None
+            elif case == "invalid_intake_response":
+                event["payload"]["output"]["response"] = False
+            elif case == "other_request_hash":
+                response["executor_receipt"]["request_hash"] = "e" * 64
+            elif case == "missing_receipt":
+                del response["executor_receipt"]
+            else:
+                response["executor_receipt"] = "invalid-receipt"
+            flag_modified(run, "output_events")
+    if case == "wrong_work_item":
+        other_work_item = await ControlPlaneStores(db_session).work_items.create_work_item(WorkItem(
+            company_id=review.company_id, goal_id=review.goal_id, title="Other export workflow",
+        ))
+        row.work_item_id = other_work_item.work_item_id
+    await db_session.commit()
+    if case == "malformed":
+        await db_session.refresh(row, ["metadata_json"])
+        stored = row.metadata_json["native_wbs_review"]["stories"][0]
+        assert type(stored["estimated_hours"]) is float
+
+    if case == "fallback":
+        monkeypatch.setattr(settings, "control_plane_operators_json", "")
+        monkeypatch.setattr(settings, "app_env", "test")
+    submitted_digest = "f" * 64 if case == "wrong_digest" else _WBS_INTENT_HASH
+    body = {} if case == "bare" else {
+        "resolved_by": _WBS_SUBMITTED_VALUE, "reviewed_intent_hash": submitted_digest,
+    }
+    denied = await client.post(f"approvals/{approval_id}/approve", json=body)
+    assert denied.status_code == 409
+    assert denied.json()["detail"] == "native_wbs_review_mismatch"
+    assert _WBS_STORY_SUBJECT not in denied.text
+    assert _WBS_SUBMITTED_VALUE not in denied.text
+    assert submitted_digest not in denied.text
+    pending, = (await client.get("approvals", params={"status": "pending"})).json()["approvals"]
+    assert pending["approval_id"] == approval_id
+    assert pending["resolved_by"] is None
+    assert pending["resolved_at"] is None
+    assert "reviewed_intent_hash" not in pending["metadata"]
+    audit, = await _approval_audits(client, approval_id)
+    assert audit["action"] == "approval.review_denied"
+    assert audit["actor_id"] == ("development:board" if case == "fallback" else _REVIEW_ACTOR)
+    assert audit["detail"] == {"reason": "native_wbs_review_mismatch"}
+    assert _WBS_SUBMITTED_VALUE not in json.dumps(audit)
+    assert _WBS_STORY_SUBJECT not in json.dumps(audit)
+    if case == "expired":
+        rejected = await client.post(f"approvals/{approval_id}/reject", json={})
+        assert rejected.status_code == 200
+        assert rejected.json()["status"] == "rejected"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("decision", "metadata", "status"),
+    [
+        pytest.param("approve", {}, "approved", id="legacy"),
+        pytest.param("reject", {"native_wbs_review": None}, "rejected", id="invalid-review"),
+    ],
+)
+async def test_wbs_approval_preserves_status_only_resolution(
+    native_wbs_review: tuple[AsyncClient, ApprovalRequest], db_session: AsyncSession,
+    decision: str, metadata: dict, status: str,
+):
+    client, review = native_wbs_review
+    row = await db_session.get(ApprovalRequestTable, review.approval_id)
+    assert row is not None
+    row.metadata_json = metadata
+    await db_session.commit()
+    response = await client.post(f"approvals/{review.approval_id}/{decision}", json={})
+    assert response.status_code == 200
+    assert response.json() == {
+        "approval_id": review.approval_id, "status": status, "approved": status == "approved",
+    }
+    saved, = (await client.get("approvals", params={"status": status})).json()["approvals"]
+    assert saved["metadata"] == metadata
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("consumer", ["generic_gate", "evolution_create", "evolution_status"])
+async def test_native_wbs_decision_is_scoped_to_delivery(
+    native_wbs_review: tuple[AsyncClient, ApprovalRequest], db_session: AsyncSession, consumer: str,
+):
+    client, review = native_wbs_review
+    approval_id = review.approval_id
+    approved = await client.post(f"approvals/{approval_id}/approve", json={
+        "reviewed_intent_hash": _WBS_INTENT_HASH,
+    })
+    assert approved.status_code == 200
+    assert approved.json()["approved"] is True
+
+    if consumer == "generic_gate":
+        with pytest.raises(ApprovalRequiredError):
+            await ApprovalGate(ControlPlaneStores(db_session).approvals).ensure_approved(approval_id)
+        return
+    if consumer == "evolution_status":
+        created = await client.post("evolution-proposals", json=_PROPOSAL_REVIEW)
+        assert created.status_code == 201
+    before = (await client.get("evolution-proposals")).json()
+    audits = await _proposal_audits(client)
+    if consumer == "evolution_status":
+        response = await client.patch(
+            f"evolution-proposals/{created.json()['proposal_id']}/status",
+            json={"approval_id": approval_id},
+        )
+    else:
+        response = await client.post(
+            "evolution-proposals", json={**_PROPOSAL_REVIEW, "approval_id": approval_id},
+        )
+    assert response.status_code == 400
+    assert response.json()["detail"] == "approval_not_found"
+    assert (await client.get("evolution-proposals")).json() == before
+    assert await _proposal_audits(client) == audits
 
 
 @pytest.mark.asyncio

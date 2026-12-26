@@ -4,7 +4,6 @@ import { useCallback, useMemo, useState } from "react";
 import useSWR from "swr";
 
 import {
-  approveControlPlaneApproval,
   acceptControlPlaneWorkItemArtifact,
   blockControlPlaneWorkItem,
   closeControlPlaneWorkItem,
@@ -18,7 +17,6 @@ import {
   listControlPlaneBudgetUsage,
   listControlPlaneDecisions,
   listControlPlaneEvolutionProposals,
-  rejectControlPlaneApproval,
   reassignControlPlaneWorkItem,
   retryControlPlaneWorkItem,
   runControlPlaneWorkItem,
@@ -51,6 +49,8 @@ import type {
   ControlPlaneWorkItemListResponse,
   WorkItemStatus,
 } from "@/entities/control-plane";
+
+import { resolveApproval } from "./resolve-approval";
 
 const OPEN_WORK_STATUSES: WorkItemStatus[] = [
   "queued",
@@ -247,28 +247,28 @@ export function useControlPlaneWorkbench() {
     void refreshAll();
   }, [refreshAll]);
 
+  const refreshApprovals = approvalsQuery.mutate;
   const approveApproval = useCallback(
-    async (approvalId: string) => {
+    async (approvalId: string, reviewedIntentHash?: string) => {
       setApprovalActionId(approvalId);
       try {
-        await approveControlPlaneApproval(approvalId, {
-          resolved_by: "human:operator",
+        await resolveApproval(approvalId, "approve", reviewedIntentHash).catch(async (error: unknown) => {
+          if (reviewedIntentHash !== undefined) await refreshApprovals();
+          throw error;
         });
         await refreshAll();
       } finally {
         setApprovalActionId(undefined);
       }
     },
-    [refreshAll],
+    [refreshAll, refreshApprovals],
   );
 
   const rejectApproval = useCallback(
     async (approvalId: string) => {
       setApprovalActionId(approvalId);
       try {
-        await rejectControlPlaneApproval(approvalId, {
-          resolved_by: "human:operator",
-        });
+        await resolveApproval(approvalId, "reject");
         await refreshAll();
       } finally {
         setApprovalActionId(undefined);

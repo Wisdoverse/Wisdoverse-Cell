@@ -1,17 +1,13 @@
 "use client";
 
-import { useState } from "react";
 import { useTranslations } from "next-intl";
-import { Check, X } from "lucide-react";
-
-import { Button } from "@/shared/ui/button";
 
 import type { ScheduledWakeupReview } from "../model/scheduled-wakeup-review";
 
-type ScheduledWakeupReviewCardProps = {
+import { ApprovalReviewActions, type ApprovalReviewDecisionProps } from "./approval-review-actions";
+
+type ScheduledWakeupReviewCardProps = ApprovalReviewDecisionProps & {
   review: ScheduledWakeupReview;
-  onApprove?: (intentHash: string) => void;
-  onReject?: () => void;
 };
 
 function UtcTime({ value }: { value: string }) {
@@ -24,13 +20,10 @@ function UtcTime({ value }: { value: string }) {
 
 export function ScheduledWakeupReviewCard({
   review,
-  onApprove,
-  onReject,
+  ...decision
 }: ScheduledWakeupReviewCardProps) {
   const t = useTranslations("approvals");
   const { evidence } = review;
-  const [acknowledged, setAcknowledged] = useState<ScheduledWakeupReview | null>(null);
-  const canApprove = evidence !== null && acknowledged === review;
 
   const fields = [
     ["approvalId", review.approvalId],
@@ -63,42 +56,13 @@ export function ScheduledWakeupReviewCard({
       {!evidence && (
         <p className="text-sm text-muted-foreground">{t("wakeupUnavailable")}</p>
       )}
-      {evidence && onApprove && (
-        <label className="flex items-start gap-2 text-sm">
-          <input
-            type="checkbox"
-            className="mt-0.5 size-4 shrink-0 accent-primary"
-            checked={canApprove}
-            onChange={(event) => setAcknowledged(event.target.checked ? review : null)}
-          />
-          {t("wakeupAcknowledge")}
-        </label>
-      )}
-      {(onApprove || onReject) && (
-        <div className="flex flex-wrap gap-2">
-          {onApprove && (
-            <Button
-              type="button"
-              size="sm"
-              disabled={!canApprove}
-              onClick={() => {
-                if (!canApprove) return;
-                setAcknowledged(null);
-                onApprove(evidence.intentHash);
-              }}
-            >
-              <Check className="size-3.5" />
-              {t("approve")}
-            </Button>
-          )}
-          {onReject && (
-            <Button type="button" size="sm" variant="outline" onClick={onReject}>
-              <X className="size-3.5" />
-              {t("reject")}
-            </Button>
-          )}
-        </div>
-      )}
+      <ApprovalReviewActions
+        key={JSON.stringify(review)}
+        intentHash={evidence?.intentHash ?? null}
+        expiresAt={evidence?.expiresAt ?? null}
+        label={t("wakeupAcknowledge")}
+        {...decision}
+      />
     </article>
   );
 }

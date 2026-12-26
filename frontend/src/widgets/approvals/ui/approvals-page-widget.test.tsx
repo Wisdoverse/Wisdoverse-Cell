@@ -1,10 +1,14 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { NextIntlClientProvider } from "next-intl";
 import { SWRConfig } from "swr";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ControlPlaneApproval } from "@/entities/control-plane";
+import messages from "@/messages/en.json";
 
 import { ApprovalsPageWidget } from "./approvals-page-widget";
+
+vi.unmock("next-intl");
 
 const approvalsPath = "/api/operator/control-plane/approvals";
 const firstHash = "a".repeat(64);
@@ -47,13 +51,54 @@ const scheduledApproval: ControlPlaneApproval = {
   updated_at: "2030-07-14T14:00:41+00:00",
 };
 
+const nativePlan = {
+  version: 1,
+  project_id: 71,
+  parent_wp_id: 902,
+  intent_hash: firstHash,
+  stories: [
+    {
+      subject: "<em>Publish evidence</em>",
+      estimated_hours: 16,
+      tasks: [
+        { subject: '<a href="https://example.test/report">Upload report</a>', estimated_hours: 3 },
+        { subject: "Check report", estimated_hours: 2 },
+      ],
+    },
+    {
+      subject: "Archive evidence",
+      estimated_hours: 8,
+      tasks: [{ subject: "Store evidence", estimated_hours: 1 }],
+    },
+  ],
+};
+const nativeApproval: ControlPlaneApproval = {
+  ...scheduledApproval,
+  approval_id: "apr_01nkenpq800000000000000003",
+  company_id: "cmp_delivery",
+  requested_by: "agent:pjm-agent",
+  source_agent_id: "pjm-agent",
+  category: "customer",
+  proposed_action: "Write approved decomposition for OP WP#902",
+  reason: "Confirm the OpenProject plan before delivery.",
+  affected_resources: ["openproject:project:71", "openproject:wp:902", `pjm:wbs:sha256:${firstHash}`],
+  artifact_links: ["https://example.test/unverified"],
+  run_id: "run_01nkenpq800000000000000001",
+  trace_id: "trace_reqmgr_intake_completed_01",
+  work_item_id: "wrk_01nkenpq800000000000000001",
+  goal_id: "gol_01nkenpq800000000000000001",
+  metadata: { native_wbs_review: nativePlan },
+};
+
 const fetchMock = vi.fn<typeof fetch>();
 let pending: ControlPlaneApproval[];
 
 function renderInbox() {
   return render(
     <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0, focusThrottleInterval: 0 }}>
-      <ApprovalsPageWidget />
+      <NextIntlClientProvider locale="en" messages={messages} timeZone="UTC">
+        <ApprovalsPageWidget />
+      </NextIntlClientProvider>
     </SWRConfig>,
   );
 }
@@ -90,7 +135,10 @@ describe("ApprovalsPageWidget", () => {
     vi.stubGlobal("fetch", fetchMock);
   });
 
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
 
   it("shows the reviewed scheduled wakeup evidence", async () => {
     const { container } = renderInbox();
@@ -131,6 +179,69 @@ describe("ApprovalsPageWidget", () => {
     await act(async () => fireEvent.click(approveButton()));
     expect(decisionBody(scheduledApproval, "approve")).toHaveProperty("reviewed_intent_hash", firstHash);
   });
+
+  describe.each([
+    { name: "scheduled HTTP", approval: scheduledApproval },
+    { name: "native WBS", approval: { ...nativeApproval, expires_at: "2030-07-15T14:00:41" } },
+  ])("$name approval deadline", ({ approval }) => {
+    beforeEach(async () => {
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+      vi.setSystemTime(new Date("2030-07-15T14:00:40Z"));
+      pending = [approval];
+      await act(async () => {
+        renderInbox();
+      });
+    });
+
+    it("accepts the displayed plan one millisecond before expiry", async () => {
+      await act(async () => vi.advanceTimersByTimeAsync(999));
+      fireEvent.click(screen.getByRole("checkbox"));
+      await act(async () => fireEvent.click(approveButton()));
+      expect(decisionBody(approval, "approve")).toHaveProperty("reviewed_intent_hash", firstHash);
+    });
+
+    it("expires consent on an open card without refreshing", async () => {
+      const checkbox = screen.getByRole("checkbox");
+      fireEvent.click(checkbox);
+      expect(approveButton()).toBeEnabled();
+
+      await act(async () => vi.advanceTimersByTimeAsync(1_000));
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(approveButton()).toBeDisabled();
+      expect(checkbox).not.toBeChecked();
+      expect(checkbox).toBeDisabled();
+      expect(screen.getByText("This review has expired.")).toBeVisible();
+
+      const reject = screen.getByRole("button", { name: /\breject\b/i });
+      expect(reject).toBeEnabled();
+      await act(async () => fireEvent.click(reject));
+      const body = decisionBody(approval, "reject");
+      expect(body).toHaveProperty("resolved_by", "human:operator");
+      expect(body).not.toHaveProperty("reviewed_intent_hash");
+    });
+
+    it.each(["acknowledging", "approving"])("checks for clock jumps before %s", async (step) => {
+      const checkbox = screen.getByRole("checkbox");
+      if (step === "approving") fireEvent.click(checkbox);
+      vi.setSystemTime(new Date("2030-07-15T14:00:41Z"));
+      fireEvent.click(step === "acknowledging" ? checkbox : approveButton());
+      expect(decisionRequests()).toHaveLength(0);
+      expect(checkbox).not.toBeChecked();
+      expect(approveButton()).toBeDisabled();
+      expect(screen.getByText("This review has expired.")).toBeVisible();
+    });
+  });
+
+  it.each(["2030-02-30T12:00:00Z", "2030-07-15T14:00:41+02:00", "2030-07-15"])(
+    "blocks native confirmation for invalid UTC expiry %s",
+    async (expires_at) => {
+      pending = [{ ...nativeApproval, expires_at }];
+      renderInbox();
+      expect(await screen.findByRole("button", { name: /\bapprove\b/i })).toBeDisabled();
+      expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /\breject\b/i })).toBeEnabled();
+    },
+  );
 
   it("requires renewed acknowledgement when SWR returns a different intent", async () => {
     renderInbox();
@@ -231,6 +342,142 @@ describe("ApprovalsPageWidget", () => {
     expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
     await act(async () => fireEvent.click(approveButton()));
     expect(decisionBody(custom, "approve")).not.toHaveProperty("reviewed_intent_hash");
+  });
+
+  it("shows ordered native work and blocks approval before review", async () => {
+    pending = [nativeApproval];
+    const { container } = renderInbox();
+    const approve = await screen.findByRole("button", { name: /\bapprove\b/i });
+    expect.soft(screen.queryByRole("heading", { name: nativeApproval.proposed_action })).toBeVisible();
+    expect.soft(screen.queryByRole("link")).not.toBeInTheDocument();
+    expect.soft(container).not.toHaveTextContent(nativeApproval.artifact_links[0]);
+    expect.soft(approve).toBeDisabled();
+    await act(async () => fireEvent.click(approve));
+    expect.soft(decisionRequests()).toHaveLength(0);
+
+    const steps = nativePlan.stories.flatMap((story) => [story, ...story.tasks]);
+    const planText = steps.flatMap(({ subject, estimated_hours }) => [
+      screen.getByText(subject, { exact: true }),
+      screen.getByText(`${estimated_hours} h`, { exact: true }),
+    ]);
+    planText.forEach((element, index) => {
+      expect(element).toBeVisible();
+      if (index > 0) {
+        expect(planText[index - 1].compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      }
+    });
+  });
+
+  it("clears native consent when only the intake trace changes", async () => {
+    pending = [nativeApproval];
+    renderInbox();
+    fireEvent.click(await screen.findByRole("checkbox"));
+    expect(approveButton()).toBeEnabled();
+
+    pending = [{ ...nativeApproval, trace_id: "trace_other_intake" }];
+    fireEvent.focus(window);
+    await waitFor(() => expect(screen.getByRole("checkbox")).not.toBeChecked());
+    expect(approveButton()).toBeDisabled();
+    expect(decisionRequests()).toHaveLength(0);
+  });
+
+  it("requires another review when a native plan or its digest changes", async () => {
+    pending = [nativeApproval];
+    renderInbox();
+    const checkbox = () => screen.getByRole("checkbox", { name: /reviewed.*plan/i });
+    expect(await screen.findByRole("checkbox", { name: /reviewed.*plan/i })).not.toBeChecked();
+
+    const [firstStory, secondStory] = nativePlan.stories;
+    for (const [subject, intentHash] of [
+      ["Publish verified evidence", firstHash],
+      ["Publish reviewed evidence", nextHash],
+    ]) {
+      fireEvent.click(checkbox());
+      expect(approveButton()).toBeEnabled();
+      pending = [{
+        ...nativeApproval,
+        affected_resources: ["openproject:project:71", "openproject:wp:902", `pjm:wbs:sha256:${intentHash}`],
+        metadata: {
+          native_wbs_review: {
+            ...nativePlan,
+            intent_hash: intentHash,
+            stories: [{ ...firstStory, subject }, secondStory],
+          },
+        },
+      }];
+      fireEvent.focus(window);
+      expect(await screen.findByText(subject, { exact: true })).toBeVisible();
+      expect(checkbox()).not.toBeChecked();
+      expect(approveButton()).toBeDisabled();
+    }
+
+    fireEvent.click(checkbox());
+    await act(async () => fireEvent.click(approveButton()));
+    expect(decisionBody(nativeApproval, "approve")).toEqual({ reviewed_intent_hash: nextHash });
+  });
+
+  it("approves only the native plan selected by its visible approval ID", async () => {
+    const firstApproval = nativeApproval;
+    const secondApproval = { ...nativeApproval, approval_id: "apr_01nkenpq800000000000000005" };
+    pending = [firstApproval, secondApproval];
+    renderInbox();
+
+    async function cardById(id: string) {
+      const label = await screen.findByText(id, { exact: true });
+      expect(label).toBeVisible();
+      const article = label.closest("article");
+      if (!article) throw new Error("Missing approval card");
+      return within(article);
+    }
+
+    const firstCard = await cardById(firstApproval.approval_id);
+    const firstAcknowledgement = firstCard.getByRole("checkbox", { name: /reviewed.*plan/i });
+    const card = await cardById(secondApproval.approval_id);
+    const acknowledgement = card.getByRole("checkbox", { name: /reviewed.*plan/i });
+    expect(acknowledgement).not.toBeChecked();
+    fireEvent.click(acknowledgement);
+    expect(firstAcknowledgement).not.toBeChecked();
+    expect(firstCard.getByRole("button", { name: /\bapprove\b/i })).toBeDisabled();
+    await act(async () => fireEvent.click(card.getByRole("button", { name: /\bapprove\b/i })));
+
+    expect(decisionBody(secondApproval, "approve")).toEqual({ reviewed_intent_hash: firstHash });
+  });
+
+  it.each([
+    { name: "missing snapshot", metadata: { native_wbs_review: null } },
+    { name: "missing intake trace", trace_id: null },
+    { name: "blank intake trace", trace_id: " \t " },
+    {
+      name: "execution intent marker",
+      metadata: { ...nativeApproval.metadata, execution_intent_hash: null },
+    },
+    {
+      name: "reviewed intent marker",
+      metadata: { ...nativeApproval.metadata, reviewed_intent_hash: null },
+    },
+    {
+      name: "invalid estimate",
+      metadata: {
+        native_wbs_review: {
+          ...nativePlan,
+          stories: [{ ...nativePlan.stories[0], estimated_hours: "16" }],
+        },
+      },
+    },
+    { name: "mismatched digest", metadata: { native_wbs_review: { ...nativePlan, intent_hash: nextHash } } },
+    { name: "mixed markers", metadata: { ...nativeApproval.metadata, heartbeat_review_version: 1 } },
+  ])("keeps rejection available for a native review with $name", async ({
+    metadata = nativeApproval.metadata, trace_id = nativeApproval.trace_id,
+  }) => {
+    pending = [{ ...nativeApproval, trace_id, metadata }];
+    renderInbox();
+    expect.soft(await screen.findByRole("button", { name: /\bapprove\b/i })).toBeDisabled();
+    expect.soft(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    expect.soft(screen.queryByRole("link")).not.toBeInTheDocument();
+    const reject = screen.getByRole("button", { name: /\breject\b/i });
+    expect(reject).toBeEnabled();
+    await act(async () => fireEvent.click(reject));
+    expect(decisionBody(nativeApproval, "reject")).not.toHaveProperty("reviewed_intent_hash");
   });
 
   it("preserves the generic approval card and decision request", async () => {

@@ -125,6 +125,12 @@ the complete terminal response for as long as that run ID can be retried.
 
 ## Review a native Requirement Manager intake
 
+Upgrade the Control Plane and operator console before PJM emits versioned WBS reviews.
+Keep older PJM consumers stopped during the rollout.
+The [review contract](../guides/api-reference.md#review-a-native-openproject-plan)
+adds the ordered plan to the company approval record.
+Check which operators can read task titles through `control-plane:read`.
+
 Before upgrading PJM, check pending native approvals against the original OpenProject server.
 Older plans can lack a server binding. Their default type IDs, `272` and `267`, cannot identify the original server.
 Keep releases paused until the project owner verifies the destination and project.
@@ -172,9 +178,14 @@ requires the internal key on the review and handoff requests.
    handoff replay returns the same receipt and event ID.
 4. Read the work item's **Delivery progress** in the workbench. Its API is
    `GET /api/v1/control-plane/work-items/{work_item_id}/delivery` with
-   `company_id`, `intake_run_id` and `parent_wp_id`. Resolve the exact WBS
-   approval in the Approvals tab. The authenticated reviewer needs
-   `approval:resolve`. A changed WBS or expired approval requires a fresh review.
+   `company_id`, `intake_run_id` and `parent_wp_id`.
+   Open the linked WBS request in **Approvals**.
+   Match its approval ID to the ID in **Delivery progress**.
+   Match the intake run to the successful Requirement Manager run for this work item.
+   Verify the project, parent, ordered stories, tasks and estimates.
+   Select the confirmation checkbox only after reviewing the plan.
+   Approve using an authenticated account with `approval:resolve`.
+   A changed WBS or expired approval requires a fresh review.
 5. Choose **Start the approved delivery**. The `/delivery/start` command
    uses the same selectors in a JSON body and requires `work:execute`.
    It reserves the PJM budget and records a separate delivery run before

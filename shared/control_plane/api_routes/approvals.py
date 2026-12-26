@@ -10,8 +10,7 @@ from ..approval_gate import ApprovalRequiredError
 from ..approval_use_cases import list_approvals as list_approvals_from_store
 from ..approval_use_cases import resolve_approval
 from ..domain.approval_request import (
-    HEARTBEAT_REVIEW_MISMATCH,
-    HeartbeatReviewMismatchError,
+    ApprovalReviewMismatchError,
     InvalidApprovalTransitionError,
 )
 from ..evolution_proposal_use_cases import apply_approval_resolution_to_linked_proposal
@@ -56,7 +55,17 @@ def create_approval_router(
         )
         return {"approvals": [row_to_dict(row) for row in rows]}
 
-    @router.post("/approvals/{approval_id}/approve")
+    @router.post(
+        "/approvals/{approval_id}/approve",
+        responses={
+            409: {
+                "description": (
+                    "Review confirmation failed with `heartbeat_review_mismatch` "
+                    "or `native_wbs_review_mismatch`."
+                ),
+            },
+        },
+    )
     async def approve(
         approval_id: str,
         body: ApprovalActionRequest,
@@ -75,8 +84,9 @@ def create_approval_router(
                     None if principal.is_development_fallback else body.reviewed_intent_hash
                 ),
             )
-        except HeartbeatReviewMismatchError:
+        except ApprovalReviewMismatchError as exc:
             decision = None
+            review_error = str(exc)
         except ApprovalRequiredError as exc:
             raise_control_plane_api_error(status_code=404, detail=str(exc))
         except InvalidApprovalTransitionError:
@@ -84,7 +94,7 @@ def create_approval_router(
                 status_code=400,
                 detail="invalid_approval_transition",
             )
-        if decision is not None:
+        else:
             await apply_approval_resolution_to_linked_proposal(
                 stores.evolution_proposals,
                 approval_id=approval_id,
@@ -93,7 +103,7 @@ def create_approval_router(
             )
         await uow.commit()
         if decision is None:
-            raise_control_plane_api_error(status_code=409, detail=HEARTBEAT_REVIEW_MISMATCH)
+            raise_control_plane_api_error(status_code=409, detail=review_error)
         return decision.__dict__
 
     @router.post("/approvals/{approval_id}/reject")

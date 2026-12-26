@@ -1,8 +1,8 @@
-"""Version 1 native child evidence returned by the owning Dev runtime."""
+"""Versioned contracts for native delivery review and child evidence."""
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 from shared.core.identifiers import MAX_WORK_PACKAGE_ID
 
@@ -13,6 +13,40 @@ WorkPackageNumber = Annotated[int, Field(gt=0, le=MAX_WORK_PACKAGE_ID)]
 Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 EventId = Annotated[str, Field(pattern=r"^evt_[0-7][0-9a-hjkmnp-tv-z]{25}$")]
 HeadSha = Annotated[str, Field(pattern=r"^[0-9a-f]{40}$")]
+
+
+def _nonblank_wbs_subject(subject: str) -> str:
+    if not subject.strip():
+        raise ValueError("A work package subject must contain text")
+    return subject
+
+
+_WbsSubject = Annotated[str, AfterValidator(_nonblank_wbs_subject)]
+
+
+class NativeWbsReviewTask(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    subject: _WbsSubject = Field(max_length=200)
+    estimated_hours: int = Field(ge=1, le=16)
+
+
+class NativeWbsReviewStory(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    subject: _WbsSubject = Field(max_length=2000)
+    estimated_hours: int = Field(ge=8, le=40, multiple_of=8)
+    tasks: list[NativeWbsReviewTask] = Field(min_length=1, max_length=10)
+
+
+class NativeWbsReview(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    version: int = Field(ge=1, le=1)
+    project_id: WorkPackageNumber
+    parent_wp_id: WorkPackageNumber
+    intent_hash: Digest
+    stories: list[NativeWbsReviewStory] = Field(min_length=1, max_length=8)
 
 
 class NativeDeliveryContext(BaseModel):

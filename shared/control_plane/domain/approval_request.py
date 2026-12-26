@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any
 
+from pydantic import ValidationError
+
+from shared.schemas.native_delivery import NativeWbsReview
+
+from ..models import ApprovalCategory, ApprovalStatus
 from ..models import ApprovalRequest as ApprovalRequestRecord
-from ..models import ApprovalStatus
+from .agent_wakeup_adapter import is_scheduled_heartbeat_approval
 from .events import ControlPlaneDomainEvent
 from .state_machine import ControlPlaneStateMachine
 
@@ -15,10 +23,60 @@ class ApprovalRequiredError(PermissionError):
 
 
 HEARTBEAT_REVIEW_MISMATCH = "heartbeat_review_mismatch"
+NATIVE_WBS_REVIEW = "native_wbs_review"
+NATIVE_WBS_REVIEW_MISMATCH = "native_wbs_review_mismatch"
 
 
-class HeartbeatReviewMismatchError(ApprovalRequiredError):
+class ApprovalReviewMismatchError(ApprovalRequiredError):
+    """An approval requires confirmation of its reviewed intent."""
+
+
+class HeartbeatReviewMismatchError(ApprovalReviewMismatchError):
     """A scheduled wakeup review requires a valid confirmation."""
+
+
+def is_scoped_approval(metadata: Mapping[str, Any]) -> bool:
+    """Identify approvals reserved for their owning workflow."""
+    return NATIVE_WBS_REVIEW in metadata or is_scheduled_heartbeat_approval(metadata)
+
+
+def native_wbs_review_hash(
+    metadata: Mapping[str, Any],
+    *,
+    requested_by: str,
+    source_agent_id: str,
+    category: str,
+    proposed_action: str,
+    affected_resources: list[str],
+    expires_at: datetime | None,
+    now: datetime,
+) -> str | None:
+    """Return the digest for a valid native WBS review scope."""
+    if (
+        is_scheduled_heartbeat_approval(metadata)
+        or "execution_intent_hash" in metadata
+        or "consumed_execution_id" in metadata
+        or "reviewed_intent_hash" in metadata
+        or requested_by != "agent:pjm-agent"
+        or source_agent_id != "pjm-agent"
+        or category != ApprovalCategory.CUSTOMER
+        or (expires_at is not None and expires_at.replace(tzinfo=expires_at.tzinfo or UTC) <= now)
+    ):
+        return None
+    try:
+        review = NativeWbsReview.model_validate(metadata.get(NATIVE_WBS_REVIEW))
+    except ValidationError:
+        return None
+    if (
+        proposed_action != f"Write approved decomposition for OP WP#{review.parent_wp_id}"
+        or affected_resources != [
+            f"openproject:project:{review.project_id}",
+            f"openproject:wp:{review.parent_wp_id}",
+            f"pjm:wbs:sha256:{review.intent_hash}",
+        ]
+    ):
+        return None
+    return review.intent_hash
 
 
 class InvalidApprovalTransitionError(ValueError):
@@ -138,8 +196,11 @@ class ApprovalRequest:
 
 __all__ = [
     "HEARTBEAT_REVIEW_MISMATCH",
+    "NATIVE_WBS_REVIEW",
+    "NATIVE_WBS_REVIEW_MISMATCH",
     "ApprovalRequest",
     "ApprovalRequiredError",
+    "ApprovalReviewMismatchError",
     "ApprovalStatusChanged",
     "HeartbeatReviewMismatchError",
     "InvalidApprovalTransitionError",
@@ -148,4 +209,6 @@ __all__ = [
     "VALID_TRANSITIONS",
     "approval_status",
     "approval_status_is_approved",
+    "is_scoped_approval",
+    "native_wbs_review_hash",
 ]
