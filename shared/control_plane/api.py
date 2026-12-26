@@ -32,7 +32,7 @@ from .api_routes.runs import create_run_router
 from .api_routes.work_items import create_work_item_router
 from .database import control_plane_db_manager
 from .models import BudgetUsage
-from .operator_auth import _action, authorize_control_plane_request, require_operator
+from .operator_auth import _action, _route_path, authorize_control_plane_request, require_operator
 from .store_factory import ControlPlaneStores
 from .unit_of_work import ControlPlaneUnitOfWork
 
@@ -113,7 +113,7 @@ def create_control_plane_router(
             if identifier:
                 record = await lookup(identifier)
                 if record is not None:
-                    principal.require(_action(request.method, request.url.path), record.company_id)
+                    principal.require(_action(request.method, _route_path(request)), record.company_id)
 
     router.dependencies.append(Depends(authorize_resource))
 

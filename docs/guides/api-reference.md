@@ -452,6 +452,7 @@ Restart from the first page to find new holds created during a scan.
 `POST /budgets/holds/{attempt_id}/reconcile` requires an identified operator with `budget:write`.
 Reservation IDs use 1 to 64 ASCII letters, digits or characters from `-._~`.
 A single dot or double dot cannot identify a reservation.
+The matched route determines the required permission. Words inside the attempt ID do not change it.
 The development board fallback cannot reconcile a hold.
 The following synthetic request records a verified charge.
 
