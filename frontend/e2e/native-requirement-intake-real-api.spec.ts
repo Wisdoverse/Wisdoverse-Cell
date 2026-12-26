@@ -116,13 +116,47 @@ test("delivers a native requirement through WBS approval, verified QA, artifact 
     approval_id: approvalId, company_id: companyId, goal_id: goalId, work_item_id: workItemId,
     run_id: run.run_id, status: "pending", proposed_action: "Write approved decomposition for OP WP#902",
   });
+  expect(linkedApprovals[0].affected_resources).toEqual([
+    "openproject:project:71", "openproject:wp:902", expect.stringMatching(/^pjm:wbs:sha256:[a-f0-9]{64}$/),
+  ]);
+  const intentHash = linkedApprovals[0].affected_resources[2].slice("pjm:wbs:sha256:".length);
+  expect(intentHash).toMatch(digest);
+  expect(linkedApprovals[0].metadata.native_wbs_review).toMatchObject({
+    version: 1, project_id: 71, parent_wp_id: 902, intent_hash: intentHash,
+    stories: [{
+      subject: "Export approved evidence", estimated_hours: 8,
+      tasks: [
+        { subject: "Implement export", estimated_hours: 2 },
+        { subject: "Test export", estimated_hours: 1 },
+      ],
+    }],
+  });
 
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
   await page.getByRole("tab", { name: "Approvals", exact: true }).click();
   const approvalsPanel = page.getByRole("tabpanel", { name: "Approvals", exact: true });
-  const wbsCard = approvalsPanel.getByText("Write approved decomposition for OP WP#902", { exact: true })
-    .locator("xpath=ancestor::div[.//button][1]");
-  await clickForMutation(page, wbsCard.getByRole("button", { name: "Approve", exact: true }), `${approvalsPath}/${approvalId}/approve`);
+  const wbsCard = approvalsPanel.getByRole("article").filter({
+    hasText: "Write approved decomposition for OP WP#902",
+  });
+  for (const text of ["Export approved evidence", "Implement export", "Test export", "8 h", "2 h", "1 h"]) {
+    await expect(wbsCard.getByText(text, { exact: true })).toBeVisible();
+  }
+  const approve = wbsCard.getByRole("button", { name: "Approve", exact: true });
+  const reject = wbsCard.getByRole("button", { name: "Reject", exact: true });
+  await expect(approve).toBeDisabled();
+  await expect(reject).toBeEnabled();
+  await wbsCard.getByRole("checkbox", { name: /reviewed.*plan/i }).check();
+  await expect(approve).toBeEnabled();
+  const approvalDecision = await clickForMutation(page, approve, `${approvalsPath}/${approvalId}/approve`);
+  expect(approvalDecision.request().postDataJSON()).toMatchObject({ reviewed_intent_hash: intentHash });
+  const approvedResponse = await page.request.get(approvalsPath, {
+    params: { company_id: companyId, work_item_id: workItemId, status: "approved", limit: 50 },
+  });
+  expect(approvedResponse.status(), await approvedResponse.text()).toBe(200);
+  expect((await approvedResponse.json()).approvals).toContainEqual(expect.objectContaining({
+    approval_id: approvalId, status: "approved", resolved_by: "synthetic-delivery-reviewer",
+    metadata: expect.objectContaining({ reviewed_intent_hash: intentHash }),
+  }));
   await loadProgress.click();
   await expect(parent.getByRole("status")).toHaveText("WBS approved");
 
