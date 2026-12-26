@@ -30,7 +30,7 @@ def _pid_is_running(pid: int) -> bool:
     stat = Path(f"/proc/{pid}/stat")
     try:
         fields = stat.read_text(encoding="utf-8").split()
-    except (FileNotFoundError, PermissionError):
+    except (FileNotFoundError, PermissionError, ProcessLookupError):
         return False
     return len(fields) > 2 and fields[2] != "Z"
 
