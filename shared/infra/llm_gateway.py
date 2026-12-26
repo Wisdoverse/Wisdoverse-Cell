@@ -482,6 +482,12 @@ class LLMGateway:
             stop_reason=stop_reason,
         )
 
+    def validate_budget_route(self, model: str) -> None:
+        """Check that the configured model route supports a funded call."""
+        from .llm_budget_transport import validate_budget_route
+
+        validate_budget_route(model, self._litellm_api_base)
+
     async def _litellm_messages_create(self, create_kwargs: dict) -> Any:
         try:
             from litellm import acompletion
@@ -491,7 +497,20 @@ class LLMGateway:
                 "Install dependencies with `pip install -r requirements.txt`."
             ) from exc
 
-        response = await acompletion(**self._litellm_kwargs(create_kwargs))
+        kwargs = self._litellm_kwargs(create_kwargs)
+        if create_kwargs.get("_budget_bound") is True:
+            from .llm_budget_transport import budget_completion
+
+            provider = self._provider_for_model(kwargs["model"])
+            kwargs["api_key"] = self._explicit_api_key or self._provider_api_keys.get(provider)
+            response, raw_counts = await budget_completion(acompletion, kwargs, self.timeout)
+            adapted = self._adapt_litellm_response(response)
+            usage = self._response_value(response, "usage")
+            normalized = tuple(self._response_value(usage, key) for key in ("prompt_tokens", "completion_tokens"))
+            adapted.usage.reported = raw_counts == normalized and all(type(value) is int for value in normalized)
+            return adapted
+
+        response = await acompletion(**kwargs)
         return self._adapt_litellm_response(response)
 
     async def _provider_messages_create(self, create_kwargs: dict) -> Any:
