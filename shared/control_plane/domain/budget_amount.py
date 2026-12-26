@@ -51,8 +51,8 @@ class BudgetAmount:
 
     def as_float(self) -> float:
         value = float(self.usd)
-        if not isfinite(value):
-            raise ValueError("budget amount must be finite as a float")
+        if not isfinite(value) or (value == 0 and self.usd > 0):
+            raise ValueError("budget amount must fit a finite float without underflow")
         return value
 
 
