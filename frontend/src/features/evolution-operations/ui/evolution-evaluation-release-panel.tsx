@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { useTranslations } from "next-intl";
 
 import { Button } from "@/shared/ui/button";
 import { Input } from "@/shared/ui/input";
+import { Label } from "@/shared/ui/label";
 import { Textarea } from "@/shared/ui/textarea";
 
 import {
@@ -67,15 +68,22 @@ function record(value: unknown): Record<string, unknown> {
 }
 
 export function EvolutionEvaluationReleasePanel({ proposal }: { proposal: Proposal }) {
+  return <ScopedEvaluationReleasePanel key={JSON.stringify([proposal.company_id, proposal.proposal_id])} proposal={proposal} />;
+}
+
+function ScopedEvaluationReleasePanel({ proposal }: { proposal: Proposal }) {
   const t = useTranslations("evolutionOperations");
+  const reportSelectId = useId();
   const [json, setJson] = useState(blankEvaluation);
-  const [report, setReport] = useState<EvaluationReport>();
-  const [reports, setReports] = useState<EvaluationReport[]>([]);
+  const [listedReports, setListedReports] = useState<EvaluationReport[]>();
+  const [createdReports, setCreatedReports] = useState<EvaluationReport[]>([]);
+  const [selectedReportId, setSelectedReportId] = useState<string>();
+  const [acknowledgedReportId, setAcknowledgedReportId] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [reconcilePending, setReconcilePending] = useState(false);
-  const metadata = proposal.metadata;
+  const { company_id: companyId, proposal_id: proposalId, metadata } = proposal;
   const [release, setRelease] = useState({
     skill_id: typeof metadata.skill_id === "string" ? metadata.skill_id : "",
     agent_id: typeof metadata.agent_id === "string" ? metadata.agent_id : "",
@@ -87,15 +95,26 @@ export function EvolutionEvaluationReleasePanel({ proposal }: { proposal: Propos
 
   useEffect(() => {
     let active = true;
-    void listEvolutionEvaluations(proposal.proposal_id, proposal.company_id).then((result) => {
-      if (active) setReports(result.evaluations);
+    void listEvolutionEvaluations(proposalId, companyId).then((result) => {
+      if (active) {
+        setListedReports(result.evaluations.filter((report) => report.company_id === companyId && report.proposal_id === proposalId));
+      }
     }).catch((cause) => {
       if (active) setError(cause instanceof Error ? cause.message : String(cause));
     });
     return () => { active = false; };
-  }, [proposal.company_id, proposal.proposal_id]);
+  }, [companyId, proposalId]);
 
-  const selected = useMemo(() => report ?? reports[0], [report, reports]);
+  const reports = [
+    ...createdReports.filter((created) => !listedReports?.some((listed) => listed.evaluation_report_id === created.evaluation_report_id)),
+    ...(listedReports ?? []),
+  ];
+  const frozenReportId = typeof metadata.evaluation_report_id === "string" && metadata.evaluation_report_id
+    ? metadata.evaluation_report_id : acknowledgedReportId;
+  const selection = selectedReportId ?? frozenReportId ?? reports[0]?.evaluation_report_id;
+  const selected = reports.find((report) => report.evaluation_report_id === selection);
+  const releaseReport = !frozenReportId || selected?.evaluation_report_id === frozenReportId ? selected : undefined;
+  const missingFrozenReport = listedReports !== undefined && !reports.some((report) => report.evaluation_report_id === frozenReportId);
   const liveReady = Boolean(selected && Number(record(selected.comparison_report.baseline).sample_count) >= 50 &&
     Number(record(selected.comparison_report.candidate).sample_count) >= 50);
 
@@ -104,23 +123,25 @@ export function EvolutionEvaluationReleasePanel({ proposal }: { proposal: Propos
     try {
       const parsed: unknown = JSON.parse(json);
       if (!validateEvaluation(parsed)) throw new Error(t("invalidBatch"));
-      const created = await createEvolutionEvaluation(proposal.proposal_id, {
-        company_id: proposal.company_id, ...parsed, actor_id: "human:operator",
+      const { baseline, candidate, policy } = parsed;
+      const created = await createEvolutionEvaluation(proposalId, {
+        company_id: companyId, baseline, candidate, policy, actor_id: "human:operator",
       });
-      setReport(created);
-      setReports((current) => [created, ...current]);
+      if (created.company_id === companyId && created.proposal_id === proposalId) {
+        setCreatedReports((current) => [created, ...current.filter((report) => report.evaluation_report_id !== created.evaluation_report_id)]);
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally { setBusy(false); }
   }
 
   async function releaseAction(action: EvolutionReleasePayload["action"]) {
-    if (!selected) return;
+    if (busy || !releaseReport) return;
     setBusy(true); setError(""); setMessage("");
     try {
       const payload: EvolutionReleasePayload = {
-        company_id: proposal.company_id,
-        evaluation_report_id: selected.evaluation_report_id,
+        company_id: companyId,
+        evaluation_report_id: releaseReport.evaluation_report_id,
         skill_id: release.skill_id.trim(), agent_id: release.agent_id.trim(),
         baseline_version: Number(release.baseline_version), candidate_version: Number(release.candidate_version),
         baseline_config_hash: release.baseline_config_hash.trim(), candidate_config_hash: release.candidate_config_hash.trim(),
@@ -131,12 +152,13 @@ export function EvolutionEvaluationReleasePanel({ proposal }: { proposal: Propos
         !/^[a-f0-9]{64}$/.test(payload.baseline_config_hash) || !/^[a-f0-9]{64}$/.test(payload.candidate_config_hash)) {
         throw new Error(t("invalidRelease"));
       }
-      if (selected.baseline_skill_version_id !== `${payload.skill_id}@${payload.baseline_version}` ||
-        selected.candidate_skill_version_id !== `${payload.skill_id}@${payload.candidate_version}`) {
+      if (releaseReport.baseline_skill_version_id !== `${payload.skill_id}@${payload.baseline_version}` ||
+        releaseReport.candidate_skill_version_id !== `${payload.skill_id}@${payload.candidate_version}`) {
         throw new Error(t("configRevisionMismatch"));
       }
       if ((action === "canary" || action === "promote") && !liveReady) throw new Error(t("liveSampleGate"));
-      const response = await requestEvolutionRelease(proposal.proposal_id, payload);
+      const response = await requestEvolutionRelease(proposalId, payload);
+      setAcknowledgedReportId(payload.evaluation_report_id);
       setReconcilePending(false);
       setMessage(`${t("receiverAcknowledged")} ${JSON.stringify(response)}`);
     } catch (cause) {
@@ -182,6 +204,25 @@ export function EvolutionEvaluationReleasePanel({ proposal }: { proposal: Propos
         <Textarea className="min-h-48 font-mono text-xs" value={json} onChange={(event) => setJson(event.target.value)} placeholder={t("batchPlaceholder")} />
       </label>
       <Button size="sm" disabled={busy || !json.trim()} onClick={() => void evaluate()}>{t("evaluate")}</Button>
+      <div className="space-y-2">
+        <Label htmlFor={reportSelectId}>{t("evaluationReport")}</Label>
+        <select id={reportSelectId} className="w-full rounded-md border bg-background px-2 py-1.5 text-sm focus-visible:outline-ring"
+          value={selected?.evaluation_report_id ?? ""} disabled={busy || !reports.length}
+          onChange={(event) => setSelectedReportId(event.target.value)}>
+          <option value="" disabled>{t("selectEvaluationReport")}</option>
+          {reports.map((report) => (
+            <option key={report.evaluation_report_id} value={report.evaluation_report_id}>
+              {`${report.evaluation_report_id} (${report.baseline_skill_version_id} → ${report.candidate_skill_version_id})`}
+            </option>
+          ))}
+        </select>
+      </div>
+      {frozenReportId && missingFrozenReport && (
+        <p role="alert" className="break-all text-sm text-destructive">{t("missingEvaluationReport", { reportId: frozenReportId })}</p>
+      )}
+      {frozenReportId && !missingFrozenReport && selected && !releaseReport && (
+        <p className="break-all text-xs text-muted-foreground">{t("releaseRequiresEvaluationReport", { reportId: frozenReportId })}</p>
+      )}
       {selected && <div className="space-y-2 rounded-md bg-muted/40 p-3">
         <p className="text-xs font-medium">{t("reportKind")}: {String(selected.comparison_report.report_kind ?? "fixed_evaluation_case_comparison")}</p>
         <p className="text-xs text-muted-foreground">{t("liveSampleStatus")}: {liveReady ? t("liveSampleReady") : t("liveSampleInsufficient")}</p>
@@ -194,7 +235,7 @@ export function EvolutionEvaluationReleasePanel({ proposal }: { proposal: Propos
       </div>
       <div className="flex flex-wrap gap-2">
         {RELEASE_ACTIONS.map((action) => <Button key={action} size="sm" variant={action === "promote" ? "default" : "outline"}
-          disabled={busy || !selected || !release.skill_id.trim() || !release.agent_id.trim() ||
+          disabled={busy || !releaseReport || !release.skill_id.trim() || !release.agent_id.trim() ||
             ((action === "canary" || action === "promote") && !liveReady)} onClick={() => void releaseAction(action)}>
           {t(action)}
         </Button>)}
