@@ -170,10 +170,13 @@ function getString(
 }
 
 function formatCost(value: number): string {
-  return value.toLocaleString(undefined, {
+  const minimum = 0.000001;
+  const belowMinimum = value > 0 && value < minimum;
+  const amount = (belowMinimum ? minimum : value).toLocaleString(undefined, {
     minimumFractionDigits: 2,
     maximumFractionDigits: 6,
   });
+  return `${belowMinimum ? "<" : ""}$${amount}`;
 }
 
 function formatPercent(value: number): string {
@@ -965,7 +968,7 @@ function BudgetPolicyItem({
         <div>
           {t("budgetLimit")}:{" "}
           <span className="font-medium text-foreground">
-            ${formatCost(policy.limit_usd)}
+            {formatCost(policy.limit_usd)}
           </span>
         </div>
         <div className="sm:text-right">
@@ -1412,7 +1415,7 @@ function RunRow({
       <TableCell>
         <StatusBadge value={run.status} />
       </TableCell>
-      <TableCell className="tabular-nums">${formatCost(run.cost_usd)}</TableCell>
+      <TableCell className="tabular-nums">{formatCost(run.cost_usd)}</TableCell>
       <TableCell>{formatDate(run.started_at, locale)}</TableCell>
     </TableRow>
   );
@@ -1795,7 +1798,7 @@ export function ControlPlaneWorkbenchPage() {
         value:
           workbench.summary.costUsd === null
             ? t("budgetUsageNoData")
-            : `$${formatCost(workbench.summary.costUsd)}`,
+            : formatCost(workbench.summary.costUsd),
         qualifier: [
           workbench.summary.costIsEstimate && t("budgetUsageEstimate"),
           workbench.summary.costMayBePartial && t("budgetUsageMayBePartial"),
