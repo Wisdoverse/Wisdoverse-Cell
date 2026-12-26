@@ -57,7 +57,7 @@ export function readScheduledWakeupReview(
     typeof intentHash !== "string" ||
     !/^[0-9a-f]{64}$/.test(intentHash) ||
     typeof costCeilingUsd !== "string" ||
-    !/^(?:0|[1-9]\d*)\.\d{6}$/.test(costCeilingUsd) ||
+    !/^(?:(?:0|[1-9]\d{0,5})\.\d{6}|1000000\.000000)$/.test(costCeilingUsd) ||
     typeof parameters !== "object" ||
     parameters === null ||
     Object.keys(parameters).length !== 3
