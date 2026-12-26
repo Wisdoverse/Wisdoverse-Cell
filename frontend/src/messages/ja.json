@@ -646,6 +646,7 @@
     "urgentSummary": "緊急",
     "readySummary": "現在の表示",
     "wakeupTitle": "定期ウェイクアップの確認",
+    "approvalId": "承認 ID",
     "wakeupCompany": "会社 ID",
     "wakeupAgent": "エージェント ID",
     "wakeupAction": "アクション",

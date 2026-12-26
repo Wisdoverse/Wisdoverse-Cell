@@ -9,7 +9,7 @@ import { Button } from "@/shared/ui/button";
 import type { ScheduledWakeupReview } from "../model/scheduled-wakeup-review";
 
 type ScheduledWakeupReviewCardProps = {
-  review: ScheduledWakeupReview | null;
+  review: ScheduledWakeupReview;
   onApprove?: (intentHash: string) => void;
   onReject?: () => void;
 };
@@ -28,39 +28,42 @@ export function ScheduledWakeupReviewCard({
   onReject,
 }: ScheduledWakeupReviewCardProps) {
   const t = useTranslations("approvals");
+  const { evidence } = review;
   const [acknowledged, setAcknowledged] = useState<ScheduledWakeupReview | null>(null);
-  const canApprove = review !== null && acknowledged === review;
+  const canApprove = evidence !== null && acknowledged === review;
 
-  const fields = review && ([
+  const fields = [
+    ["approvalId", review.approvalId],
     ["wakeupCompany", review.companyId],
     ["wakeupAgent", review.agentId],
-    ["wakeupAction", "HTTP wakeup"],
-    ["wakeupTrigger", "heartbeat"],
-    ["wakeupStart", <UtcTime key="start" value={review.scheduledAt} />],
-    ["wakeupInterval", review.intervalSeconds],
-    ["wakeupCeiling", `${review.costCeilingUsd} (USD)`],
-    ["wakeupExpiry", <UtcTime key="expiry" value={review.expiresAt} />],
-  ] as const);
+    ...(evidence ? [
+      ["wakeupAction", "HTTP wakeup"],
+      ["wakeupTrigger", "heartbeat"],
+      ["wakeupStart", <UtcTime key="start" value={evidence.scheduledAt} />],
+      ["wakeupInterval", evidence.intervalSeconds],
+      ["wakeupCeiling", `${evidence.costCeilingUsd} (USD)`],
+      ["wakeupExpiry", <UtcTime key="expiry" value={evidence.expiresAt} />],
+    ] as const : []),
+  ] as const;
 
   return (
     <article className="min-w-0 space-y-3 rounded-lg border bg-card p-4">
       <h4 className="text-sm font-semibold">{t("wakeupTitle")}</h4>
-      {fields ? (
-        <dl className="divide-y rounded-md border bg-muted/30 text-sm">
-          {fields.map(([label, value]) => (
-            <div
-              key={label}
-              className="grid grid-cols-[minmax(0,6rem)_minmax(0,1fr)] items-baseline gap-2 px-3 py-1.5 sm:grid-cols-[minmax(0,9rem)_minmax(0,1fr)]"
-            >
-              <dt className="text-xs text-muted-foreground wrap-anywhere">{t(label)}</dt>
-              <dd className="tabular-nums wrap-anywhere">{value}</dd>
-            </div>
-          ))}
-        </dl>
-      ) : (
+      <dl className="divide-y rounded-md border bg-muted/30 text-sm">
+        {fields.map(([label, value]) => (
+          <div
+            key={label}
+            className="grid grid-cols-[minmax(0,6rem)_minmax(0,1fr)] items-baseline gap-2 px-3 py-1.5 sm:grid-cols-[minmax(0,9rem)_minmax(0,1fr)]"
+          >
+            <dt className="text-xs text-muted-foreground wrap-anywhere">{t(label)}</dt>
+            <dd className="tabular-nums wrap-anywhere">{value ?? "—"}</dd>
+          </div>
+        ))}
+      </dl>
+      {!evidence && (
         <p className="text-sm text-muted-foreground">{t("wakeupUnavailable")}</p>
       )}
-      {review && onApprove && (
+      {evidence && onApprove && (
         <label className="flex items-start gap-2 text-sm">
           <input
             type="checkbox"
@@ -81,7 +84,7 @@ export function ScheduledWakeupReviewCard({
               onClick={() => {
                 if (!canApprove) return;
                 setAcknowledged(null);
-                onApprove(review.intentHash);
+                onApprove(evidence.intentHash);
               }}
             >
               <Check className="size-3.5" />

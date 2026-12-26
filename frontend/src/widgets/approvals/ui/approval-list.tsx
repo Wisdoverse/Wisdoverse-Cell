@@ -7,7 +7,7 @@ import { ScheduledWakeupReviewCard, type ScheduledWakeupReview } from "@/entitie
 import { cn } from "@/lib/utils";
 
 export type ApprovalListItem = ApprovalRequest & {
-  review: ScheduledWakeupReview | null | undefined;
+  review: ScheduledWakeupReview | undefined;
 };
 
 interface ApprovalListProps {

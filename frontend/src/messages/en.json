@@ -646,6 +646,7 @@
     "urgentSummary": "Urgent",
     "readySummary": "Shown in current view",
     "wakeupTitle": "Scheduled wakeup review",
+    "approvalId": "Approval ID",
     "wakeupCompany": "Company ID",
     "wakeupAgent": "Agent ID",
     "wakeupAction": "Action",

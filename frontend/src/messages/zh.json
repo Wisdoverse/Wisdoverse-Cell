@@ -646,6 +646,7 @@
     "urgentSummary": "紧急",
     "readySummary": "当前视图",
     "wakeupTitle": "定时唤醒审核",
+    "approvalId": "审批 ID",
     "wakeupCompany": "公司 ID",
     "wakeupAgent": "智能体 ID",
     "wakeupAction": "操作",

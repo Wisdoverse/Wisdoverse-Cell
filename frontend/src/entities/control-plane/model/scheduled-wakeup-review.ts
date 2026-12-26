@@ -1,13 +1,20 @@
 import type { ControlPlaneApproval } from "./types";
 
 export interface ScheduledWakeupReview {
-  companyId: string;
-  agentId: string;
-  scheduledAt: string;
-  intervalSeconds: number;
-  costCeilingUsd: string;
-  expiresAt: string;
-  intentHash: string;
+  approvalId: string | null;
+  companyId: string | null;
+  agentId: string | null;
+  evidence: {
+    scheduledAt: string;
+    intervalSeconds: number;
+    costCeilingUsd: string;
+    expiresAt: string;
+    intentHash: string;
+  } | null;
+}
+
+function readIdentifier(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value : null;
 }
 
 const utcTimestamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(Z|\+00:00)?$/;
@@ -28,31 +35,39 @@ function readUtcTimestamp(value: unknown): string | null {
 
 export function readScheduledWakeupReview(
   approval: ControlPlaneApproval,
-): ScheduledWakeupReview | null | undefined {
-  const { metadata, company_id, source_agent_id, expires_at } = approval;
+): ScheduledWakeupReview | undefined {
+  const { metadata } = approval;
   const isScheduled = metadata.execution_namespace === "scheduled_heartbeat";
+  const isHttp = metadata.reviewed_adapter_type === "http";
+  const isWakeup = metadata.reviewed_action === "wakeup";
+  const isUnreviewedCustomAction =
+    metadata.heartbeat_custom_action === true && !Object.hasOwn(metadata, "reviewed_action");
   if (
     !Object.hasOwn(metadata, "heartbeat_review_version") &&
-    !(isScheduled && metadata.reviewed_action === "wakeup")
+    !(isScheduled && (isWakeup || (isHttp && !isUnreviewedCustomAction)))
   ) {
     return undefined;
   }
 
+  const approvalId = readIdentifier(approval.approval_id);
+  const companyId = readIdentifier(approval.company_id);
+  const agentId = readIdentifier(approval.source_agent_id);
+  const review = { approvalId, companyId, agentId, evidence: null };
   const parameters = metadata.reviewed_parameters;
   const intentHash = metadata.execution_intent_hash;
   const costCeilingUsd = metadata.cost_ceiling_usd;
-  const expiresAt = readUtcTimestamp(expires_at);
+  const expiresAt = readUtcTimestamp(approval.expires_at);
   if (
     !isScheduled ||
     metadata.heartbeat_review_version !== 1 ||
-    metadata.reviewed_adapter_type !== "http" ||
-    metadata.reviewed_action !== "wakeup" ||
+    Object.hasOwn(metadata, "heartbeat_custom_action") ||
+    !isHttp ||
+    !isWakeup ||
     approval.category !== "technical" ||
     approval.status !== "pending" ||
-    typeof company_id !== "string" ||
-    !company_id.trim() ||
-    typeof source_agent_id !== "string" ||
-    !source_agent_id.trim() ||
+    !approvalId ||
+    !companyId ||
+    !agentId ||
     !expiresAt ||
     typeof intentHash !== "string" ||
     !/^[0-9a-f]{64}$/.test(intentHash) ||
@@ -62,7 +77,7 @@ export function readScheduledWakeupReview(
     parameters === null ||
     Object.keys(parameters).length !== 3
   ) {
-    return null;
+    return review;
   }
 
   const { trigger, scheduled_at, heartbeat_interval_seconds } = parameters as Record<string, unknown>;
@@ -76,25 +91,26 @@ export function readScheduledWakeupReview(
     !Number.isSafeInteger(heartbeat_interval_seconds) ||
     heartbeat_interval_seconds < 60
   ) {
-    return null;
+    return review;
   }
 
   const slot = Date.parse(scheduledAt) / 1000;
   if (
     slot % heartbeat_interval_seconds !== 0 ||
-    metadata.execution_key !== `heartbeat:${source_agent_id}:${heartbeat_interval_seconds}:${slot}` ||
+    metadata.execution_key !== `heartbeat:${agentId}:${heartbeat_interval_seconds}:${slot}` ||
     Date.parse(expiresAt) / 1000 <= slot
   ) {
-    return null;
+    return review;
   }
 
   return {
-    companyId: company_id,
-    agentId: source_agent_id,
-    scheduledAt,
-    intervalSeconds: heartbeat_interval_seconds,
-    costCeilingUsd,
-    expiresAt,
-    intentHash,
+    ...review,
+    evidence: {
+      scheduledAt,
+      intervalSeconds: heartbeat_interval_seconds,
+      costCeilingUsd,
+      expiresAt,
+      intentHash,
+    },
   };
 }
