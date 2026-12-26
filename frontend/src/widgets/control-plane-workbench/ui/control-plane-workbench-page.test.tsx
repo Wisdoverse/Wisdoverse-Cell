@@ -405,6 +405,31 @@ describe("ControlPlaneWorkbenchPage", () => {
     });
   });
 
+  it("opts a new work item into approval and resets the option after creation", async () => {
+    const user = userEvent.setup();
+    const state = buildWorkbenchState();
+    useControlPlaneWorkbenchMock.mockReturnValue(state);
+
+    render(<ControlPlaneWorkbenchPage />, englishMessages);
+
+    await user.click(screen.getByRole("button", { name: "New Work" }));
+    const label = "Require human approval for all executions";
+    const checkbox = screen.getByRole("checkbox", { name: label });
+    expect(checkbox).not.toBeChecked();
+    await user.click(checkbox);
+    await user.type(screen.getByRole("textbox", { name: "Work item title" }), "Review this work");
+    await user.click(screen.getByRole("button", { name: "Create", exact: true }));
+
+    expect(state.createWorkItem).toHaveBeenCalledExactlyOnceWith({
+      title: "Review this work",
+      description: "",
+      owner_agent_id: "dev-agent",
+      approval_required: true,
+    });
+    await user.click(screen.getByRole("button", { name: "New Work" }));
+    expect(screen.getByRole("checkbox", { name: label })).not.toBeChecked();
+  });
+
   it("lets operators update work item status and ownership", async () => {
     const user = userEvent.setup();
     const state = buildWorkbenchState();
