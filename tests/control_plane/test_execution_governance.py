@@ -15,6 +15,7 @@ import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from functools import partial
 from pathlib import Path
 from uuid import uuid4
@@ -23,7 +24,7 @@ import pytest
 import pytest_asyncio
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient, MockTransport, Request, Response
-from sqlalchemy import select, text
+from sqlalchemy import event, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
@@ -33,6 +34,8 @@ from shared.control_plane.agent_registry_use_cases import update_agent_status_wi
 from shared.control_plane.agent_runner import AgentWakeupError, ControlPlaneAgentRunner
 from shared.control_plane.api import create_control_plane_router
 from shared.control_plane.approval_gate import ApprovalGate
+from shared.control_plane.budget_guard import BudgetGuard
+from shared.control_plane.budget_guard_store import SqlAlchemyControlPlaneBudgetGuardStore
 from shared.control_plane.domain.agent_wakeup_adapter import (
     SCHEDULED_HEARTBEAT,
     heartbeat_slot,
@@ -68,6 +71,7 @@ from shared.control_plane.tables import (
     AgentRunTable,
     ApprovalRequestTable,
     BudgetPolicyTable,
+    BudgetUsageTable,
     CompanyContextTable,
     control_plane_metadata,
 )
@@ -983,6 +987,301 @@ async def test_budget_window_ignores_prior_period_usage_for_current_reservation(
             budget_id=BudgetPolicyId(policy.budget_id),
         )
         assert sorted(item.cost_usd for item in usage) == [0.5, 5.0]
+
+
+_exact_budget_cases = pytest.mark.parametrize(
+    ("charges", "limit", "ceiling", "held", "allowed"),
+    [
+        pytest.param((0.1, 0.2), 0.4, 0.1, 0, True, id="decimal-equality"),
+        pytest.param((0.1, 0.2, 0.3), 0.7, 0.1, 0, True, id="forward-equality"),
+        pytest.param((0.3, 0.2, 0.1), 0.7, 0.1, 0, True, id="reverse-equality"),
+        pytest.param((0.01,) * 13, 0.22999999999999998, 0.1, 0, False, id="tiny-overrun"),
+        pytest.param((0.01,) * 13, 0.23000000000000004, 0.1, 0, True, id="tiny-headroom"),
+        pytest.param((0.0000004,), 0.0000024, 0.000001, 0.000001, True, id="fine-usage-equality"),
+        pytest.param(
+            (0.0000004,), 0.0000023999999999999995, 0.000001, 0.000001, False,
+            id="fine-usage-overrun",
+        ),
+        pytest.param((0.9, 5e-324), 1.0, 0.1, 0, False, id="subnormal-overrun"),
+    ],
+)
+
+
+async def _assert_exact_budget_claim(
+    factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    charges: tuple[float, ...],
+    limit: float,
+    ceiling: float,
+    held: float,
+    allowed: bool,
+) -> None:
+    company_id = "cmp_exec_exact_budget"
+    actor_id = "human:operator"
+    agent_id, claim_key = "exact-budget-runner", "exact-budget-claim"
+    command = [sys.executable, "-c", "pass"]
+    dispatches = 0
+
+    async def execute(*args, **kwargs):
+        nonlocal dispatches
+        dispatches += 1
+        return {"summary": "Budget test", "cost_usd": ceiling}
+
+    monkeypatch.setattr(ControlPlaneAgentRunner, "_execute_adapter", execute)
+    async with factory() as session:
+        stores = ControlPlaneStores(session)
+        agent, _ = await _seed_agent(
+            session, company_id=company_id, agent_id=agent_id, command=command, ceiling=ceiling,
+        )
+        # The target passes this policy before it reaches the company limit.
+        agent_policy = await stores.budgets.create_budget_policy(
+            BudgetPolicy(
+                budget_id="budget_exact_agent", company_id=company_id, scope=BudgetScope.AGENT,
+                scope_id=agent_id, period=BudgetPeriod.MONTHLY, limit_usd=1,
+            )
+        )
+        company_policy = await stores.budgets.create_budget_policy(
+            BudgetPolicy(
+                budget_id="budget_exact_company", company_id=company_id, scope=BudgetScope.COMPANY,
+                period=BudgetPeriod.MONTHLY, limit_usd=limit,
+            )
+        )
+        await stores.budgets.record_budget_usage(
+            BudgetUsage(
+                company_id=company_id, budget_id=company_policy.budget_id, cost_usd=1,
+                model="tool:prior-period", created_at=datetime.now(UTC) - timedelta(days=32),
+            )
+        )
+        guard = BudgetGuard(SqlAlchemyControlPlaneBudgetGuardStore(session))
+        for cost in charges:
+            await guard.record_usage(
+                company_id=company_id, budget_id=company_policy.budget_id,
+                cost_usd=cost, model="tool:budget-test",
+            )
+        if held:
+            holder, _ = await _seed_agent(
+                session, company_id=company_id, agent_id="reserve-holder",
+                command=command, ceiling=held,
+            )
+            await SqlAlchemyExecutionGovernanceStore(session).claim(
+                holder, run_id="run_budget_holder", payload={}, work_item_id=None, goal_id=None,
+                actor_id=actor_id, idempotency_key="reserve-holder",
+            )
+        await session.commit()
+
+        runner = ControlPlaneAgentRunner(stores.agent_operations)
+        if allowed:
+            first = await runner.wake(agent, actor_id=actor_id, idempotency_key=claim_key)
+            await session.commit()
+            replay = await runner.wake(agent, actor_id=actor_id, idempotency_key=claim_key)
+            assert (replay.run_id, replay.output) == (first.run_id, first.output)
+        else:
+            with pytest.raises(AgentWakeupError, match="execution_budget_exceeded") as denial:
+                await runner.wake(agent, actor_id=actor_id, idempotency_key=claim_key)
+            assert denial.value.status_code == 403
+    assert dispatches == int(allowed)
+
+    async with factory() as session:
+        stores = ControlPlaneStores(session)
+        execution_id = execution_identifier(company_id, claim_key)
+        lease = await session.get(ExecutionLeaseTable, execution_id)
+        reservations = await session.scalars(
+            select(ExecutionReservationTable).where(
+                ExecutionReservationTable.execution_id == execution_id,
+            )
+        )
+        target_reservations = {row.budget_id: (row.amount_usd, row.state) for row in reservations}
+        runs = await stores.agent_runs.list_agent_runs(company_id=company_id, agent_id=agent_id)
+        (audit,) = await stores.audit_events.list_audit_events(
+            company_id=company_id, target_type="execution", target_id=f"agent:{agent_id}",
+        )
+        if allowed:
+            assert lease is not None and lease.state == "succeeded"
+            assert [(run.run_id, run.status) for run in runs] == [(lease.run_id, "succeeded")]
+            assert target_reservations == dict.fromkeys(
+                (agent_policy.budget_id, company_policy.budget_id),
+                (Decimal(str(ceiling)), "settled"),
+            )
+            assert audit.action == "execution.claimed"
+        else:
+            assert lease is None and not target_reservations and not runs
+            assert audit.action == "execution.denied"
+            assert audit.detail == {"reason": "execution_budget_exceeded", "external_dispatch": False}
+        if held:
+            holder_id = execution_identifier(company_id, "reserve-holder")
+            reservation = await session.get(
+                ExecutionReservationTable, (holder_id, company_policy.budget_id),
+            )
+            assert reservation is not None
+            assert (reservation.amount_usd, reservation.state) == (Decimal(str(held)), "reserved")
+
+
+@pytest.mark.asyncio
+@_exact_budget_cases
+async def test_sqlite_budget_claim_uses_exact_decimal_sum(
+    execution_session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    charges: tuple[float, ...],
+    limit: float,
+    ceiling: float,
+    held: float,
+    allowed: bool,
+) -> None:
+    await _assert_exact_budget_claim(
+        execution_session_factory, monkeypatch, charges, limit, ceiling, held, allowed,
+    )
+
+
+@pytest.mark.asyncio
+@_exact_budget_cases
+async def test_postgres_budget_claim_uses_exact_decimal_sum(
+    monkeypatch: pytest.MonkeyPatch,
+    charges: tuple[float, ...],
+    limit: float,
+    ceiling: float,
+    held: float,
+    allowed: bool,
+) -> None:
+    async with _postgres_schema_factory("test_exact_budget") as factory:
+        await _assert_exact_budget_claim(factory, monkeypatch, charges, limit, ceiling, held, allowed)
+
+
+async def _assert_budget_windows_and_denial_order(
+    factory: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    now = datetime(2040, 5, 17, 12, 34, 56, tzinfo=UTC)
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz)
+
+    monkeypatch.setattr("shared.control_plane.execution_store.datetime", FrozenDateTime)
+    monkeypatch.setattr("shared.control_plane.approval_gate.datetime", FrozenDateTime)
+    company_id = CompanyId("cmp_exec_budget_batches")
+    agent_id, claim_key = "budget-window-runner", "budget-window-claim"
+    execution_id = execution_identifier(company_id, claim_key)
+    marker = tmp_path / "dispatches.txt"
+    _enable_process(monkeypatch, agent_id)
+    async with factory() as session:
+        stores = ControlPlaneStores(session)
+        agent, work = await _seed_agent(
+            session, company_id=company_id, agent_id=agent_id,
+            command=_append_marker_command(str(marker)), ceiling=0.5, approval_required=True,
+        )
+        assert work is not None
+        # Seed duplicate scopes to exercise the stored policy batch boundary.
+        policies = [
+            BudgetPolicyTable(
+                budget_id=f"budget_window_{index:03d}", company_id=company_id,
+                scope="company", period="daily", limit_usd=1,
+            )
+            for index in range(513)
+        ]
+        session.add_all(reversed(policies))
+        await session.flush()
+        windows = [
+            ("daily", datetime(2040, 5, 17, tzinfo=UTC)),
+            ("monthly", datetime(2040, 5, 1, tzinfo=UTC)),
+            ("quarterly", datetime(2040, 4, 1, tzinfo=UTC)),
+            ("total", datetime(1970, 1, 1, tzinfo=UTC)),
+        ]
+        for policy, (period, start) in zip(policies[-4:], windows, strict=True):
+            policy.period = period
+            for cost, created_at in ((0.5, start), (2, start - timedelta(microseconds=1))):
+                await stores.budgets.record_budget_usage(
+                    BudgetUsage(
+                        company_id=company_id, budget_id=policy.budget_id, cost_usd=cost,
+                        model="window-edge", created_at=created_at,
+                    )
+                )
+        wake = partial(
+            ControlPlaneAgentRunner(stores.agent_operations).wake, agent,
+            actor_id="human:operator", work_item_id=work.work_item_id, idempotency_key=claim_key,
+        )
+        with pytest.raises(AgentWakeupError, match="execution_approval_required"):
+            await wake()
+        (approval,) = await stores.approvals.list_approvals(company_id=company_id)
+        await ApprovalGate(stores.approvals).approve(approval.approval_id, resolved_by="human:board")
+        approved = await stores.approvals.get_approval(approval.approval_id)
+        assert approved is not None and approved.status == ApprovalStatus.APPROVED
+
+        async def expect_denial(reason: str) -> None:
+            with pytest.raises(AgentWakeupError, match=f"^{reason}$"):
+                await wake()
+            assert await session.get(ExecutionLeaseTable, execution_id) is None
+            assert await session.scalar(select(ExecutionReservationTable).limit(1)) is None
+            assert not await stores.agent_runs.list_agent_runs(company_id=company_id, agent_id=agent_id)
+            assert await stores.approvals.list_approvals(company_id=company_id) == [approved]
+
+        for policy in policies[-4:]:
+            policy.limit_usd = 0.75
+            await expect_denial("execution_budget_exceeded")
+            policy.limit_usd = 1
+
+        # The total policy starts the second batch.
+        monthly, quarterly, total = policies[-3:]
+        total.model_allowlist = ["different-model"]
+        total.period = "unsupported"
+        await expect_denial("execution_model_not_allowed")
+        quarterly.limit_usd = 0.75
+        await expect_denial("execution_budget_exceeded")
+        quarterly.limit_usd = 1
+        quarterly.period = "unsupported"
+        await expect_denial("unsupported_budget_period")
+        monthly.limit_usd = 0.75
+        await expect_denial("execution_budget_exceeded")
+        monthly.limit_usd = 1
+        quarterly.period = "quarterly"
+        total.model_allowlist = []
+        await expect_denial("unsupported_budget_period")
+        total.period = "total"
+
+        assert not marker.exists()
+        grouped_reads = dict.fromkeys(
+            (BudgetUsageTable.__tablename__, ExecutionReservationTable.__tablename__), 0,
+        )
+
+        def count_grouped_reads(_conn, _cursor, statement, _params, _context, _executemany):
+            if "GROUP BY" in statement:
+                for table in grouped_reads:
+                    if table in statement:
+                        grouped_reads[table] += 1
+
+        connection = (await session.connection()).sync_connection
+        event.listen(connection, "before_cursor_execute", count_grouped_reads)
+        try:
+            result = await wake()
+        finally:
+            event.remove(connection, "before_cursor_execute", count_grouped_reads)
+
+        assert list(grouped_reads.values()) == [2, 2]
+        assert marker.read_text(encoding="utf-8").splitlines() == ["effect"]
+        reservation_ids = await session.scalars(
+            select(ExecutionReservationTable.budget_id)
+            .where(ExecutionReservationTable.execution_id == execution_id)
+        )
+        assert set(reservation_ids) == {policy.budget_id for policy in policies}
+        consumed = await stores.approvals.get_approval(approval.approval_id)
+        assert consumed is not None and consumed.run_id == result.run_id
+        assert consumed.metadata["consumed_execution_id"] == execution_id
+
+
+@pytest.mark.asyncio
+async def test_sqlite_budget_claim_checks_windows_and_denial_order(
+    execution_session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    await _assert_budget_windows_and_denial_order(execution_session_factory, monkeypatch, tmp_path)
+
+
+@pytest.mark.asyncio
+async def test_postgres_budget_claim_checks_windows_and_denial_order(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    async with _postgres_schema_factory("test_budget_windows") as factory:
+        await _assert_budget_windows_and_denial_order(factory, monkeypatch, tmp_path)
 
 
 @pytest.mark.asyncio

@@ -174,6 +174,9 @@ company operations as well as software delivery.
   require reviewable content before accepting a successful v1 executor result.
   The same check applies when closing work with a historical acceptance.
   Operators still judge the quality of the submitted evidence.
+- [Execution budget checks](../evidence/control-plane-command-connections.md#execution-budget-totals)
+  include current-period charges and every active reservation.
+  At the exact limit, changing the order of charges preserves the decision.
 - The [native Chromium case](../../frontend/e2e/native-requirement-intake-real-api.spec.ts)
   confirms a requirement, resolves the linked human WBS approval, starts a
   budgeted parent run, inspects the exact released children's evidence,
