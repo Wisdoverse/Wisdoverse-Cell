@@ -6,6 +6,8 @@ import type { CompanyKnowledgeRecord } from "@/features/company-knowledge";
 import { CompanyGovernancePage } from "./company-governance-page";
 
 const knowledgePath = "/api/operator/control-plane/knowledge";
+const readerA = { company_id: "company-a", display_name: "Analyst", agent_id: "analyst-east", role_id: "reader-a" };
+const readerB = { ...readerA, agent_id: "analyst-west", role_id: "reader-b" };
 const recordA: CompanyKnowledgeRecord = {
   knowledge_id: "knowledge-a",
   company_id: "company-a",
@@ -21,6 +23,14 @@ const recordA: CompanyKnowledgeRecord = {
   deleted_by_actor_id: null,
 };
 const sourceUri = "https://example.test/artifact-a";
+
+function readerRolesResponse(...agents: (typeof readerA)[]) {
+  return Response.json({ agents, total: agents.length });
+}
+
+function loadReaderRoles() {
+  fireEvent.click(screen.getByRole("button", { name: "loadReaderRoles" }));
+}
 
 function readResponse(knowledge = recordA) {
   return Response.json({
@@ -50,6 +60,136 @@ describe("CompanyGovernancePage knowledge", () => {
   });
 
   afterEach(() => vi.unstubAllGlobals());
+
+  it("loads scoped reader choices on request and creates with distinct selected and manual role IDs", async () => {
+    const grantedRoles = ["manual-role", "reader-b", "second-manual-role"];
+    fetchMock.mockResolvedValueOnce(readerRolesResponse(
+      readerA,
+      readerB,
+      { ...readerA, company_id: "company-b", agent_id: "foreign-agent", role_id: "foreign-role" },
+      { ...readerA, agent_id: "multi-agent", role_id: "role-one,role-two" },
+    )).mockResolvedValueOnce(Response.json({ ...recordA, reader_role_ids: grantedRoles }));
+    const roles = screen.getByRole("textbox", { name: "readerRoles" });
+    fireEvent.change(screen.getByLabelText("sourceArtifact"), { target: { value: recordA.source_artifact_id } });
+    fireEvent.change(roles, { target: { value: "manual-role" } });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(screen.queryAllByRole("checkbox", { name: /Analyst/ })).toHaveLength(0);
+
+    loadReaderRoles();
+
+    const east = await screen.findByRole("checkbox", { name: /(?=.*Analyst)(?=.*analyst-east)(?=.*reader-a)/ });
+    const west = screen.getByRole("checkbox", { name: /(?=.*Analyst)(?=.*analyst-west)(?=.*reader-b)/ });
+    expect(screen.getAllByRole("checkbox", { name: /Analyst/ })).toHaveLength(2);
+    expect(east).not.toBeChecked();
+    expect(west).not.toBeChecked();
+    expect(roles).toHaveValue("manual-role");
+    fireEvent.click(east);
+    fireEvent.click(west);
+    fireEvent.click(east);
+    expect(east).not.toBeChecked();
+    expect(west).toBeChecked();
+    const [url, options] = fetchMock.mock.calls[0]!;
+    const request = new URL(String(url), "http://localhost");
+    expect(request.pathname).toBe("/api/operator/control-plane/agents");
+    expect(options?.method ?? "GET").toBe("GET");
+    expect(request.searchParams.get("company_id")).toBe("company-a");
+    expect(request.searchParams.get("limit")).toBe("500");
+
+    const selectedIds = (roles as HTMLInputElement).value.split(",").map((id) => id.trim());
+    expect(selectedIds.sort()).toEqual(["manual-role", "reader-b"]);
+    fireEvent.change(roles, { target: { value: "manual-role, reader-b, second-manual-role, manual-role, reader-b" } });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "create" }));
+
+    expect(await screen.findByText(recordA.knowledge_id)).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenLastCalledWith(knowledgePath, expect.objectContaining({ method: "POST" }));
+    const payload = JSON.parse(String(fetchMock.mock.lastCall?.[1]?.body));
+    expect(payload.company_id).toBe("company-a");
+    expect(payload.reader_role_ids.sort()).toEqual(grantedRoles);
+  });
+
+  it("preserves unlisted reader IDs and the reviewed version when revising access", async () => {
+    const original = { ...recordA, reader_role_ids: ["reader-a", "unlisted-role"], version: 7 };
+    const revised = { ...original, reader_role_ids: ["unlisted-role", "reader-b"], version: 8 };
+    fetchMock.mockResolvedValueOnce(readResponse(original))
+      .mockResolvedValueOnce(readerRolesResponse(readerA, readerB))
+      .mockResolvedValueOnce(Response.json(revised));
+    readKnowledge(original.knowledge_id);
+    await screen.findByText(original.knowledge_id);
+    loadReaderRoles();
+
+    const existing = await screen.findByRole("checkbox", { name: /reader-a/ });
+    expect(existing).toBeChecked();
+    fireEvent.click(existing);
+    fireEvent.click(screen.getByRole("checkbox", { name: /reader-b/ }));
+    fireEvent.click(screen.getByRole("button", { name: "reviseAccess" }));
+
+    expect(await within(screen.getByLabelText("record")).findByText("8")).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      `${knowledgePath}/${original.knowledge_id}/publish`,
+      expect.objectContaining({ method: "POST" }),
+    );
+    const payload = JSON.parse(String(fetchMock.mock.lastCall?.[1]?.body));
+    expect(payload).toMatchObject({
+      company_id: "company-a",
+      expected_version: 7,
+    });
+    expect(payload.reader_role_ids.sort()).toEqual(["reader-b", "unlisted-role"]);
+  });
+
+  it("ignores a late reader lookup after an explicit lookup for the new company", async () => {
+    const pending = Promise.withResolvers<Response>();
+    fetchMock.mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(readerRolesResponse({ ...readerB, company_id: "company-b" }));
+    loadReaderRoles();
+    fireEvent.change(screen.getByLabelText("companyId"), { target: { value: "company-b" } });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const roles = screen.getByRole("textbox", { name: "readerRoles" });
+    fireEvent.change(roles, { target: { value: "manual-company-b" } });
+    loadReaderRoles();
+    await screen.findByRole("checkbox", { name: /reader-b/ });
+    const request = new URL(String(fetchMock.mock.lastCall?.[0]), "http://localhost");
+    expect(request.searchParams.get("company_id")).toBe("company-b");
+
+    await act(async () => pending.resolve(readerRolesResponse(readerA)));
+
+    expect(screen.getAllByRole("checkbox", { name: /Analyst/ })).toEqual([screen.getByRole("checkbox", { name: /reader-b/ })]);
+    expect(roles).toHaveValue("manual-company-b");
+  });
+
+  it("preserves manual creation when the reader lookup is unavailable", async () => {
+    fetchMock.mockResolvedValueOnce(Response.json({ detail: "Not found" }, { status: 404 }))
+      .mockResolvedValueOnce(Response.json({ ...recordA, reader_role_ids: ["manual-role"] }));
+    fireEvent.change(screen.getByLabelText("sourceArtifact"), { target: { value: recordA.source_artifact_id } });
+    fireEvent.change(screen.getByRole("textbox", { name: "readerRoles" }), { target: { value: "manual-role" } });
+
+    await act(async () => loadReaderRoles());
+
+    expect(screen.getByRole("textbox", { name: "readerRoles" })).toHaveValue("manual-role");
+    expect(screen.queryAllByRole("checkbox", { name: /Analyst/ })).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "create" }));
+    expect(await screen.findByText(recordA.knowledge_id)).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenLastCalledWith(knowledgePath, expect.objectContaining({ method: "POST" }));
+    expect(JSON.parse(String(fetchMock.mock.lastCall?.[1]?.body))).toMatchObject({
+      company_id: "company-a",
+      source_artifact_id: recordA.source_artifact_id,
+      reader_role_ids: ["manual-role"],
+    });
+  });
+
+  it("marks a 500-row reader lookup as partial and keeps the returned choices usable", async () => {
+    const foreignRoles = Array.from({ length: 499 }, (_, index) => ({
+      ...readerB, company_id: "company-b", agent_id: `agent-${index}`, role_id: `foreign-${index}`,
+    }));
+    fetchMock.mockResolvedValueOnce(readerRolesResponse(readerA, ...foreignRoles));
+    loadReaderRoles();
+
+    expect(await screen.findByText("readerRolesPartial")).toBeInTheDocument();
+    const choice = screen.getByRole("checkbox", { name: /reader-a/ });
+    fireEvent.click(choice);
+    expect(choice).toBeChecked();
+    expect(screen.getByRole("textbox", { name: "readerRoles" })).toHaveValue("reader-a");
+  });
 
   it("requires a fresh deletion review and clears the old source link after creating another record", async () => {
     const recordB = { ...recordA, knowledge_id: "knowledge-b", source_artifact_id: "artifact-b" };
