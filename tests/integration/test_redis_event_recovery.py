@@ -103,6 +103,67 @@ async def test_subscriber_reclaims_past_a_full_scan_of_live_entries(bus, monkeyp
         ]
 
 
+@pytest.mark.parametrize("stream_sizes", [(3,), (2, 1)], ids=["one-stream", "two-streams"])
+@pytest.mark.parametrize("claim_count", [1, 3])
+@pytest.mark.parametrize("yield_count", [1, 2])
+async def test_interrupted_reclaim_keeps_unyielded_entries_eligible(
+    bus, monkeypatch, stream_sizes, claim_count, yield_count
+):
+    claim_idle_ms = 30_000
+    monkeypatch.setattr(settings, "event_bus_pending_claim_idle_ms", claim_idle_ms)
+    monkeypatch.setattr(settings, "event_bus_pending_claim_count", claim_count)
+    monkeypatch.setattr(bus, "_consumer_name", lambda: "interrupted")
+    redis = bus._redis
+    event_types = [INPUT, RESULT][: len(stream_sizes)]
+    seeded = {}
+    for event_type, size in zip(event_types, stream_sizes, strict=True):
+        stream = bus._get_stream_key(event_type)
+        await bus._ensure_consumer_group(stream, GROUP)
+        events = [
+            Event.create(event_type=event_type, source_agent="test", payload={})
+            for _ in range(size)
+        ]
+        for event in events:
+            assert await bus.publish(event) is True
+        [(_, rows)] = await redis.xreadgroup(GROUP, "original", {stream: ">"}, count=size)
+        message_ids = [message_id for message_id, _ in rows]
+        aged = await redis.xclaim(
+            stream, GROUP, "original", 0, message_ids, idle=claim_idle_ms, justid=True
+        )
+        assert aged == message_ids
+        seeded[stream] = dict(zip(message_ids, events, strict=True))
+
+    async with aclosing(bus.subscribe(event_types, group=GROUP)) as subscriber:
+        yielded = [await asyncio.wait_for(anext(subscriber), timeout=3) for _ in range(yield_count)]
+
+    untouched = []
+    for stream, events in seeded.items():
+        pending = {
+            entry["message_id"]: entry
+            for entry in await redis.xpending_range(stream, GROUP, "-", "+", count=3)
+        }
+        assert set(pending) == {
+            message_id for message_id, event in events.items() if event not in yielded[:-1]
+        }
+        for message_id, event in events.items():
+            if event == yielded[-1]:
+                assert pending[message_id]["time_since_delivered"] < claim_idle_ms
+            elif event not in yielded:
+                entry = pending[message_id]
+                assert (entry["consumer"], entry["times_delivered"]) == ("original", 1)
+                assert entry["time_since_delivered"] >= claim_idle_ms
+                untouched.append(event)
+    assert len(untouched) == 3 - yield_count
+
+    replacement = EventBus(redis_url=REDIS_URL, queue_prefix=bus.queue_prefix)
+    monkeypatch.setattr(replacement, "_consumer_name", lambda: "replacement")
+    try:
+        async with aclosing(replacement.subscribe(event_types, group=GROUP)) as subscriber:
+            assert await asyncio.wait_for(anext(subscriber), timeout=3) in untouched
+    finally:
+        await replacement.disconnect()
+
+
 @pytest.mark.parametrize("malformed", [False, True])
 async def test_dlq_write_failure_is_reclaimed_without_new_messages(bus, monkeypatch, malformed):
     dlq = bus._get_stream_key(EventTypes.DLQ_FAILED)
