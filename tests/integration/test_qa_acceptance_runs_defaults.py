@@ -1,19 +1,11 @@
-"""Regression test for `qa_acceptance_runs` JSONB server defaults.
+"""Regression tests for the `qa_acceptance_runs` JSONB server defaults.
 
-The bug: `files_changed` and `notification_summary` were NOT NULL but had
-no server defaults; the SQLAlchemy model declared defaults that only fire
-when the column is in the insert value list. Migration
-`20260517_qa_acceptance_runs_defaults` added Postgres-side defaults.
+Migration `20260517_qa_acceptance_runs_defaults` added defaults for
+`files_changed` and `notification_summary`.
+Raw SQL inserts check that omitted columns use their defaults and explicit
+values survive a commit.
 
-This test exercises the exact scenario that previously broke production
-inserts: open a session, INSERT with the JSONB columns omitted, and read
-the row back. Without the migration the insert would raise
-NotNullViolation; with it the row gets ``[]`` and ``{}``.
-
-Precondition: ``alembic upgrade head`` against the test database. The
-migration CI job runs these checks after the migration round trip and the
-owner fixtures. Locally, run ``make migration-test`` or ``alembic upgrade head``
-before this file.
+Run ``make migration-test`` before running this file.
 """
 
 from __future__ import annotations
@@ -21,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import uuid
+from itertools import product
 
 import pytest
 import sqlalchemy as sa
@@ -49,55 +42,59 @@ async def _ensure_table(engine, table: str) -> None:
 
 
 async def test_insert_with_omitted_jsonb_columns_uses_server_defaults():
-    """INSERT omitting files_changed + notification_summary must succeed."""
+    """Check all combinations of omitted and supplied JSONB columns."""
     engine = create_async_engine(_test_database_url())
     try:
         await _ensure_table(engine, "qa_acceptance_runs")
 
-        run_id = f"run_test_{uuid.uuid4().hex[:12]}"
-        async with engine.begin() as conn:
-            await conn.execute(
-                sa.text(
-                    """
-                    INSERT INTO public.qa_acceptance_runs (
-                        id, agent_name, target_path, trigger, level,
-                        l0_status, l1_status, l2_status,
-                        total_checks, l0_failure_count, l1_warning_count,
-                        duration_seconds, runner_exit_code,
-                        raw_report, created_at
-                    ) VALUES (
-                        :id, 'qa-agent', '/tmp/regression-probe', 'manual', 'l0',
-                        'PASS', 'PASS', 'PASS', 0, 0, 0,
-                        0.0, 0,
-                        '{}'::jsonb, NOW()
-                    )
-                    """
-                ),
-                {"id": run_id},
-            )
+        for include_files, include_summary in product((False, True), repeat=2):
+            run_id = f"run_test_{uuid.uuid4().hex[:12]}"
+            supplied = {}
+            if include_files:
+                supplied["files_changed"] = ["src/changed.py"]
+            if include_summary:
+                supplied["notification_summary"] = {"sent": True, "count": 1}
+            columns = "".join(f", {column}" for column in supplied)
+            values = "".join(f", CAST(:{column} AS jsonb)" for column in supplied)
+            params = {
+                "id": run_id,
+                **{column: json.dumps(value) for column, value in supplied.items()},
+            }
 
-        async with engine.connect() as conn:
-            files_changed, notification_summary = (
+            async with engine.begin() as conn:
                 await conn.execute(
                     sa.text(
-                        "SELECT files_changed, notification_summary "
-                        "FROM public.qa_acceptance_runs WHERE id = :id"
+                        f"""
+                        INSERT INTO public.qa_acceptance_runs (
+                            id, agent_name, target_path, trigger, level,
+                            l0_status, l1_status, l2_status,
+                            total_checks, l0_failure_count, l1_warning_count,
+                            duration_seconds, runner_exit_code,
+                            raw_report, created_at{columns}
+                        ) VALUES (
+                            :id, 'qa-agent', '/tmp/regression-probe', 'manual', 'l0',
+                            'PASS', 'PASS', 'PASS', 0, 0, 0,
+                            0.0, 0,
+                            '{{}}'::jsonb, NOW(){values}
+                        )
+                        """
+                    ),
+                    params,
+                )
+
+            async with engine.begin() as conn:
+                result = await conn.execute(
+                    sa.text(
+                        "DELETE FROM public.qa_acceptance_runs WHERE id = :id "
+                        "RETURNING files_changed::text, notification_summary::text"
                     ),
                     {"id": run_id},
                 )
-            ).one()
 
-        if isinstance(files_changed, str):
-            files_changed = json.loads(files_changed)
-        if isinstance(notification_summary, str):
-            notification_summary = json.loads(notification_summary)
-        assert files_changed == []
-        assert notification_summary == {}
-
-        async with engine.begin() as conn:
-            await conn.execute(
-                sa.text("DELETE FROM public.qa_acceptance_runs WHERE id = :id"),
-                {"id": run_id},
+            files_changed, notification_summary = result.one()
+            assert json.loads(files_changed) == supplied.get("files_changed", []), supplied
+            assert json.loads(notification_summary) == supplied.get("notification_summary", {}), (
+                supplied
             )
     finally:
         await engine.dispose()
