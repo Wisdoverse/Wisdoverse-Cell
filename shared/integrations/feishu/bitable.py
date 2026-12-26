@@ -11,7 +11,8 @@ from shared.config import settings
 from shared.core.integration_ports import BitableCreateRejected
 from shared.utils.logger import get_logger
 
-from .client import _prepare_sdk, get_feishu_client
+from .client import _check_response, _http_status, _prepare_sdk, _provider_code, get_feishu_client
+from .errors import FeishuAPIError
 
 logger = get_logger("feishu.bitable")
 _CREATE_REJECTION_CODES = {
@@ -33,10 +34,6 @@ class BitableService:
         domain = get_feishu_client().base_url.removesuffix("/open-apis")
         return hashlib.sha256(json.dumps([domain, self.app_token, self.table_id]).encode()).hexdigest()
 
-    @property
-    def _sdk(self):
-        return get_feishu_client()._sdk
-
     async def list_tables(self, app_token: str | None = None) -> list[dict]:
         """List all tables in a Bitable app."""
         await _prepare_sdk()
@@ -44,9 +41,9 @@ class BitableService:
 
         token = app_token or self.app_token
         req = ListAppTableRequest.builder().app_token(token).build()
-        resp = await self._sdk.bitable.v1.app_table.alist(req)
-        if not resp.success():
-            raise Exception(f"list_tables failed: {resp.msg}")
+        client = get_feishu_client()
+        resp = await client._call(client._sdk.bitable.v1.app_table.alist, req, "list_tables")
+        _check_response(resp, "list_tables")
         return [
             {"table_id": t.table_id, "name": t.name}
             for t in (resp.data.items or [])
@@ -78,9 +75,11 @@ class BitableService:
         if filter_expr:
             builder.filter(filter_expr)
 
-        resp = await self._sdk.bitable.v1.app_table_record.alist(builder.build())
-        if not resp.success():
-            raise Exception(f"list_records failed: {resp.msg}")
+        client = get_feishu_client()
+        resp = await client._call(
+            client._sdk.bitable.v1.app_table_record.alist, builder.build(), "list_records"
+        )
+        _check_response(resp, "list_records")
 
         items = []
         for record in resp.data.items or []:
@@ -116,12 +115,17 @@ class BitableService:
             .request_body(AppTableRecord.builder().fields(fields).build())
             .build()
         )
-        resp = await self._sdk.bitable.v1.app_table_record.acreate(req)
-        if not resp.success():
-            if resp.raw.status_code in (200, 400, 403, 404) and resp.code in _CREATE_REJECTION_CODES:
-                raise BitableCreateRejected(f"create_record failed: provider rejected with code {resp.code}")
-            raise Exception(f"create_record failed: {resp.msg}")
-        return resp.data.record.record_id
+        client = get_feishu_client()
+        resp = await client._call(client._sdk.bitable.v1.app_table_record.acreate, req, "create_record")
+        code = _provider_code(resp)
+        if code in _CREATE_REJECTION_CODES and _http_status(resp) in (200, 400, 403, 404):
+            raise BitableCreateRejected(f"create_record failed: provider rejected with code {code}")
+        _check_response(resp, "create_record")
+        record = getattr(getattr(resp, "data", None), "record", None)
+        record_id = getattr(record, "record_id", None)
+        if not isinstance(record_id, str) or not record_id.strip():
+            raise FeishuAPIError(message="create_record failed: missing or invalid record ID")
+        return record_id
 
     async def update_record(
         self,
@@ -145,9 +149,9 @@ class BitableService:
             .request_body(AppTableRecord.builder().fields(fields).build())
             .build()
         )
-        resp = await self._sdk.bitable.v1.app_table_record.aupdate(req)
-        if not resp.success():
-            raise Exception(f"update_record failed: {resp.msg}")
+        client = get_feishu_client()
+        resp = await client._call(client._sdk.bitable.v1.app_table_record.aupdate, req, "update_record")
+        _check_response(resp, "update_record")
         return True
 
     async def list_all_records(
@@ -190,9 +194,9 @@ class BitableService:
             .table_id(tid)
             .build()
         )
-        resp = await self._sdk.bitable.v1.app_table_field.alist(req)
-        if not resp.success():
-            raise Exception(f"list_fields failed: {resp.msg}")
+        client = get_feishu_client()
+        resp = await client._call(client._sdk.bitable.v1.app_table_field.alist, req, "list_fields")
+        _check_response(resp, "list_fields")
         return [
             {"field_id": f.field_id, "field_name": f.field_name, "type": f.type}
             for f in (resp.data.items or [])
@@ -224,9 +228,9 @@ class BitableService:
             )
             .build()
         )
-        resp = await self._sdk.bitable.v1.app_table_field.acreate(req)
-        if not resp.success():
-            raise Exception(f"create_field failed: {resp.msg}")
+        client = get_feishu_client()
+        resp = await client._call(client._sdk.bitable.v1.app_table_field.acreate, req, "create_field")
+        _check_response(resp, "create_field")
         return {
             "field_id": resp.data.field.field_id,
             "field_name": resp.data.field.field_name,

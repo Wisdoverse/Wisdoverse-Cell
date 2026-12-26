@@ -2,7 +2,7 @@
 FeishuClient - Feishu API client.
 
 Responsibilities:
-1. Manage API calls through the lark-oapi SDK with automatic token handling.
+1. Manage API calls through the lark-oapi SDK with explicit tenant tokens.
 2. Verify request signatures.
 3. Wrap Feishu API calls.
 """
@@ -12,6 +12,7 @@ import hmac
 import json
 from functools import cached_property
 from importlib import import_module
+from time import monotonic_ns
 from typing import Optional
 
 from shared.config import settings
@@ -23,6 +24,8 @@ from .errors import FeishuAPIError, feishu_error_handler
 logger = get_logger("feishu.client")
 
 _sdk_imported = False
+_NANOSECONDS = 1_000_000_000
+_TOKEN_REFRESH_BUFFER = 600 * _NANOSECONDS
 
 
 async def _prepare_sdk() -> None:
@@ -31,6 +34,37 @@ async def _prepare_sdk() -> None:
         # The SDK imports every generated API. Keep the first import off the event loop.
         await asyncio.to_thread(import_module, "lark_oapi")
         _sdk_imported = True
+
+
+def _http_status(response) -> int | None:
+    status = getattr(getattr(response, "raw", None), "status_code", None)
+    return status if type(status) is int else None
+
+
+def _provider_code(response) -> int | None:
+    code = getattr(response, "code", None)
+    return code if type(code) is int else None
+
+
+def _response_succeeded(response) -> bool:
+    status = _http_status(response)
+    return status is not None and 200 <= status < 300 and _provider_code(response) == 0
+
+
+def _check_response(response, operation: str) -> None:
+    if not _response_succeeded(response):
+        raise FeishuAPIError(
+            code=_provider_code(response) or 0,
+            message=f"{operation} failed: Feishu rejected the request",
+        )
+
+
+def _message_id(response, operation: str) -> str:
+    _check_response(response, operation)
+    message_id = getattr(getattr(response, "data", None), "message_id", None)
+    if not isinstance(message_id, str) or not message_id.strip():
+        raise FeishuAPIError(message=f"{operation} failed: missing or invalid message ID")
+    return message_id
 
 
 class FeishuClient:
@@ -52,67 +86,105 @@ class FeishuClient:
         _secret = settings.feishu_app_secret
         self.app_secret = app_secret or (_secret.get_secret_value() if _secret else "")
         self.base_url = base_url or settings.feishu_api_base_url
+        self._tenant_token: tuple[str, int] | None = None
+        self._token_lock = asyncio.Lock()
 
     @cached_property
     def _sdk(self):
         import lark_oapi as lark
 
-        # Extract the SDK domain from base_url by removing the /open-apis suffix.
-        domain = self.base_url.removesuffix("/open-apis")
-
-        return (
-            lark.Client.builder()
-            .app_id(self.app_id)
-            .app_secret(self.app_secret)
-            .domain(domain)
-            .log_level(lark.LogLevel.WARNING)
-            .build()
-        )
+        try:
+            # Omit credentials so an unsigned request cannot fall back to synchronous auth.
+            return (
+                lark.Client.builder()
+                .domain(self.base_url.removesuffix("/open-apis"))
+                .enable_set_token(True)
+                .timeout(30)
+                .log_level(lark.LogLevel.WARNING)
+                .build()
+            )
+        except Exception:
+            raise FeishuAPIError(message="Feishu SDK configuration failed") from None
 
     async def get_access_token(self) -> str:
-        """
-        Get an access token for health checks and credential validation.
+        """Fetch a fresh token to validate credentials."""
+        token, _ = await self._fetch_tenant_token()
+        return token
 
-        The SDK manages token caching and refresh internally. This method calls
-        the auth API explicitly to validate credentials.
-        """
+    async def _fetch_tenant_token(self) -> tuple[str, object]:
+        if not self.app_id or not self.app_secret:
+            raise FeishuAPIError(message="get_access_token: Feishu credentials are missing")
         await _prepare_sdk()
         from lark_oapi.api.auth.v3 import (
             InternalTenantAccessTokenRequest,
             InternalTenantAccessTokenRequestBody,
         )
 
-        request = (
-            InternalTenantAccessTokenRequest.builder()
-            .request_body(
-                InternalTenantAccessTokenRequestBody.builder()
-                .app_id(self.app_id)
-                .app_secret(self.app_secret)
+        try:
+            request = (
+                InternalTenantAccessTokenRequest.builder()
+                .request_body(
+                    InternalTenantAccessTokenRequestBody.builder()
+                    .app_id(self.app_id)
+                    .app_secret(self.app_secret)
+                    .build()
+                )
                 .build()
             )
-            .build()
-        )
-        try:
             response = await self._sdk.auth.v3.tenant_access_token.ainternal(request)
-            if not response.success():
-                raise FeishuAPIError(
-                    code=response.code if isinstance(response.code, int) else 0,
-                    message="get_access_token: Feishu rejected the request",
-                )
+            _check_response(response, "get_access_token")
             token = getattr(response, "tenant_access_token", None)
-            if token is None:
-                # Some SDK versions leave the token only in the raw JSON response.
+            lifetime = getattr(response, "expire", None)
+            if token is None or lifetime is None:
+                # Some SDK versions leave these fields in the raw JSON response.
                 content = getattr(getattr(response, "raw", None), "content", None)
                 if isinstance(content, (str, bytes)):
                     body = json.loads(content)
                     if isinstance(body, dict):
-                        token = body.get("tenant_access_token")
+                        if token is None:
+                            token = body.get("tenant_access_token")
+                        if lifetime is None:
+                            lifetime = body.get("expire")
+        except FeishuAPIError:
+            raise
         except (json.JSONDecodeError, UnicodeDecodeError):
             raise FeishuAPIError(message="get_access_token: invalid Feishu response") from None
+        except Exception:
+            raise FeishuAPIError(message="get_access_token: Feishu request failed") from None
 
         if not isinstance(token, str) or not token or any(char.isspace() for char in token):
             raise FeishuAPIError(message="get_access_token: missing or invalid tenant access token")
-        return token
+        return token, lifetime
+
+    async def _request_option(self):
+        from lark_oapi.core.model import RequestOption
+
+        async with self._token_lock:
+            cached = self._tenant_token
+            started_at = monotonic_ns()
+            if cached and started_at < cached[1]:
+                token = cached[0]
+            else:
+                self._tenant_token = None
+                token, lifetime = await self._fetch_tenant_token()
+                if type(lifetime) is not int or lifetime <= 0:
+                    raise FeishuAPIError(message="get_access_token: invalid tenant token lifetime")
+                now = monotonic_ns()
+                expires_at = started_at + lifetime * _NANOSECONDS
+                if expires_at <= now:
+                    raise FeishuAPIError(message="get_access_token: tenant token expired")
+                refresh_at = expires_at - _TOKEN_REFRESH_BUFFER
+                if now < refresh_at:
+                    self._tenant_token = token, refresh_at
+        return RequestOption.builder().tenant_access_token(token).build()
+
+    async def _call(self, send, request, operation: str):
+        try:
+            return await send(request, await self._request_option())
+        except FeishuAPIError:
+            raise
+        except Exception:
+            raise FeishuAPIError(message=f"{operation} failed: Feishu request failed") from None
 
     def verify_signature(
         self,
@@ -186,14 +258,14 @@ class FeishuClient:
             )
             .build()
         )
-        response = await self._sdk.im.v1.message.acreate(request)
-        self._check_response(response, "send_card")
+        response = await self._call(self._sdk.im.v1.message.acreate, request, "send_card")
+        message_id = _message_id(response, "send_card")
         logger.info(
             "feishu_card_sent",
             receive_id_hash=hash_identifier(receive_id),
-            message_hash=hash_identifier(response.data.message_id),
+            message_hash=hash_identifier(message_id),
         )
-        return response.data.message_id
+        return message_id
 
     @feishu_error_handler("send_message")
     async def send_message(
@@ -233,15 +305,15 @@ class FeishuClient:
             )
             .build()
         )
-        response = await self._sdk.im.v1.message.acreate(request)
-        self._check_response(response, "send_message")
+        response = await self._call(self._sdk.im.v1.message.acreate, request, "send_message")
+        message_id = _message_id(response, "send_message")
         logger.info(
             "feishu_message_sent",
             receive_id_hash=hash_identifier(receive_id),
             msg_type=msg_type,
-            message_hash=hash_identifier(response.data.message_id),
+            message_hash=hash_identifier(message_id),
         )
-        return response.data.message_id
+        return message_id
 
     @feishu_error_handler("update_card")
     async def update_card(
@@ -271,8 +343,8 @@ class FeishuClient:
             )
             .build()
         )
-        response = await self._sdk.im.v1.message.apatch(request)
-        self._check_response(response, "update_card")
+        response = await self._call(self._sdk.im.v1.message.apatch, request, "update_card")
+        _check_response(response, "update_card")
         logger.info("feishu_card_updated", message_hash=hash_identifier(message_id))
         return True
 
@@ -316,9 +388,8 @@ class FeishuClient:
             )
             .build()
         )
-        response = await self._sdk.im.v1.message.areply(request)
-        self._check_response(response, "reply_message")
-        return response.data.message_id
+        response = await self._call(self._sdk.im.v1.message.areply, request, "reply_message")
+        return _message_id(response, "reply_message")
 
     async def add_reaction(self, message_id: str, emoji_type: str = "OnIt") -> bool:
         """
@@ -347,9 +418,9 @@ class FeishuClient:
                 .request_body(body)
                 .build()
             )
-            response = await self._sdk.im.v1.message_reaction.acreate(request)
-            if not response.success():
-                logger.warning("feishu_add_reaction_failed", code=response.code, msg=response.msg)
+            response = await self._call(self._sdk.im.v1.message_reaction.acreate, request, "add_reaction")
+            if not _response_succeeded(response):
+                logger.warning("feishu_add_reaction_failed", code=_provider_code(response))
                 return False
             logger.info(
                 "feishu_reaction_added",
@@ -357,8 +428,8 @@ class FeishuClient:
                 emoji=emoji_type,
             )
             return True
-        except Exception as e:
-            logger.warning("feishu_add_reaction_error", error=str(e))
+        except Exception:
+            logger.warning("feishu_add_reaction_error")
             return False
 
     async def get_user_info(self, open_id: str) -> dict:
@@ -378,11 +449,11 @@ class FeishuClient:
                 .user_id_type("open_id")
                 .build()
             )
-            response = await self._sdk.contact.v3.user.aget(request)
-            if not response.success():
+            response = await self._call(self._sdk.contact.v3.user.aget, request, "get_user_info")
+            if not _response_succeeded(response):
                 logger.warning(
                     "feishu_get_user_error",
-                    code=response.code,
+                    code=_provider_code(response),
                     open_id_hash=hash_identifier(open_id),
                 )
                 return {"name": "Unknown", "open_id": open_id}
@@ -392,8 +463,8 @@ class FeishuClient:
                 "email": getattr(user, "email", ""),
                 "open_id": open_id,
             }
-        except Exception as e:
-            logger.warning("feishu_get_user_error", error=str(e), open_id_hash=hash_identifier(open_id))
+        except Exception:
+            logger.warning("feishu_get_user_error", open_id_hash=hash_identifier(open_id))
             return {"name": "Unknown", "open_id": open_id}
 
     async def lookup_user_ids(
@@ -418,22 +489,14 @@ class FeishuClient:
             )
             .build()
         )
-        response = await asyncio.to_thread(self._sdk.contact.v3.user.batch_get_id, request)
-        if not response.success() or not response.data:
+        response = await self._call(self._sdk.contact.v3.user.abatch_get_id, request, "lookup_user_ids")
+        if not _response_succeeded(response) or not response.data:
             return []
         return [
             {"user_id": user.user_id}
             for user in (response.data.user_list or [])
             if user.user_id
         ]
-
-    def _check_response(self, response, operation: str) -> None:
-        """Check an SDK response consistently."""
-        if not response.success():
-            raise FeishuAPIError(
-                code=response.code,
-                message=f"{operation}: {response.msg}",
-            )
 
 
 # Global client instance, initialized lazily.
