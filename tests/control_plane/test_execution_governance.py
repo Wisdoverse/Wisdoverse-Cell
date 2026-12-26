@@ -2277,6 +2277,9 @@ async def test_postgres_heartbeat_review_keeps_original_slot_through_denial_and_
         ),
         pytest.param("approved", {"cost_ceiling_usd": "0.200000"}, id="modified-ceiling"),
         pytest.param("approved", {"reviewed_action": "status"}, id="modified-action"),
+        pytest.param(
+            "pending", {"execution_intent_hash": "0" * 64}, id="foreign-scheduler-stale-digest",
+        ),
     ],
 )
 @pytest.mark.asyncio
@@ -2340,8 +2343,9 @@ async def test_postgres_scheduler_replaces_unverified_http_wakeup_review(
                 metadata.update(
                     heartbeat_review_version=1,
                     reviewed_action="wakeup",
-                    reviewed_intent_hash=metadata["execution_intent_hash"],
                 )
+                if old_status == "approved":
+                    metadata["reviewed_intent_hash"] = metadata["execution_intent_hash"]
                 metadata.update(review_overrides)
             # Seed rows that the approval gate would reject.
             stored_metadata = {
@@ -2357,6 +2361,21 @@ async def test_postgres_scheduler_replaces_unverified_http_wakeup_review(
             await session.commit()
 
         next_tick = base + timedelta(minutes=3)
+        if review_overrides is not None and "execution_intent_hash" in review_overrides:
+            token = _current_operator.set(
+                OperatorPrincipal("scheduler:b", frozenset({company_id}), frozenset())
+            )
+            try:
+                (foreign_outcome,) = await _tick_heartbeat(factory, company_id, next_tick)
+            finally:
+                _current_operator.reset(token)
+            assert foreign_outcome.error == "execution_approval_owned_by_another_actor"
+            async with factory() as session:
+                preserved = await ControlPlaneStores(session).approvals.get_approval(previous_id)
+                assert preserved.requested_by == "control-plane:scheduler"
+                assert preserved.status == "pending"
+                assert preserved.metadata["execution_intent_hash"] == "0" * 64
+                assert "reviewed_intent_hash" not in preserved.metadata
         (outcome,) = await _tick_heartbeat(factory, company_id, next_tick)
         assert calls == []
         assert outcome.error == "execution_approval_required"
