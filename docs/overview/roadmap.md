@@ -229,6 +229,8 @@ Both paths wait for the company before locking the lease and reservation.
 Each test checks one recorded effect, one charge and one terminal audit event.
 Three [late response cases](../evidence/control-plane-command-connections.md#late-responses-after-recovery)
 verify that an operator's recovery survives a late success, failure or uncertain result.
+The [run usage cases](../evidence/control-plane-command-connections.md#concurrent-run-usage)
+verify accumulated costs and tokens when a competing writer commits or rolls back.
 
 - Atomically claim the selected work item/due execution; bound leases,
   concurrency, timeout, retry/backoff and abandoned-run reconciliation.

@@ -158,6 +158,30 @@ All 256 measured workflows started one local process and recorded one $0.02 char
 Run used 46 statements in both revisions. Checkouts and commits rose from two to three for these short runs.
 Each independent poll adds a transaction. The four-client medians moved in opposite directions across series on this shared host.
 The result establishes control availability under the tested contention. It establishes no general latency improvement.
+## Concurrent run usage
+
+The [run store tests](../../tests/control_plane/test_agent_run_store.py) check two writers on one PostgreSQL run.
+The second session retains a cached copy while the first updates usage and finishes the run.
+The tests confirm that the second writer waits for the first transaction.
+
+| First transaction | Cost, USD | Input tokens | Output tokens | Status |
+| --- | ---: | ---: | ---: | --- |
+| Commit | 1.50 | 160 | 75 | `succeeded` |
+| Rollback | 1.00 | 60 | 35 | `running` |
+
+Both the returned run and a fresh read must match the applicable row.
+Previously a committed first update could disappear from the totals. The second session could also return the earlier status.
+
+Each update adds three increments to the database row and returns its current values.
+PostgreSQL serializes these writes on the run row. At read committed isolation, each waiting update uses the latest committed version.
+The caller still controls commit and rollback.
+
+A separate PostgreSQL 18.7 probe blocked one, two or four writers before releasing the run row.
+It used the model and tool accounting paths with synthetic amounts and a local event recorder.
+Both single-writer controls passed on `ccaa30f`. All seven concurrent cases lost increments despite retaining the individual usage records.
+After the change, all nine totals matched the committed records plus the initial values.
+The sample used exactly representable costs. Floating-point addition can still round.
+This check excludes duplicate billing requests, concurrent replacement of totals and budget admission.
 
 ## Reassignment and blocking under concurrent writes
 
