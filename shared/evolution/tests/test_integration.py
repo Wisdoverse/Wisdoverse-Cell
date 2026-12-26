@@ -15,6 +15,7 @@ Tests one complete cycle from trace collection to experiment creation:
 10. Verify EvolutionGuard can check the new skill
 """
 
+import json
 from contextlib import asynccontextmanager
 from typing import Any, Optional
 from unittest.mock import AsyncMock, patch
@@ -26,7 +27,15 @@ aiosqlite = pytest.importorskip("aiosqlite", reason="aiosqlite not installed")
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from shared.app.runtime import EvolutionPlugin
+from shared.config import settings
+from shared.control_plane.context import (
+    ControlPlaneRunContext,
+    reset_current_run_context,
+    set_current_run_context,
+)
 from shared.evolution.agent_memory import AgentMemory
+from shared.evolution.config import evolution_settings
 from shared.evolution.db.repository import EvolutionRepository
 from shared.evolution.db.tables import evolution_metadata
 from shared.evolution.evaluator import Evaluator
@@ -386,3 +395,139 @@ class TestFullEvolutionCycle:
             assert await repo.get_skill_by_version(skill_id, "2") is None
             assert await repo.get_experiment_by_id(f"exp-test-agent-{skill_id}-v2") is None
             assert await repo.get_active_experiment("test-agent", skill_id) is None
+
+
+@pytest.fixture
+def company_scoped_optimization(monkeypatch, db_session):
+    monkeypatch.setattr(settings, "control_plane_company_id", "owned-company")
+    monkeypatch.setattr(evolution_settings, "enabled", True)
+    monkeypatch.setattr(evolution_settings, "auto_optimize", True)
+    monkeypatch.setattr(evolution_settings, "canary_enabled", False)
+    monkeypatch.setattr(evolution_settings, "skill_execution_enabled", False)
+    monkeypatch.setattr(evolution_settings, "trace_sampling_rate", 1.0)
+    gateway = AsyncMock()
+    gateway.complete.return_value = "{}"
+    monkeypatch.setattr("shared.infra.llm_gateway.llm_gateway", gateway)
+
+    wrapped = EvolutionPlugin().wrap_agent(FakeAgent())
+    assert isinstance(wrapped, EvolvedAgent)
+    optimizer = wrapped._skill_optimizer
+    assert isinstance(optimizer, SkillOptimizer)
+    assert isinstance(optimizer._reflector, SelfReflector)
+    repo = EvolutionRepository(db_session)
+    wrapped._db_manager = None
+    optimizer._repo = repo
+    return wrapped, repo, gateway
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "include_owned", [True, False], ids=["mixed-history", "no-eligible-history"]
+)
+async def test_automatic_reflection_uses_only_owned_history(
+    company_scoped_optimization, include_owned
+):
+    wrapped, repo, gateway = company_scoped_optimization
+    owner = settings.control_plane_company_id
+    foreign = "foreign-company"
+    excluded = {
+        "conflict-top": {"payload": {"company_id": foreign, "metadata": {"company_id": owner}}},
+        "conflict-nested": {"payload": {"company_id": owner, "metadata": {"company_id": foreign}}},
+        "malformed-id": {"payload": {"company_id": None, "metadata": {"company_id": owner}}},
+        "malformed-payload": {"payload": "invalid"},
+        "foreign-top": {"payload": {"company_id": foreign}},
+        "foreign-nested": {"payload": {"metadata": {"company_id": foreign}}},
+        "unattributed": {"payload": {}},
+    }
+    owned = {
+        "owned-top": {"payload": {"company_id": owner}},
+        "owned-nested": {"payload": {"metadata": {"company_id": owner}}},
+    }
+    history = excluded | owned if include_owned else excluded
+    for label, input_event in history.items():
+        await repo.save_trace(
+            trace_id=f"history-{label}",
+            agent_id=wrapped.agent_id,
+            event_type="test.event",
+            input_event=input_event,
+            success=False,
+            error=f"error-{label}",
+            human_correction=f"correction-{label}",
+        )
+
+    wrapped._skill_optimizer._reflect_interval = len(history)
+    for _ in history:
+        await wrapped.handle_event(Event.create("test.event", "test-caller", {"company_id": owner}))
+    await wrapped.shutdown()
+
+    if not include_owned:
+        gateway.complete.assert_not_awaited()
+        return
+
+    gateway.complete.assert_awaited_once()
+    call = gateway.complete.await_args.kwargs
+    assert call["task_type"] == "self_reflect"
+    prompt = call["prompt"]
+    for label in owned:
+        assert f"error-{label}" in prompt
+        assert f"correction-{label}" in prompt
+    for label in excluded:
+        assert f"error-{label}" not in prompt
+        assert f"correction-{label}" not in prompt
+    tag = "untrusted_evolution_reflection_context_json"
+    context = json.loads(prompt.split(f"<{tag}>", 1)[1].split(f"</{tag}>", 1)[0])
+    assert context["execution_statistics"]["total_traces"] == len(owned)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("company", "agent", "payload", "eligible"),
+    [
+        ("owned-company", "test-agent", {}, True),
+        ("owned-company", "test-agent", {"metadata": {"company_id": "owned-company"}}, True),
+        ("foreign-company", "test-agent", {"company_id": "owned-company"}, False),
+        ("owned-company", "other-agent", {}, False),
+        ("owned-company", "test-agent", {"company_id": "foreign-company"}, False),
+        (
+            "owned-company",
+            "test-agent",
+            {"company_id": "owned-company", "metadata": {"company_id": "foreign-company"}},
+            False,
+        ),
+        ("owned-company", "test-agent", {"company_id": None}, False),
+        ("owned-company", "test-agent", {"metadata": "invalid"}, False),
+        ("owned-company", "test-agent", {"metadata": {"company_id": ""}}, False),
+    ],
+)
+async def test_automatic_optimization_binds_trace_to_the_deployment(
+    company_scoped_optimization, db_session_factory, company, agent, payload, eligible
+):
+    wrapped, _, gateway = company_scoped_optimization
+    wrapped._db_manager = make_db_manager(db_session_factory)
+    optimizer = wrapped._skill_optimizer
+    optimizer._repo = SessionScopedRepo(db_session_factory)
+    optimizer._reflect_interval = 1
+    event = Event.create("test.event", "test-caller", payload)
+    original = event.model_dump(mode="json")
+    token = set_current_run_context(
+        ControlPlaneRunContext(company_id=company, agent_id=agent, run_id="run-test")
+    )
+    try:
+        (result,) = await wrapped.handle_event(event)
+    finally:
+        reset_current_run_context(token)
+    await wrapped.shutdown()
+
+    assert result.event_type == "test.completed"
+    assert event.model_dump(mode="json") == original
+    traces = await optimizer._repo.get_recent_traces(wrapped.agent_id)
+    if eligible:
+        gateway.complete.assert_awaited_once()
+        (trace,) = traces
+        assert trace.input_event["payload"].get("company_id") == company or (
+            trace.input_event["payload"]["metadata"]["company_id"] == company
+        )
+    else:
+        gateway.complete.assert_not_awaited()
+        assert optimizer._execution_counts == {}
+        assert traces == []
