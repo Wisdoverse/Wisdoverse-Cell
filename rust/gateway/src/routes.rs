@@ -1643,7 +1643,7 @@ mod tests {
         },
         RequirementClient,
     };
-    use crate::state::{dedup_key, GatewayStateStore, InMemoryStateStore};
+    use crate::state::{dedup_key, session_key, GatewayStateStore, InMemoryStateStore};
     use crate::wecom::{decode_encoding_aes_key, WecomCrypto};
     use crate::wecom_outbound::{WecomError, WecomMessenger};
     use aes::Aes256;
@@ -1674,7 +1674,17 @@ mod tests {
 
     type Aes256CbcEnc = cbc::Encryptor<Aes256>;
 
-    const FEISHU_CHAT_ENCRYPT_KEY: &str = "test-chat-encrypt-key";
+    const FEISHU_ENCRYPT_KEY: &str = "test-feishu-encrypt-key";
+    const FEISHU_PATHS: [&str; 2] = ["/api/feishu/webhook", "/webhook/feishu"];
+    const INVALID_FEISHU_ACTORS: [Option<&str>; 7] = [
+        None,
+        Some(""),
+        Some(" \t"),
+        Some(" ou_Reviewer"),
+        Some("ou_Reviewer "),
+        Some("AnOnYmOuS"),
+        Some("UnKnOwN"),
+    ];
     const FEISHU_CHAT_INTERNAL_KEY: &str = "test-chat-internal-key";
     const CHAT_REQUEST_PATH: &str = "/api/v1/chat-agent/requests";
     const WECOM_TOKEN: &str = "test-token";
@@ -1862,76 +1872,36 @@ mod tests {
     async fn feishu_text_skill_confirm_calls_requirement_service_once() {
         let (requirement_addr, calls) = spawn_recording_requirement_server().await;
         let feishu = Arc::new(RecordingFeishuMessenger::default());
-        let encrypt_key = "test-encrypt-key";
-        let client =
-            RequirementClient::connect_lazy(&requirement_addr.to_string(), Duration::from_secs(5))
-                .expect("build requirement client");
         let app = router_with_components(
-            GatewayConfig::from_lookup(|key| match key {
-                "GATEWAY_FEISHU_VERIFY_SIGNATURE" => Some("true".to_string()),
-                "GATEWAY_FEISHU_ENCRYPT_KEY" => Some(encrypt_key.to_string()),
-                "GATEWAY_GRPC_AI_SERVICE_ADDR" => Some(requirement_addr.to_string()),
-                _ => None,
-            }),
+            feishu_test_config(true),
             Arc::new(InMemoryStateStore::new()),
             GatewayComponents {
-                requirement_client: Some(client),
+                requirement_client: Some(test_requirement_client(requirement_addr)),
                 feishu_messenger: feishu.clone(),
                 ..GatewayComponents::default()
             },
         );
-        let body = serde_json::json!({
-            "header": {
-                "event_id": "evt_confirm_1",
-                "event_type": "im.message.receive_v1"
-            },
-            "event": {
-                "sender": {
-                    "sender_id": {"open_id": "ou_user_1"}
-                },
-                "message": {
-                    "message_id": "msg_confirm_1",
-                    "chat_id": "oc_chat_1",
-                    "message_type": "text",
-                    "content": "{\"text\":\"/confirm req_123\"}"
-                }
-            }
-        })
-        .to_string();
-        let timestamp = "1704067200";
-        let nonce = test_nonce();
-        let signature = signature_for(timestamp, &nonce, encrypt_key, body.as_bytes());
-        let request = |signature: &str| {
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/feishu/webhook")
-                .header("content-type", "application/json")
-                .header("x-lark-request-timestamp", timestamp)
-                .header("x-lark-request-nonce", nonce.as_str())
-                .header("x-lark-signature", signature)
-                .body(Body::from(body.clone()))
-                .unwrap()
-        };
+        let body = feishu_chat_event("confirm_1", "/confirm req_123");
+        let mut invalid = feishu_callback_request(FEISHU_PATHS[0], &body, true);
+        invalid.headers_mut().insert(
+            "x-lark-signature",
+            HeaderValue::from_static("invalid-signature"),
+        );
 
-        let response = app
-            .clone()
-            .oneshot(request("invalid-signature"))
-            .await
-            .unwrap();
+        let response = app.clone().oneshot(invalid).await.unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         assert!(calls.lock().unwrap().confirm.is_empty());
         assert!(feishu.replies.lock().unwrap().is_empty());
         assert!(feishu.sent.lock().unwrap().is_empty());
 
-        for _ in 0..2 {
-            let response = app.clone().oneshot(request(&signature)).await.unwrap();
-            assert_eq!(response.status(), StatusCode::OK);
+        for path in FEISHU_PATHS {
+            acknowledge_chat_callback(&app, path, &body).await;
         }
 
         let calls = calls.lock().unwrap();
         assert_eq!(
             calls.confirm,
-            vec![("req_123".to_string(), "ou_user_1".to_string())]
+            vec![("req_123".to_string(), "ou_chat_user".to_string())]
         );
         let replies = feishu.replies.lock().unwrap();
         assert_eq!(replies.len(), 1);
@@ -2064,7 +2034,7 @@ mod tests {
         ];
         let mut forwarded = Vec::new();
         let mut deliveries = Vec::new();
-        for path in ["/api/feishu/webhook", "/webhook/feishu"] {
+        for path in FEISHU_PATHS {
             let ChatBridgeFixture {
                 app,
                 messenger,
@@ -2135,7 +2105,7 @@ mod tests {
         ];
         let mut forwarded = Vec::new();
         let mut deliveries = 0;
-        for path in ["/api/feishu/webhook", "/webhook/feishu"] {
+        for path in FEISHU_PATHS {
             let (requirement_addr, calls) = spawn_recording_requirement_server().await;
             let client = RequirementClient::connect_lazy(
                 &requirement_addr.to_string(),
@@ -2153,6 +2123,7 @@ mod tests {
             } = feishu_chat_bridge_with_components(
                 "Unexpected reply".into(),
                 None,
+                true,
                 GatewayComponents {
                     requirement_client: Some(client),
                     bitable_forwarder: bitable.clone(),
@@ -2216,6 +2187,100 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn feishu_text_decisions_require_enabled_signature_verification() {
+        assert_feishu_text_decisions_denied(
+            false,
+            &[
+                (false, Some("user"), Some("ou_Reviewer")),
+                (true, Some("user"), Some("ou_Reviewer")),
+            ],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn feishu_signed_text_decisions_require_user_sender_and_valid_open_id() {
+        let mut cases = INVALID_FEISHU_ACTORS
+            .map(|actor| (true, Some("user"), actor))
+            .to_vec();
+        cases.extend(
+            [None, Some("app"), Some("User")].map(|kind| (true, kind, Some("ou_Reviewer"))),
+        );
+        assert_feishu_text_decisions_denied(true, &cases).await;
+    }
+
+    async fn assert_feishu_text_decisions_denied(
+        verify_signature: bool,
+        cases: &[(bool, Option<&str>, Option<&str>)],
+    ) {
+        let (requirement_addr, calls) = spawn_recording_requirement_server().await;
+        let ChatBridgeFixture {
+            app,
+            messenger,
+            mut requests,
+            chat_turns,
+            store,
+        } = feishu_chat_bridge_with_components(
+            "Unexpected reply".into(),
+            None,
+            verify_signature,
+            GatewayComponents {
+                requirement_client: Some(test_requirement_client(requirement_addr)),
+                ..GatewayComponents::default()
+            },
+        )
+        .await;
+
+        let mut saved = Vec::new();
+        for path in FEISHU_PATHS {
+            for command in ["/confirm req_review", "/reject req_review"] {
+                for &(sign, kind, actor) in cases {
+                    let id = test_nonce();
+                    let mut callback = feishu_chat_event(&id, command);
+                    let sender = &mut callback["event"]["sender"];
+                    sender["sender_id"] = serde_json::json!({"user_id": "untrusted_user_id"});
+                    if let Some(actor) = actor {
+                        sender["sender_id"]["open_id"] = serde_json::json!(actor);
+                    }
+                    if let Some(kind) = kind {
+                        sender["sender_type"] = serde_json::json!(kind);
+                    } else {
+                        sender.as_object_mut().unwrap().remove("sender_type");
+                    }
+                    let (status, response) =
+                        feishu_callback_response(&app, path, &callback, sign).await;
+                    let case = (path, command, sign, kind, actor);
+                    assert_eq!(status, StatusCode::OK, "{case:?}");
+                    assert_eq!(response, serde_json::json!({"code": 0}), "{case:?}");
+
+                    for key in [
+                        dedup_key(&format!("evt_{id}")),
+                        dedup_key(&format!("msg_{id}")),
+                        session_key("oc_chat", actor.unwrap_or_default()),
+                    ] {
+                        if store.get(&key).await.unwrap().is_some() {
+                            saved.push(case);
+                        }
+                    }
+                }
+            }
+        }
+
+        assert_no_feishu_chat_effects(&chat_turns, &mut requests, &messenger).await;
+        let calls = calls.lock().unwrap();
+        assert_eq!(
+            (calls.confirm.len(), calls.reject.len(), calls.list.len()),
+            (0, 0, 0),
+            "Denied commands called Requirement Service"
+        );
+        assert!(messenger.replies.lock().unwrap().is_empty());
+        assert!(
+            saved.is_empty(),
+            "Denied commands stored session or dedup state: {saved:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn feishu_chat_bridge_skips_send_for_empty_tool_reply() {
         let ChatBridgeFixture {
             app,
@@ -2270,172 +2335,177 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn feishu_v2_card_action_confirm_returns_raw_card() {
+    async fn feishu_signed_requirement_decisions_preserve_card_shape_and_reviewer() {
         let (requirement_addr, calls) = spawn_recording_requirement_server().await;
-        let client =
-            RequirementClient::connect_lazy(&requirement_addr.to_string(), Duration::from_secs(5))
-                .expect("build requirement client");
         let app = router_with_components(
-            GatewayConfig::from_lookup(|key| match key {
-                "GATEWAY_FEISHU_VERIFY_SIGNATURE" => Some("false".to_string()),
-                "GATEWAY_GRPC_AI_SERVICE_ADDR" => Some(requirement_addr.to_string()),
-                _ => None,
-            }),
+            feishu_test_config(true),
             Arc::new(InMemoryStateStore::new()),
             GatewayComponents {
-                requirement_client: Some(client),
+                requirement_client: Some(test_requirement_client(requirement_addr)),
                 ..GatewayComponents::default()
             },
         );
-        let body = serde_json::json!({
-            "header": {
-                "event_id": "evt_card_confirm_1",
-                "event_type": "card.action.trigger"
-            },
-            "event": {
-                "operator": {"open_id": "ou_operator_1"},
-                "action": {
-                    "value": {
-                        "action": "confirm",
-                        "requirement_id": "req_card_1"
-                    }
-                }
-            }
-        });
 
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/api/feishu/webhook")
-                    .header("content-type", "application/json")
-                    .body(Body::from(body.to_string()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
+        for (path, legacy, action) in [
+            (FEISHU_PATHS[0], false, "confirm"),
+            (FEISHU_PATHS[1], true, "reject"),
+        ] {
+            let callback = feishu_card_callback(
+                legacy,
+                Some("ou_Reviewer_1"),
+                serde_json::json!({"value": {
+                    "action": action,
+                    "requirement_id": "req_card_1",
+                    "reason": "needs more detail"
+                }}),
+            );
+            let (status, response) = feishu_callback_response(&app, path, &callback, true).await;
+            assert_eq!(status, StatusCode::OK);
+            let card = feishu_response_card(&response, legacy);
+            assert_eq!(card["header"]["template"], "green");
+            assert!(card["elements"].to_string().contains("req_card_1"));
+        }
 
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        let json: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(json["card"]["type"], "raw");
-        assert_eq!(json["card"]["data"]["header"]["template"], "green");
         let calls = calls.lock().unwrap();
         assert_eq!(
             calls.confirm,
-            vec![("req_card_1".to_string(), "ou_operator_1".to_string())]
+            [("req_card_1".to_owned(), "ou_Reviewer_1".to_owned())]
         );
-    }
-
-    #[tokio::test]
-    async fn feishu_legacy_card_action_reject_returns_direct_card() {
-        let (requirement_addr, calls) = spawn_recording_requirement_server().await;
-        let client =
-            RequirementClient::connect_lazy(&requirement_addr.to_string(), Duration::from_secs(5))
-                .expect("build requirement client");
-        let app = router_with_components(
-            GatewayConfig::from_lookup(|key| match key {
-                "GATEWAY_FEISHU_VERIFY_SIGNATURE" => Some("false".to_string()),
-                "GATEWAY_GRPC_AI_SERVICE_ADDR" => Some(requirement_addr.to_string()),
-                _ => None,
-            }),
-            Arc::new(InMemoryStateStore::new()),
-            GatewayComponents {
-                requirement_client: Some(client),
-                ..GatewayComponents::default()
-            },
-        );
-        let body = serde_json::json!({
-            "type": "card_action",
-            "open_id": "ou_operator_2",
-            "action": {
-                "value": {
-                    "action": "reject",
-                    "requirement_id": "req_card_2",
-                    "reason": "needs more detail"
-                }
-            }
-        });
-
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/api/feishu/webhook")
-                    .header("content-type", "application/json")
-                    .body(Body::from(body.to_string()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        let json: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(json["header"]["template"], "green");
-        assert!(json["elements"].to_string().contains("req_card_2"));
-        let calls = calls.lock().unwrap();
         assert_eq!(
             calls.reject,
-            vec![(
-                "req_card_2".to_string(),
-                "needs more detail".to_string(),
-                "ou_operator_2".to_string()
+            [(
+                "req_card_1".to_owned(),
+                "needs more detail".to_owned(),
+                "ou_Reviewer_1".to_owned()
             )]
         );
     }
 
     #[tokio::test]
+    async fn feishu_decision_cards_require_enabled_signature_verification() {
+        assert_feishu_decision_cards_denied(
+            false,
+            &[(false, Some("ou_Reviewer")), (true, Some("ou_Reviewer"))],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn feishu_signed_decision_cards_require_valid_open_id() {
+        let cases = INVALID_FEISHU_ACTORS.map(|actor| (true, actor));
+        assert_feishu_decision_cards_denied(true, &cases).await;
+    }
+
+    async fn assert_feishu_decision_cards_denied(
+        verify_signature: bool,
+        cases: &[(bool, Option<&str>)],
+    ) {
+        let (requirement_addr, calls) = spawn_recording_requirement_server().await;
+        let pjm = Arc::new(RecordingPjmForwarder::default());
+        let bitable = Arc::new(RecordingBitableForwarder::default());
+        let ChatBridgeFixture {
+            app,
+            messenger,
+            mut requests,
+            chat_turns,
+            ..
+        } = feishu_chat_bridge_with_components(
+            "Unexpected reply".into(),
+            None,
+            verify_signature,
+            GatewayComponents {
+                requirement_client: Some(test_requirement_client(requirement_addr)),
+                pjm_forwarder: pjm.clone(),
+                bitable_forwarder: bitable.clone(),
+                ..GatewayComponents::default()
+            },
+        )
+        .await;
+
+        let mut denied = Vec::new();
+        for path in FEISHU_PATHS {
+            for legacy in [false, true] {
+                for action in [
+                    "confirm",
+                    "reject",
+                    "approve_decomposition",
+                    "reject_decomposition",
+                ]
+                .into_iter()
+                .chain(BITABLE_ACTIONS)
+                {
+                    for &(sign, actor) in cases {
+                        let callback = feishu_card_callback(
+                            legacy,
+                            actor,
+                            serde_json::json!({"value": {
+                                "action": action,
+                                "user_id": "ou_card_value",
+                                "requirement_id": "req_review",
+                                "wp_id": 42,
+                                "proposal_id": "Proposal-Mixed_Case",
+                                "reason": "Review reason",
+                                "action_id": BITABLE_ACTION_ID
+                            }}),
+                        );
+                        let (status, response) =
+                            feishu_callback_response(&app, path, &callback, sign).await;
+                        denied.push(((path, legacy, action, sign, actor), status, response));
+                    }
+                }
+            }
+        }
+
+        assert_no_feishu_chat_effects(&chat_turns, &mut requests, &messenger).await;
+        let calls = calls.lock().unwrap();
+        assert_eq!(
+            (
+                calls.confirm.len(),
+                calls.reject.len(),
+                calls.list.len(),
+                pjm.calls.lock().unwrap().len(),
+                bitable.calls.lock().unwrap().len(),
+            ),
+            (0, 0, 0, 0, 0),
+            "Denied cards called Requirement Service, PJM or Bitable"
+        );
+        assert!(messenger.replies.lock().unwrap().is_empty());
+        for (case, status, response) in denied {
+            let (_, legacy, _, _, _) = case;
+            assert_eq!(status, StatusCode::OK, "{case:?}");
+            assert_eq!(
+                feishu_response_card(&response, legacy)["header"]["template"],
+                "red",
+                "{case:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn feishu_card_action_list_page_returns_list_card() {
         let (requirement_addr, calls) = spawn_recording_requirement_server().await;
-        let client =
-            RequirementClient::connect_lazy(&requirement_addr.to_string(), Duration::from_secs(5))
-                .expect("build requirement client");
         let app = router_with_components(
-            GatewayConfig::from_lookup(|key| match key {
-                "GATEWAY_FEISHU_VERIFY_SIGNATURE" => Some("false".to_string()),
-                "GATEWAY_GRPC_AI_SERVICE_ADDR" => Some(requirement_addr.to_string()),
-                _ => None,
-            }),
+            feishu_test_config(false),
             Arc::new(InMemoryStateStore::new()),
             GatewayComponents {
-                requirement_client: Some(client),
+                requirement_client: Some(test_requirement_client(requirement_addr)),
                 ..GatewayComponents::default()
             },
         );
-        let body = serde_json::json!({
-            "type": "card_action",
-            "open_id": "ou_operator_3",
-            "action": {
-                "value": {
-                    "action": "list_page",
-                    "page": 2
-                }
-            }
-        });
+        let body = feishu_card_callback(
+            true,
+            Some("ou_operator_3"),
+            serde_json::json!({"value": {"action": "list_page", "page": 2}}),
+        );
 
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/api/feishu/webhook")
-                    .header("content-type", "application/json")
-                    .body(Body::from(body.to_string()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        let json: Value = serde_json::from_slice(&body).unwrap();
+        let (status, json) = feishu_callback_response(&app, FEISHU_PATHS[0], &body, false).await;
+        assert_eq!(status, StatusCode::OK);
         assert_eq!(json["header"]["template"], "blue");
         assert!(json["elements"].to_string().contains("req_list_1"));
         let calls = calls.lock().unwrap();
         assert_eq!(calls.list, vec![("PENDING".to_string(), 2, 5)]);
     }
 
-    const BITABLE_ENCRYPT_KEY: &str = "fixture-encrypt-key";
     const BITABLE_OPERATOR: &str = "ou_bitable_operator";
     const BITABLE_WRONG_OPERATOR: &str = "ou_other_operator";
     const BITABLE_ACTION_ID: &str = "0ceb5272-6afc-47b6-9b71-bcc9f2d03806";
@@ -2456,17 +2526,25 @@ mod tests {
             .zip(["green", "green", "grey", "grey"])
         {
             let mut callback = bitable_callback(action, BITABLE_OPERATOR);
-            if action == "reject_bitable_create" {
-                callback = serde_json::json!({
-                    "type": "card_action",
-                    "open_id": BITABLE_OPERATOR,
-                    "action": callback["event"]["action"],
-                });
+            let legacy = action == "reject_bitable_create";
+            if legacy {
+                callback = feishu_card_callback(
+                    true,
+                    Some(BITABLE_OPERATOR),
+                    callback["event"]["action"].take(),
+                );
             }
-
-            let (status, response) = bitable_response(&app, callback, true).await;
+            let path = if legacy {
+                FEISHU_PATHS[1]
+            } else {
+                FEISHU_PATHS[0]
+            };
+            let (status, response) = feishu_callback_response(&app, path, &callback, true).await;
             assert_eq!(status, StatusCode::OK);
-            assert_eq!(bitable_card(&response)["header"]["template"], template);
+            assert_eq!(
+                feishu_response_card(&response, legacy)["header"]["template"],
+                template
+            );
         }
 
         let calls = bitable.calls.lock().unwrap();
@@ -2550,17 +2628,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn feishu_bitable_disabled_signature_verification_blocks_decisions() {
+    async fn feishu_bitable_disabled_signature_verification_returns_error_card() {
         let bitable = Arc::new(RecordingBitableForwarder::default());
         let app = bitable_router(bitable.clone(), false);
 
         for action in BITABLE_ACTIONS {
             for sign in [false, true] {
                 let callback = bitable_callback(action, BITABLE_OPERATOR);
-                bitable_response(&app, callback, sign).await;
-                assert!(bitable.calls.lock().unwrap().is_empty(), "{action}");
+                let (status, response) = bitable_response(&app, callback, sign).await;
+                assert_eq!(status, StatusCode::OK);
+                let card = feishu_response_card(&response, false);
+                assert_eq!(card["header"]["template"], "red");
+                assert_eq!(card["header"]["title"]["content"], "操作失败");
+                assert!(card["elements"].to_string().contains("无法验证操作请求。"));
             }
         }
+        assert!(bitable.calls.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -2598,11 +2681,7 @@ mod tests {
         verify_signature: bool,
     ) -> axum::Router {
         router_with_components(
-            GatewayConfig::from_lookup(|key| match key {
-                "GATEWAY_FEISHU_ENCRYPT_KEY" => Some(BITABLE_ENCRYPT_KEY.to_string()),
-                "GATEWAY_FEISHU_VERIFY_SIGNATURE" => Some(verify_signature.to_string()),
-                _ => None,
-            }),
+            feishu_test_config(verify_signature),
             Arc::new(InMemoryStateStore::new()),
             GatewayComponents {
                 bitable_forwarder: bitable,
@@ -2638,32 +2717,7 @@ mod tests {
         callback: Value,
         sign: bool,
     ) -> (StatusCode, Value) {
-        let body = callback.to_string();
-        let mut request = Request::builder()
-            .method(Method::POST)
-            .uri("/api/feishu/webhook")
-            .header("content-type", "application/json");
-        if sign {
-            let timestamp = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_secs()
-                .to_string();
-            let nonce = test_nonce();
-            let signature = signature_for(&timestamp, &nonce, BITABLE_ENCRYPT_KEY, body.as_bytes());
-            request = request
-                .header("x-lark-request-timestamp", timestamp)
-                .header("x-lark-request-nonce", nonce)
-                .header("x-lark-signature", signature);
-        }
-        let response = app
-            .clone()
-            .oneshot(request.body(Body::from(body)).unwrap())
-            .await
-            .unwrap();
-        let status = response.status();
-        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        (status, serde_json::from_slice(&body).unwrap())
+        feishu_callback_response(app, FEISHU_PATHS[0], &callback, sign).await
     }
 
     fn bitable_card(response: &Value) -> &Value {
@@ -2682,37 +2736,39 @@ mod tests {
         assert_eq!(
             pjm.calls.lock().unwrap().as_slice(),
             &[serde_json::json!({
-                "wp_id": 42, "action": "approve", "operator": "ou_pjm_operator",
+                "wp_id": 42, "action": "approve", "operator": "ou_pjm_Reviewer",
                 "proposal_id": "Proposal-Mixed_Case", "reason": null
             })]
         );
     }
 
     #[tokio::test]
-    async fn feishu_legacy_card_rejection_forwards_review_reason_without_proposal_id() {
+    async fn feishu_legacy_pjm_rejection_preserves_review_reason_and_optional_proposal() {
         let pjm = Arc::new(RecordingPjmForwarder::default());
-        let body = serde_json::json!({
-            "type": "card_action",
-            "open_id": "ou_pjm_operator",
-            "action": {
+        let proposal_ids = [None, Some("Proposal-Mixed_Case")];
+        for proposal_id in proposal_ids {
+            let mut action = serde_json::json!({
                 "value": {
                     "action": "reject_decomposition",
                     "wp_id": "42",
                     "reject_reason": "Old reason"
                 },
                 "form_value": {"reject_reason": "Review reason"}
+            });
+            if let Some(proposal_id) = proposal_id {
+                action["value"]["proposal_id"] = serde_json::json!(proposal_id);
             }
-        });
+            let body = feishu_card_callback(true, Some("ou_pjm_Reviewer"), action);
+            let json = feishu_pjm_decision_response(pjm.clone(), body).await;
 
-        let json = feishu_pjm_decision_response(pjm.clone(), body).await;
-
-        assert_eq!(json["header"]["title"]["content"], "任务拆解已拒绝");
+            assert_eq!(json["header"]["title"]["content"], "任务拆解已拒绝");
+        }
         assert_eq!(
             pjm.calls.lock().unwrap().as_slice(),
-            &[serde_json::json!({
-                "wp_id": 42, "action": "reject", "operator": "ou_pjm_operator",
-                "proposal_id": null, "reason": "Review reason"
-            })]
+            &proposal_ids.map(|proposal_id| serde_json::json!({
+                "wp_id": 42, "action": "reject", "operator": "ou_pjm_Reviewer",
+                "proposal_id": proposal_id, "reason": "Review reason"
+            }))
         );
     }
 
@@ -2739,30 +2795,20 @@ mod tests {
     }
 
     fn feishu_pjm_approval_payload() -> Value {
-        serde_json::json!({
-            "header": {
-                "event_id": "evt_pjm_approve_1",
-                "event_type": "card.action.trigger"
-            },
-            "event": {
-                "operator": {"open_id": "ou_pjm_operator"},
-                "action": {
-                    "value": {
-                        "action": "approve_decomposition",
-                        "wp_id": 42,
-                        "proposal_id": "Proposal-Mixed_Case"
-                    }
-                }
-            }
-        })
+        feishu_card_callback(
+            false,
+            Some("ou_pjm_Reviewer"),
+            serde_json::json!({"value": {
+                "action": "approve_decomposition",
+                "wp_id": 42,
+                "proposal_id": "Proposal-Mixed_Case"
+            }}),
+        )
     }
 
     async fn feishu_pjm_decision_response(pjm: Arc<RecordingPjmForwarder>, body: Value) -> Value {
         let app = router_with_components(
-            GatewayConfig::from_lookup(|key| match key {
-                "GATEWAY_FEISHU_VERIFY_SIGNATURE" => Some("false".to_string()),
-                _ => None,
-            }),
+            feishu_test_config(true),
             Arc::new(InMemoryStateStore::new()),
             GatewayComponents {
                 pjm_forwarder: pjm,
@@ -2770,48 +2816,22 @@ mod tests {
             },
         );
 
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/api/feishu/webhook")
-                    .header("content-type", "application/json")
-                    .body(Body::from(body.to_string()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        serde_json::from_slice(&body).unwrap()
+        let (status, response) = feishu_callback_response(&app, FEISHU_PATHS[0], &body, true).await;
+        assert_eq!(status, StatusCode::OK);
+        response
     }
 
     #[tokio::test]
     async fn feishu_url_verification_returns_challenge() {
-        let app = router(GatewayConfig::from_lookup(|key| match key {
-            "GATEWAY_FEISHU_VERIFY_SIGNATURE" => Some("false".to_string()),
-            _ => None,
-        }));
+        for verify in [false, true] {
+            let app = router(feishu_test_config(verify));
+            let callback = serde_json::json!({"type": "url_verification", "challenge": "abc"});
+            let (status, response) =
+                feishu_callback_response(&app, FEISHU_PATHS[0], &callback, verify).await;
 
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/api/feishu/webhook")
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        r#"{"type":"url_verification","challenge":"abc"}"#,
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        let json: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(json["challenge"], "abc");
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(response, serde_json::json!({"challenge": "abc"}));
+        }
     }
 
     #[tokio::test]
@@ -3331,12 +3351,14 @@ mod tests {
         reply: Value,
         finish_reply: Option<Arc<Notify>>,
     ) -> ChatBridgeFixture {
-        feishu_chat_bridge_with_components(reply, finish_reply, GatewayComponents::default()).await
+        feishu_chat_bridge_with_components(reply, finish_reply, true, GatewayComponents::default())
+            .await
     }
 
     async fn feishu_chat_bridge_with_components(
         reply: Value,
         finish_reply: Option<Arc<Notify>>,
+        verify_signature: bool,
         components: GatewayComponents,
     ) -> ChatBridgeFixture {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -3373,10 +3395,7 @@ mod tests {
         let chat_turns = components.chat_turns.clone();
         let store = Arc::new(InMemoryStateStore::new());
         let app = router_with_components(
-            GatewayConfig::from_lookup(|key| match key {
-                "GATEWAY_FEISHU_ENCRYPT_KEY" => Some(FEISHU_CHAT_ENCRYPT_KEY.to_owned()),
-                _ => None,
-            }),
+            feishu_test_config(verify_signature),
             store.clone(),
             GatewayComponents {
                 chat_agent: Some(Arc::new(HttpChatAgent::new(
@@ -3419,37 +3438,95 @@ mod tests {
         })
     }
 
-    async fn acknowledge_chat_callback(app: &Router, path: &str, callback: &Value) {
-        let body = callback.to_string();
-        let timestamp = "1704067200";
-        let nonce = test_nonce();
-        let signature = signature_for(timestamp, &nonce, FEISHU_CHAT_ENCRYPT_KEY, body.as_bytes());
-        let response = timeout(
-            Duration::from_secs(2),
-            app.clone().oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri(path)
-                    .header("content-type", "application/json")
-                    .header("x-lark-request-timestamp", timestamp)
-                    .header("x-lark-request-nonce", nonce)
-                    .header("x-lark-signature", signature)
-                    .header(X_REQUEST_ID.clone(), "chat-request-test")
-                    .header(X_TRACE_ID.clone(), "chat-trace-test")
-                    .body(Body::from(body))
-                    .unwrap(),
-            ),
-        )
-        .await
-        .expect("acknowledge the signed callback")
-        .unwrap();
+    fn feishu_test_config(verify_signature: bool) -> GatewayConfig {
+        GatewayConfig::from_lookup(|key| match key {
+            "GATEWAY_FEISHU_ENCRYPT_KEY" => Some(FEISHU_ENCRYPT_KEY.to_owned()),
+            "GATEWAY_FEISHU_VERIFY_SIGNATURE" => Some(verify_signature.to_string()),
+            _ => None,
+        })
+    }
 
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        assert_eq!(
-            serde_json::from_slice::<Value>(&body).unwrap(),
-            serde_json::json!({ "code": 0 })
+    fn feishu_callback_request(path: &str, callback: &Value, sign: bool) -> Request<Body> {
+        let body = callback.to_string();
+        let mut request = Request::builder()
+            .method(Method::POST)
+            .uri(path)
+            .header("content-type", "application/json");
+        if sign {
+            let timestamp = "1704067200";
+            let nonce = test_nonce();
+            let signature = signature_for(timestamp, &nonce, FEISHU_ENCRYPT_KEY, body.as_bytes());
+            request = request
+                .header("x-lark-request-timestamp", timestamp)
+                .header("x-lark-request-nonce", nonce)
+                .header("x-lark-signature", signature);
+        }
+        request.body(Body::from(body)).unwrap()
+    }
+
+    async fn feishu_callback_response(
+        app: &Router,
+        path: &str,
+        callback: &Value,
+        sign: bool,
+    ) -> (StatusCode, Value) {
+        let mut request = feishu_callback_request(path, callback, sign);
+        request.headers_mut().insert(
+            X_REQUEST_ID.clone(),
+            HeaderValue::from_static("chat-request-test"),
         );
+        request.headers_mut().insert(
+            X_TRACE_ID.clone(),
+            HeaderValue::from_static("chat-trace-test"),
+        );
+        let response = timeout(Duration::from_secs(2), app.clone().oneshot(request))
+            .await
+            .expect("receive callback response")
+            .unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&body).unwrap())
+    }
+
+    async fn acknowledge_chat_callback(app: &Router, path: &str, callback: &Value) {
+        let (status, response) = feishu_callback_response(app, path, callback, true).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(response, serde_json::json!({"code": 0}));
+    }
+
+    fn feishu_card_callback(legacy: bool, open_id: Option<&str>, action: Value) -> Value {
+        let mut operator = serde_json::json!({"user_id": "untrusted_user_id"});
+        if let Some(open_id) = open_id {
+            operator["open_id"] = serde_json::json!(open_id);
+        }
+        if legacy {
+            operator["type"] = serde_json::json!("card_action");
+            operator["action"] = action;
+            operator
+        } else {
+            serde_json::json!({
+                "header": {
+                    "event_id": test_nonce(),
+                    "event_type": "card.action.trigger"
+                },
+                "event": {"operator": operator, "action": action}
+            })
+        }
+    }
+
+    fn feishu_response_card(response: &Value, legacy: bool) -> &Value {
+        if legacy {
+            assert!(response.get("card").is_none());
+            response
+        } else {
+            assert_eq!(response["card"]["type"], "raw");
+            &response["card"]["data"]
+        }
+    }
+
+    fn test_requirement_client(addr: SocketAddr) -> RequirementClient {
+        RequirementClient::connect_lazy(&addr.to_string(), Duration::from_secs(5))
+            .expect("build requirement client")
     }
 
     async fn take_chat_request(
@@ -3472,6 +3549,25 @@ mod tests {
         if let Ok(request) = timeout(Duration::from_millis(100), requests.recv()).await {
             panic!("Unexpected Chat Agent request: {request:?}");
         }
+    }
+
+    async fn assert_no_feishu_chat_effects(
+        chat_turns: &Semaphore,
+        requests: &mut mpsc::UnboundedReceiver<RecordedChatRequest>,
+        messenger: &RecordingFeishuMessenger,
+    ) {
+        let _drained = timeout(
+            Duration::from_secs(2),
+            chat_turns.acquire_many(MAX_CHAT_TURNS),
+        )
+        .await
+        .expect("finish all private chat tasks")
+        .unwrap();
+        assert!(
+            requests.try_recv().is_err(),
+            "Denied callback called Chat Agent"
+        );
+        assert!(messenger.sent.lock().unwrap().is_empty());
     }
 
     #[derive(Default)]
