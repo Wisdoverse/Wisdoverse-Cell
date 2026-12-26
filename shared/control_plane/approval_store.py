@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -27,8 +28,10 @@ from .domain.approval_request import (
     native_wbs_review_hash,
 )
 from .domain.approval_request import ApprovalRequest as ApprovalRequestAggregate
+from .domain.execution_policy import ExecutionDenied
+from .domain.parent_delivery import verify_intake
 from .domain_event_audit import DomainEventAuditContext, append_control_plane_domain_event_audits
-from .domain_records import approval_request_record
+from .domain_records import agent_run_record, approval_request_record
 from .models import ApprovalCategory, ApprovalRequest, ApprovalStatus, AuditEvent
 from .operator_auth import current_operator
 from .store_utils import model_values, now_utc
@@ -183,12 +186,14 @@ class SqlAlchemyControlPlaneApprovalStore(ControlPlaneApprovalStore):
         return digest
 
     async def _matches_wbs_lineage(self, row: ApprovalRequestTable) -> bool:
+        goal_id = row.goal_id or ""
+        work_item_id = row.work_item_id or ""
         if not all(value and value.strip() for value in (
-            row.company_id, row.goal_id, row.work_item_id, row.run_id,
+            row.company_id, goal_id, work_item_id, row.run_id, row.trace_id,
         )):
             return False
-        run_id = await self._session.scalar(
-            select(AgentRunTable.run_id)
+        run = await self._session.scalar(
+            select(AgentRunTable)
             .join(WorkItemTable, AgentRunTable.work_item_id == WorkItemTable.work_item_id)
             .join(GoalTable, WorkItemTable.goal_id == GoalTable.goal_id)
             .where(
@@ -200,8 +205,26 @@ class SqlAlchemyControlPlaneApprovalStore(ControlPlaneApprovalStore):
                 GoalTable.goal_id == row.goal_id,
                 GoalTable.company_id == row.company_id,
             )
+            .execution_options(populate_existing=True)
         )
-        return run_id is not None
+        if (
+            run is None
+            or run.trace_id != row.trace_id
+            or not isinstance(run.input_event, dict)
+            or not isinstance(run.output_events, list)
+            or (run.metadata_json is not None and not isinstance(run.metadata_json, dict))
+        ):
+            return False
+        try:
+            verify_intake(
+                agent_run_record(run),
+                company_id=row.company_id,
+                goal_id=goal_id,
+                work_item_id=work_item_id,
+            )
+        except (ValidationError, ExecutionDenied):
+            return False
+        return True
 
     @staticmethod
     def _resolve_row(

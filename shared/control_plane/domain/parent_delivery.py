@@ -18,6 +18,12 @@ def output_of(run: AgentRun) -> dict[str, Any]:
     return (run.output_events or [{}])[-1].get("payload", {}).get("output", {})
 
 
+def _intake_object(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ExecutionDenied("delivery_intake_run_mismatch", 404)
+    return value
+
+
 def verify_intake(run: AgentRun, *, company_id: str, goal_id: str, work_item_id: str) -> dict:
     identity = {
         "company_id": company_id,
@@ -26,11 +32,14 @@ def verify_intake(run: AgentRun, *, company_id: str, goal_id: str, work_item_id:
         "run_id": run.run_id,
         "agent_id": "requirement-manager",
     }
-    input_event = run.input_event or {}
-    input_payload = input_event.get("payload", {})
-    event = (run.output_events or [{}])[-1]
-    result = output_of(run)
-    receipt = result.get("response", {}).get("executor_receipt", {})
+    input_event = _intake_object(run.input_event)
+    input_payload = _intake_object(input_event.get("payload"))
+    input_data = _intake_object(input_payload.get("input"))
+    event = _intake_object(run.output_events[-1] if run.output_events else None)
+    output_payload = _intake_object(event.get("payload"))
+    result = _intake_object(output_payload.get("output"))
+    response = _intake_object(result.get("response"))
+    receipt = _intake_object(response.get("executor_receipt"))
     digest = result.get("native_request_hash")
     if (
         run.status != "succeeded"
@@ -41,10 +50,10 @@ def verify_intake(run: AgentRun, *, company_id: str, goal_id: str, work_item_id:
         or not run.trace_id
         or input_event.get("event_type") != EventTypes.AGENT_WAKEUP_REQUESTED
         or input_payload.get("trigger") != "work_item_run"
-        or input_payload.get("input", {}).get("action") != "ingest"
+        or input_data.get("action") != "ingest"
         or event.get("event_type") != EventTypes.AGENT_WAKEUP_COMPLETED
         or event.get("source_agent") != "requirement-manager"
-        or event.get("payload", {}).get("status") != "succeeded"
+        or output_payload.get("status") != "succeeded"
         or result.get("status") != "recorded"
         or result.get("adapter") != "http"
         or not isinstance(digest, str)
@@ -54,7 +63,7 @@ def verify_intake(run: AgentRun, *, company_id: str, goal_id: str, work_item_id:
         or receipt.get("runtime_id") != "requirement-manager"
         or any(
             record.get(key) != value
-            for record in (input_payload, event.get("payload", {}), receipt)
+            for record in (input_payload, output_payload, receipt)
             for key, value in identity.items()
         )
     ):
