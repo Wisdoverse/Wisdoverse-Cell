@@ -235,6 +235,8 @@ lifecycle test adds the method through a replacement agent after the first
 tick. Caching the original agent would prevent recovery.
 
 The [PostgreSQL receipt tests](../../tests/integration/test_outbox_delivery.py) check both late-result orders across 12 outbox implementations.
+They compare each staged row with its original event after reopening the session.
+The cases distinguish retry counts from delivery attempts, trace IDs from correlation IDs and JSON numbers from booleans.
 They compare all stored fields and pending IDs after rollback, retry and publication.
 Two Channel transactions also compete on one pending event after loading the original attempt count.
 The [HTTP confirmation case](../../tests/integration/test_requirement_delivery_handoff.py) delays a failed publication until a second dispatcher publishes through Redis.

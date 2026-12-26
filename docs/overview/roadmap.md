@@ -201,6 +201,7 @@ company operations as well as software delivery.
   A rolled-back attempt leaves the source available for retry.
 - [Outbox recovery](../evidence/roadmap-engineering-baseline-2026-12-01.md#outbox-publication-and-replay)
   covers overlapping publishers during requirement confirmation.
+  The [staging tests](../../tests/integration/test_outbox_delivery.py) compare original events with the records committed by 12 owners.
   The first committed publication survives late results. Consumers still need to recognize duplicate event IDs.
 - Repeat the synthetic operating path in the target environment with an
   authorized business owner and providers. Record the source, QA result,

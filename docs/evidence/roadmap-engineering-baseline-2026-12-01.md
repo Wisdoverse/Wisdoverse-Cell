@@ -793,6 +793,21 @@ The [owner tests](../../tests/integration/test_outbox_delivery.py) check 12 outb
 Ten stores overwrote the first publication on both late-result orders. Dev and Channel preserved it.
 Channel also lost one attempt when a second result waited for a concurrent failure to commit.
 
+### Event staging
+
+The [shared mapping](../../shared/infra/outbox.py) projects eight fields into each owner's existing table.
+Control Plane and Identity retain the event timestamp. The other ten owners use their row creation time.
+Channel computes its initial state locally. Every owner keeps its transaction and delivery lifecycle.
+
+On `d88a79c`, the archive counter measured 157,654 implementation lines.
+The isolated extraction reduced that count by 78 lines across the same 1,349 files.
+The original half-size target remains open.
+
+A local PostgreSQL control replaced the trace ID with the correlation ID in each store.
+All 26 previous tests passed with that error.
+The revised tests caught it in both event sequences for all 12 stores. Two competing Channel cases remained green.
+The unchanged inputs passed all 26 tests. A separate two-session probe passed all 48 overlapping writes.
+
 ### Overlapping writes
 
 A separate local PostgreSQL probe used two sessions and one event per case.
