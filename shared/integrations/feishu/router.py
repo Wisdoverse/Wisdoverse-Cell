@@ -36,10 +36,10 @@ def _verify_signature_if_required(
     nonce: str,
     body: bytes,
     signature: str,
-) -> None:
-    """Fail closed before parsing untrusted Feishu webhook bodies."""
+) -> bool:
+    """Return whether the Feishu request passed signature verification."""
     if not settings.feishu_verify_signature:
-        return
+        return False
 
     if not _secret_value(settings.feishu_encrypt_key):
         logger.error("feishu_signature_verification_misconfigured", reason="encrypt_key_not_configured")
@@ -54,6 +54,7 @@ def _verify_signature_if_required(
     ):
         logger.warning("feishu_signature_invalid")
         raise_feishu_invalid_signature()
+    return True
 
 
 @router.post("/webhook")
@@ -65,7 +66,7 @@ async def feishu_webhook(
 ):
     """Dispatch URL verification, events, bot messages, and card callbacks."""
     body = await request.body()
-    _verify_signature_if_required(
+    verified = _verify_signature_if_required(
         timestamp=x_lark_request_timestamp or "",
         nonce=x_lark_request_nonce or "",
         body=body,
@@ -80,6 +81,9 @@ async def feishu_webhook(
     if data.get("type") == "url_verification":
         logger.info("feishu_url_verification")
         return {"challenge": data["challenge"]}
+
+    if not verified:
+        return {"code": 0}
 
     # Event callback.
     if data.get("type") == "event_callback":

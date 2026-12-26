@@ -56,6 +56,8 @@ class CardHandler:
             Response payload with toast and/or card data.
         """
         action = FeishuCardAction.from_payload(data)
+        if not action.operator_id:
+            return FeishuCardActionResponse.error("缺少操作人标识").to_payload()
 
         logger.info(
             "card_action_received",
@@ -412,8 +414,6 @@ class CardHandler:
     async def _handle_decomposition(self, action: FeishuCardAction) -> dict:
         if not action.has_work_package_id:
             return FeishuCardActionResponse.error("缺少工作包 ID").to_payload()
-        if not action.operator_id.strip():
-            return FeishuCardActionResponse.error("缺少操作人标识").to_payload()
         if action.proposal_id is not None and not isinstance(action.proposal_id, str):
             return FeishuCardActionResponse.error("拆解方案标识无效").to_payload()
         if not self.pm_client:

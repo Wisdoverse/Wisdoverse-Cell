@@ -197,7 +197,7 @@ class RequirementServicer(pb2_grpc.RequirementServiceServicer):
         logger.info(
             "grpc_confirm_requirement",
             id=request.id,
-            confirmed_by=request.confirmed_by,
+            confirmed_by_hash=hash_identifier(request.confirmed_by),
         )
 
         try:
