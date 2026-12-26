@@ -92,6 +92,10 @@ The [intake recovery checks](../../docs/evidence/requirement-intake-recovery.md)
 cover malformed extraction, concurrent Feishu retries and delayed publication.
 Use isolated PostgreSQL and Redis instances for these checks.
 
+The [smoke test](tests/e2e/test_smoke.py) uses recorded model responses.
+The [full lifecycle test](tests/e2e/test_full_e2e.py) checks the confirmed requirement ID, lowercase `confirmed` status and reviewer.
+Set `E2E_FULL=1` only with isolated services and approval for live model costs.
+
 ## Architecture
 
 Layered per `architecture-principles.md`:
