@@ -391,6 +391,36 @@ class TestEvolvedAgentPhase2:
 
     @pytest.mark.asyncio
     @patch("shared.evolution.evolved_agent.evolution_settings")
+    async def test_cancelled_event_skips_automatic_optimization(self, mock_settings):
+        mock_settings.trace_sampling_rate = 1.0
+        mock_settings.auto_optimize = True
+        mock_settings.canary_enabled = False
+        db = make_db_manager()
+
+        agent = FakeAgent()
+        agent_started = asyncio.Event()
+
+        async def wait_for_cancellation(event):
+            agent_started.set()
+            await asyncio.Event().wait()
+
+        agent.handle_event = wait_for_cancellation
+        optimizer = make_skill_optimizer()
+        evolved = EvolvedAgent(agent, db_manager=db, skill_optimizer=optimizer)
+
+        operation = asyncio.create_task(evolved.handle_event(make_event()))
+        await asyncio.wait_for(agent_started.wait(), timeout=5)
+        operation.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await operation
+        await evolved.shutdown()
+
+        optimizer.increment_execution.assert_not_called()
+        optimizer.maybe_optimize.assert_not_awaited()
+        db.session.assert_not_called()
+
+    @pytest.mark.asyncio
+    @patch("shared.evolution.evolved_agent.evolution_settings")
     async def test_phase2_disabled_by_default(self, mock_settings):
         """When auto_optimize=False and canary_enabled=False, no Phase 2 hooks are called."""
         mock_settings.trace_sampling_rate = 1.0
