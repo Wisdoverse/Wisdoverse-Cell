@@ -811,16 +811,69 @@ describe("ControlPlaneWorkbenchPage", () => {
     expect(state.runWorkItem).not.toHaveBeenCalled();
   });
 
-  it("shows the reusable approval and submits its key after an older approval is consumed", async () => {
+  it.each(["pending", "rejected"] as const)("hides Run when a newer %s review shares the approved key", (status) => {
+    const state = buildWorkbenchState();
+    state.selectedWorkItem!.status = "awaiting_approval";
+    const [original] = state.approvals;
+    original.status = "approved";
+    original.metadata = { execution_key: "shared-execution-key" };
+    state.approvals.unshift({
+      ...original,
+      approval_id: "approval_replacement",
+      status,
+      run_id: null,
+      created_at: "2026-05-01T10:14:00Z",
+      updated_at: "2026-05-01T10:15:00Z",
+    });
+    useControlPlaneWorkbenchMock.mockReturnValue(state);
+    render(<ControlPlaneWorkbenchPage />);
+
+    expect(screen.queryByRole("button", { name: "runWork" })).not.toBeInTheDocument();
+  });
+
+  it.each(["original first", "replacement first"] as const)(
+    "requests a fresh key for ready work after consuming the replacement review (%s)", async (order) => {
+      const user = userEvent.setup();
+      const state = workbenchWithConsumedApproval("ready");
+      const [original] = state.approvals;
+      const replacement = {
+        ...original,
+        approval_id: "approval_replacement",
+        created_at: "2026-05-01T10:14:00Z",
+        updated_at: "2026-05-01T10:15:00Z",
+      };
+      original.run_id = null;
+      original.created_at = "2026-05-01T10:12:00Z";
+      original.updated_at = "2026-05-01T10:13:00Z";
+      original.metadata = { execution_key: replacement.metadata.execution_key };
+      state.approvals = order === "original first" ? [original, replacement] : [replacement, original];
+      useControlPlaneWorkbenchMock.mockReturnValue(state);
+      render(<ControlPlaneWorkbenchPage />);
+
+      await user.click(screen.getByRole("button", { name: "runWork" }));
+      expect(state.runWorkItem).toHaveBeenCalledExactlyOnceWith("work_alpha", {
+        company_id: "company_1", actor_id: "human:operator",
+      }, undefined);
+    },
+  );
+
+  it.each(["consumed", "rejected"] as const)("submits the reusable key after an older %s review", async (previousReview) => {
     const user = userEvent.setup();
     const state = workbenchWithConsumedApproval("awaiting_approval");
+    const [original] = state.approvals;
+    const executionKey = "reusable-execution-key";
+    if (previousReview === "rejected") {
+      original.status = "rejected";
+      original.metadata = { execution_key: executionKey };
+    }
     state.approvals.push({
-      ...state.approvals[0],
+      ...original,
       approval_id: "approval_current",
+      status: "approved",
       run_id: null,
       created_at: "2026-05-01T10:14:00Z",
       updated_at: "2026-05-01T10:14:00Z",
-      metadata: { execution_key: "reusable-execution-key" },
+      metadata: { execution_key: executionKey },
     });
     useControlPlaneWorkbenchMock.mockReturnValue(state);
     render(<ControlPlaneWorkbenchPage />);
@@ -829,7 +882,7 @@ describe("ControlPlaneWorkbenchPage", () => {
     await user.click(screen.getByRole("button", { name: "runWork" }));
     expect(state.runWorkItem).toHaveBeenCalledExactlyOnceWith("work_alpha", {
       company_id: "company_1", actor_id: "human:operator",
-    }, "reusable-execution-key");
+    }, executionKey);
   });
 
   it("routes reassignment through the reassignment action", async () => {
