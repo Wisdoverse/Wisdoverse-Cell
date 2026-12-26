@@ -224,6 +224,16 @@ function ScopedEvaluationReleasePanel({ proposal }: { proposal: Proposal }) {
         <p className="break-all text-xs text-muted-foreground">{t("releaseRequiresEvaluationReport", { reportId: frozenReportId })}</p>
       )}
       {selected && <div className="space-y-2 rounded-md bg-muted/40 p-3">
+        <p className="text-xs font-medium">
+          {t("evaluationReport")}
+          <code className="block break-all select-text">{selected.evaluation_report_id}</code>
+        </p>
+        <p className="text-xs text-muted-foreground">
+          {t("baseline_version")}: <code className="break-all">{selected.baseline_skill_version_id}</code>
+        </p>
+        <p className="text-xs text-muted-foreground">
+          {t("candidate_version")}: <code className="break-all">{selected.candidate_skill_version_id}</code>
+        </p>
         <p className="text-xs font-medium">{t("reportKind")}: {String(selected.comparison_report.report_kind ?? "fixed_evaluation_case_comparison")}</p>
         <p className="text-xs text-muted-foreground">{t("liveSampleStatus")}: {liveReady ? t("liveSampleReady") : t("liveSampleInsufficient")}</p>
         <pre className="max-h-80 overflow-auto whitespace-pre-wrap break-words text-xs">{JSON.stringify(selected.comparison_report, null, 2)}</pre>
