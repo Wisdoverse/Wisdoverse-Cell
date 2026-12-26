@@ -165,15 +165,21 @@ company operations as well as software delivery.
 - The [isolated real-browser recovery case](../../frontend/e2e/control-plane-real-api.spec.ts)
   creates work, runs a subprocess that exits unsuccessfully, reassigns the
   work and retries with the report executor. It confirms two distinct runs
-  and evidence for each, verifies that the API refuses to accept failed-run
-  diagnostics, and reads both review reasons and artifact hashes after
-  browser reload. The API refuses closure after rejection and the operator
+  and evidence for each. The operator checks the sample period, three amounts,
+  two work counts, artifact ID and hash before review. Failed diagnostics
+  have no review actions. The API refuses to accept them.
+  The test reads the review reasons and artifact hashes after browser reload.
+  The API refuses closure after rejection and the operator
   closes the work after acceptance. The company and
   local-process output are synthetic. Backend restart is a separate gate.
 - The [outcome checks](../../tests/control_plane/test_outcome_acceptance.py)
   require reviewable content before accepting a successful v1 executor result.
   The same check applies when closing work with a historical acceptance.
   Operators still judge the quality of the submitted evidence.
+- The [executor preview](../runbooks/product-governance.md#inspect-executor-evidence)
+  shows supported counts and report references from matching HTTP and process results.
+  The operator can open the business summary and inspect additional evidence separately.
+  Concurrent reviews keep progress and errors with the original work item.
 - [Execution budget checks](../evidence/control-plane-command-connections.md#execution-budget-totals)
   include current-period charges and every active reservation.
   At the exact limit, changing the order of charges preserves the decision.
@@ -461,7 +467,8 @@ retention and deletion path. Test retrieval under allow/deny cases and keep
 private evaluation data separate from public synthetic examples. Reuse the
 existing artifact/vector boundaries before proposing another memory service.
 
-The [browser case](../../frontend/e2e/control-plane-real-api.spec.ts) changes access after the owner reviews a knowledge record.
+The [browser case](../../frontend/e2e/control-plane-real-api.spec.ts) uses the displayed artifact ID to create a knowledge reference after report acceptance.
+The operator verifies the source artifact and reader role before a competing access change.
 Deletion requires a new read and review after a version conflict.
 The [company tests](../../tests/integration/test_company_reuse_acceptance.py) verify the stored reference and tombstone on PostgreSQL.
 

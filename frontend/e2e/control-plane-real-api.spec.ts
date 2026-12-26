@@ -101,6 +101,10 @@ test("recovers a failed run and closes work only after a persisted artifact acce
     artifact_type: "run_walkthrough",
     metadata: { evidence: { status: "failed" } },
   });
+  await page.getByRole("tab", { name: "Artifacts" }).click();
+  await expect(page.getByText(failedArtifact.title, { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Accept artifact" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Reject artifact" })).toHaveCount(0);
   const failedAcceptance = await page.request.post(`${workPath}/accept`, {
     headers: { origin: browserOrigin },
     data: {
@@ -122,6 +126,20 @@ test("recovers a failed run and closes work only after a persisted artifact acce
   await page.getByRole("tab", { name: "Artifacts" }).click();
   const successfulEvidence = page.getByText(`Run evidence for ${ownerAgentId}`, { exact: true });
   await expect(successfulEvidence).toBeVisible({ timeout: 60_000 });
+  const operatingReport = page.getByRole("region", { name: "Synthetic operating report" });
+  await expect(operatingReport).toBeVisible();
+  for (const [label, value] of [
+    ["Period", "2026-Q3 sample"],
+    ["Recognized revenue", "$125,000.00"],
+    ["Operating expenses", "$83,000.00"],
+    ["Net operating income", "$42,000.00"],
+    ["Open work items", "7"],
+    ["At-risk work items", "2"],
+  ]) {
+    const metric = operatingReport.getByText(label, { exact: true });
+    await expect(metric).toBeVisible();
+    await expect(metric.locator("..").getByText(value, { exact: true })).toBeVisible();
+  }
 
   const runsResponse = await page.request.get(runsPath);
   expect(runsResponse.status()).toBe(200);
@@ -159,6 +177,10 @@ test("recovers a failed run and closes work only after a persisted artifact acce
   });
   expect(artifact.content_hash).toMatch(/^[a-f0-9]{64}$/);
   expect(artifact.uri).toContain(runId);
+  const artifactText = page.getByText(artifact.artifact_id, { exact: true });
+  await expect(artifactText).toBeVisible();
+  const sourceArtifactId = (await artifactText.innerText()).trim();
+  await expect(page.getByText(artifact.content_hash, { exact: true })).toBeVisible();
 
   const usageResponse = await page.request.get(
     `/api/operator/control-plane/budgets/usage?run_id=${encodeURIComponent(runId)}&limit=100`,
@@ -255,20 +277,35 @@ test("recovers a failed run and closes work only after a persisted artifact acce
     const roleId = agent.role_id as string;
 
     const path = `${operatorPath}/knowledge`;
-    const pointer = { company_id: companyId, source_artifact_id: artifact.artifact_id };
+    const pointer = { company_id: companyId, source_artifact_id: sourceArtifactId };
     const headers = { origin: browserOrigin };
-    const created = await page.request.post(path, { data: { ...pointer, reader_role_ids: [roleId] }, headers });
-    expect(created.status()).toBe(201);
-    const { knowledge_id: id, version } = await created.json();
-    const record = `${path}/${id}`;
     await page.goto("/en/company");
     await page.getByLabel("Company ID", { exact: true }).fill(companyId);
-    await page.getByLabel("Knowledge ID").fill(id);
+    await page.getByLabel("Source artifact ID").fill(sourceArtifactId);
+    await page.getByLabel("Reader role IDs").fill(roleId);
+    const creation = page.waitForResponse((response) =>
+      response.request().method() === "POST" && new URL(response.url()).pathname === path,
+    );
+    await page.getByRole("button", { name: "Create reference" }).click();
+    const created = await creation;
+    expect(created.status()).toBe(201);
+    const { knowledge_id: id, version, ...createdRecord } = await created.json();
+    expect(createdRecord).toMatchObject({ ...pointer, reader_role_ids: [roleId] });
+    const record = `${path}/${id}`;
+    await expect(page.getByLabel("Knowledge ID")).toHaveValue(id);
     const read = page.getByRole("button", { name: "Read reference" });
     const review = page.getByRole("checkbox", { name: /I reviewed the owner-only deletion/ });
     const remove = page.getByRole("button", { name: "Delete reference" });
     const knowledge = page.getByLabel("Knowledge record", { exact: true });
-    await read.click();
+    const readRecord = async () => {
+      const response = page.waitForResponse((result) =>
+        result.request().method() === "GET" && new URL(result.url()).pathname === record,
+      );
+      await read.click();
+      expect((await response).status()).toBe(200);
+    };
+    await readRecord();
+    await expect(knowledge.getByText(sourceArtifactId, { exact: true })).toBeVisible();
     await expect(knowledge.getByText(roleId, { exact: true })).toBeVisible();
     await review.check();
     const revised = await page.request.post(`${record}/publish`, {
@@ -291,7 +328,7 @@ test("recovers a failed run and closes work only after a persisted artifact acce
     expect(staleDeletion.status()).toBe(409);
     expect((await staleDeletion.json()).detail).toBe("knowledge_version_conflict");
     await expect(review).toHaveCount(0);
-    await read.click();
+    await readRecord();
     await expect(knowledge.getByText("Owner only", { exact: true })).toBeVisible();
     await expect(review).not.toBeChecked();
     await expect(remove).toBeDisabled();

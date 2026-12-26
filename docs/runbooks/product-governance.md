@@ -505,11 +505,40 @@ Keep Dev consumers paused if a rollback restores the old release checks.
 
 A successful executor can report its status and cost without producing reviewable content.
 Inspect the summary, output or linked artifacts before accepting a result.
+Open the **Artifacts** tab to inspect the synthetic operating report.
+Check the period, revenue, expenses, operating income and work counts.
+These sample figures are independent of the execution charge.
+Match the run ID, artifact ID and hash to the output you reviewed.
+Earlier runs and failed diagnostics remain available for inspection.
+The latest run must succeed before you can review its output.
 A structured value of zero can be meaningful. Judge it against the requested outcome.
 An earlier acceptance of an empty v1 result cannot authorize completion.
 For open work, record a rejection with a reason before arranging a new attempt.
 Completed work stays closed. A repeated completion check still rejects the empty result.
 Preserve the previous run and review history.
+
+### Inspect executor evidence
+
+The workbench can preview a matching HTTP or process result in **Artifacts**.
+This includes local Codex and Claude adapters that return v1 process results.
+It checks the linked work, run, executor and walkthrough before showing values.
+Conflicting identifiers suppress the preview.
+The server checks the stored hashes when you submit a review.
+
+1. Check **Total** and **Discrepancies** when the executor supplies these counts.
+2. Select **Show summary** to read the executor's business summary.
+3. Keep the summary private. It can contain sensitive business data.
+4. Match each report reference to the original artifact in the approved storage system.
+5. Inspect any additional evidence separately before deciding.
+
+The preview displays supported `artifact://reports/` references as plain text.
+It omits raw output, nested fields and arbitrary links.
+Inspect the original artifact when the preview is unavailable.
+Legacy process summaries can contain raw output and stay hidden.
+
+You can switch work items while a review is pending.
+Return to the original work item to check its progress or error.
+A late response preserves your current selection.
 
 ### Synthetic operating report
 

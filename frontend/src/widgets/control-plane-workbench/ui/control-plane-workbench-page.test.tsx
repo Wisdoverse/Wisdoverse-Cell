@@ -1,9 +1,15 @@
-import { render, screen } from "@testing-library/react";
+import { render as renderComponent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { NextIntlClientProvider } from "next-intl";
+import type { ReactElement } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { ControlPlaneAgentRun, ControlPlaneArtifact } from "@/entities/control-plane";
 import type { ControlPlaneWorkbenchState } from "@/features/control-plane-operations";
+import englishMessages from "@/messages/en.json";
 import { ControlPlaneWorkbenchPage } from "./control-plane-workbench-page";
+
+vi.unmock("next-intl");
 
 const useControlPlaneWorkbenchMock = vi.fn<() => ControlPlaneWorkbenchState>();
 
@@ -34,6 +40,22 @@ vi.mock("@/features/control-plane-operations", async (importOriginal) => {
     useControlPlaneWorkbench: () => useControlPlaneWorkbenchMock(),
   };
 });
+
+function render(ui: ReactElement, messages = {}) {
+  return renderComponent(ui, {
+    wrapper: ({ children }) => (
+      <NextIntlClientProvider
+        locale="en"
+        timeZone="UTC"
+        messages={messages}
+        onError={() => undefined}
+        getMessageFallback={({ key }) => key}
+      >
+        {children}
+      </NextIntlClientProvider>
+    ),
+  });
+}
 
 function buildWorkbenchState(): ControlPlaneWorkbenchState {
   const goal = {
@@ -213,6 +235,75 @@ function buildWorkbenchState(): ControlPlaneWorkbenchState {
   };
 }
 
+const sampleReport = {
+  synthetic: true,
+  metric_classification: "synthetic_sample",
+  report_type: "operating_report",
+  period: "2026-Q3 sample",
+  metrics: {
+    recognized_revenue_usd: 125_000,
+    operating_expense_usd: 83_000,
+    net_operating_income_usd: 42_000,
+    open_work_items: 7,
+    at_risk_work_items: 2,
+  },
+};
+const secondReport = {
+  ...sampleReport,
+  period: "2026-Q4 sample",
+  metrics: {
+    recognized_revenue_usd: 23_450.75,
+    operating_expense_usd: 31_000.25,
+    net_operating_income_usd: -7_549.5,
+    open_work_items: 1_234,
+    at_risk_work_items: 0,
+  },
+};
+const reportRegion = { name: "Synthetic operating report" };
+const reviewButtons = { name: /^(Accept|Reject) artifact$/ };
+
+function runOutput(output: Record<string, unknown>) {
+  return [{ payload: { output } }];
+}
+
+function runEvidence(
+  run: ControlPlaneAgentRun,
+  adapter: "http" | "process" | "codex_local" | "claude_local" = "process",
+  fields: Record<string, unknown> = {},
+): ControlPlaneArtifact {
+  return {
+    artifact_id: `art_01nkenpq8000000000_${run.run_id}`,
+    artifact_type: "run_walkthrough",
+    company_id: run.company_id,
+    goal_id: run.goal_id,
+    work_item_id: run.work_item_id,
+    run_id: run.run_id,
+    title: `Run evidence for ${run.run_id}`,
+    uri: `artifact://control-plane/runs/${run.run_id}/evidence`,
+    content_hash: "a1b2c3d4".repeat(8),
+    created_by_agent_id: run.agent_id,
+    created_at: run.completed_at ?? run.started_at,
+    metadata: { evidence: { run_id: run.run_id, status: run.status, adapter_type: adapter, ...fields } },
+  };
+}
+
+function reportState(response: Record<string, unknown> = sampleReport) {
+  const state = buildWorkbenchState();
+  const run = state.runs[0];
+  run.cost_usd = 0.02;
+  run.output_events = runOutput({ status: "ok", adapter: "process", response });
+  state.artifacts = [runEvidence(run)];
+  return state;
+}
+
+async function openArtifacts(state: ControlPlaneWorkbenchState) {
+  const user = userEvent.setup();
+  useControlPlaneWorkbenchMock.mockReturnValue(state);
+  const view = render(<ControlPlaneWorkbenchPage />, englishMessages);
+  await user.click(screen.getByRole("tab", { name: "Artifacts" }));
+  return { ...view, user };
+}
+
 describe("ControlPlaneWorkbenchPage", () => {
   beforeEach(() => {
     useControlPlaneWorkbenchMock.mockReturnValue(buildWorkbenchState());
@@ -318,6 +409,309 @@ describe("ControlPlaneWorkbenchPage", () => {
     useControlPlaneWorkbenchMock.mockReturnValue(state);
     render(<ControlPlaneWorkbenchPage />);
     expect(screen.getByRole("button", { name: "closeWork" })).toBeInTheDocument();
+  });
+
+  it("clears the draft when the same artifact ID has a new hash and report", async () => {
+    const state = reportState();
+    const { user, rerender } = await openArtifacts(state);
+    await user.type(screen.getByRole("textbox", { name: "Reviewer reason" }), "First sample checked");
+    expect(screen.getByRole("button", { name: "Accept artifact" })).toBeEnabled();
+
+    const [artifact] = state.artifacts;
+    state.artifacts = [{ ...artifact, content_hash: "f9e8d7c6".repeat(8) }];
+    const run = {
+      ...state.runs[0],
+      output_events: runOutput({ status: "ok", adapter: "process", response: secondReport }),
+    };
+    state.activeRun = run;
+    state.runs = [run];
+    rerender(<ControlPlaneWorkbenchPage />);
+
+    const report = screen.getByRole("region", reportRegion);
+    expect(report).toHaveTextContent("2026-Q4 sample");
+    expect(report).toHaveTextContent(/Recognized revenue\s*:?\s*\$23,450\.75/);
+    expect(report).toHaveTextContent(/Operating expenses\s*:?\s*\$31,000\.25/);
+    expect(report).toHaveTextContent(/Net operating income\s*:?\s*-\$7,549\.50/);
+    expect(report).toHaveTextContent(/Open work items\s*:?\s*1,234(?![\d.,])/);
+    expect(report).toHaveTextContent(/At-risk work items\s*:?\s*0(?![\d.,])/);
+    expect(screen.getByText(state.artifacts[0].content_hash!, { exact: true })).toBeVisible();
+    expect(screen.getByRole("textbox", { name: "Reviewer reason" })).toHaveValue("");
+    for (const button of screen.getAllByRole("button", reviewButtons)) expect(button).toBeDisabled();
+  });
+
+  it("keeps an older successful report inspectable and clears the draft across run selection", async () => {
+    const state = reportState(secondReport);
+    const [latest] = state.runs;
+    const [latestArtifact] = state.artifacts;
+    const summary = "Synthetic operating report generated by the local fixture executor.";
+    const reference = "artifact://reports/sample-q3";
+    const older = {
+      ...latest,
+      run_id: "run_older",
+      started_at: "2026-05-01T10:06:00Z",
+      completed_at: "2026-05-01T10:07:00Z",
+      output_events: runOutput({
+        status: "ok", adapter: "process", cost_usd: 0.02, cost_is_estimate: false,
+        response: sampleReport, summary, artifact_references: [reference],
+      }),
+    };
+    const olderArtifact = {
+      ...runEvidence(older, "process", { output_summary: summary }),
+      content_hash: "d5e6f7a8".repeat(8),
+    };
+    state.runs = [latest, older];
+    const { user, rerender } = await openArtifacts(state);
+    await user.type(screen.getByRole("textbox", { name: "Reviewer reason" }), "Latest sample checked");
+
+    Object.assign(state, {
+      activeRun: older, activeRunId: older.run_id, selectedRunId: older.run_id, artifacts: [olderArtifact],
+    });
+    rerender(<ControlPlaneWorkbenchPage />);
+    const report = screen.getByRole("region", reportRegion);
+    expect(report).toHaveTextContent("2026-Q3 sample");
+    expect(screen.getByText(olderArtifact.artifact_id, { exact: true })).toBeVisible();
+    expect(screen.queryByRole("textbox", { name: "Reviewer reason" })).not.toBeInTheDocument();
+    expect(screen.queryAllByRole("button", reviewButtons)).toHaveLength(0);
+    const panel = screen.getByRole("tabpanel", { name: "Artifacts" });
+    expect(panel).not.toHaveTextContent(summary);
+    await user.click(within(panel).getByRole("button", { name: "Show summary" }));
+    expect(within(panel).getByText(summary, { exact: true })).toBeVisible();
+    const referenceText = within(panel).getByText(reference, { exact: true });
+    expect(referenceText).toBeVisible();
+    expect(referenceText.closest("a, button, [role='link'], [role='button']")).toBeNull();
+    expect(screen.getByRole("region", reportRegion)).toBeVisible();
+
+    Object.assign(state, {
+      activeRun: latest, activeRunId: latest.run_id, selectedRunId: latest.run_id, artifacts: [latestArtifact],
+    });
+    rerender(<ControlPlaneWorkbenchPage />);
+    expect(screen.getByRole("textbox", { name: "Reviewer reason" })).toHaveValue("");
+  });
+
+  it.each([
+    ["a string metric", { metrics: { ...sampleReport.metrics, recognized_revenue_usd: "125000" } }],
+    ["an unknown report type", { report_type: "other" }],
+    ["no synthetic flag", { synthetic: undefined }],
+    ["no synthetic classification", { metric_classification: undefined }],
+  ] as const)("does not show operating figures with %s", async (_label, fields) => {
+    const response = Object.fromEntries(Object.entries({ ...sampleReport, ...fields }).filter(([, value]) => value !== undefined));
+    await openArtifacts(reportState(response));
+    expect(screen.queryByRole("region", reportRegion)).not.toBeInTheDocument();
+    expect(screen.getByRole("tabpanel", { name: "Artifacts" })).not.toHaveTextContent(/\$(?:125,000|83,000|42,000)\.00/);
+  });
+
+  const nativeBinding = { metadata: { native_delivery_run_id: "run_other" } };
+  const previewConflicts: {
+    conflict: string;
+    evidence?: Record<string, unknown>;
+    payload?: Record<string, unknown>;
+    work?: Partial<NonNullable<ControlPlaneWorkbenchState["selectedWorkItem"]>>;
+    output?: Record<string, unknown>;
+    runAdapter?: string;
+  }[] = [
+    { conflict: "another company in the evidence", evidence: { company_id: "company_other" } },
+    { conflict: "another agent in the evidence", evidence: { agent_id: "agent_other" } },
+    { conflict: "another work item in the completion payload", payload: { work_item_id: "work_other" } },
+    { conflict: "another goal on the work item", work: { goal_id: "goal_other" } },
+    { conflict: "an adapter mismatch", evidence: { adapter_type: "http" } },
+    {
+      conflict: "conflicting named local adapters",
+      evidence: { adapter_type: "codex_local" },
+      runAdapter: "claude_local",
+      output: { response: { total: 7 } },
+    },
+    { conflict: "a failed output with a sample response", output: { status: "failed" } },
+    { conflict: "a synthetic report bound to another run", work: nativeBinding },
+    {
+      conflict: "ordinary process evidence bound to another run",
+      work: nativeBinding,
+      output: { response: { total: 7 } },
+    },
+  ];
+
+  it.each(previewConflicts)("hides both previews with $conflict", async ({ evidence, payload, work, output, runAdapter }) => {
+    const state = buildWorkbenchState();
+    const [run] = state.runs;
+    Object.assign(state.selectedWorkItem!, work);
+    const artifact = runEvidence(run, "process", evidence);
+    state.artifacts = [artifact];
+    if (runAdapter) run.metadata = { adapter_type: runAdapter };
+    run.output_events = [{ payload: {
+      run_id: run.run_id,
+      status: run.status,
+      ...payload,
+      output: { status: "ok", adapter: "process", cost_is_estimate: false, response: sampleReport, ...output },
+    } }];
+
+    await openArtifacts(state);
+    expect(screen.getByText(artifact.title)).toBeVisible();
+    expect(screen.queryByRole("region", reportRegion)).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Executor evidence" })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["another company", { company_id: "company_other" }],
+    ["another work item", { work_item_id: "work_other" }],
+    ["another run", { run_id: "run_other" }],
+    ["failed evidence", { metadata: { evidence: { run_id: "run_alpha", status: "failed" } } }],
+    ["no hash", { content_hash: null }],
+  ] as const)("offers no review for an artifact with %s", async (_label, overrides) => {
+    const state = reportState();
+    state.artifacts = [{ ...state.artifacts[0], ...overrides }];
+    await openArtifacts(state);
+    expect(screen.queryByRole("textbox", { name: "Reviewer reason" })).not.toBeInTheDocument();
+    expect(screen.queryAllByRole("button", reviewButtons)).toHaveLength(0);
+  });
+
+  it("keeps the failed run diagnostic inspectable without review", async () => {
+    const state = buildWorkbenchState();
+    const run = state.runs[0];
+    run.status = "failed";
+    run.output_events = runOutput({ status: "failed", adapter: "process" });
+    const artifact = runEvidence(run);
+    state.artifacts = [artifact];
+    await openArtifacts(state);
+    expect(screen.getByText(artifact.title)).toBeVisible();
+    expect(screen.getByText(artifact.content_hash!, { exact: true })).toBeVisible();
+    expect(screen.queryByRole("region", reportRegion)).not.toBeInTheDocument();
+    expect(screen.queryAllByRole("button", reviewButtons)).toHaveLength(0);
+  });
+
+  it("preserves review of legacy process output and hides its raw streams", async () => {
+    const state = buildWorkbenchState();
+    const [run] = state.runs;
+    const summary = "private-executor-last-line";
+    run.output_events = runOutput({
+      status: "ok", adapter: "process", exit_code: 0,
+      stdout: `private-executor-stdout\n${summary}\n`, stderr: "private-executor-stderr", summary,
+    });
+    state.artifacts = [runEvidence(run, "process", { output_summary: summary })];
+    const { user } = await openArtifacts(state);
+    expect(screen.queryByRole("region", { name: "Executor evidence" })).not.toBeInTheDocument();
+    expect(screen.getByText("Inspect the original artifact before accepting it.")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Show summary" })).not.toBeInTheDocument();
+    expect(screen.getByRole("tabpanel", { name: "Artifacts" })).not.toHaveTextContent(/private-executor-/);
+    await user.type(screen.getByRole("textbox", { name: "Reviewer reason" }), "Reviewed work output");
+    expect(screen.getByRole("button", { name: "Accept artifact" })).toBeEnabled();
+  });
+
+  it.each(["http", "process", "codex_local", "claude_local"] as const)("shows %s executor evidence before review and resets summary visibility", async (adapterType) => {
+    const state = buildWorkbenchState();
+    const [run] = state.runs;
+    const summary = "Inventory reconciliation completed.";
+    const reference = "artifact://reports/r-1";
+    const externalUrl = "https://example.test/reports/r-1";
+    const privateOutput = /example\.test|nested_sample|raw_output|executor_receipt|private-|420,?171/;
+    const output = {
+      status: "ok", adapter: adapterType === "http" ? "http" : "process", cost_usd: 0.02, cost_is_estimate: false, summary,
+      stdout: "private-stdout", stderr: "private-stderr",
+      artifact_references: [reference, externalUrl],
+      response: {
+        discrepancies: 0,
+        total: 0,
+        nested_sample: { discrepancies: 420171, detail: "private-nested" },
+        raw_output: "private-raw",
+        executor_receipt: { id: "private-receipt" },
+        logs: ["private-log"],
+      },
+    };
+    run.output_events = [{ payload: { run_id: run.run_id, status: run.status, output } }];
+    const artifact = runEvidence(run, adapterType);
+    state.artifacts = [artifact];
+
+    const { user, rerender } = await openArtifacts(state);
+    const panel = screen.getByRole("tabpanel", { name: "Artifacts" });
+    const evidence = screen.getByRole("region", { name: "Executor evidence" });
+    const reason = screen.getByRole("textbox", { name: "Reviewer reason" });
+    expect(screen.queryByRole("region", reportRegion)).not.toBeInTheDocument();
+    expect(evidence.compareDocumentPosition(reason)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(evidence).toHaveTextContent(/Discrepancies\s*:?\s*0(?![\d.,])/i);
+    expect(evidence).toHaveTextContent(/Total\s*:?\s*0(?![\d.,])/i);
+    const referenceText = screen.getByText(reference, { exact: true });
+    expect(evidence).toContainElement(referenceText);
+    expect(referenceText).toBeVisible();
+    expect(referenceText.closest("a, button, [role='link'], [role='button']")).toBeNull();
+    expect(panel).not.toHaveTextContent(privateOutput);
+    expect(panel.querySelector('[href*="example.test"]')).toBeNull();
+    expect(panel).not.toHaveTextContent(summary);
+    await user.type(reason, "Reviewed work output");
+    expect(screen.getByRole("button", { name: "Accept artifact" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Reject artifact" })).toBeEnabled();
+    expect(panel).not.toHaveTextContent(summary);
+    await user.click(screen.getByRole("button", { name: "Show summary" }));
+    expect(within(evidence).getByText(summary, { exact: true })).toBeVisible();
+    expect(panel).not.toHaveTextContent(privateOutput);
+    expect(panel.querySelector('[href*="example.test"]')).toBeNull();
+
+    const newHash = "f9e8d7c6".repeat(8);
+    state.artifacts = [{ ...artifact, content_hash: newHash }];
+    run.metadata = { adapter_type: adapterType };
+    rerender(<ControlPlaneWorkbenchPage />);
+    expect(panel).not.toHaveTextContent(summary);
+    await user.click(screen.getByRole("button", { name: "Show summary" }));
+    expect(screen.getByRole("region", { name: "Executor evidence" })).toHaveTextContent(summary);
+
+    const nextRun = { ...run, run_id: "run_next" };
+    nextRun.output_events = [{ payload: { run_id: nextRun.run_id, status: nextRun.status, output } }];
+    Object.assign(state, {
+      activeRun: nextRun, activeRunId: nextRun.run_id, selectedRunId: nextRun.run_id, runs: [nextRun, run],
+      artifacts: [{ ...runEvidence(nextRun, adapterType), content_hash: newHash }],
+    });
+    rerender(<ControlPlaneWorkbenchPage />);
+    expect(panel).not.toHaveTextContent(summary);
+    expect(screen.getByRole("button", { name: "Show summary" })).toBeVisible();
+
+    state.artifacts = [artifact];
+    rerender(<ControlPlaneWorkbenchPage />);
+    expect(screen.queryByRole("region", { name: "Executor evidence" })).not.toBeInTheDocument();
+
+    const recorded = { ...run, output_events: runOutput({ status: "recorded", adapter: "builtin" }) };
+    state.activeRun = recorded;
+    state.activeRunId = recorded.run_id;
+    state.selectedRunId = recorded.run_id;
+    state.runs = [recorded];
+    rerender(<ControlPlaneWorkbenchPage />);
+    expect(screen.queryByRole("region", { name: "Executor evidence" })).not.toBeInTheDocument();
+    expect(screen.queryAllByRole("button", reviewButtons)).toHaveLength(0);
+  });
+
+  it.each([
+    ["empty output", {}, false],
+    ["a summary", { summary: "Review complete" }, true],
+    ["a zero result", { response: { total: 0 } }, true],
+    ["a reference", { artifact_references: ["artifact://report"] }, true],
+  ] as const)("allows rejection of %s and requires evidence for acceptance", async (_label, fields, accepts) => {
+    const state = reportState();
+    state.runs[0].output_events = runOutput({
+      status: "ok", adapter: "http", summary: " ", response: {}, artifact_references: [], ...fields,
+    });
+    const { user } = await openArtifacts(state);
+    await user.type(screen.getByRole("textbox", { name: "Reviewer reason" }), "Reviewed");
+    expect(screen.getByRole("button", { name: "Reject artifact" })).toBeEnabled();
+    expect(screen.queryAllByRole("button", { name: "Accept artifact" })).toHaveLength(Number(accepts));
+  });
+
+  it("offers native delivery acceptance only for the bound artifact", async () => {
+    const state = buildWorkbenchState();
+    const run = state.runs[0];
+    run.agent_id = "pjm-agent";
+    run.output_events = runOutput({ status: "delivered", summary: "Child delivery verified" });
+    const artifact = runEvidence(run);
+    artifact.metadata = { evidence: {
+      run_id: run.run_id, status: "succeeded", trigger: "native_parent_delivery",
+      input_payload_hash: "2".repeat(64), output_payload_hash: "3".repeat(64),
+    } };
+    state.selectedWorkItem!.metadata = { native_delivery_run_id: run.run_id };
+    run.metadata = { native_delivery_evidence_artifact_id: artifact.artifact_id };
+    state.artifacts = [{ ...artifact, artifact_id: "art_unbound", title: "Unbound run artifact" }, artifact];
+    const { user } = await openArtifacts(state);
+    expect(screen.queryByRole("region", reportRegion)).not.toBeInTheDocument();
+    await user.type(screen.getByRole("textbox", { name: "Reviewer reason" }), "Reviewed delivery");
+    await user.click(screen.getByRole("button", { name: "Accept artifact" }));
+    expect(state.acceptWorkItemArtifact).toHaveBeenCalledWith("work_alpha", {
+      company_id: "company_1", artifact_id: artifact.artifact_id, actor_id: "human:operator",
+      verdict: "accepted", reason: "Reviewed delivery",
+    });
   });
 
   it("reuses the approved execution key when resubmitting an awaiting-approval item", async () => {

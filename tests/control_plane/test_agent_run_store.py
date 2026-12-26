@@ -1,6 +1,7 @@
 """Tests for the dedicated control-plane agent-run store."""
 
 import asyncio
+from datetime import UTC, datetime
 
 import pytest
 from sqlalchemy import text
@@ -46,6 +47,8 @@ async def test_agent_run_store_owns_run_queries(db_session: AsyncSession) -> Non
     run = await run_store.create_agent_run(
         AgentRun(
             company_id=company.company_id,
+            run_id="run_tie_a",
+            started_at=datetime(2026, 12, 25, tzinfo=UTC),
             agent_id="requirement-manager",
             status=AgentRunStatus.RUNNING,
             trace_id="trace_agent_run_store",
@@ -71,6 +74,16 @@ async def test_agent_run_store_owns_run_queries(db_session: AsyncSession) -> Non
     assert fetched.output_events == [{"event_type": "agent_run.started"}]
     assert fetched.metadata == {"source": "agent-run-store"}
     assert not hasattr(fetched, "metadata_json")
+
+    await run_store.create_agent_run(run.model_copy(update={"run_id": "run_tie_b"}))
+    await run_store.create_agent_run(
+        run.model_copy(update={"run_id": "run_zz_older", "started_at": datetime(2026, 12, 24, tzinfo=UTC)})
+    )
+    for limit in (1, 3):
+        page = await run_store.list_agent_runs(
+            company_id=company.company_id, work_item_id=work_item.work_item_id, limit=limit,
+        )
+        assert [row.run_id for row in page] == ["run_tie_b", "run_tie_a", "run_zz_older"][:limit]
 
 
 @pytest.mark.asyncio

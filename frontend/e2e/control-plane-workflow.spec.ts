@@ -20,11 +20,21 @@ function workItem(status: string, metadata: Record<string, unknown> = {}, title 
 async function mockControlPlane(page: Page, options: { denial?: boolean; initialStatus?: string; approval?: boolean; failFirstRun?: boolean } = {}) {
   let status = options.initialStatus ?? "ready";
   let accepted = false;
-  let hasRun = false;
+  let runStatus: "failed" | "succeeded" | undefined;
   let title = "E2E work";
   let ownerAgentId = "dev-agent";
   let approvalStatus = options.approval ? "pending" : "none";
   const executionKey = "execution-key-e2e";
+  const runId = "run_e2e";
+  const artifactId = "artifact_e2e";
+  const artifactHash = "a1b2c3d4".repeat(8);
+  const runOutput = {
+    status: "ok",
+    adapter: "http",
+    summary: "Synthetic v1 HTTP review completed with zero discrepancies.",
+    response: { discrepancies: 0 },
+    artifact_references: [],
+  };
   let runAttempts = 0;
   const requests: Array<{ path: string; body: Record<string, unknown> }> = [];
   const currentWorkItem = (metadata: Record<string, unknown> = {}) => workItem(status, metadata, title, ownerAgentId, Boolean(options.approval));
@@ -48,13 +58,29 @@ async function mockControlPlane(page: Page, options: { denial?: boolean; initial
       return route.fulfill({ json: { goals: [goal], total: 1 } });
     }
     if (request.method() === "GET" && path === "/control-plane/work-items") {
-      return route.fulfill({ json: { work_items: [currentWorkItem(accepted ? { accepted_artifact_id: "artifact_e2e" } : {})], total: 1 } });
+      return route.fulfill({ json: { work_items: [currentWorkItem(accepted ? { accepted_artifact_id: artifactId } : {})], total: 1 } });
     }
     if (request.method() === "GET" && path === "/control-plane/runs") {
-      return route.fulfill({ json: { runs: hasRun ? [{ run_id: "run_e2e", company_id: "company_e2e", agent_id: "dev-agent", status: "succeeded", trace_id: "trace_e2e", goal_id: goal.goal_id, work_item_id: "work_e2e", trigger_event_id: null, input_event: null, output_events: [], started_at: "2026-01-01T00:00:00Z", completed_at: "2026-01-01T00:01:00Z", error_category: null, error_message: null, last_successful_step: null, cost_usd: 0.1, input_tokens: 1, output_tokens: 1, metadata: { adapter_type: "http" } }] : [] } });
+      const runs = runStatus ? [{
+        run_id: runId, company_id: goal.company_id, agent_id: "dev-agent", status: runStatus,
+        trace_id: "trace_e2e", goal_id: goal.goal_id, work_item_id: "work_e2e",
+        trigger_event_id: null, input_event: null,
+        output_events: runStatus === "succeeded" ? [{ payload: { status: runStatus, output: runOutput } }] : [],
+        started_at: "2026-01-01T00:00:00Z", completed_at: "2026-01-01T00:01:00Z",
+        error_category: null, error_message: null, last_successful_step: null,
+        cost_usd: 0.1, input_tokens: 1, output_tokens: 1, metadata: { adapter_type: "http" },
+      }] : [];
+      return route.fulfill({ json: { runs } });
     }
     if (request.method() === "GET" && path === "/control-plane/artifacts") {
-      return route.fulfill({ json: { artifacts: hasRun ? [{ artifact_id: "artifact_e2e", company_id: "company_e2e", artifact_type: "report", title: "E2E artifact", uri: "/artifact-e2e", content_hash: null, run_id: "run_e2e", work_item_id: "work_e2e", goal_id: goal.goal_id, created_by_agent_id: "dev-agent", metadata: {}, created_at: "2026-01-01T00:01:00Z" }] : [], total: hasRun ? 1 : 0 } });
+      const artifacts = runStatus === "succeeded" ? [{
+        artifact_id: artifactId, company_id: goal.company_id, artifact_type: "run_walkthrough",
+        title: "E2E artifact", uri: "/artifact-e2e", content_hash: artifactHash,
+        run_id: runId, work_item_id: "work_e2e", goal_id: goal.goal_id, created_by_agent_id: "dev-agent",
+        metadata: { evidence: { run_id: runId, status: runStatus, adapter_type: "http" } },
+        created_at: "2026-01-01T00:01:00Z",
+      }] : [];
+      return route.fulfill({ json: { artifacts, total: artifacts.length } });
     }
     if (request.method() === "GET" && path === "/control-plane/decisions") return route.fulfill({ json: { decisions: [], total: 0 } });
     if (request.method() === "GET" && path === "/control-plane/approvals") return route.fulfill({ json: { approvals: approvalStatus === "none" ? [] : [{ approval_id: "approval_e2e", company_id: "company_e2e", work_item_id: "work_e2e", source_agent_id: ownerAgentId, proposed_action: "Run E2E work", reason: "Required operator review", status: approvalStatus, metadata: approvalStatus === "approved" ? { execution_key: executionKey } : {}, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z" }], total: approvalStatus === "none" ? 0 : 1 } });
@@ -88,21 +114,21 @@ async function mockControlPlane(page: Page, options: { denial?: boolean; initial
       }
       runAttempts += 1;
       if (options.failFirstRun && runAttempts === 1) {
-        hasRun = true;
+        runStatus = "failed";
         status = "failed";
-        return route.fulfill({ json: { work_item: currentWorkItem(), run: { run_id: "run_e2e" }, output: "attempt failed" } });
+        return route.fulfill({ json: { work_item: currentWorkItem(), run: { run_id: runId }, output: "attempt failed" } });
       }
-      hasRun = true;
+      runStatus = "succeeded";
       status = "awaiting_approval";
-      return route.fulfill({ json: { work_item: currentWorkItem(), run: { run_id: "run_e2e" }, output: "ready for review", evidence_artifact_id: "artifact_e2e" } });
+      return route.fulfill({ json: { work_item: currentWorkItem(), run: { run_id: runId }, output: "ready for review", evidence_artifact_id: artifactId } });
     }
     if (request.method() === "POST" && path === "/control-plane/work-items/work_e2e/retry") {
       const body = request.postDataJSON();
       requests.push({ path, body });
       runAttempts += 1;
-      hasRun = true;
+      runStatus = "succeeded";
       status = "awaiting_approval";
-      return route.fulfill({ json: { work_item: currentWorkItem(), run: { run_id: "run_e2e" }, output: "retry ready for review", evidence_artifact_id: "artifact_e2e" } });
+      return route.fulfill({ json: { work_item: currentWorkItem(), run: { run_id: runId }, output: "retry ready for review", evidence_artifact_id: artifactId } });
     }
     if (request.method() === "POST" && path === "/control-plane/work-items/work_e2e/accept") {
       const body = request.postDataJSON();
@@ -110,7 +136,7 @@ async function mockControlPlane(page: Page, options: { denial?: boolean; initial
       if (body.company_id !== "company_e2e") return route.fulfill({ status: 403, json: { detail: "operator_scope_denied" } });
       if (body.verdict !== "accepted" || !body.reason?.trim()) return route.fulfill({ status: 422, json: { detail: "review_reason_required" } });
       accepted = true;
-      return route.fulfill({ json: { work_item: currentWorkItem({ accepted_artifact_id: body.verdict === "accepted" ? "artifact_e2e" : undefined }), acceptance: { verdict: body.verdict } } });
+      return route.fulfill({ json: { work_item: currentWorkItem({ accepted_artifact_id: body.verdict === "accepted" ? artifactId : undefined }), acceptance: { verdict: body.verdict } } });
     }
     if (request.method() === "POST" && path.startsWith("/control-plane/approvals/")) {
       const body = request.postDataJSON();
@@ -121,7 +147,7 @@ async function mockControlPlane(page: Page, options: { denial?: boolean; initial
     if (request.method() === "POST" && path === "/control-plane/work-items/work_e2e/close") {
       if (!accepted) return route.fulfill({ status: 409, json: { detail: "accepted_artifact_required" } });
       status = "completed";
-      return route.fulfill({ json: currentWorkItem({ accepted_artifact_id: "artifact_e2e" }) });
+      return route.fulfill({ json: currentWorkItem({ accepted_artifact_id: artifactId }) });
     }
     return route.fulfill({ json: {} });
   });
@@ -136,6 +162,11 @@ test.describe("Control-plane work lifecycle", () => {
     await page.getByRole("button", { name: "Run work" }).click();
     await page.getByRole("tab", { name: "Artifacts" }).click();
     await expect(page.getByText("E2E artifact")).toBeVisible();
+    const evidence = page.getByRole("region", { name: "Executor evidence" });
+    await expect(evidence).toContainText(/Discrepancies\s*0/);
+    await expect(evidence.getByText(/Synthetic v1 HTTP review/)).toHaveCount(0);
+    await evidence.getByRole("button", { name: "Show summary" }).click();
+    await expect(evidence.getByText("Synthetic v1 HTTP review completed with zero discrepancies.")).toBeVisible();
     await page.getByLabel("Reviewer reason").fill("QA evidence reviewed and accepted");
     await page.getByRole("button", { name: "Accept artifact" }).click();
     await expect(page.getByRole("button", { name: "Close accepted work" })).toBeVisible();
@@ -182,9 +213,10 @@ test.describe("Control-plane work lifecycle", () => {
     const mock = await mockControlPlane(page, { failFirstRun: true });
     await loginAsAdmin(page, "/en/workflows");
     await page.getByRole("button", { name: "Run work" }).click();
-    await expect(page.getByText("Failed", { exact: true })).toBeVisible();
+    const work = page.getByRole("button", { name: /^E2E work / });
+    await expect(work.getByText("Failed", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Retry failed run" }).click();
-    await expect(page.getByText("Needs approval", { exact: true })).toBeVisible();
+    await expect(work.getByText("Needs approval", { exact: true })).toBeVisible();
 
     expect(mock.requests.filter((request) => request.path.endsWith("/run"))).toHaveLength(1);
     expect(mock.requests.find((request) => request.path.endsWith("/retry"))?.body).toMatchObject({
