@@ -26,6 +26,10 @@ Migrate to Redis Streams (XADD/XREADGROUP) which provides:
   An empty scan can still return a cursor for later pending entries.
   The [Redis recovery tests](../../tests/integration/test_redis_event_recovery.py)
   check that a subscriber reaches these entries without new traffic.
+  Recovery claims one entry at a time across streams. An interruption
+  leaves other idle entries eligible for another subscriber.
+  See [pending replay](../guides/operations.md#51-eventbus-pending-replay)
+  for the claim budget and the cost of extra Redis requests.
 - **Observability** — XINFO/XPENDING for monitoring lag and health
 - **Approximate trimming** — MAXLEN ~10000 for bounded memory
 
