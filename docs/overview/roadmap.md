@@ -181,6 +181,9 @@ company operations as well as software delivery.
 - The [outcome checks](../../tests/control_plane/test_outcome_acceptance.py)
   require reviewable content before accepting a successful v1 executor result.
   The same check applies when closing work with a historical acceptance.
+  Eight open-work histories check that only adjacent reviews with the same reviewer, verdict and trimmed reason share a receipt.
+  Each distinct decision keeps its own audit entry, even when an earlier decision recurs.
+  When start times tie, review and closure both use the run with the higher ID.
   Operators still judge the quality of the submitted evidence.
 - The [executor preview](../runbooks/product-governance.md#inspect-executor-evidence)
   shows supported counts and report references from matching HTTP and process results.

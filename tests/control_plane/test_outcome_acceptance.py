@@ -1,6 +1,7 @@
 """Business outcome review stays bound to intact, latest-run evidence."""
 
 import asyncio
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from itertools import groupby, product
 
@@ -340,6 +341,62 @@ async def test_new_execution_claim_revokes_prior_acceptance_and_prevents_close(
         await stores.work_items.update_work_item_status(work.work_item_id, status="completed")
 
 
+@pytest.mark.parametrize("close", [False, True], ids=["review", "close"])
+@pytest.mark.parametrize(
+    "tied_run_id, supersedes",
+    [
+        pytest.param("run_tie_z", True, id="higher-id"),
+        pytest.param("run_tie_a", False, id="lower-id"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_outcome_decisions_use_higher_run_id_when_start_times_tie(
+    db_session: AsyncSession, close: bool, tied_run_id: str, supersedes: bool
+) -> None:
+    work, run, artifact = await _seed_reviewable(
+        db_session, output={"report": "ready"}, run_id="run_tie_m"
+    )
+    stores = ControlPlaneStores(db_session)
+    scope = {
+        "company_id": work.company_id,
+        "work_item_id": work.work_item_id,
+        "actor_id": "reviewer",
+    }
+    review_request = {
+        **scope,
+        "artifact_id": artifact.artifact_id,
+        "verdict": "accepted",
+        "reason": "Reviewed the original report.",
+    }
+    if close:
+        await stores.outcomes.review(**review_request)
+
+    await stores.agent_runs.create_agent_run(
+        AgentRun(
+            run_id=tied_run_id,
+            company_id=run.company_id,
+            agent_id=run.agent_id,
+            status=AgentRunStatus.SUCCEEDED,
+            work_item_id=work.work_item_id,
+            started_at=run.started_at,
+            output_events=run.output_events,
+        )
+    )
+
+    denial = "accepted_artifact_required" if close else "acceptance_evidence_link_mismatch"
+    expected = pytest.raises(ExecutionDenied, match=denial) if supersedes else nullcontext()
+    with expected:
+        if close:
+            closed = await close_work_item(
+                stores.work_items, **scope, status=WorkItemStatus.COMPLETED
+            )
+            assert closed.status == WorkItemStatus.COMPLETED
+        else:
+            review = await stores.outcomes.review(**review_request)
+            assert review["acceptance"]["verdict"] == "accepted"
+            assert review["acceptance"]["run_id"] == run.run_id
+
+
 @pytest.mark.asyncio
 async def test_active_and_uncertain_lease_blocks_work_mutation_until_controlled_recovery(
     db_session: AsyncSession,
@@ -463,25 +520,68 @@ async def test_modified_run_payload_cannot_be_reviewed_or_closed(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("verdicts", product(("accepted", "rejected"), repeat=3))
 async def test_review_history_is_invariant_under_adjacent_retries(db_session, verdicts):
-    work, _, artifact = await _seed_reviewable(db_session, output={"report": "reviewable"})
+    work, run, artifact = await _seed_reviewable(db_session, output={"report": "reviewable"})
     outcomes = SqlAlchemyOutcomeStore(db_session)
+    padded_reason = "  Read the report.  "
+    retry_reason = "\tRead the report.\n"
+    last_verdict = verdicts[-1]
+    history = [("reviewer", verdict, padded_reason) for verdict in verdicts] + [
+        ("reviewer", last_verdict, retry_reason),
+        ("other-reviewer", last_verdict, retry_reason),
+        ("other-reviewer", last_verdict, "Checked the source data."),
+        ("reviewer", last_verdict, padded_reason),
+    ]
+    decisions = [(actor_id, verdict, reason.strip()) for actor_id, verdict, reason in history]
     seen = []
-    for verdict in verdicts:
+    for actor_id, verdict, reason in history:
         review = await outcomes.review(
             company_id=work.company_id,
             work_item_id=work.work_item_id,
             artifact_id=artifact.artifact_id,
-            actor_id="reviewer",
+            actor_id=actor_id,
             verdict=verdict,
-            reason="  Read the report.  ",
+            reason=reason,
         )
-        seen.append(review["acceptance"]["acceptance_id"])
-    assert [len(list(group)) for _, group in groupby(seen)] == [
-        len(list(group)) for _, group in groupby(verdicts)
-    ]
-    rows = (await db_session.scalars(select(OutcomeAcceptanceTable.acceptance_id))).all()
-    assert set(rows) == set(seen)
-    assert len(rows) == sum(1 for _ in groupby(verdicts))
+        acceptance_id = review["acceptance"]["acceptance_id"]
+        seen.append(acceptance_id)
+        stored_work = await db_session.get(WorkItemTable, work.work_item_id, populate_existing=True)
+        assert stored_work is not None
+        assert stored_work.status == WorkItemStatus.BLOCKED
+        metadata = stored_work.metadata_json
+        assert metadata["last_outcome_review_id"] == acceptance_id
+        if verdict == "accepted":
+            assert metadata["acceptance_id"] == acceptance_id
+            assert metadata["accepted_artifact_id"] == artifact.artifact_id
+        else:
+            assert "acceptance_id" not in metadata
+            assert "accepted_artifact_id" not in metadata
+
+    blocks = [len(list(group)) for _, group in groupby(decisions)]
+    assert [len(list(group)) for _, group in groupby(seen)] == blocks
+    expected = dict(zip(seen, decisions, strict=True))
+    assert len(expected) == len(blocks)
+
+    rows = await db_session.scalars(select(OutcomeAcceptanceTable))
+    assert {row.acceptance_id: (row.actor_id, row.verdict, row.reason) for row in rows} == expected
+
+    audits = (
+        await db_session.scalars(
+            select(AuditEventTable).where(AuditEventTable.action.like("outcome.%"))
+        )
+    ).all()
+    audits_by_review = {audit.detail["acceptance_id"]: audit for audit in audits}
+    assert len(audits) == len(expected)
+    assert audits_by_review.keys() == expected.keys()
+    for acceptance_id, (actor_id, verdict, reason) in expected.items():
+        audit = audits_by_review[acceptance_id]
+        assert (audit.actor_type, audit.actor_id) == ("operator", actor_id)
+        assert (audit.action, audit.detail["reason"]) == (f"outcome.{verdict}", reason)
+        assert (audit.company_id, audit.work_item_id, audit.run_id) == (
+            work.company_id,
+            work.work_item_id,
+            run.run_id,
+        )
+        assert (audit.target_type, audit.target_id) == ("artifact", artifact.artifact_id)
 
 
 @pytest.mark.asyncio
