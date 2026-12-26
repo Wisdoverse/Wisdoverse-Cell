@@ -1826,7 +1826,7 @@ export function ControlPlaneWorkbenchPage() {
 
         <EvolutionProposalPanel workbench={workbench} />
 
-        <div className="grid gap-4 xl:grid-cols-[minmax(260px,0.85fr)_minmax(300px,1.05fr)_minmax(420px,1.55fr)]">
+        <div className="grid gap-4 xl:grid-cols-[minmax(260px,0.85fr)_minmax(300px,1.05fr)_minmax(0,1.55fr)]">
           <ColumnShell
             title={t("goals")}
             icon={CheckCircle2}

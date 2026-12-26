@@ -72,13 +72,13 @@ export function TopBar() {
   const hasNotifications = (pendingApprovals?.approvals.length ?? 0) > 0;
 
   return (
-    <header className="flex h-14 items-center gap-2 border-b px-4">
+    <header className="flex h-14 items-center gap-1 border-b px-2 sm:gap-2 sm:px-4">
       <SidebarTrigger />
-      <Separator orientation="vertical" className="mx-1 h-5" />
+      <Separator orientation="vertical" className="h-5 sm:mx-1" />
 
       {pathSegments.length > 0 && (
-        <Breadcrumb>
-          <BreadcrumbList>
+        <Breadcrumb className="min-w-0">
+          <BreadcrumbList className="flex-nowrap">
             {pathSegments.map((segment, index) => {
               const navKey = segmentNavKeys[segment];
               const label = navKey ? tn(navKey) : segment;
@@ -86,13 +86,13 @@ export function TopBar() {
               const isLast = index === pathSegments.length - 1;
 
               return isLast ? (
-                <BreadcrumbItem key={`${segment}-${index}`}>
-                  <BreadcrumbPage>{label}</BreadcrumbPage>
+                <BreadcrumbItem key={`${segment}-${index}`} className="min-w-0">
+                  <BreadcrumbPage className="truncate">{label}</BreadcrumbPage>
                 </BreadcrumbItem>
               ) : (
                 <Fragment key={`${segment}-${index}`}>
-                  <BreadcrumbItem>
-                    <BreadcrumbLink asChild>
+                  <BreadcrumbItem className="min-w-0">
+                    <BreadcrumbLink asChild className="truncate">
                       <Link href={href}>{label}</Link>
                     </BreadcrumbLink>
                   </BreadcrumbItem>
