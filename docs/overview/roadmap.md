@@ -477,6 +477,8 @@ A PostgreSQL case races three sessions per work package and checks that pending 
 Both Sync engines publish staged events after commit.
 The [delivery tests](../../shared/capabilities/sync/tests/unit/test_engine.py) cover broker rejection, exceptions, receipt failures and cancellation.
 New failure receipts retain stable reasons without copying provider messages.
+The [broker publish diagnostics](../guides/operations.md#51-eventbus-pending-replay) identify the event and exception type.
+The [Redis](../../tests/unit/test_event_bus.py) and [JetStream](../../shared/infra/tests/test_nats_event_bus.py) tests check those fields when a write fails.
 The [retry tests](../../shared/capabilities/sync/tests/unit/test_outbox.py) check that one failed publication leaves later events deliverable.
 An accepted publication with a missing receipt can repeat. Consumers must still deduplicate by event ID.
 

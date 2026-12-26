@@ -433,6 +433,13 @@ Traefik with `RUST_GATEWAY_SHADOW_HOST`.
 
 ### 5.1 EventBus Pending Replay
 
+Find failed Redis writes with `event_publish_failed`.
+Find failed JetStream writes with `nats_event_publish_failed`.
+Both diagnostics include `event_id`, `event_type` and `error_type`.
+Update log filters that used the earlier `error` field.
+Use the event ID to check the owning outbox before a replay.
+These publish diagnostics omit broker exception messages.
+
 Redis EventBus consumers use `XREADGROUP` to receive new messages. Each
 blocking read lasts at most one second so the consumer can reclaim idle
 pending messages with `XAUTOCLAIM`, even with no new traffic. Each stream's
