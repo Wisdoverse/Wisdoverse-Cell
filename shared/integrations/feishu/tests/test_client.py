@@ -9,6 +9,7 @@ from threading import get_ident
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch, sentinel
 
+import httpx
 import pytest
 
 from shared.integrations.feishu.client import FeishuClient, get_feishu_client
@@ -607,3 +608,61 @@ class TestGetFeishuClient:
         assert isinstance(first, FeishuClient)
 
         monkeypatch.setattr(_client_mod, "_feishu_client", None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "outcome, expected, error_type",
+    [
+        ("http-400", False, "HTTPStatusError"),
+        ("redirect", False, "HTTPStatusError"),
+        ("transport", False, "ConnectError"),
+        ("success", True, None),
+    ],
+)
+async def test_webhook_failure_logs_only_safe_error_type(monkeypatch, outcome, expected, error_type):
+    import shared.integrations.feishu.webhook as webhook_module
+
+    webhook_url = "https://feishu.test/private/webhook/fixture?token=synthetic-query-token"
+    log_calls = []
+    real_async_client = httpx.AsyncClient
+
+    def respond(request):
+        if outcome == "transport":
+            raise httpx.ConnectError(
+                f"synthetic transport exception marker {request.url}", request=request
+            )
+        status = {"http-400": 400, "redirect": 302, "success": 200}[outcome]
+        return httpx.Response(status, content=b"synthetic response body marker")
+
+    transport = httpx.MockTransport(respond)
+    monkeypatch.setattr(
+        webhook_module.httpx,
+        "AsyncClient",
+        lambda **kwargs: real_async_client(transport=transport, **kwargs),
+    )
+    monkeypatch.setattr(
+        webhook_module.logger, "error", lambda *args, **kwargs: log_calls.append((args, kwargs))
+    )
+
+    result = await webhook_module.FeishuWebhookClient().send_interactive_card(
+        webhook_url=webhook_url, card={"fixture": True}
+    )
+
+    assert result is expected
+    if expected:
+        assert log_calls == []
+        return
+
+    assert len(log_calls) == 1
+    args, kwargs = log_calls[0]
+    assert args == ("feishu_webhook_failed",)
+    assert kwargs["error_type"] == error_type
+    logged = repr((args, kwargs))
+    for private_value in (
+        "/private/webhook/fixture",
+        "synthetic-query-token",
+        "synthetic response body marker",
+        "synthetic transport exception marker",
+    ):
+        assert private_value not in logged
