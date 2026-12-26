@@ -114,8 +114,9 @@ export function useControlPlaneWorkbench() {
   const [goalActionId, setGoalActionId] = useState<string>();
   const [workItemActionId, setWorkItemActionId] = useState<string>();
   const [budgetPolicyActionId, setBudgetPolicyActionId] = useState<string>();
-  const [workItemError, setWorkItemError] = useState<string>();
-  const [workItemAction, setWorkItemAction] = useState<string>();
+  const [workItemActions, setWorkItemActions] = useState(
+    () => new Map<string, { pending: number; error?: string }>(),
+  );
 
   const goalsQuery = useControlPlaneGoals({ limit: 100 });
   const goals = useMemo(() => goalsQuery.data?.goals ?? [], [goalsQuery.data]);
@@ -134,6 +135,9 @@ export function useControlPlaneWorkbench() {
   const selectedWorkItem = workItems.find(
     (workItem) => workItem.work_item_id === activeWorkItemId,
   );
+  const activeWorkItemAction = activeWorkItemId === undefined
+    ? undefined
+    : workItemActions.get(activeWorkItemId);
 
   const runsQuery = useControlPlaneRuns({
     goal_id: activeGoalId,
@@ -341,17 +345,32 @@ export function useControlPlaneWorkbench() {
   );
 
   const withWorkItemAction = useCallback(async <T,>(id: string, action: () => Promise<T>) => {
-    setWorkItemAction(id);
-    setWorkItemError(undefined);
+    setWorkItemActions((actions) =>
+      new Map(actions).set(id, { pending: (actions.get(id)?.pending ?? 0) + 1 }),
+    );
+    let errorMessage: string | undefined;
     try {
       const result = await action();
       await refreshAll();
       return result;
     } catch (error) {
-      setWorkItemError(error instanceof Error ? error.message : String(error));
+      errorMessage = error instanceof Error ? error.message : String(error);
       throw error;
     } finally {
-      setWorkItemAction(undefined);
+      setWorkItemActions((actions) => {
+        const previous = actions.get(id);
+        if (!previous) return actions;
+
+        const pending = previous.pending - 1;
+        const error = errorMessage ?? previous.error;
+        const next = new Map(actions);
+        if (pending > 0 || error !== undefined) {
+          next.set(id, { pending, error });
+        } else {
+          next.delete(id);
+        }
+        return next;
+      });
     }
   }, [refreshAll]);
 
@@ -371,8 +390,7 @@ export function useControlPlaneWorkbench() {
     withWorkItemAction(id, () => closeControlPlaneWorkItem(id, payload)), [withWorkItemAction]);
   const acceptWorkItemArtifact = useCallback((id: string, payload: ControlPlaneWorkItemAcceptRequest) =>
     withWorkItemAction(id, async () => {
-      const result = await acceptControlPlaneWorkItemArtifact(id, payload);
-      setSelectedWorkItemId(result.work_item.work_item_id);
+      await acceptControlPlaneWorkItemArtifact(id, payload);
     }), [withWorkItemAction]);
 
   const createBudgetPolicy = useCallback(
@@ -452,8 +470,8 @@ export function useControlPlaneWorkbench() {
     blockWorkItem,
     closeWorkItem,
     acceptWorkItemArtifact,
-    workItemError,
-    workItemAction,
+    workItemError: activeWorkItemAction?.error,
+    workItemAction: activeWorkItemAction?.pending ? activeWorkItemId : undefined,
     createBudgetPolicy,
     updateBudgetPolicy,
     refresh,
