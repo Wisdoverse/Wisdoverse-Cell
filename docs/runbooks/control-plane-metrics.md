@@ -81,11 +81,13 @@ Each row below describes one database query for the selected company.
 |-------|----------------------|
 | Runs | Status counts, success rate and adapter error count |
 | Approvals | Pending count and oldest pending creation time |
-| Estimates | Total ceiling, estimated executions and executions without an estimate |
-| Charges | Run costs, recorded usage and coverage |
+| Outcome costs | Current acceptance count, run costs, recorded usage, coverage, reservation totals and both costs per accepted outcome |
 
 Overlapping reservations contribute the largest amount for each execution.
 A zero reservation counts as an estimate. A lease without a reservation has no estimate.
+Each work item contributes at most one current acceptance.
+The [cost ratios](../evidence/control-plane-command-connections.md#cost-per-accepted-outcome) use the acceptance count from the same statement as both totals.
+Both ratios are null when no work item has a current acceptance.
 Separate queries can observe different commits during one request.
 Recheck the ledger before acting on changes across groups.
 

@@ -655,14 +655,15 @@ The PostgreSQL integration test checks the creation and execution limits separat
 
 The [cost snapshot test](../../tests/control_plane/test_operating_metrics.py) uses two PostgreSQL sessions under Read Committed.
 The reader observes a running job before the writer records a failure.
-The writer commits a $0.125 ceiling charge after the first usage query.
+The writer revises a separate acceptance after the reader starts the cost query.
+The writer then commits a $0.125 ceiling charge.
 The first report must retain the unmetered run. The next report must include the charge and remove the coverage gap.
 
 The previous implementation read the usage ledger eight times.
 Committing after each read in separate trials produced seven inconsistent reports.
 One showed a ceiling charge count of one and a ceiling amount of zero.
-One statement now reconciles run costs, charges and their coverage.
-Approval, acceptance and reservation queries still have separate snapshots.
+Version B reconciled run costs, charges and their coverage in one statement.
+Approval, acceptance and reservation queries still had separate snapshots in version B.
 
 ### Local scorecard measurements
 
@@ -701,7 +702,7 @@ Restoring each of the three older query groups below failed its corresponding as
 | A pending approval arrived | One pending approval without an age |
 | An execution reserved $0.125 | One estimate with a total of $0 |
 
-Version C reads each group in one statement. The whole report uses eight statements with separate snapshots.
+Version C read each group in one statement. The whole report used eight statements with separate snapshots.
 Its store digest was `137a54e257ad8b4130481397bca37f4912a6b84b40ef542682400f8a131f8bba`.
 
 Two further comparisons used the same ordering, sample counts and timing method.
@@ -718,6 +719,50 @@ Both versions in each pair returned identical results.
 | 100,000 | 2,459.0 | 693.5 | 702.3 | 666.6 | 878.1 | 835.6 |
 
 Compare values within each pair. The datasets and host load differed across comparisons.
+
+### Cost per accepted outcome
+
+A local PostgreSQL test ran three synthetic reports through the HTTP executor.
+An operator accepted two reports, revised one decision and then ran the third report.
+The reader paused after the first cost query while the operator submitted the revision and the third request.
+
+| Committed state | Accepted | Full cost | Reservation total | Full cost per outcome | Reservation total per outcome |
+|-----------------|---------:|----------:|------------------:|----------------------:|------------------------------:|
+| Before revision | 2 | $0.04 | $0.20 | $0.02 | $0.10 |
+| After revision | 1 | $0.04 | $0.20 | $0.04 | $0.20 |
+| During the third run | 1 | $0.04 | $0.30 | $0.04 | $0.30 |
+| After settlement | 1 | $0.06 | $0.30 | $0.06 | $0.30 |
+
+Version C returned two accepted outcomes with $0.06 in costs and $0.30 in reservations.
+Those ratios were $0.03 and $0.15. Neither was valid for the committed work.
+The Prometheus gauge also reported $0.03.
+
+Version D reads four single-row summaries together. Each work item has one current decision pointer.
+The decision primary key and company and work item filters prevent duplicate matches.
+Empty inputs produce a single aggregate row. Combining the summaries preserves their counts.
+The same test returned the first row above and a $0.02 gauge.
+Another trial reran an accepted work item. The claim removed the previous acceptance and reserved the third amount together.
+Version C returned the same invalid ratios. Version D returned the original committed values.
+The whole report uses six statements. Other metric groups still have independent snapshots.
+
+The local comparison used version C and version D with store digest `041dfa3441fc38fd4e435ec1180de297995f21a0a3a840e7dae4a05fb606c4e3`.
+It reused the lease dataset above and added one work item per run.
+Each group of three runs contained a failure, an accepted result and a rejected result, in that order.
+The final group could be incomplete.
+
+Three trials used the same PostgreSQL settings and timing method. The middle trial reversed the order.
+Each dataset had 72 measured reads per version. Every corresponding response matched.
+The table gives pooled times in milliseconds.
+
+| Usage rows | C median | D median | C p95 | D p95 |
+|-----------:|---------:|---------:|------:|------:|
+| 0 | 18.3 | 15.8 | 24.9 | 23.9 |
+| 40 | 19.0 | 16.8 | 27.7 | 23.5 |
+| 10,000 | 88.4 | 80.7 | 128.2 | 110.4 |
+| 100,000 | 718.2 | 690.5 | 1,018.2 | 937.9 |
+
+Individual trials varied. At 100,000 rows, p95 rose from 795.8 to 862.2 ms in the first trial.
+It fell in both later trials. These results cover the local store under varying host load.
 
 ## Run evidence reads at settlement
 

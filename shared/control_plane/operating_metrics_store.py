@@ -124,8 +124,9 @@ class SqlAlchemyOperatingMetricsStore:
         # A work item contributes once, only while its latest acceptance pointer
         # still names an accepted decision. Repeated/overridden history is ignored.
         current_acceptance_id = WorkItemTable.metadata_json["acceptance_id"].as_string()
-        accepted_work_items = (
-            select(WorkItemTable.work_item_id.label("work_item_id"))
+        accepted_totals = (
+            select(func.count().label("accepted_outcome_count"))
+            .select_from(WorkItemTable)
             .join(
                 OutcomeAcceptanceTable,
                 and_(
@@ -139,11 +140,7 @@ class SqlAlchemyOperatingMetricsStore:
                 WorkItemTable.company_id == company_id,
                 current_acceptance_id.is_not(None),
             )
-            .group_by(WorkItemTable.work_item_id)
             .subquery()
-        )
-        accepted_count = int(
-            (await self._session.scalar(select(func.count()).select_from(accepted_work_items))) or 0
         )
 
         # Reservations from overlapping budgets are one execution ceiling. Missing
@@ -160,15 +157,14 @@ class SqlAlchemyOperatingMetricsStore:
             .subquery()
         )
         estimated_amount = estimated_by_execution.c.amount_usd
-        estimated_total, estimated_execution_count, unestimated_execution_count = (
-            await self._session.execute(
-                select(
-                    func.coalesce(func.sum(estimated_amount), 0),
-                    func.count(estimated_amount),
-                    func.count().filter(estimated_amount.is_(None)),
-                )
+        reservation_totals = (
+            select(
+                func.coalesce(func.sum(estimated_amount), 0).label("estimated_ceiling_total"),
+                func.count(estimated_amount).label("estimated_execution_count"),
+                func.count().filter(estimated_amount.is_(None)).label("unestimated_execution_count"),
             )
-        ).one()
+            .subquery()
+        )
 
         # Explicit execution_id identifies overlapping policy-budget charges. Rows
         # without it remain distinct by usage_id, even when trace_id is shared.
@@ -238,12 +234,18 @@ class SqlAlchemyOperatingMetricsStore:
             .where(AgentRunTable.company_id == company_id)
             .subquery()
         )
-        # Both summaries must observe the same committed charges.
+        # All cost summaries and the outcome count must share one statement snapshot.
         totals = (
             await self._session.execute(
-                select(usage_totals, run_totals).select_from(usage_totals.join(run_totals, true()))
+                select(accepted_totals, reservation_totals, usage_totals, run_totals).select_from(
+                    accepted_totals.join(reservation_totals, true())
+                    .join(usage_totals, true())
+                    .join(run_totals, true())
+                )
             )
         ).one()
+        accepted_count = totals.accepted_outcome_count
+        estimated_total = float(totals.estimated_ceiling_total)
         # Reconcile mirror records per run, then retain unassociated usage as its
         # own cost. This preserves disjoint runs represented by different ledgers.
         full_cost_total = (
@@ -314,12 +316,12 @@ class SqlAlchemyOperatingMetricsStore:
                 "failed_run_budget_charges_usd": float(totals.failed_usage_total),
                 "charged_ceiling_usd_total": float(totals.charged_ceiling_total),
                 "charged_ceiling_charge_count": totals.charged_ceiling_count,
-                "estimated_ceiling_usd_total": float(estimated_total or 0),
+                "estimated_ceiling_usd_total": estimated_total,
                 "estimated_ceiling_usd_per_accepted_outcome": (
-                    float(estimated_total or 0) / accepted_count if accepted_count else None
+                    estimated_total / accepted_count if accepted_count else None
                 ),
-                "estimated_execution_count": estimated_execution_count,
-                "unestimated_execution_count": unestimated_execution_count,
+                "estimated_execution_count": totals.estimated_execution_count,
+                "unestimated_execution_count": totals.unestimated_execution_count,
                 "budget_usage_run_coverage": totals.budget_usage_run_count,
                 "run_cost_coverage": totals.run_cost_coverage,
                 "unmetered_run_count": totals.unmetered_run_count,
