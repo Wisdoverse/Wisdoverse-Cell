@@ -14,6 +14,7 @@ type NativeWbsReviewCardProps = ApprovalReviewDecisionProps & {
 export function NativeWbsReviewCard({ approval, review, ...decision }: NativeWbsReviewCardProps) {
   const t = useTranslations("approvals");
   const fields = [
+    ["approvalId", approval.approval_id],
     ["wakeupCompany", approval.company_id],
     ["wakeupAgent", approval.source_agent_id],
     ["wbsGoal", approval.goal_id],
@@ -25,7 +26,7 @@ export function NativeWbsReviewCard({ approval, review, ...decision }: NativeWbs
     ["risk", approval.risk],
     ["rollback", approval.rollback_note],
   ] as const;
-  const reviewKey = JSON.stringify([approval.approval_id, approval.proposed_action, approval.reason, fields, review]);
+  const reviewKey = JSON.stringify([approval.proposed_action, approval.reason, fields, review]);
 
   return (
     <article className="min-w-0 space-y-3 rounded-lg border bg-card p-4 wrap-anywhere">
