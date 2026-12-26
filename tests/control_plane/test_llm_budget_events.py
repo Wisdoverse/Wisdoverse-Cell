@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from shared.app.plugins.control_plane import ControlPlanePlugin
 from shared.app.runtime import EvolutionPlugin, _EvolutionBackgroundLLM
 from shared.control_plane.budget_guard import BudgetExceededError
+from shared.control_plane.budget_use_cases import update_budget_policy_with_audit
 from shared.control_plane.context import (
     ControlPlaneRunContext,
     get_current_run_context,
@@ -596,6 +597,98 @@ async def test_llm_retry_admission_denial_prevents_second_dispatch(
         assert await stores.budgets.list_budget_usage(company_id=COMPANY) == []
         assert await stores.event_outbox.list_pending() == []
     publish_budget.assert_not_awaited()
+
+
+@pytest.mark.parametrize("method", ["complete", "create_messages"])
+@pytest.mark.parametrize(
+    ("edit", "denial"),
+    [
+        pytest.param({"model_allowlist": [GPT5_MODEL]}, "model_not_allowed", id="exclude-model"),
+        pytest.param({"status": "paused"}, "budget_hold_policy_changed", id="pause"),
+    ],
+)
+@pytest.mark.parametrize("committed", [True, False], ids=["commit", "rollback"])
+async def test_llm_retry_rechecks_policy_after_edit(
+    db_session, primary_sessions, gateway, publish_budget, immediate_retries, monkeypatch,
+    method, edit, denial, committed,
+) -> None:
+    budget = await _seed_budget(db_session)
+    response = _response()
+    models = []
+    first_attempt = None
+    actor_id = "human:finance"
+
+    async def dispatch(kwargs):
+        nonlocal first_attempt
+        models.append(kwargs["model"])
+        if len(models) > 1:
+            return response
+        async with primary_sessions() as writer:
+            (first_hold,) = await writer.scalars(select(BudgetHoldTable))
+            assert first_hold.budget_id == budget.budget_id
+            first_attempt = first_hold.attempt_id
+            await update_budget_policy_with_audit(
+                ControlPlaneStores(writer).budgets,
+                company_id=COMPANY,
+                budget_id=budget.budget_id,
+                actor_id=actor_id,
+                changed_fields=list(edit),
+                **edit,
+            )
+            if committed:
+                await writer.commit()
+            else:
+                await writer.rollback()
+        raise ProviderOverloaded("provider busy")
+
+    monkeypatch.setattr(gateway, "_litellm_messages_create", dispatch)
+
+    if committed:
+        with pytest.raises(BudgetExceededError, match=f"^{denial}$"):
+            await _call(gateway, method)
+    else:
+        assert await _call(gateway, method) == ("ok" if method == "complete" else response)
+    assert models == [MODEL] * (1 if committed else 2)
+
+    async with primary_sessions() as reader:
+        holds = {hold.attempt_id: hold for hold in await reader.scalars(select(BudgetHoldTable))}
+        stores = ControlPlaneStores(reader)
+        usage_rows = await stores.budgets.list_budget_usage(company_id=COMPANY)
+        (receipt,) = await stores.event_outbox.list_pending()
+        (audit,) = await stores.audit_events.list_audit_events(company_id=COMPANY)
+
+    first_hold = holds.pop(first_attempt)
+    assert (first_hold.state, first_hold.usage_id) == ("open", None)
+    assert receipt.schema_version == "1.0"
+    assert receipt.event_type == audit.action
+    assert receipt.correlation_id == receipt.payload["audit_event_id"] == audit.audit_event_id
+    assert receipt.payload["target_id"] == audit.target_id
+    assert receipt.payload["company_id"] == COMPANY
+    assert receipt.payload["budget_id"] == budget.budget_id
+
+    if committed:
+        assert not holds
+        assert not usage_rows
+        assert audit.action == EventTypes.BUDGET_POLICY_UPDATED
+        assert audit.target_type == "budget_policy"
+        assert audit.target_id == budget.budget_id
+        assert audit.actor_id == receipt.payload["actor_id"] == actor_id
+        assert audit.detail["changed_fields"] == list(edit)
+        assert receipt.payload["detail"]["changed_fields"] == list(edit)
+        assert {field: receipt.payload[field] for field in edit} == edit
+        publish_budget.assert_not_awaited()
+    else:
+        (usage,) = usage_rows
+        (retry_hold,) = holds.values()
+        assert (retry_hold.budget_id, retry_hold.model) == (budget.budget_id, MODEL)
+        assert (retry_hold.state, retry_hold.usage_id) == ("charged", usage.usage_id)
+        assert usage.metadata["attempt_id"] == retry_hold.attempt_id
+        assert usage.cost_usd == pytest.approx(COST_USD)
+        assert audit.action == EventTypes.BUDGET_USAGE_RECORDED
+        assert audit.target_type == "budget_usage"
+        assert receipt.payload["usage_id"] == audit.target_id == usage.usage_id
+        publish_budget.assert_awaited_once()
+        assert publish_budget.await_args.kwargs["usage_id"] == usage.usage_id
 
 
 @pytest.mark.parametrize("method", ["complete", "create_messages"])
