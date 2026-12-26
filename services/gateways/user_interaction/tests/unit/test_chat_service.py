@@ -397,9 +397,14 @@ async def test_user_assistant_rejects_forced_tools_and_keeps_reply(
         ("user_id", ""),
         ("user_id", "  "),
         ("user_id", "anonymous"),
+        ("user_id", "unknown"),
+        ("user_id", "  ou_chat_user  "),
         ("chat_id", None),
         ("chat_id", ""),
         ("chat_id", "  "),
+        ("chat_id", "UnKnOwN"),
+        ("chat_id", "AnOnYmOuS"),
+        ("chat_id", "  oc_chat  "),
     ],
 )
 async def test_user_assistant_requires_sender_and_destination(
@@ -416,8 +421,9 @@ async def test_user_assistant_requires_sender_and_destination(
         patch.object(chat_svc._daily_progress_store, "get_pending", new_callable=AsyncMock) as daily,
         patch("agents.chat_agent.core.chat_service.ToolExecutor.execute", new_callable=AsyncMock) as execute,
     ):
-        await chat_requests.handle(assistant_request)
+        result = await chat_requests.handle(assistant_request)
 
+    assert result == {"reply": ""}
     daily.assert_not_awaited()
     history.assert_not_awaited()
     save.assert_not_awaited()
