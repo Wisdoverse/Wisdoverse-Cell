@@ -18,7 +18,13 @@ from shared.api import ERROR_CODE_HEADER
 from shared.config import settings
 from shared.control_plane.api import create_control_plane_router
 from shared.control_plane.approval_gate import ApprovalGate, ApprovalRequiredError
+from shared.control_plane.approval_use_cases import resolve_approval
 from shared.control_plane.domain.agent_wakeup_adapter import canonical_heartbeat_slot
+from shared.control_plane.evolution_proposal_use_cases import (
+    EvolutionProposalApprovalNotFoundError,
+    apply_approval_resolution_event_to_linked_proposal,
+    record_evolution_proposal_with_audit,
+)
 from shared.control_plane.models import (
     AgentRole,
     AgentRun,
@@ -31,12 +37,14 @@ from shared.control_plane.models import (
     BudgetScope,
     BudgetUsage,
     CompanyContext,
+    EvolutionProposal,
+    EvolutionTier,
     WorkItem,
 )
 from shared.control_plane.store_factory import ControlPlaneStores
 from shared.control_plane.tables import ApprovalRequestTable
 from shared.middleware import internal_auth as _internal_auth_mod
-from shared.schemas.event import EventTypes
+from shared.schemas.event import Event, EventTypes
 
 
 def _session_provider(db_session: AsyncSession):
@@ -2107,7 +2115,10 @@ async def scheduled_http_review(
         "actor_id": _HEARTBEAT_REVIEW_ACTOR,
         "token_sha256": hashlib.sha256(token.encode()).hexdigest(),
         "companies": [_HEARTBEAT_REVIEW_COMPANY],
-        "scopes": ["control-plane:read", "approval:resolve", "work:execute", "agent:write"],
+        "scopes": [
+            "control-plane:read", "approval:resolve", "work:execute", "agent:write",
+            "evolution:write",
+        ],
     }]))
     monkeypatch.setattr(settings, "internal_service_key", "synthetic-heartbeat-review-internal")
     monkeypatch.setattr(settings, "control_plane_http_adapter_allowlist", "")
@@ -2145,6 +2156,202 @@ async def _set_heartbeat_review_metadata(
         **overrides,
     }
     await db_session.commit()
+
+
+_PROPOSAL_REVIEW = {
+    "tier": EvolutionTier.L2,
+    "scope": "agent-routing",
+    "expected_benefit": "Reduce routing latency.",
+    "risk": "Routing behavior may regress.",
+}
+
+
+async def _proposal_audits(client: AsyncClient) -> list[dict]:
+    response = await client.get("audit-events", params={"target_type": "evolution_proposal"})
+    assert response.status_code == 200
+    return response.json()["audit_events"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["create", "status"])
+async def test_evolution_proposal_rejects_scheduled_approval_link(
+    scheduled_http_review: tuple[AsyncClient, dict], db_session: AsyncSession, operation: str,
+):
+    client, review = scheduled_http_review
+    approval_id = review["approval_id"]
+    row = await db_session.get(ApprovalRequestTable, approval_id)
+    assert row is not None
+    marker = "execution_namespace" if operation == "create" else "heartbeat_review_version"
+    row.metadata_json = {marker: review["metadata"][marker]}
+    await db_session.commit()
+
+    if operation == "status":
+        created = await client.post("evolution-proposals", json=_PROPOSAL_REVIEW)
+        assert created.status_code == 201
+    before = (await client.get("evolution-proposals")).json()
+    audits = await _proposal_audits(client)
+
+    if operation == "create":
+        response = await client.post(
+            "evolution-proposals", json={**_PROPOSAL_REVIEW, "approval_id": approval_id},
+        )
+    else:
+        response = await client.patch(
+            f"evolution-proposals/{created.json()['proposal_id']}/status",
+            json={"approval_id": approval_id},
+        )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "approval_not_found"
+    assert response.headers[ERROR_CODE_HEADER] == "control_plane.approval_not_found"
+    assert (await client.get("evolution-proposals")).json() == before
+    assert await _proposal_audits(client) == audits
+
+
+@pytest.mark.asyncio
+async def test_agent_record_rejects_scheduled_evolution_proposal_approval(
+    scheduled_http_review: tuple[AsyncClient, dict], db_session: AsyncSession,
+):
+    client, review = scheduled_http_review
+
+    with pytest.raises(EvolutionProposalApprovalNotFoundError):
+        await record_evolution_proposal_with_audit(
+            ControlPlaneStores(db_session).evolution_proposals,
+            company_id=_HEARTBEAT_REVIEW_COMPANY,
+            **_PROPOSAL_REVIEW,
+            evidence={},
+            approval_state="pending",
+            approval_id=review["approval_id"],
+            metadata={},
+            actor_id="evolution-module",
+            trace_id=None,
+        )
+
+    assert (await client.get("evolution-proposals")).json()["total"] == 0
+    assert await _proposal_audits(client) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("direction", ["approve", "reject"])
+@pytest.mark.parametrize("channel", ["operator", "event"])
+async def test_scheduled_approval_decision_preserves_linked_evolution_proposal(
+    scheduled_http_review: tuple[AsyncClient, dict],
+    db_session: AsyncSession,
+    direction: str,
+    channel: str,
+):
+    client, review = scheduled_http_review
+    approval_id = review["approval_id"]
+    stores = ControlPlaneStores(db_session)
+    store = stores.evolution_proposals
+    proposal = await store.create_evolution_proposal(EvolutionProposal(
+        company_id=_HEARTBEAT_REVIEW_COMPANY, approval_id=approval_id, **_PROPOSAL_REVIEW,
+    ))
+    await db_session.commit()
+    uri = f"evolution-proposals/{proposal.proposal_id}"
+    before = (await client.get(uri)).json()
+
+    if channel == "operator":
+        response = await client.post(f"approvals/{approval_id}/{direction}", json={
+            "reviewed_intent_hash": review["metadata"]["execution_intent_hash"],
+        })
+        assert response.status_code == 200
+        assert response.json()["approved"] == (direction == "approve")
+    else:
+        decision = await resolve_approval(
+            stores.approvals,
+            approval_id=approval_id,
+            resolved_by=_HEARTBEAT_REVIEW_ACTOR,
+            approved=direction == "approve",
+            reviewed_intent_hash=review["metadata"]["execution_intent_hash"],
+        )
+        assert decision.approved == (direction == "approve")
+        event_type = (
+            EventTypes.APPROVAL_GRANTED if direction == "approve" else EventTypes.APPROVAL_REJECTED
+        )
+        event, = [
+            event for event in await stores.event_outbox.list_pending()
+            if event.event_type == event_type and event.payload["target_id"] == approval_id
+        ]
+        await apply_approval_resolution_event_to_linked_proposal(store, Event(
+            event_id=event.event_id,
+            event_type=event.event_type,
+            source_agent=event.source_agent,
+            payload=event.payload,
+        ))
+
+    assert (await client.get(uri)).json() == before
+    assert await _proposal_audits(client) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("current", "target", "replacement", "error"),
+    [
+        ("proposed", "canary", False, "approval_required"),
+        ("canary", "active", False, "approval_required"),
+        ("proposed", "rejected", False, None),
+        ("canary", "rolled_back", False, None),
+        ("proposed", "canary", True, None),
+    ],
+)
+async def test_evolution_rollout_with_persisted_scheduled_approval(
+    scheduled_http_review: tuple[AsyncClient, dict],
+    db_session: AsyncSession,
+    current: str,
+    target: str,
+    replacement: bool,
+    error: str | None,
+):
+    client, review = scheduled_http_review
+    approval_id = review["approval_id"]
+    approved = await client.post(f"approvals/{approval_id}/approve", json={
+        "reviewed_intent_hash": review["metadata"]["execution_intent_hash"],
+    })
+    assert approved.status_code == 200
+    assert approved.json()["approved"] is True
+
+    stores = ControlPlaneStores(db_session)
+    proposal = await stores.evolution_proposals.create_evolution_proposal(EvolutionProposal(
+        company_id=_HEARTBEAT_REVIEW_COMPANY,
+        approval_id=approval_id,
+        approval_state="approved",
+        rollout_state=current,
+        **_PROPOSAL_REVIEW,
+    ))
+    await db_session.commit()
+    uri = f"evolution-proposals/{proposal.proposal_id}"
+    before = (await client.get(uri)).json()
+
+    body = {"rollout_state": target}
+    if replacement:
+        generic = await ApprovalGate(stores.approvals).request_approval(
+            company_id=_HEARTBEAT_REVIEW_COMPANY,
+            category=ApprovalCategory.TECHNICAL,
+            requested_by="agent:evolution-module",
+            source_agent_id="evolution-module",
+            proposed_action="Review routing proposal.",
+            reason="Reduce routing latency.",
+            risk="Routing behavior may regress.",
+            rollback_note="Keep current routing.",
+            affected_resources=["agent-routing"],
+        )
+        resolved = await client.post(f"approvals/{generic.approval_id}/approve", json={})
+        assert resolved.status_code == 200
+        body["approval_id"] = generic.approval_id
+
+    response = await client.patch(f"{uri}/status", json=body)
+
+    if error is not None:
+        assert response.status_code == 400
+        assert response.json()["detail"] == error
+        assert (await client.get(uri)).json() == before
+        assert await _proposal_audits(client) == []
+    else:
+        assert response.status_code == 200
+        saved = (await client.get(uri)).json()
+        assert saved["rollout_state"] == target
+        assert saved["approval_id"] == body.get("approval_id", approval_id)
 
 
 @pytest.mark.asyncio
