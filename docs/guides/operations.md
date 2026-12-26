@@ -294,6 +294,12 @@ curl -H "X-Internal-Key: $INTERNAL_SERVICE_KEY" \
   http://localhost:<port>/status
 ```
 
+The database health stores run `SELECT 1` in a primary database session.
+The session must close successfully before the probe reports success.
+On failure, the store logs its event name and the exception type.
+Each runtime applies its own readiness rules for other dependencies.
+Verify schema migrations and external providers separately.
+
 Channel Gateway keeps `/health` public for liveness. Adapter inventory and
 adapter-detail health expose runtime platform state and require the internal
 key:

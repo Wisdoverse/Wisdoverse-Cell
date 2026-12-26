@@ -13,6 +13,7 @@ PYTEST_PUBLIC_PATHS = \
 	tests/unit/test_agents_catalog.py \
 	tests/unit/test_canary_judgment.py::test_comparable_candidate_scores_wait_for_promotion_approval \
 	tests/unit/test_config_secrets.py \
+	tests/unit/test_database_readiness.py \
 	tests/unit/test_docker_contracts.py \
 	tests/unit/test_middleware.py \
 	tests/unit/test_outbox_dispatcher_plugins.py \

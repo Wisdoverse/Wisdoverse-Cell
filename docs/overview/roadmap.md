@@ -500,6 +500,10 @@ Prepare S4.1 migration/restore rehearsal in parallel; accept S4.2 and the
 ADR-0009 S4.3 Sync split only when their own gates pass. The planned split
 remains on the backlog; another project's topology does not justify it.
 
+The [database probe](../guides/operations.md#5-health-checks) checks connectivity.
+Each runtime owns its readiness decision.
+Verify recovery after a database outage in the target environment.
+
 R0 records target revision, declared SLOs, observed dates, supported adapters,
 secrets/auth configuration, migration ownership, recovery drills and release
 sign-off. Extracted runtimes require at least 14 days and 1,000 matching
