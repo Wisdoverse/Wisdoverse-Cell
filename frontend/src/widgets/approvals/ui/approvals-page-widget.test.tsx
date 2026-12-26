@@ -192,6 +192,13 @@ describe("ApprovalsPageWidget", () => {
       });
     });
 
+    it("accepts the displayed plan one millisecond before expiry", async () => {
+      await act(async () => vi.advanceTimersByTimeAsync(999));
+      fireEvent.click(screen.getByRole("checkbox"));
+      await act(async () => fireEvent.click(approveButton()));
+      expect(decisionBody(approval, "approve")).toHaveProperty("reviewed_intent_hash", firstHash);
+    });
+
     it("expires consent on an open card without refreshing", async () => {
       const checkbox = screen.getByRole("checkbox");
       fireEvent.click(checkbox);
@@ -223,6 +230,17 @@ describe("ApprovalsPageWidget", () => {
       expect(screen.getByText("This review has expired.")).toBeVisible();
     });
   });
+
+  it.each(["2030-02-30T12:00:00Z", "2030-07-15T14:00:41+02:00", "2030-07-15"])(
+    "blocks native confirmation for invalid UTC expiry %s",
+    async (expires_at) => {
+      pending = [{ ...nativeApproval, expires_at }];
+      renderInbox();
+      expect(await screen.findByRole("button", { name: /\bapprove\b/i })).toBeDisabled();
+      expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /\breject\b/i })).toBeEnabled();
+    },
+  );
 
   it("requires renewed acknowledgement when SWR returns a different intent", async () => {
     renderInbox();

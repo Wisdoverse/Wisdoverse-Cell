@@ -2529,6 +2529,9 @@ async def test_scheduled_http_wakeup_approval_preserves_expiry(
     pending, = (await client.get("approvals", params={"status": "pending"})).json()["approvals"]
     assert pending["approval_id"] == approval_id
     assert not await _approval_audits(client, approval_id)
+    rejected = await client.post(f"approvals/{approval_id}/reject", json={})
+    assert rejected.status_code == 200
+    assert rejected.json()["status"] == "rejected"
 
 
 @pytest.mark.asyncio
@@ -2665,7 +2668,7 @@ async def test_operator_confirms_native_wbs_review(
 @pytest.mark.parametrize("case", [
     "bare", "wrong_digest", "missing_snapshot", "unsupported", "mixed", "malformed",
     "tampered_project", "tampered_resources", "wrong_requester", "wrong_source",
-    "wrong_category", "wrong_action", "padded_action", "missing_lineage", "consumed", "fallback",
+    "wrong_category", "wrong_action", "padded_action", "missing_lineage", "consumed", "fallback", "expired",
 ])
 async def test_native_wbs_review_denies_invalid_confirmation(
     native_wbs_review: tuple[AsyncClient, ApprovalRequest], db_session: AsyncSession,
@@ -2701,6 +2704,7 @@ async def test_native_wbs_review_denies_invalid_confirmation(
         "wrong_action": {"proposed_action": "Update work package"},
         "padded_action": {"proposed_action": f"{review.proposed_action} "},
         "missing_lineage": {"run_id": None},
+        "expired": {"expires_at": datetime.now(UTC) - timedelta(seconds=1)},
     }.get(case, {}).items():
         setattr(row, key, value)
     await db_session.commit()
@@ -2732,6 +2736,10 @@ async def test_native_wbs_review_denies_invalid_confirmation(
     assert audit["detail"] == {"reason": "native_wbs_review_mismatch"}
     assert _WBS_SUBMITTED_VALUE not in json.dumps(audit)
     assert _WBS_STORY_SUBJECT not in json.dumps(audit)
+    if case == "expired":
+        rejected = await client.post(f"approvals/{approval_id}/reject", json={})
+        assert rejected.status_code == 200
+        assert rejected.json()["status"] == "rejected"
 
 
 @pytest.mark.asyncio
