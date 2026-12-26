@@ -103,9 +103,16 @@ async def _ledger(db_session: AsyncSession):
 
 
 def _assert_finalized(ledger, failed: bool):
+    return _assert_terminal(
+        ledger,
+        "failed" if failed else "succeeded",
+        EventTypes.AGENT_RUN_FAILED if failed else EventTypes.AGENT_RUN_SUCCEEDED,
+    )
+
+
+def _assert_terminal(ledger, status, final_action):
     [run] = ledger["runs"]
-    assert run["status"] == ("failed" if failed else "succeeded")
-    final_action = EventTypes.AGENT_RUN_FAILED if failed else EventTypes.AGENT_RUN_SUCCEEDED
+    assert run["status"] == status
     assert [audit["action"] for audit in ledger["audits"]] == [
         EventTypes.AGENT_RUN_STARTED,
         final_action,
@@ -288,6 +295,112 @@ async def test_event_run_finalization_respects_prior_state(
     assert run["trace_id"] == event.metadata.trace_id
     assert run["trigger_event_id"] == event.event_id
     assert run["input_event"] == event.model_dump(mode="json")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("fault", "fail_closed"),
+    [
+        pytest.param(None, False, id="recorded"),
+        pytest.param("cancel", False, id="recording-failure-fail-open"),
+        pytest.param("cancel", True, id="recording-failure-fail-closed"),
+        pytest.param("start", False, id="missing-context"),
+    ],
+)
+async def test_foreground_cancellation_records_terminal_evidence(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str | None,
+    fail_closed: bool,
+):
+    sessions = 0
+    before = staged = None
+    original_cancel = None
+    cancellation_message = "private cancellation detail"
+
+    @asynccontextmanager
+    async def session_provider():
+        nonlocal sessions, staged
+        sessions += 1
+        if sessions == 1 and fault == "start":
+            raise RuntimeError("ledger start unavailable")
+        async with db_session.begin():
+            yield db_session
+            if sessions == 2 and fault == "cancel":
+                staged = await _ledger(db_session)
+                raise RuntimeError("ledger commit interrupted")
+
+    async def block_until_cancelled(event: Event) -> list[Event]:
+        nonlocal before, original_cancel
+        run_context = get_current_run_context()
+        async with db_session.begin():
+            before = await _ledger(db_session)
+        if fault == "start":
+            assert run_context is None
+        else:
+            [run] = before["runs"]
+            assert run_context is not None and run_context.run_id == run["run_id"]
+            assert run["status"] == "running"
+
+        task = asyncio.current_task()
+        assert task is not None
+        loop = asyncio.get_running_loop()
+        blocker: asyncio.Future[list[Event]] = loop.create_future()
+        loop.call_soon(task.cancel, cancellation_message)
+        try:
+            return await blocker
+        except asyncio.CancelledError as exc:
+            original_cancel = exc
+            raise
+
+    agent = RecordingAgent()
+    monkeypatch.setattr(agent, "handle_event", block_until_cancelled)
+    options = {"fail_closed": True} if fail_closed else {}
+    wrapped = ControlPlanePlugin(
+        session_provider=session_provider,
+        default_company_id="cmp_test",
+        **options,
+    ).wrap_agent(agent)
+    event = _work_event()
+    outer_context = ControlPlaneRunContext("cmp_test", "run_outer", "outer-agent")
+    token = set_current_run_context(outer_context)
+    try:
+        with pytest.raises(asyncio.CancelledError) as raised:
+            await wrapped.handle_event(event)
+        assert raised.value is original_cancel
+        assert raised.value.args == (cancellation_message,)
+        assert get_current_run_context() is outer_context
+    finally:
+        reset_current_run_context(token)
+
+    after = await _ledger(db_session)
+    if fault == "start":
+        assert sessions == 1
+        assert not any(after.values())
+        return
+
+    finalized = after
+    if fault == "cancel":
+        assert sessions == 2
+        assert staged is not None
+        assert after == before
+        finalized = staged
+
+    assert before is not None
+    run = _assert_terminal(finalized, "cancelled", "agent_run.cancelled")
+    assert run["run_id"] == before["runs"][0]["run_id"]
+    assert run["completed_at"] is not None
+    assert run["completed_at"] >= run["started_at"]
+    assert run["error_category"] == "cancelled"
+    assert run["error_message"] is None
+    assert run["output_events"] == []
+    assert finalized["audits"][1]["target_id"] == run["run_id"]
+    assert run["trace_id"] == event.metadata.trace_id
+    assert all(
+        cancellation_message not in repr(dict(row))
+        for rows in finalized.values()
+        for row in rows
+    )
 
 
 @pytest.mark.asyncio
