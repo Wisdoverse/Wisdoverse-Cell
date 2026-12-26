@@ -458,7 +458,7 @@ retain their company filter, sort order and limit.
 The PostgreSQL 18.7 fixture contained three matches, 10,000 rows from
 other runs in the same company and one foreign row per table.
 The test alternated unindexed and indexed blocks in ABBA order.
-Each block used three warmups and ten measured plans with
+Each block used three warmups and ten measured plans per statement with
 `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)`.
 
 | Read | Median shared buffer hits before | Median shared buffer hits after |
@@ -467,16 +467,17 @@ Each block used three warmups and ten measured plans with
 | Budget usage | 223 | 4 |
 | Audit events | 334 | 4 |
 
-Buffer hits count repeated visits. Both versions read zero blocks from disk
-in these samples. The indexes used 1,253,376 bytes together. A separate
-128-row insert sample added about two buffer hits per row. Those inserts
+Buffer hits count repeated visits. Each statement had a median of zero
+shared blocks read in both versions. The indexes used 1,253,376 bytes together.
+A separate 128-row insert sample added about two buffer hits per row. Those inserts
 rolled back. The sample excludes commit and storage flush costs.
 Plans for three rows without history and for 101 matching rows showed
 little change.
 
-The same fixture also ran with 50,000 unrelated rows per table and
-15 measured plans per block. The indexes used 6,144,000 bytes together.
-All four blocks read zero blocks from disk.
+The same fixture also ran with 50,000 unrelated rows per table.
+Each block measured 15 plans per statement, or 45 plans in total.
+The indexes used 6,144,000 bytes together.
+Median shared blocks read remained zero for each statement in every block.
 
 | ABBA block | Indexes | Sum of median execution times | Sum of median buffer hits |
 |---|---|---:|---:|
