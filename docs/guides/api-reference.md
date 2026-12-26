@@ -328,6 +328,26 @@ reads a versioned skill configuration. Control Plane release/reconcile
 endpoints call this receiver over HTTP; they do not access Evolution-owned
 tables.
 
+### Active budget policies
+
+Each company can have one active policy per scope, scope ID and period.
+Company scope has no scope ID. Paused policies can share a scope and period.
+Concurrent creates and activations use the same check.
+If the first writer commits, a conflicting request receives HTTP 409 with `active_budget_policy_exists`.
+If the first writer rolls back, the waiting request checks the available scope again.
+Only creation can initialize a missing company.
+A patch outside the selected company receives HTTP 404 with `budget_policy_not_found`.
+
+At PostgreSQL `READ COMMITTED`, each policy writer locks the company before reading the policy.
+A later statement sees committed changes, even when the session already loaded the policy.
+The lock covers the policy and its audit through commit or rollback.
+Execution claims also refresh the locked policy before checking its limit.
+
+Upgrade all writers before relying on this ordering.
+Review existing duplicates with the budget owner.
+Direct database writes and older replicas can bypass the check.
+The upgrade preserves historical policies and charges.
+
 ### Evaluation evidence
 
 An evaluation result cannot set both `accepted` and `policy_denied` to true.

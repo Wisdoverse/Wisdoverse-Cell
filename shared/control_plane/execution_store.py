@@ -396,6 +396,7 @@ class SqlAlchemyExecutionGovernanceStore:
                 )
                 .order_by(BudgetPolicyTable.budget_id)
                 .with_for_update()
+                .execution_options(populate_existing=True)
             )
         ).all()
         selected = [

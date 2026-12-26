@@ -219,6 +219,10 @@ HTTP workers page opted-in active roles in a company. The [operator
 runbook](../runbooks/product-governance.md#execution-decisions-and-recovery)
 covers role policy changes, recovery, rollout and rollback.
 
+The [budget policy tests](../../tests/control_plane/test_budget_use_cases.py) race two creates and two activations under PostgreSQL.
+They check [active policy conflicts](../guides/api-reference.md#active-budget-policies), rollback and persisted audits.
+Execution claims use the committed limit even when the session has an older policy.
+
 The [gateway assistant](../../agents/chat_agent/README.md#gateway-assistant) handles one message without tool access or stored conversations.
 Only private turns can include the sender's daily progress.
 Company tool access still requires a separate authorization decision.
