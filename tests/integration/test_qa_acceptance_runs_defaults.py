@@ -93,8 +93,10 @@ async def test_insert_with_omitted_jsonb_columns_uses_server_defaults():
 
             files_changed, notification_summary = result.one()
             assert json.loads(files_changed) == supplied.get("files_changed", []), supplied
-            assert json.loads(notification_summary) == supplied.get("notification_summary", {}), (
-                supplied
+            # Python equality treats a JSON boolean and the corresponding integer as equal.
+            expected = supplied.get("notification_summary", {})
+            assert json.dumps(json.loads(notification_summary), sort_keys=True) == json.dumps(
+                expected, sort_keys=True
             )
     finally:
         await engine.dispose()
