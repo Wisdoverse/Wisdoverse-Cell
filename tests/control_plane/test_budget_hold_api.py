@@ -2,7 +2,7 @@
 
 import hashlib
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 
 import pytest
@@ -12,6 +12,7 @@ from fastapi.exceptions import RequestValidationError
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from starlette.exceptions import HTTPException
+from structlog.testing import capture_logs
 
 from shared.config import settings
 from shared.control_plane.api import create_control_plane_router
@@ -61,7 +62,7 @@ async def db_session(tmp_path: Path) -> AsyncIterator[AsyncSession]:
 @pytest.fixture
 def direct_events(
     db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest,
-) -> list[tuple[Event, str | None]]:
+) -> Iterator[list[tuple[Event, str | None]]]:
     observations: list[tuple[Event, str | None]] = []
     observer_fails = getattr(request, "param", False)
 
@@ -72,11 +73,16 @@ def direct_events(
             usage = await observer.get(BudgetUsageTable, usage_id) if isinstance(usage_id, str) else None
         observations.append((event, usage.budget_id if usage is not None else None))
         if observer_fails:
-            raise RuntimeError("Synthetic event observer failure")
+            raise RuntimeError("Synthetic event observer failure: synthetic-private-diagnostic")
         return True
 
     monkeypatch.setattr(EventBusEventPublisher, "publish", record)
-    return observations
+    with capture_logs() as logs:
+        yield observations
+    if observer_fails:
+        (failure,) = [log for log in logs if log.get("event") == "budget_usage_event_publish_failed"]
+        assert failure["error_type"] == "RuntimeError"
+        assert "synthetic-private-diagnostic" not in repr(failure)
 
 
 @pytest_asyncio.fixture
