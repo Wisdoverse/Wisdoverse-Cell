@@ -17,7 +17,8 @@ import {
   type CompanyKnowledgeRecord,
 } from "../api/company-knowledge";
 
-const readerRoleLimit = 500;
+const readerRoleLookupPageLimit = 500;
+const readerRoleLimit = 100;
 type ReaderRoleChoice = Pick<ControlPlaneAgentDefinition, "agent_id" | "display_name" | "role_id">;
 type ReaderRoleLookup =
   | { status: "loading" | "failed" }
@@ -35,8 +36,8 @@ function readerRoleChoices(agents: ControlPlaneAgentDefinition[], companyId: str
   )).map(({ agent_id, display_name, role_id }) => ({ agent_id, display_name, role_id }));
 }
 
-function parseRoleIds(value: string): string[] {
-  return [...new Set(value.split(",").map((role) => role.trim()).filter(Boolean))];
+function parseRoleIds(value: string): Set<string> {
+  return new Set(value.split(",").map((role) => role.trim()).filter(Boolean));
 }
 
 function retentionValue(value: string): string | null {
@@ -65,16 +66,18 @@ export function CompanyKnowledgePanel({ companyId }: { companyId: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const editedRoleIds = parseRoleIds(roleIds);
+  const readerRoleLimitReached = editedRoleIds.size >= readerRoleLimit;
+  const readerRoleLimitExceeded = editedRoleIds.size > readerRoleLimit;
 
   async function loadReaderRoles() {
     if (!companyId || readerRoleLookup?.status === "loading") return;
     setReaderRoleLookup({ status: "loading" });
     try {
-      const { agents, total } = await listControlPlaneAgents({ company_id: companyId, limit: readerRoleLimit });
+      const { agents, total } = await listControlPlaneAgents({ company_id: companyId, limit: readerRoleLookupPageLimit });
       setReaderRoleLookup({
         status: "loaded",
         choices: readerRoleChoices(agents, companyId),
-        partial: agents.length >= readerRoleLimit || total > agents.length,
+        partial: agents.length >= readerRoleLookupPageLimit || total > agents.length,
       });
     } catch {
       setReaderRoleLookup({ status: "failed" });
@@ -83,9 +86,10 @@ export function CompanyKnowledgePanel({ companyId }: { companyId: string }) {
 
   function toggleReaderRole(roleId: string, checked: boolean) {
     setRoleIds((current) => {
-      const next = parseRoleIds(current).filter((id) => id !== roleId);
-      if (checked) next.push(roleId);
-      return next.join(", ");
+      const next = parseRoleIds(current);
+      if (checked) next.add(roleId);
+      else next.delete(roleId);
+      return [...next].join(", ");
     });
   }
 
@@ -113,7 +117,7 @@ export function CompanyKnowledgePanel({ companyId }: { companyId: string }) {
     return {
       company_id: companyId,
       source_artifact_id: artifactId.trim(),
-      reader_role_ids: editedRoleIds,
+      reader_role_ids: [...editedRoleIds],
       retention_until: retention === retentionInputValue(originalRetention)
         ? originalRetention
         : retentionValue(retention),
@@ -135,11 +139,28 @@ export function CompanyKnowledgePanel({ companyId }: { companyId: string }) {
         }} placeholder={t("sourceArtifactPlaceholder")} />
         <div className="col-span-full min-w-0 space-y-2">
           <label className="text-sm font-medium" htmlFor="knowledge-reader-roles">{t("readerRoles")}</label>
-          <Textarea id="knowledge-reader-roles" className="max-h-32 overflow-y-auto" value={roleIds} disabled={busy} onChange={(event) => setRoleIds(event.target.value)} placeholder={t("readerRolesPlaceholder")} />
+          <Textarea
+            id="knowledge-reader-roles"
+            className="max-h-32 overflow-y-auto"
+            aria-describedby={readerRoleLimitReached ? "knowledge-reader-role-limit" : undefined}
+            aria-invalid={readerRoleLimitExceeded || undefined}
+            value={roleIds}
+            disabled={busy}
+            onChange={(event) => setRoleIds(event.target.value)}
+            placeholder={t("readerRolesPlaceholder")}
+          />
+          {readerRoleLimitExceeded && (
+            <p id="knowledge-reader-role-limit" role="alert" className="text-sm text-destructive">
+              {t("readerRoleLimitExceeded", { limit: readerRoleLimit })}
+            </p>
+          )}
           <Button type="button" variant="outline" disabled={busy || !companyId || readerRoleLookup?.status === "loading"} onClick={() => void loadReaderRoles()}>
             {t("loadReaderRoles")}
           </Button>
           <div role="status" className="text-sm text-muted-foreground">
+            {readerRoleLimitReached && !readerRoleLimitExceeded && (
+              <p id="knowledge-reader-role-limit">{t("readerRoleLimitReached", { limit: readerRoleLimit })}</p>
+            )}
             {readerRoleLookup?.status === "loading" && <p>{t("readerRolesLoading")}</p>}
             {readerRoleLookup?.status === "failed" && <p>{t("readerRolesFailed")}</p>}
             {readerRoleLookup?.status === "loaded" && <>
@@ -149,18 +170,21 @@ export function CompanyKnowledgePanel({ companyId }: { companyId: string }) {
           </div>
           {readerRoleLookup?.status === "loaded" && readerRoleLookup.choices.length > 0 && (
             <ul className="max-h-44 divide-y overflow-y-auto rounded-md border">
-              {readerRoleLookup.choices.map(({ agent_id, display_name, role_id }) => (
-                <li key={role_id}>
-                  <label className="flex items-start gap-2 p-2 text-sm">
-                    <input type="checkbox" className="mt-1 shrink-0" checked={editedRoleIds.includes(role_id)} disabled={busy} onChange={(event) => toggleReaderRole(role_id, event.target.checked)} />
-                    <span className="min-w-0 wrap-anywhere">
-                      <span className="block font-medium">{display_name}</span>
-                      <span className="block font-mono text-xs">{agent_id}</span>
-                      <span className="block font-mono text-xs">{role_id}</span>
-                    </span>
-                  </label>
-                </li>
-              ))}
+              {readerRoleLookup.choices.map(({ agent_id, display_name, role_id }) => {
+                const checked = editedRoleIds.has(role_id);
+                return (
+                  <li key={role_id}>
+                    <label className="flex items-start gap-2 p-2 text-sm">
+                      <input type="checkbox" className="mt-1 shrink-0" checked={checked} disabled={busy || (readerRoleLimitReached && !checked)} onChange={(event) => toggleReaderRole(role_id, event.target.checked)} />
+                      <span className="min-w-0 wrap-anywhere">
+                        <span className="block font-medium">{display_name}</span>
+                        <span className="block font-mono text-xs">{agent_id}</span>
+                        <span className="block font-mono text-xs">{role_id}</span>
+                      </span>
+                    </label>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </div>
@@ -169,7 +193,7 @@ export function CompanyKnowledgePanel({ companyId }: { companyId: string }) {
           <Input id="knowledge-retention" type="datetime-local" value={retention} disabled={busy} onChange={(event) => setRetention(event.target.value)} />
         </div>
         <div className="flex items-end gap-2">
-          <Button disabled={busy || !companyId.trim() || !artifactId.trim()} onClick={() => void act(async () => {
+          <Button disabled={busy || readerRoleLimitExceeded || !companyId.trim() || !artifactId.trim()} onClick={() => void act(async () => {
             const created = await createCompanyKnowledge(payload());
             showRecord(created);
           })}>{t("create")}</Button>
@@ -198,7 +222,7 @@ export function CompanyKnowledgePanel({ companyId }: { companyId: string }) {
         </dl>
         {sourceUri && <a className="text-sm underline" href={sourceUri} target="_blank" rel="noreferrer">{t("openSourceArtifact")}</a>}
         <div className="flex flex-wrap items-center gap-2">
-          <Button variant="outline" disabled={busy || !artifactId.trim()} onClick={() => void act(async () => {
+          <Button variant="outline" disabled={busy || readerRoleLimitExceeded || !artifactId.trim()} onClick={() => void act(async () => {
             const revised = await reviseCompanyKnowledge(record.knowledge_id, {
               ...payload(record.retention_until),
               expected_version: record.version,

@@ -59,6 +59,8 @@
     "readerRolesFailed": "Could not load reader roles. Enter role IDs manually or leave the field blank for owner-only access.",
     "readerRolesEmpty": "No reader roles available for this company.",
     "readerRolesPartial": "The list may omit some reader roles. Enter any missing role IDs manually.",
+    "readerRoleLimitReached": "You reached the limit of {limit} reader roles.",
+    "readerRoleLimitExceeded": "Reduce the number of distinct reader roles to {limit} or fewer.",
     "retention": "Retention until (optional)",
     "create": "Create reference",
     "knowledgeId": "Knowledge ID",
