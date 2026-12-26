@@ -4247,6 +4247,8 @@ def test_control_plane_budget_guard_uses_budget_store_port() -> None:
     adapter_source = Path("shared/control_plane/budget_guard_store.py").read_text()
     llm_source = Path("shared/infra/llm_gateway.py").read_text()
     tool_source = Path("shared/infra/tool_registry.py").read_text()
+    owner_source = Path("shared/control_plane/paid_attempt.py").read_text()
+    factory_source = Path("shared/control_plane/store_factory.py").read_text()
 
     assert "class ControlPlaneBudgetGuardStore(Protocol)" in port_source
     assert "SqlAlchemyControlPlaneBudgetGuardStore" in adapter_source
@@ -4256,10 +4258,17 @@ def test_control_plane_budget_guard_uses_budget_store_port() -> None:
     assert "ControlPlaneBudgetGuardStore" in guard_source
     assert "ControlPlaneRepository" not in guard_source
     assert "append_audit_event" in port_source + adapter_source
+    assert "ControlPlaneUnitOfWork(session)" in owner_source
+    assert "BudgetGuard(uow.stores.budget_guard)" in owner_source
+    assert "return SqlAlchemyControlPlaneBudgetGuardStore(self._session)" in factory_source
 
-    for source in (llm_source, tool_source):
+    for source in (tool_source, llm_source):
+        assert "PaidAttempt" in source
+        assert "SqlAlchemyControlPlaneBudgetGuardStore" not in source
+        assert "SqlAlchemyControlPlaneBudgetStore" not in source
+        assert "SqlAlchemyControlPlaneAgentRunStore" not in source
         assert "ControlPlaneRepository" not in source
-        assert "SqlAlchemyControlPlaneBudgetGuardStore(session)" in source
+        assert "control_plane_db_manager" not in source
 
 
 def test_control_plane_audit_timeline_api_delegates_to_use_cases() -> None:
