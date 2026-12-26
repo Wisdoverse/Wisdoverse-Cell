@@ -232,37 +232,44 @@ class EventBus:
         claim_cursors: dict[str, str],
         group: str,
         consumer: str,
-    ) -> list[tuple[str, list]]:
-        """Claim idle pending entries so consumer restarts preserve at-least-once delivery."""
-        claimed: list[tuple[str, list]] = []
+    ) -> AsyncGenerator[Event, None]:
+        """Claim and process idle pending entries one at a time."""
         idle_ms = self._pending_claim_idle_ms()
-        count = max(1, settings.event_bus_pending_claim_count)
+        limit = max(1, settings.event_bus_pending_claim_count)
 
-        for stream_key, start_id in claim_cursors.items():
-            try:
-                next_id, messages, *_ = await self._redis.xautoclaim(
-                    stream_key,
-                    group,
-                    consumer,
-                    min_idle_time=idle_ms,
-                    start_id=start_id,
-                    count=count,
-                )
-            except Exception as exc:
-                logger.warning(
-                    "event_pending_claim_failed",
-                    stream=stream_key,
-                    group=group,
-                    error=str(exc),
-                )
-                claim_cursors[stream_key] = "0-0"
-                continue
+        for stream_key in claim_cursors:
+            for _ in range(limit):
+                try:
+                    next_id, messages, *_ = await self._redis.xautoclaim(
+                        stream_key,
+                        group,
+                        consumer,
+                        min_idle_time=idle_ms,
+                        start_id=claim_cursors[stream_key],
+                        count=1,
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "event_pending_claim_failed",
+                        stream=stream_key,
+                        group=group,
+                        error=str(exc),
+                    )
+                    claim_cursors[stream_key] = "0-0"
+                    break
 
-            claim_cursors[stream_key] = next_id
-            if messages:
-                claimed.append((stream_key, messages))
+                claim_cursors[stream_key] = next_id
+                if not messages:
+                    break
 
-        return claimed
+                async with aclosing(
+                    self._yield_stream_results([(stream_key, messages)], group=group)
+                ) as events:
+                    async for event in events:
+                        yield event
+
+                if next_id == "0-0":
+                    break
 
     async def _yield_stream_results(
         self,
@@ -432,17 +439,15 @@ class EventBus:
 
         while True:
             try:
-                claimed = await self._claim_pending(
-                    claim_cursors=claim_cursors,
-                    group=group_name,
-                    consumer=consumer,
-                )
-                if claimed:
-                    async with aclosing(
-                        self._yield_stream_results(claimed, group=group_name)
-                    ) as pending_events:
-                        async for event in pending_events:
-                            yield event
+                async with aclosing(
+                    self._claim_pending(
+                        claim_cursors=claim_cursors,
+                        group=group_name,
+                        consumer=consumer,
+                    )
+                ) as pending_events:
+                    async for event in pending_events:
+                        yield event
 
                 # Give new events a turn while advancing incomplete pending scans.
                 more_pending = any(cursor != "0-0" for cursor in claim_cursors.values())

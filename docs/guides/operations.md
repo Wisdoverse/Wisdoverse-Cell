@@ -439,6 +439,17 @@ pending messages with `XAUTOCLAIM`, even with no new traffic. Each stream's
 scan resumes from its last cursor and gives new deliveries a turn between
 pending batches.
 
+Each recovery request claims one idle entry. The subscriber waits for
+the current handler before claiming another entry from any stream.
+If the handler stops, unvisited pending entries keep their owner, idle
+time and delivery count. Another subscriber can claim them immediately
+if they already meet the idle threshold.
+
+The configured count limits each stream's recovery work per poll.
+Draining a backlog takes more Redis calls. Initial reads can still deliver
+one new entry per stream together. A repeatedly failing listener can
+still delay later work.
+
 For a successful handler, the runtime waits until each returned event has
 been committed to its owner's outbox or accepted by the broker before
 allowing `XACK`. A committed outbox row delegates broker retries to the

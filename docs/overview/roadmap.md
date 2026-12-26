@@ -283,6 +283,11 @@ Only one finalizer can commit the terminal status and evidence for the same runn
   Concurrent ticks, redelivery and worker restarts must not duplicate the
   same business side effect. Declare resume support per adapter and use an
   explicit handoff for non-resumable executions.
+- [Redis pending recovery](../guides/operations.md#51-eventbus-pending-replay)
+  leaves unrelated idle entries eligible when a handler stops. The
+  [interruption tests](../../tests/integration/test_redis_event_recovery.py)
+  cover one and two streams with two claim budgets. First delivery and
+  repeated business effects require separate checks.
 - Enforce operator/role/tool scopes at action boundaries. Bind approvals to
   the actual action, object and reviewed parameters. Revoked permissions,
   changed parameters and denied requests produce visible audit evidence.

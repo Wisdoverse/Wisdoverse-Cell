@@ -80,38 +80,39 @@ def test_get_stream_key(bus):
 # ── subscribe / pending replay ───────────────────────────────────────
 
 @pytest.mark.asyncio
-async def test_subscribe_claims_pending_before_reading_new_messages(
+async def test_subscribe_claims_pending_up_to_limit_before_reading_new_messages(
     bus, mock_redis, monkeypatch
 ):
     monkeypatch.setattr(_event_bus_mod.settings, "event_bus_pending_claim_idle_ms", 60_000)
+    monkeypatch.setattr(_event_bus_mod.settings, "event_bus_pending_claim_count", 2)
     monkeypatch.setattr(_event_bus_mod.settings, "event_handler_timeout_seconds", 10)
-    pending_event = _make_event()
+    first_pending = _make_event()
+    second_pending = _make_event()
     new_event = _make_event()
     stream_key = bus._get_stream_key("sync.completed")
 
     mock_redis.xautoclaim.side_effect = [
-        ("0-0", [("100-0", {"data": pending_event.model_dump_json()})], []),
-        ("0-0", [], []),
+        ("101-0", [("100-0", {"data": first_pending.model_dump_json()})], []),
+        ("102-0", [("101-0", {"data": second_pending.model_dump_json()})], []),
     ]
     mock_redis.xreadgroup = AsyncMock(
-        return_value=[(stream_key, [("101-0", {"data": new_event.model_dump_json()})])]
+        return_value=[(stream_key, [("103-0", {"data": new_event.model_dump_json()})])]
     )
 
     subscription = bus.subscribe(["sync.completed"], timeout=1, group="qa-agent")
     first = await anext(subscription)
     second = await anext(subscription)
+    third = await anext(subscription)
     await subscription.aclose()
 
-    assert first.event_id == pending_event.event_id
-    assert second.event_id == new_event.event_id
-    mock_redis.xautoclaim.assert_any_await(
-        stream_key,
-        "qa-agent",
-        mock_redis.xreadgroup.call_args.kwargs["consumername"],
-        min_idle_time=60_000,
-        start_id="0-0",
-        count=10,
-    )
+    assert [first, second, third] == [first_pending, second_pending, new_event]
+    mock_redis.xreadgroup.assert_awaited_once()
+    assert mock_redis.xreadgroup.await_args.kwargs["block"] is None
+    consumer = mock_redis.xreadgroup.await_args.kwargs["consumername"]
+    assert mock_redis.xautoclaim.await_args_list == [
+        call(stream_key, "qa-agent", consumer, min_idle_time=60_000, start_id=start_id, count=1)
+        for start_id in ("0-0", "101-0")
+    ]
     completion = mock_redis.eval.await_args_list[0].args
     assert completion[0] == _event_bus_mod._ACK_WITH_PROCESSING_LOCK
     assert completion[-4:] == ("qa-agent", "100-0", 604_800, 1)
