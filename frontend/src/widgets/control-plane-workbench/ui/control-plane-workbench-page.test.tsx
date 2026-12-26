@@ -222,6 +222,8 @@ function buildWorkbenchState(): ControlPlaneWorkbenchState {
       openWorkCount: 1,
       pendingApprovalCount: 0,
       costUsd: 0,
+      costIsEstimate: false,
+      costMayBePartial: false,
     },
     isLoading: false,
     isEvidenceLoading: false,
@@ -318,6 +320,20 @@ describe("ControlPlaneWorkbenchPage", () => {
     expect(screen.getAllByText("statusLabels.succeeded").length).toBeGreaterThan(0);
     expect(screen.getByText("control-plane workbench")).toBeInTheDocument();
     expect(screen.getAllByText("statusLabels.pending").length).toBeGreaterThan(0);
+  });
+
+  it.each([
+    ["no usage", null, false, false, /No data/],
+    ["measured zero", 0, false, false, /\$0\.00/],
+    ["estimated partial usage", 0.03, true, true, /\$0\.03.*Estimate.*May be partial/],
+  ] as const)("shows %s for the selected run", (_label, costUsd, costIsEstimate, costMayBePartial, expected) => {
+    const state = buildWorkbenchState();
+    state.summary = { ...state.summary, costUsd, costIsEstimate, costMayBePartial };
+    useControlPlaneWorkbenchMock.mockReturnValue(state);
+    render(<ControlPlaneWorkbenchPage />, englishMessages);
+    const metric = screen.getByText("Cost", { exact: true }).parentElement;
+    expect(metric).toHaveTextContent(expected);
+    if (costUsd === null) expect(metric).not.toHaveTextContent(/\$\d/);
   });
 
   it("exposes durable approval actions from the evidence panel", async () => {
