@@ -339,6 +339,14 @@ describe("ApprovalsPageWidget", () => {
   it.each([
     { name: "missing snapshot", metadata: { native_wbs_review: null } },
     {
+      name: "execution intent marker",
+      metadata: { ...nativeApproval.metadata, execution_intent_hash: null },
+    },
+    {
+      name: "reviewed intent marker",
+      metadata: { ...nativeApproval.metadata, reviewed_intent_hash: null },
+    },
+    {
       name: "invalid estimate",
       metadata: {
         native_wbs_review: {
