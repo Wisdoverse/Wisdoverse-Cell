@@ -7,6 +7,7 @@ import type {
   ControlPlaneAgentRun,
   ControlPlaneArtifact,
   ControlPlaneArtifactFilters,
+  ControlPlaneBudgetUsageListResponse,
   ControlPlaneGoal,
   ControlPlaneRunFilters,
   ControlPlaneWorkItem,
@@ -116,14 +117,18 @@ const listResponses = new Map<string, unknown>([
 
 type ReviewResult = Awaited<ReturnType<typeof acceptControlPlaneWorkItemArtifact>>;
 
-async function startReview() {
-  const { result } = renderHook(useControlPlaneWorkbench, {
+function renderWorkbench() {
+  return renderHook(useControlPlaneWorkbench, {
     wrapper: ({ children }) => (
-      <SWRConfig value={{ provider: () => new Map(), revalidateOnFocus: false }}>
+      <SWRConfig value={{ provider: () => new Map(), revalidateOnFocus: false, shouldRetryOnError: false }}>
         {children}
       </SWRConfig>
     ),
   });
+}
+
+async function startReview() {
+  const { result } = renderWorkbench();
   await waitFor(() => expect(result.current.artifacts).toEqual([artifactA]));
   expect(result.current.activeWorkItemId).toBe(workA.work_item_id);
 
@@ -145,10 +150,10 @@ async function startReview() {
   return { result, request, completion, selectWorkB };
 }
 
-describe("useControlPlaneWorkbench artifact review", () => {
+describe("useControlPlaneWorkbench", () => {
   beforeEach(() => {
     vi.mocked(apiClient.post).mockReset();
-    vi.mocked(apiClient.get).mockImplementation(async (path, filters) => {
+    vi.mocked(apiClient.get).mockReset().mockImplementation(async (path, filters) => {
       if (path === "/control-plane/work-items") {
         return { work_items: [workA, workB], total: 2 };
       }
@@ -167,6 +172,77 @@ describe("useControlPlaneWorkbench artifact review", () => {
       if (!listResponses.has(path)) throw new Error(`Unexpected GET ${path}`);
       return listResponses.get(path);
     });
+  });
+
+  it("keeps the budget summary scoped to the selected run", async () => {
+    const usagePath = "/control-plane/budgets/usage";
+    const previous = Promise.withResolvers<ControlPlaneBudgetUsageListResponse>();
+    const selected = Promise.withResolvers<ControlPlaneBudgetUsageListResponse>();
+    const failed = Promise.withResolvers<ControlPlaneBudgetUsageListResponse>();
+    let selectedResponse = selected.promise;
+    function usageFor(run: ControlPlaneAgentRun, ...costs: number[]): ControlPlaneBudgetUsageListResponse {
+      return {
+        usage: costs.map((cost_usd, index) => ({
+          usage_id: `${run.run_id}_${index}`,
+          company_id: run.company_id,
+          budget_id: "policy_1",
+          cost_usd,
+          model: "executor",
+          input_tokens: 0,
+          output_tokens: 0,
+          run_id: run.run_id,
+          trace_id: run.trace_id,
+          metadata: { cost_is_estimate: true },
+          created_at: createdAt,
+        })),
+      };
+    }
+
+    const get = vi.mocked(apiClient.get);
+    const defaultGet = get.getMockImplementation()!;
+    get.mockImplementation(async (path, filters) => {
+      if (path !== usagePath) return defaultGet(path, filters);
+      const { run_id } = (filters ?? {}) as { run_id?: string };
+      if (run_id === runA.run_id) return usageFor(runA, 0.02);
+      if (run_id === latestRunB.run_id) return previous.promise;
+      if (run_id === runB.run_id) return selectedResponse;
+      throw new Error(`Unexpected budget usage run ${run_id}`);
+    });
+
+    const { result } = renderWorkbench();
+    const noCost = { costUsd: null, costIsEstimate: false };
+    const selectedCost = { costUsd: "0.0001145", costIsEstimate: true };
+    await waitFor(() => expect(result.current.summary).toMatchObject({ costUsd: "0.02", costIsEstimate: true }));
+
+    act(() => result.current.selectWorkItem(workB.work_item_id));
+    await waitFor(() => expect(get).toHaveBeenCalledWith(usagePath, { run_id: latestRunB.run_id, limit: 50 }));
+    expect(result.current.summary).toMatchObject(noCost);
+    act(() => result.current.selectRun(runB.run_id));
+    await waitFor(() => expect(get).toHaveBeenCalledWith(usagePath, { run_id: runB.run_id, limit: 50 }));
+    expect(result.current.activeRunId).toBe(runB.run_id);
+    expect(result.current.isEvidenceLoading).toBe(true);
+    expect(result.current.summary).toMatchObject(noCost);
+
+    await act(async () => {
+      selected.resolve(usageFor(runB, 0.000039, 0.00003775, 0.00003775));
+    });
+    expect(result.current.summary).toMatchObject(selectedCost);
+    await act(async () => {
+      previous.resolve(usageFor(latestRunB, 0.05));
+    });
+    expect(result.current.summary).toMatchObject(selectedCost);
+
+    get.mockClear();
+    selectedResponse = failed.promise;
+    act(() => result.current.refresh());
+    await waitFor(() => expect(get).toHaveBeenCalledWith(usagePath, { run_id: runB.run_id, limit: 50 }));
+    const error = new Error("Budget usage read failed");
+    await act(async () => {
+      failed.reject(error);
+    });
+    expect(result.current.error).toBe(error);
+    expect(result.current.activeRunId).toBe(runB.run_id);
+    expect(result.current.summary).toMatchObject(noCost);
   });
 
   it("keeps the selected work, run, and artifacts after a late review succeeds", async () => {
