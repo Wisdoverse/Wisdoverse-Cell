@@ -626,6 +626,21 @@ are inaccessible. Owner deletion creates a durable tombstone; it does not
 erase the audit history. Review source artifact, owner, granted roles, expiry,
 and version before publication or revision.
 
+Select **Load reader roles** to see available roles for the selected company.
+Check the display name, agent ID and role ID before selecting a reader.
+Press **Esc** on a reader choice to move to **Retention until** without changing the draft.
+Loading roles grants no access.
+Check **Reader role IDs** before creating a reference or revising access.
+Leave the field empty for owner-only access.
+
+The list can contain up to 500 roles. Existing grants outside this list remain in the field.
+Enter missing role IDs manually if the lookup fails or the list is incomplete.
+Grant access to at most 100 distinct reader roles per reference.
+Remove a role before adding another at the limit.
+The form preserves longer pasted lists for correction.
+Removing a selected role from an over-limit list returns keyboard focus to **Reader role IDs**.
+The server checks each submitted role against the selected company.
+
 Deploy the version-aware API before upgrading the operator console.
 Older servers can ignore the version parameter. Older clients can still omit it.
 Confirm the company, source and current access before deleting a reference.

@@ -286,29 +286,62 @@ test("recovers a failed run and closes work only after a persisted artifact acce
 
   await test.step("require a new deletion review after a competing access revision", async () => {
     const operatorPath = "/api/operator/control-plane";
-    const companyQuery = `company_id=${encodeURIComponent(companyId)}`;
-    const ownerAgent = await page.request.get(`${operatorPath}/agents/${encodeURIComponent(ownerAgentId)}?${companyQuery}`);
-    expect(ownerAgent.status()).toBe(200);
-    const agent = await ownerAgent.json();
-    expect(agent).toMatchObject({ company_id: companyId, agent_id: ownerAgentId, role_id: expect.stringMatching(/\S/) });
-    const roleId = agent.role_id as string;
-
     const path = `${operatorPath}/knowledge`;
     const pointer = { company_id: companyId, source_artifact_id: sourceArtifactId };
     const headers = { origin: browserOrigin };
     await page.goto("/en/company");
     await page.getByLabel("Company ID", { exact: true }).fill(companyId);
     await page.getByLabel("Source artifact ID").fill(sourceArtifactId);
-    await page.getByLabel("Reader role IDs").fill(roleId);
+    const loadRoles = page.getByRole("button", { name: "Load reader roles", exact: true });
+    await expect(loadRoles).toBeEnabled();
+    const agentsPath = `${operatorPath}/agents`;
+    const rolesResponsePromise = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return response.request().method() === "GET" && url.pathname === agentsPath &&
+        url.searchParams.get("company_id") === companyId && url.searchParams.get("limit") === "500";
+    });
+    await loadRoles.click();
+    const rolesResponse = await rolesResponsePromise;
+    expect(rolesResponse.status()).toBe(200);
+    const { agents } = await rolesResponse.json();
+    const readerAgent = agents.find((agent: { agent_id: string }) => agent.agent_id === ownerAgentId);
+    expect(readerAgent).toMatchObject({
+      company_id: companyId,
+      agent_id: ownerAgentId,
+      role_id: expect.stringMatching(/\S/),
+      display_name: expect.stringMatching(/\S/),
+    });
+    const roleId = readerAgent.role_id as string;
+    const displayName = readerAgent.display_name as string;
+    const readerOption = page.locator("label").filter({ has: page.getByText(ownerAgentId, { exact: true }) });
+    await expect(readerOption.getByText(displayName, { exact: true })).toBeVisible();
+    await expect(readerOption.getByText(roleId, { exact: true })).toBeVisible();
+    const readerCheckbox = readerOption.getByRole("checkbox");
+    await readerCheckbox.focus();
+    await page.keyboard.press("Space");
+    await page.keyboard.press("Escape");
+    const readers = page.getByLabel("Reader role IDs");
+    await expect(readers).toHaveValue(roleId);
+    await expect(page.getByLabel("Retention until (optional)", { exact: true })).toBeFocused();
+    for (const width of [320, 1280]) {
+      await page.setViewportSize({ width, height: 720 });
+      const overflow = await readers.evaluate((field) => Math.max(
+        field.scrollWidth - field.clientWidth,
+        document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      ));
+      expect.soft(overflow).toBeLessThanOrEqual(1);
+    }
     const creation = page.waitForResponse((response) =>
       response.request().method() === "POST" && new URL(response.url()).pathname === path,
     );
     await page.getByRole("button", { name: "Create reference" }).click();
     const created = await creation;
+    expect(created.request().postDataJSON()).toMatchObject({ ...pointer, reader_role_ids: [roleId] });
     expect(created.status()).toBe(201);
     const { knowledge_id: id, version, ...createdRecord } = await created.json();
     expect(createdRecord).toMatchObject({ ...pointer, reader_role_ids: [roleId] });
     const record = `${path}/${id}`;
+    const companyQuery = `company_id=${encodeURIComponent(companyId)}`;
     await expect(page.getByLabel("Knowledge ID")).toHaveValue(id);
     const read = page.getByRole("button", { name: "Read reference" });
     const review = page.getByRole("checkbox", { name: /I reviewed the owner-only deletion/ });
