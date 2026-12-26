@@ -1,5 +1,6 @@
 """LLM budget usage and dispatch evidence tests."""
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -7,15 +8,27 @@ import pytest
 from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from shared.app.plugins.control_plane import ControlPlanePlugin
+from shared.app.runtime import EvolutionPlugin
 from shared.control_plane.budget_guard import BudgetExceededError
+from shared.control_plane.context import get_current_run_context, native_paid_attempt_active
 from shared.control_plane.database import control_plane_db_manager
-from shared.control_plane.models import BudgetPeriod, BudgetPolicy, BudgetScope, CompanyContext
+from shared.control_plane.models import (
+    AgentRunStatus,
+    BudgetPeriod,
+    BudgetPolicy,
+    BudgetScope,
+    CompanyContext,
+)
 from shared.control_plane.store_factory import ControlPlaneStores
 from shared.control_plane.tables import BudgetHoldTable
+from shared.core.identifiers import AgentRunId
+from shared.evolution.config import evolution_settings
 from shared.infra import llm_gateway as llm_gateway_module
 from shared.infra.llm_errors import LLMErrorCategory, RetryStrategy, default_retry_config
 from shared.infra.llm_gateway import LLMGateway
-from shared.schemas.event import EventTypes
+from shared.schemas.agent import BaseAgent
+from shared.schemas.event import Event, EventTypes
 
 pytestmark = pytest.mark.asyncio
 
@@ -142,6 +155,109 @@ async def test_llm_budget_usage_recording_publishes_event(
     assert publish_kwargs["input_tokens"] == 100
     assert publish_kwargs["output_tokens"] == 30
     assert publish_kwargs["trace_id"] == TRACE
+
+
+@pytest.mark.parametrize("native", [False, True], ids=["funded", "native-denied"])
+async def test_evolution_background_reflector_budget(
+    primary_sessions, gateway, publish_budget, monkeypatch, native
+):
+    default_company = "cmp_reflector_default"
+    reflector = "evolution-reflector"
+    settings = llm_gateway_module.settings
+    monkeypatch.setattr(settings, "control_plane_company_id", COMPANY)
+    monkeypatch.setattr(settings, "default_model", MODEL)
+    monkeypatch.setattr(settings, "llm_per_request_cost_cap_usd", 1.0)
+    monkeypatch.setattr(settings, "control_plane_llm_budget_scope", "agent")
+    monkeypatch.setattr(settings, "control_plane_llm_budget_period", "daily")
+    monkeypatch.setattr(llm_gateway_module, "llm_gateway", gateway)
+    monkeypatch.setattr(evolution_settings, "enabled", True)
+    monkeypatch.setattr(evolution_settings, "auto_optimize", True)
+    monkeypatch.setattr(evolution_settings, "trace_sampling_rate", 1.0)
+    monkeypatch.setattr(evolution_settings, "skill_execution_enabled", False)
+    provider = AsyncMock(return_value=_response())
+    monkeypatch.setattr(gateway, "_litellm_messages_create", provider)
+
+    budget_ids = {}
+    async with primary_sessions.begin() as writer:
+        stores = ControlPlaneStores(writer)
+        for company in (COMPANY, default_company):
+            await stores.companies.create_company(CompanyContext(company_id=company, name=company))
+            policy = _policy(5.0).model_copy(update={"company_id": company, "scope_id": reflector})
+            budget_ids[company] = (await stores.budgets.create_budget_policy(policy)).budget_id
+
+    class ForegroundAgent(BaseAgent):
+        async def handle_event(self, event: Event) -> list[Event]:
+            context = get_current_run_context()
+            assert context is not None
+            assert (context.company_id, context.agent_id, context.trace_id) == (COMPANY, AGENT, TRACE)
+            return [self.create_event("work.done", {"run_id": context.run_id}, trace_id=TRACE)]
+
+        async def handle_request(self, request: dict) -> dict:
+            return {}
+
+    parent_completed = asyncio.Event()
+
+    async def recent_traces(*args, **kwargs):
+        await parent_completed.wait()
+        return [SimpleNamespace(
+            input_event={"payload": {"company_id": COMPANY}},
+            success=True,
+            human_rating=None,
+            human_correction=None,
+        )]
+
+    evolved = EvolutionPlugin().wrap_agent(ForegroundAgent(AGENT, "Foreground Agent"))
+    evolved._db_manager = None
+    optimizer = evolved._skill_optimizer
+    optimizer._reflect_interval = 1
+    optimizer._repo = SimpleNamespace(
+        get_active_skill=AsyncMock(return_value=None),
+        get_recent_traces=AsyncMock(side_effect=recent_traces),
+    )
+    wrapped = ControlPlanePlugin(default_company_id=default_company, fail_closed=True).wrap_agent(
+        evolved
+    )
+    event = Event.create("work.execute", "test", {"company_id": COMPANY}, trace_id=TRACE)
+    caller_context = get_current_run_context()
+    native_token = native_paid_attempt_active.set(native)
+    try:
+        try:
+            (output,) = await wrapped.handle_event(event)
+            assert get_current_run_context() is caller_context
+            run_id = AgentRunId(output.payload["run_id"])
+            async with primary_sessions() as reader:
+                parent = await ControlPlaneStores(reader).agent_runs.get_agent_run(run_id)
+                assert parent is not None and parent.status == AgentRunStatus.SUCCEEDED
+        finally:
+            parent_completed.set()
+            await wrapped.shutdown()
+    finally:
+        native_paid_attempt_active.reset(native_token)
+
+    async with primary_sessions() as reader:
+        stores = ControlPlaneStores(reader)
+        assert await stores.agent_runs.get_agent_run(run_id) == parent
+        assert await stores.budgets.list_budget_usage(company_id=default_company) == []
+        usage = await stores.budgets.list_budget_usage(company_id=COMPANY)
+        holds = (await reader.scalars(select(BudgetHoldTable))).all()
+
+    optimizer._repo.get_recent_traces.assert_awaited_once()
+    if native:
+        provider.assert_not_awaited()
+        publish_budget.assert_not_awaited()
+        assert usage == holds == []
+        return
+
+    provider.assert_awaited_once()
+    publish_budget.assert_awaited_once()
+    (charge,) = usage
+    (hold,) = holds
+    assert charge.budget_id == hold.budget_id == budget_ids[COMPANY]
+    assert charge.run_id is hold.run_id is None
+    assert charge.cost_usd == pytest.approx(COST_USD)
+    assert hold.source_agent_id == reflector
+    assert hold.trace_id == TRACE
+    assert (hold.state, hold.usage_id) == ("charged", charge.usage_id)
 
 
 @pytest.mark.parametrize(
