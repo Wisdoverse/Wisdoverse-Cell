@@ -54,7 +54,7 @@ export function readNativeWbsReview(
     approval.requested_by !== "agent:pjm-agent" ||
     approval.source_agent_id !== "pjm-agent" ||
     approval.proposed_action !== `Write approved decomposition for OP WP#${plan.parent_wp_id}` ||
-    ![approval.company_id, approval.goal_id, approval.work_item_id, approval.run_id].every(
+    ![approval.company_id, approval.goal_id, approval.work_item_id, approval.run_id, approval.trace_id].every(
       (id) => typeof id === "string" && id.trim(),
     ) ||
     (approval.expires_at !== null && readUtcTimestamp(approval.expires_at) === null) ||

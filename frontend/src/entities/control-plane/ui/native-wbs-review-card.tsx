@@ -28,7 +28,9 @@ export function NativeWbsReviewCard({ approval, review, ...decision }: NativeWbs
     ["risk", approval.risk],
     ["rollback", approval.rollback_note],
   ] as const;
-  const reviewKey = JSON.stringify([approval.proposed_action, approval.reason, approval.expires_at, fields, review]);
+  const reviewKey = JSON.stringify([
+    approval.proposed_action, approval.reason, approval.expires_at, approval.trace_id, fields, review,
+  ]);
 
   return (
     <article className="min-w-0 space-y-3 rounded-lg border bg-card p-4 wrap-anywhere">
