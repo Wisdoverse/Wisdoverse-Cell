@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import FrozenInstanceError
+from decimal import Decimal
 
 import pytest
 
@@ -29,6 +30,8 @@ def test_budget_amount_requires_non_negative_finite_value() -> None:
         BudgetAmount.positive_usd(0)
     with pytest.raises(ValueError, match="finite"):
         BudgetAmount.non_negative_usd(float("inf"))
+    with pytest.raises(ValueError, match="finite"):
+        BudgetAmount.non_negative_usd(float("nan"))
 
 
 def test_budget_amount_adds_and_compares_totals() -> None:
@@ -49,12 +52,25 @@ def test_budget_amount_adds_canonical_decimal_costs() -> None:
 
 
 def test_budget_amount_counts_the_smallest_positive_float() -> None:
+    minimum_subnormal = BudgetAmount.non_negative_usd(Decimal("5e-324"))
     limit = BudgetAmount.positive_usd(1)
     estimate = BudgetAmount.non_negative_usd(5e-324)
     total = limit.plus(estimate)
 
+    assert minimum_subnormal.as_float() == 5e-324
+    assert Decimal(str(minimum_subnormal.as_float())) == minimum_subnormal.usd
     assert total.as_float() == 1
     assert total.exceeds(limit)
+
+
+def test_budget_amount_rejects_positive_decimal_projected_to_zero() -> None:
+    with pytest.raises(ValueError, match="finite"):
+        BudgetAmount.positive_usd(Decimal("1e-400")).as_float()
+
+
+def test_budget_amount_rejects_float_projection_to_infinity() -> None:
+    with pytest.raises(ValueError, match="finite"):
+        BudgetAmount.non_negative_usd(Decimal("1e400")).as_float()
 
 
 def test_budget_warning_threshold_is_immutable_ratio() -> None:
