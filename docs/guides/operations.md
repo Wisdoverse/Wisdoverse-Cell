@@ -901,6 +901,7 @@ Every supplied ID must exactly match the owner. An invalid metadata object also 
 If recording is enabled, the active run must belong to that company and agent.
 A failed recording cannot borrow an outer run. Standalone agents can use the configured company.
 The runtime adds missing ownership to the private trace copy. The original event stays unchanged.
+Trace storage requires valid ownership even when automatic optimization is disabled.
 Excluded events still reach the agent and retain the existing skill execution reporting path.
 
 Only completed successes and failures with valid ownership advance the reflection counter.
