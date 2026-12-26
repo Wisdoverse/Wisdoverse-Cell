@@ -45,7 +45,7 @@ class BotHandler:
             logger.info("skipping_non_text_message", type=message.message_type)
             return
 
-        if not message.has_text:
+        if not message.has_text or not message.has_user_sender:
             return
 
         logger.info(

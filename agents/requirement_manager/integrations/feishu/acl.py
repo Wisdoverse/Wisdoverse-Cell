@@ -41,18 +41,25 @@ class FeishuBotMessage:
     message_type: str
     text: str
     command: FeishuBotCommand | None = None
+    has_user_sender: bool = False
 
     @classmethod
     def from_payload(cls, payload: Mapping[str, Any]) -> "FeishuBotMessage":
         """Translate a Feishu message payload into local bot-message fields."""
         message = _mapping(payload.get("message"))
         text = _message_text(message.get("content"))
+        sender = _mapping(payload.get("sender"))
+        sender_id = _mapping(sender.get("sender_id"))
         return cls(
             message_id=_text(message.get("message_id")),
             chat_id=_text(message.get("chat_id")),
             message_type=_text(message.get("message_type")),
             text=text,
             command=_bot_command(text),
+            has_user_sender=(
+                sender.get("sender_type") == "user"
+                and bool(_validated_open_id(sender_id.get("open_id")))
+            ),
         )
 
     @property
@@ -306,12 +313,16 @@ def _operator_open_id(payload: Mapping[str, Any]) -> str:
     operator = payload.get("operator", {})
     if not isinstance(operator, Mapping):
         return ""
-    open_id = operator.get("open_id", payload.get("open_id"))
+    open_id = _validated_open_id(operator.get("open_id", payload.get("open_id")))
+    if not open_id or payload.get("open_id", open_id) != open_id:
+        return ""
+    return open_id
+
+
+def _validated_open_id(open_id: Any) -> str:
     if not isinstance(open_id, str) or not open_id or open_id.strip() != open_id:
         return ""
     if open_id.casefold() in {"anonymous", "unknown"}:
-        return ""
-    if payload.get("open_id", open_id) != open_id:
         return ""
     return open_id
 
