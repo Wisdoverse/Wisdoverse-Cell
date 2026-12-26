@@ -425,6 +425,49 @@ describe("ControlPlaneWorkbenchPage", () => {
     });
   });
 
+  it("keeps an unsent blocking reason when refreshed state has the same company and work item", async () => {
+    const user = userEvent.setup();
+    const state = buildWorkbenchState();
+    useControlPlaneWorkbenchMock.mockReturnValue(state);
+    const { rerender } = render(<ControlPlaneWorkbenchPage />, englishMessages);
+    await user.type(screen.getByRole("textbox", { name: "Reason for blocking" }), "Waiting for approval");
+
+    useControlPlaneWorkbenchMock.mockReturnValue(buildWorkbenchState());
+    rerender(<ControlPlaneWorkbenchPage />);
+
+    expect(screen.getByRole("textbox", { name: "Reason for blocking" })).toHaveValue("Waiting for approval");
+    expect(screen.getByRole("button", { name: "Block work" })).toBeEnabled();
+  });
+
+  it.each([
+    ["the work item", { work_item_id: "work_beta" }, "work_beta", "company_1"],
+    ["the company", { company_id: "company_2" }, "work_alpha", "company_2"],
+  ] as const)("clears an unsent blocking reason when %s changes", async (_label, scope, workItemId, companyId) => {
+    const user = userEvent.setup();
+    const state = buildWorkbenchState();
+    useControlPlaneWorkbenchMock.mockReturnValue(state);
+    const { rerender } = render(<ControlPlaneWorkbenchPage />, englishMessages);
+    await user.type(screen.getByRole("textbox", { name: "Reason for blocking" }), "Waiting for approval");
+
+    const nextState = buildWorkbenchState();
+    Object.assign(nextState.selectedWorkItem!, scope);
+    useControlPlaneWorkbenchMock.mockReturnValue(nextState);
+    rerender(<ControlPlaneWorkbenchPage />);
+
+    const reason = screen.getByRole("textbox", { name: "Reason for blocking" });
+    const block = screen.getByRole("button", { name: "Block work" });
+    expect(reason).toHaveValue("");
+    expect(block).toBeDisabled();
+
+    await user.type(reason, "Scoped reason");
+    await user.click(block);
+    expect(nextState.blockWorkItem).toHaveBeenCalledWith(workItemId, {
+      company_id: companyId,
+      reason: "Scoped reason",
+      actor_id: "human:operator",
+    });
+  });
+
   it("runs ready work and retries failed work with operator attribution", async () => {
     const user = userEvent.setup();
     const state = buildWorkbenchState();

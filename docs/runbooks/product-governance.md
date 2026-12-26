@@ -49,6 +49,9 @@ An executor configuration change can require a replacement review for the same k
 Check the latest request before resubmitting.
 The workbench excludes approvals already used by an execution.
 
+Before blocking work, check the selected item. Enter a reason for that item.
+Refreshing the same item preserves the draft. Changing the company or work item clears it.
+
 For a heartbeat that requires review, open the current scheduler request in Approvals.
 For a [scheduled HTTP wakeup](../guides/api-reference.md#scheduled-http-wakeup-review), verify the approval ID, company, agent, action and trigger.
 Check the UTC start, interval, USD ceiling and expiry.

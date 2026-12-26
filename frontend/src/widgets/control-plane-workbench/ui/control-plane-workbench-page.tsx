@@ -1905,11 +1905,15 @@ export function ControlPlaneWorkbenchPage() {
             }
           >
             <WorkQueue workbench={workbench} />
-            <WorkItemActions workbench={workbench} openDeliveryEvidence={(runId) => {
-              workbench.selectRun(runId);
-              setEvidenceTab("artifacts");
-              workbench.refresh();
-            }} />
+            <WorkItemActions
+              key={JSON.stringify([workbench.selectedWorkItem?.company_id, workbench.selectedWorkItem?.work_item_id])}
+              workbench={workbench}
+              openDeliveryEvidence={(runId) => {
+                workbench.selectRun(runId);
+                setEvidenceTab("artifacts");
+                workbench.refresh();
+              }}
+            />
           </ColumnShell>
 
           <ColumnShell title={t("evidence")} icon={FileText}>
