@@ -139,6 +139,11 @@ The card shows the target and the effective field values as plain text.
 The agent resolves member links before review. A later mapping change cannot redirect the approved write.
 Only the proposer can confirm or reject it.
 
+The provider SDK can omit nested null values during serialization.
+The agent rejects these values before sending a card and again when reading a saved proposal.
+Remove nested nulls from the draft and request a new review.
+An invalid pending proposal stays inactive until its expiry.
+
 1. Pause decisions during an upgrade.
 2. Upgrade all Chat Agent instances before enabling the new gateway.
 3. Keep signature verification and both service credentials enabled.

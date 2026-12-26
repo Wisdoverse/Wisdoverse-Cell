@@ -545,6 +545,7 @@ The reject route also requires `action_type` with value `create` or `update`.
 The compatibility proxy passes the same proposal ID through both decisions.
 
 The proposal binds the original user, operation, effective table, record for updates and approved field values.
+The agent omits top-level null fields before review. It rejects nested null values and empty changes.
 Callback fields and target IDs cannot override those values.
 An unmatched or expired decision cannot write a record.
 Inspect the returned card before reporting success.
