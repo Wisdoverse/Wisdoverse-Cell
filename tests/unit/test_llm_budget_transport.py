@@ -57,7 +57,7 @@ def loopback(response, first_status=200):
                 return
 
             body = response if status == 200 else {"error": {"message": "Synthetic overload"}}
-            payload = json.dumps(body).encode()
+            payload = body if isinstance(body, bytes) else json.dumps(body).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(payload)))
@@ -166,3 +166,20 @@ async def test_budget_bound_usage_tracks_complete_wire_counters(model, counts, r
     if reported:
         assert (response.usage.input_tokens, response.usage.output_tokens) == counts
     assert getattr(response.usage, "reported", None) is reported
+
+
+@pytest.mark.parametrize(
+    ("model", "field", "duplicate"),
+    [
+        (OPENAI, b'"usage": ', b'"usage": {"prompt_tokens": 991, "completion_tokens": 37}, '),
+        (GEMINI, b'"promptTokenCount": ', rb'"promptTokenCoun\u0074": 991, '),
+    ],
+    ids=["duplicate-usage", "duplicate-escaped-token-count"],
+)
+async def test_budget_bound_usage_rejects_duplicate_wire_fields(model, field, duplicate):
+    body = json.dumps(reply(model, (11, 7))).encode().replace(field, duplicate + field, 1)
+    with loopback(body) as (base_url, requests):
+        response = await budget_bound_call(model, base_url)
+    assert requests == [("POST", ROUTES[model][1])]
+    assert response.content[0].text == REPLY
+    assert response.usage.reported is False
