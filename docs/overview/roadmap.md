@@ -171,7 +171,11 @@ company operations as well as software delivery.
   The test reads the review reasons and artifact hashes after browser reload.
   The API refuses closure after rejection and the operator
   closes the work after acceptance. The company and
-  local-process output are synthetic. Backend restart is a separate gate.
+  local-process output are synthetic.
+- The [restart test](../../tests/integration/test_recurring_worker_runtime.py) uses four API processes with one PostgreSQL schema.
+  It seeds a synthetic successful run and replays rejection, acceptance and closure after separate restarts.
+  Rejection blocks closure. Each decision keeps its original receipt and creates one audit entry.
+  Replaying closure returns the same completed work item. The audit log contains one closure entry.
 - The [outcome checks](../../tests/control_plane/test_outcome_acceptance.py)
   require reviewable content before accepting a successful v1 executor result.
   The same check applies when closing work with a historical acceptance.
