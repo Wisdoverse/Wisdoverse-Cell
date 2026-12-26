@@ -415,27 +415,34 @@ class SqlAlchemyExecutionGovernanceStore:
             expires_at=now + lease_duration,
             created_at=now,
         )
-        policies = (
+        selected = list(
             await self._session.scalars(
                 select(BudgetPolicyTable)
                 .where(
                     BudgetPolicyTable.company_id == agent.company_id,
                     BudgetPolicyTable.status == "active",
+                    or_(
+                        BudgetPolicyTable.scope == "company",
+                        and_(
+                            BudgetPolicyTable.scope == "agent",
+                            BudgetPolicyTable.scope_id == agent.agent_id,
+                        ),
+                        and_(
+                            BudgetPolicyTable.scope == "work_item",
+                            BudgetPolicyTable.scope_id == work_item_id,
+                        ),
+                        and_(
+                            BudgetPolicyTable.scope == "goal",
+                            BudgetPolicyTable.scope_id == goal_id,
+                        ),
+                        BudgetPolicyTable.budget_id == current.budget_policy_id,
+                    ),
                 )
                 .order_by(BudgetPolicyTable.budget_id)
                 .with_for_update()
                 .execution_options(populate_existing=True)
             )
-        ).all()
-        selected = [
-            p
-            for p in policies
-            if p.scope == "company"
-            or (p.scope == "agent" and p.scope_id == agent.agent_id)
-            or (p.scope == "work_item" and p.scope_id == work_item_id)
-            or (p.scope == "goal" and p.scope_id == goal_id)
-            or p.budget_id == current.budget_policy_id
-        ]
+        )
         if ceiling > 0 and not selected:
             raise ExecutionDenied("execution_budget_required", 403)
         if current.budget_policy_id and not any(
