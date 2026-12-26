@@ -98,6 +98,7 @@ describe("EvolutionEvaluationReleasePanel", () => {
     }
     const selector = screen.getByRole("combobox", { name: "evaluationReport" });
     expect(selector).toHaveValue(frozenId);
+    expect(screen.getByText(frozenId, { exact: true, selector: ":not(option)" })).toBeVisible();
     expect(screen.getByText(/liveSampleInsufficient/)).toBeInTheDocument();
 
     fireEvent.change(screen.getByPlaceholderText("batchPlaceholder"), { target: { value: JSON.stringify(input) } });
@@ -106,6 +107,7 @@ describe("EvolutionEvaluationReleasePanel", () => {
     expect(within(selector).getByRole("option", { name: /evr-1/ })).toBeInTheDocument();
 
     fireEvent.change(selector, { target: { value: newerId } });
+    expect(screen.getByText(newerId, { exact: true, selector: ":not(option)" })).toBeVisible();
     expect(screen.getByText(/"sample_count": 50/)).toBeInTheDocument();
     expect(screen.getByText(/liveSampleReady/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "canary" })).toBeDisabled();
