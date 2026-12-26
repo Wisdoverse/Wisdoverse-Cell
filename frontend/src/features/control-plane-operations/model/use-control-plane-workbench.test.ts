@@ -81,6 +81,7 @@ describe("summarizeControlPlaneWorkbench cost", () => {
     { name: "at the display floor", charges: [1e-7, 8.9e-7, 1e-8], total: "0.000001" },
     { name: "below the display floor", charges: [1e-7, 8.9e-7], total: "9.9e-7" },
     { name: "tenths of a dollar", charges: [0.1, 0.2], total: "0.3" },
+    { name: "beyond binary range", charges: [Number.MAX_VALUE, Number.MAX_VALUE], total: "3.5953862697246314e+308" },
   ])("sums independent selected-run charges exactly ($name)", ({ charges, total }) => {
     const usage = charges.map((costUsd, index) =>
       usageRow(`usage_${index}`, {

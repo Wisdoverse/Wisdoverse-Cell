@@ -336,6 +336,7 @@ describe("ControlPlaneWorkbenchPage", () => {
     ["exactly half a micro above", "0.0001145", false, false, /\$0\.000115(?!\d)/],
     ["just below the floor", "9.99999999999999999e-7", false, false, /<\$0\.000001/],
     ["just below a half micro", "0.000114499999999999999999", false, false, /\$0\.000114(?!\d)/],
+    ["beyond binary range", "3.5953862697246314e+308", false, false, /\$3\.5953862697246314e\+308/],
     ["measured fractional usage", "0.025639", false, false, /\$0\.025639(?!\d)/],
     ["estimated partial usage", "0.03", true, true, /\$0\.03.*Estimate.*May be partial/],
   ] as const)("shows %s for the selected run", (_label, costUsd, costIsEstimate, costMayBePartial, expected) => {
