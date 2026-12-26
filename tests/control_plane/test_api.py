@@ -1436,10 +1436,13 @@ async def test_control_plane_api_runs_work_item_with_owner_agent(
                 "reason": "The process returned the requested work item output.",
             },
         )
-        for invalid_id in ("", " ", "acc a", "a" * 49, 1, True):
+        invalid_ids = ("", " ", "acc a", "a" * 49, 1, True)
+        invalid_bodies = [{"expected_acceptance_id": value} for value in invalid_ids]
+        invalid_bodies.append({"acceptance_id": "acc_old"})
+        for body in invalid_bodies:
             invalid = await client.post(
                 f"/api/v1/control-plane/work-items/{work_item_id}/close",
-                json={"company_id": "cmp_work_run", "expected_acceptance_id": invalid_id},
+                json={"company_id": "cmp_work_run", **body},
             )
             assert invalid.status_code == 422
         closed = await client.post(

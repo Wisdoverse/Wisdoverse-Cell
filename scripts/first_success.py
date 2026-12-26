@@ -906,6 +906,7 @@ def _review_and_close(
         {
             "company_id": company_id,
             "status": "completed",
+            "expected_acceptance_id": acceptance_id,
             "actor_id": ACTOR_ID,
             "reason": f"Explicit review completed for synthetic first-success run {run_key}.",
         },

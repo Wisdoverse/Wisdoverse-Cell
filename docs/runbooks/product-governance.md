@@ -603,6 +603,12 @@ For open work, record a rejection with a reason before arranging a new attempt.
 Completed work stays closed. A repeated completion check still rejects the empty result.
 Preserve the previous run and review history.
 
+The workbench sends the current acceptance ID when you select **Close accepted work**.
+The first-success CLI sends the ID stored in its checkpoint.
+If you see `acceptance_changed`, reload the work item.
+Check the latest reviewer, reason and artifact before closing again.
+The same artifact can have a new acceptance ID after another review.
+
 ### Inspect executor evidence
 
 The workbench can preview a matching HTTP or process result in **Artifacts**.

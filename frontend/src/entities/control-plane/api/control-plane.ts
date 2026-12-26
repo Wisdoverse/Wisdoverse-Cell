@@ -178,6 +178,7 @@ export interface ControlPlaneWorkItemCloseRequest {
   status?: WorkItemStatus;
   actor_id?: string;
   reason?: string;
+  expected_acceptance_id?: string;
 }
 
 export interface ControlPlaneWorkItemAcceptRequest {

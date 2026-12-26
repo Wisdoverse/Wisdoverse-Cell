@@ -123,6 +123,7 @@ async def update_work_item_status_with_audit(
     actor_id: str,
     command: str | None = None,
     reason: str | None = None,
+    expected_acceptance_id: str | None = None,
 ) -> WorkItem:
     """Update a work-item status and record its audit event."""
     result = await store.change_work_item_status(
@@ -131,6 +132,7 @@ async def update_work_item_status_with_audit(
         status=status,
         owner_agent_id=owner_agent_id,
         owner_user_id=owner_user_id,
+        expected_acceptance_id=expected_acceptance_id,
     )
     if result is None:
         raise WorkItemNotFoundError(work_item_id)
@@ -149,6 +151,8 @@ async def update_work_item_status_with_audit(
         detail["command"] = command
     if reason:
         detail["reason"] = reason
+    if command == "close" and updated.status == WorkItemStatus.COMPLETED:
+        detail["acceptance_id"] = updated.metadata["acceptance_id"]
 
     if domain_events:
         await append_control_plane_domain_event_audits(
