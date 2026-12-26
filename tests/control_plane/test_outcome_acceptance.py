@@ -463,25 +463,68 @@ async def test_modified_run_payload_cannot_be_reviewed_or_closed(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("verdicts", product(("accepted", "rejected"), repeat=3))
 async def test_review_history_is_invariant_under_adjacent_retries(db_session, verdicts):
-    work, _, artifact = await _seed_reviewable(db_session, output={"report": "reviewable"})
+    work, run, artifact = await _seed_reviewable(db_session, output={"report": "reviewable"})
     outcomes = SqlAlchemyOutcomeStore(db_session)
+    padded_reason = "  Read the report.  "
+    retry_reason = "\tRead the report.\n"
+    last_verdict = verdicts[-1]
+    history = [("reviewer", verdict, padded_reason) for verdict in verdicts] + [
+        ("reviewer", last_verdict, retry_reason),
+        ("other-reviewer", last_verdict, retry_reason),
+        ("other-reviewer", last_verdict, "Checked the source data."),
+        ("reviewer", last_verdict, padded_reason),
+    ]
+    decisions = [(actor_id, verdict, reason.strip()) for actor_id, verdict, reason in history]
     seen = []
-    for verdict in verdicts:
+    for actor_id, verdict, reason in history:
         review = await outcomes.review(
             company_id=work.company_id,
             work_item_id=work.work_item_id,
             artifact_id=artifact.artifact_id,
-            actor_id="reviewer",
+            actor_id=actor_id,
             verdict=verdict,
-            reason="  Read the report.  ",
+            reason=reason,
         )
-        seen.append(review["acceptance"]["acceptance_id"])
-    assert [len(list(group)) for _, group in groupby(seen)] == [
-        len(list(group)) for _, group in groupby(verdicts)
-    ]
-    rows = (await db_session.scalars(select(OutcomeAcceptanceTable.acceptance_id))).all()
-    assert set(rows) == set(seen)
-    assert len(rows) == sum(1 for _ in groupby(verdicts))
+        acceptance_id = review["acceptance"]["acceptance_id"]
+        seen.append(acceptance_id)
+        stored_work = await db_session.get(WorkItemTable, work.work_item_id, populate_existing=True)
+        assert stored_work is not None
+        assert stored_work.status == WorkItemStatus.BLOCKED
+        metadata = stored_work.metadata_json
+        assert metadata["last_outcome_review_id"] == acceptance_id
+        if verdict == "accepted":
+            assert metadata["acceptance_id"] == acceptance_id
+            assert metadata["accepted_artifact_id"] == artifact.artifact_id
+        else:
+            assert "acceptance_id" not in metadata
+            assert "accepted_artifact_id" not in metadata
+
+    blocks = [len(list(group)) for _, group in groupby(decisions)]
+    assert [len(list(group)) for _, group in groupby(seen)] == blocks
+    expected = dict(zip(seen, decisions, strict=True))
+    assert len(expected) == len(blocks)
+
+    rows = await db_session.scalars(select(OutcomeAcceptanceTable))
+    assert {row.acceptance_id: (row.actor_id, row.verdict, row.reason) for row in rows} == expected
+
+    audits = (
+        await db_session.scalars(
+            select(AuditEventTable).where(AuditEventTable.action.like("outcome.%"))
+        )
+    ).all()
+    audits_by_review = {audit.detail["acceptance_id"]: audit for audit in audits}
+    assert len(audits) == len(expected)
+    assert audits_by_review.keys() == expected.keys()
+    for acceptance_id, (actor_id, verdict, reason) in expected.items():
+        audit = audits_by_review[acceptance_id]
+        assert (audit.actor_type, audit.actor_id) == ("operator", actor_id)
+        assert (audit.action, audit.detail["reason"]) == (f"outcome.{verdict}", reason)
+        assert (audit.company_id, audit.work_item_id, audit.run_id) == (
+            work.company_id,
+            work.work_item_id,
+            run.run_id,
+        )
+        assert (audit.target_type, audit.target_id) == ("artifact", artifact.artifact_id)
 
 
 @pytest.mark.asyncio
