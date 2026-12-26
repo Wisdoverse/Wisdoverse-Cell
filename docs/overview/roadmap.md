@@ -155,9 +155,9 @@ playbook is the current Requirement Manager → PJM → Dev → QA delivery path
 Add a synthetic operating-report case to keep the acceptance scope tied to
 company operations as well as software delivery.
 
-- Provide a minimal first-success guide and synthetic company/work fixtures.
-  Record setup time and time to accepted output separately. A fixture is not
-  general company-template export/import.
+- The [first-success guide](../runbooks/product-governance.md#synthetic-operating-report)
+  separates the synthetic fixture run from explicit review and closure.
+  Record time through acceptance separately from the CLI setup and output timings.
 - The [isolated real-browser recovery case](../../frontend/e2e/control-plane-real-api.spec.ts)
   creates work, runs a subprocess that exits unsuccessfully, reassigns the
   work and retries with the report executor. It confirms two distinct runs
