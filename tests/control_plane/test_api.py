@@ -2632,6 +2632,14 @@ async def test_operator_confirms_native_wbs_review(
     approved = await client.post(uri, json=confirmation)
     assert approved.status_code == 200
     assert approved.json() == {"approval_id": review.approval_id, "status": "approved", "approved": True}
+
+    duplicate = await client.post(uri, json=confirmation)
+    assert duplicate.status_code == 400
+    assert duplicate.json()["detail"] == "invalid_approval_transition"
+    rejected = await client.post(f"approvals/{review.approval_id}/reject", json={})
+    assert rejected.status_code == 400
+    assert rejected.json()["detail"] == "invalid_approval_transition"
+
     saved, = (await client.get("approvals", params={"status": "approved"})).json()["approvals"]
     assert saved["resolved_by"] == _REVIEW_ACTOR
     assert saved["metadata"] == {**review.metadata, "reviewed_intent_hash": _WBS_INTENT_HASH}
