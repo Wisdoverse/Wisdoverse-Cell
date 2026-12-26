@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   acceptControlPlaneWorkItemArtifact,
   ControlPlaneAgentRun,
+  ControlPlaneApproval,
   ControlPlaneArtifact,
   ControlPlaneArtifactFilters,
   ControlPlaneBudgetUsageListResponse,
@@ -13,11 +14,12 @@ import type {
   ControlPlaneWorkItem,
   ControlPlaneWorkItemAcceptRequest,
 } from "@/entities/control-plane";
-import { apiClient } from "@/lib/api/client";
+import { apiClient, ApiClientError } from "@/lib/api/client";
 
 import { useControlPlaneWorkbench } from "./use-control-plane-workbench";
 
-vi.mock("@/lib/api/client", () => ({
+vi.mock("@/lib/api/client", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/api/client")>(),
   apiClient: { get: vi.fn(), post: vi.fn() },
 }));
 
@@ -104,6 +106,12 @@ const review: ControlPlaneWorkItemAcceptRequest = {
   verdict: "accepted",
   reason: "QA checks passed",
 };
+const executionRequest = {
+  company_id: companyId,
+  agent_id: runA.agent_id,
+  actor_id: "human:operator",
+  idempotency_key: "work_a_execution",
+};
 
 const listResponses = new Map<string, unknown>([
   ["/control-plane/goals", { goals: [goal], total: 1 }],
@@ -172,6 +180,102 @@ describe("useControlPlaneWorkbench", () => {
       if (!listResponses.has(path)) throw new Error(`Unexpected GET ${path}`);
       return listResponses.get(path);
     });
+  });
+
+  it.each([
+    { action: "runWorkItem", endpoint: "run", initialStatus: "ready" },
+    { action: "retryWorkItem", endpoint: "retry", initialStatus: "failed" },
+  ] as const)("shows the pending approval after $action is denied", async ({ action, endpoint, initialStatus }) => {
+    const workItem = { ...workA, status: initialStatus, approval_required: true } satisfies ControlPlaneWorkItem;
+    const pendingApproval = {
+      approval_id: "approval_work_a_execution",
+      company_id: companyId,
+      work_item_id: workItem.work_item_id,
+      source_agent_id: executionRequest.agent_id,
+      status: "pending",
+      metadata: { execution_key: executionRequest.idempotency_key },
+    } satisfies Pick<ControlPlaneApproval, "approval_id" | "company_id" | "work_item_id" | "source_agent_id" | "status" | "metadata">;
+    const get = vi.mocked(apiClient.get);
+    const defaultGet = get.getMockImplementation()!;
+    let approvalPersisted = false;
+    const refresh = Promise.withResolvers<void>();
+    get.mockImplementation(async (path, filters) => {
+      if (approvalPersisted) await refresh.promise;
+      if (path === "/control-plane/work-items") {
+        const currentWork: ControlPlaneWorkItem = approvalPersisted
+          ? { ...workItem, status: "awaiting_approval" }
+          : workItem;
+        return { work_items: [currentWork, workB], total: 2 };
+      }
+      if (path === "/control-plane/approvals" && approvalPersisted) {
+        return { approvals: [pendingApproval] };
+      }
+      return defaultGet(path, filters);
+    });
+    const error = new ApiClientError(403, "execution_approval_required");
+    const post = vi.mocked(apiClient.post);
+    post.mockImplementation(async () => {
+      approvalPersisted = true;
+      throw error;
+    });
+
+    const { result } = renderWorkbench();
+    await waitFor(() => {
+      expect(result.current.selectedWorkItem).toEqual(workItem);
+      expect(result.current.isEvidenceLoading).toBe(false);
+    });
+    expect(result.current.approvals).toEqual([]);
+    get.mockClear();
+
+    let denial!: Promise<unknown>;
+    act(() => {
+      denial = result.current[action](workItem.work_item_id, executionRequest).catch((cause) => cause);
+    });
+    await waitFor(() => expect(get).toHaveBeenCalledWith(
+      "/control-plane/approvals", expect.objectContaining({ company_id: companyId, work_item_id: workItem.work_item_id }),
+    ));
+    expect(result.current.workItemAction).toBe(workItem.work_item_id);
+    await act(async () => {
+      refresh.resolve();
+      expect(await denial).toBe(error);
+    });
+
+    await waitFor(() => {
+      expect(result.current.selectedWorkItem).toMatchObject({
+        work_item_id: workItem.work_item_id,
+        status: "awaiting_approval",
+      });
+      expect(result.current.approvals).toEqual([pendingApproval]);
+    });
+    expect(get).toHaveBeenCalledWith("/control-plane/work-items", expect.objectContaining({ goal_id: goal.goal_id }));
+    expect(result.current.workItemError).toBe(error.detail);
+    expect(post).toHaveBeenCalledExactlyOnceWith(
+      `/control-plane/work-items/${workItem.work_item_id}/${endpoint}`,
+      executionRequest,
+    );
+  });
+
+  it("keeps a dependency denial without refreshing approvals", async () => {
+    const error = new ApiClientError(403, "work_item_dependency_not_accepted");
+    const post = vi.mocked(apiClient.post).mockRejectedValue(error);
+    const get = vi.mocked(apiClient.get);
+    const { result } = renderWorkbench();
+    await waitFor(() => {
+      expect(result.current.selectedWorkItem).toEqual(workA);
+      expect(result.current.isEvidenceLoading).toBe(false);
+    });
+    get.mockClear();
+
+    await act(async () => {
+      await expect(result.current.runWorkItem(workA.work_item_id, executionRequest)).rejects.toBe(error);
+    });
+
+    expect(result.current.workItemError).toBe(error.detail);
+    expect(get.mock.calls.map(([path]) => path)).not.toContain("/control-plane/approvals");
+    expect(post).toHaveBeenCalledExactlyOnceWith(
+      `/control-plane/work-items/${workA.work_item_id}/run`,
+      executionRequest,
+    );
   });
 
   it("keeps the budget summary scoped to the selected run", async () => {

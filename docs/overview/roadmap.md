@@ -242,6 +242,10 @@ HTTP workers page opted-in active roles in a company. The [operator
 runbook](../runbooks/product-governance.md#execution-decisions-and-recovery)
 covers role policy changes, recovery, rollout and rollback.
 
+The [workbench](../../frontend/src/widgets/control-plane-workbench/ui/control-plane-workbench-page.tsx) refreshes pending reviews after a run or retry requires approval.
+The operator submits the approved request explicitly. The workbench skips keys that the server marks as consumed.
+When several reviews share a key, only the newest review can make that key available.
+
 The [runtime tests](../../tests/control_plane/test_runtime_plugin.py) cover cancellation during a recorded event handler.
 They check 18 concurrent finalization schedules across success, failure and cancellation.
 The [operator guide](../runbooks/product-governance.md#inspect-a-cancelled-event-run) describes the evidence and recording failures.

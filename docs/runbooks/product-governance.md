@@ -42,6 +42,13 @@ Check executor response types before rollout. A v1 result requires a numeric cos
 For `executor_contract_invalid` after an HTTP handoff, reconcile the reserved amount before retrying.
 The effect remains uncertain. A zero-exit process with an invalid result records a terminal failure at the estimated ceiling.
 
+When a run or retry requires approval, the workbench refreshes work items and approvals.
+Open Approvals. Check the company, work item and owner before approving.
+Return to the work item. Select Run work to submit the approved request.
+An executor configuration change can require a replacement review for the same key.
+Check the latest request before resubmitting.
+The workbench excludes approvals already used by an execution.
+
 For a heartbeat that requires review, open the current scheduler request in Approvals.
 For a [scheduled HTTP wakeup](../guides/api-reference.md#scheduled-http-wakeup-review), verify the approval ID, company, agent, action and trigger.
 Check the UTC start, interval, USD ceiling and expiry.
