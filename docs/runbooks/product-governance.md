@@ -355,7 +355,15 @@ Keep Dev consumers paused if a rollback restores the old release checks.
 
 ## Review and accept work
 
-## Synthetic operating report
+A successful executor can report its status and cost without producing reviewable content.
+Inspect the summary, output or linked artifacts before accepting a result.
+A structured value of zero can be meaningful. Judge it against the requested outcome.
+An earlier acceptance of an empty v1 result cannot authorize completion.
+For open work, record a rejection with a reason before arranging a new attempt.
+Completed work stays closed. A repeated completion check still rejects the empty result.
+Preserve the previous run and review history.
+
+### Synthetic operating report
 
 The [first-success CLI](../../scripts/first_success.py) runs a synthetic report through a local process.
 Use an isolated development company with an authorized operator.
@@ -383,10 +391,20 @@ Repeat the same command with `--review-reason` and your reason only after approv
 The CLI checks report values, evidence identity and zero cost before review or closure.
 Acceptance binds the artifact hash and latest run. A later run invalidates that acceptance.
 The CLI checks the company, work item, accepted artifact and acceptance ID before reporting completion.
-If closure fails, verify the recorded acceptance before repeating the reviewed command.
-After closure, the original command can confirm completion without another write to the service.
+
+Repeat the original command without a review reason to check a recorded run.
+
+| Status | Meaning | Next action |
+| --- | --- | --- |
+| `awaiting_explicit_review` | Evidence is available. The work has no recorded acceptance. | Review the report before supplying a reason. |
+| `awaiting_closure` | The service recorded acceptance. Closure remains pending. | Check the acceptance ID. Repeat the reviewed command to close the work. |
+| `completed` | The service confirms the same acceptance and completed work. | Keep the checkpoint for later checks. |
+
+If a review exists without a matching run, the CLI refuses to start a replacement.
+Check the work history before trying again.
 
 The private checkpoint retains setup and output timings across restarts.
+Losing the checkpoint makes these timings describe recovery.
 `timings.workflow_to_acceptance_seconds` measures wall time from the run request through the verified acceptance response.
 It includes human review and excludes closure.
 The CLI omits the interval when either observation is missing or the clock moves backwards.
@@ -394,14 +412,6 @@ The CLI omits the interval when either observation is missing or the clock moves
 The optional `--workflow agent-http` mode reports pending delivery.
 Public health probes send no credentials. Detailed readiness uses only the configured API key and internal key.
 Successful probes establish neither a four-runtime delivery nor business acceptance.
-
-A successful executor can report its status and cost without producing reviewable content.
-Inspect the summary, output or linked artifacts before accepting a result.
-A structured value of zero can be meaningful. Judge it against the requested outcome.
-An earlier acceptance of an empty v1 result cannot authorize completion.
-For open work, record a rejection with a reason before arranging a new attempt.
-Completed work stays closed. A repeated completion check still rejects the empty result.
-Preserve the previous run and review history.
 
 ## Company templates and knowledge
 

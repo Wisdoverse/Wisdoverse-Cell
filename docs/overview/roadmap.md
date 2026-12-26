@@ -159,6 +159,9 @@ company operations as well as software delivery.
   separates the synthetic fixture run from explicit review and closure.
   The CLI records `workflow_to_acceptance_seconds` separately from setup and output times.
   This interval includes the operator's review and excludes closure.
+  A restart can distinguish a pending review from accepted work awaiting closure.
+  A local PostgreSQL check restarted the API after acceptance and after closure.
+  Each completed replay read the same receipt without another write.
 - The [isolated real-browser recovery case](../../frontend/e2e/control-plane-real-api.spec.ts)
   creates work, runs a subprocess that exits unsuccessfully, reassigns the
   work and retries with the report executor. It confirms two distinct runs
