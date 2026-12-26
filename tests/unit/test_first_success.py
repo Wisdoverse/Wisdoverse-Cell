@@ -320,6 +320,45 @@ def test_completed_resume_rejects_conflicting_server_acceptance_without_mutation
     assert api.post_counts == counts
 
 
+def test_plain_resume_reports_existing_acceptance_without_closing(tmp_path: Path) -> None:
+    api = FakeControlPlaneApi()
+    initial = first_success.run_first_success(_options(tmp_path), api)
+    api.post(ACCEPT_PATH, {"artifact_id": initial["artifact_id"], "verdict": "accepted"})
+    counts = dict(api.post_counts)
+
+    resumed = first_success.run_first_success(_options(tmp_path), api)
+
+    assert resumed["accepted"] is True
+    assert resumed["closed"] is False
+    assert resumed["status"] == "awaiting_closure"
+    assert resumed["acceptance_id"] == api.work_item["metadata"]["acceptance_id"]
+    assert "workflow_to_acceptance_seconds" not in resumed["timings"]
+    assert api.post_counts == counts
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    (
+        {"accepted_artifact_id": "art_1"},
+        {"acceptance_id": "acc_1"},
+        {"accepted_artifact_id": "art_stale", "acceptance_id": "acc_1"},
+    ),
+)
+def test_plain_resume_rejects_partial_or_mismatched_acceptance_without_mutation(
+    tmp_path: Path, metadata: dict[str, str]
+) -> None:
+    api = FakeControlPlaneApi()
+    initial = first_success.run_first_success(_options(tmp_path), api)
+    api.post(ACCEPT_PATH, {"artifact_id": initial["artifact_id"], "verdict": "accepted"})
+    api.work_item["metadata"] = metadata
+    counts = dict(api.post_counts)
+
+    with pytest.raises(first_success.FirstSuccessError):
+        first_success.run_first_success(_options(tmp_path), api)
+
+    assert api.post_counts == counts
+
+
 def _reject_review(options: first_success.RunOptions, api: FakeControlPlaneApi) -> None:
     with pytest.raises(first_success.FirstSuccessError) as error:
         first_success.run_first_success(options, api)
@@ -578,6 +617,11 @@ def test_interrupted_close_revalidates_report_and_acceptance(
         key = "period"
     original = target[key]
     target[key] = EVIDENCE_MARKER
+    if record == "acceptance_id":
+        counts = dict(api.post_counts)
+        with pytest.raises(first_success.FirstSuccessError):
+            first_success.run_first_success(_options(tmp_path), api)
+        assert api.post_counts == counts
     with pytest.raises(first_success.FirstSuccessError):
         first_success.run_first_success(options, api)
 
