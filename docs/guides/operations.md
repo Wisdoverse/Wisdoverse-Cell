@@ -738,6 +738,13 @@ Budget policy:
   `estimated_cost_usd`.
 - When budget enforcement is enabled, `BudgetGuard` must approve the estimated
   cost before the call runs.
+- A call with a matching budget policy retries only the approved model.
+  An overload can exhaust retries even if the policy lists another model.
+  Frozen skill selections also keep their model.
+- Without a matching policy or frozen selection, overload recovery can still switch models.
+  `create_messages` checks the alternate model against the original request cap before dispatch.
+  That check uses the same input estimate and output token limit.
+- Reconcile provider charges separately. Missing usage and failed attempts can leave local totals incomplete.
 
 Approval policy:
 
