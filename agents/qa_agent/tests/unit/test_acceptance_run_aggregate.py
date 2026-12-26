@@ -1,7 +1,10 @@
 """Tests for the QA AcceptanceRun aggregate."""
 
 from collections import UserDict
+from contextlib import nullcontext
+from copy import deepcopy
 from datetime import UTC, datetime
+from itertools import product
 
 import pytest
 
@@ -11,6 +14,7 @@ from agents.qa_agent.core.domain.acceptance_run import (
     AcceptanceRunStatus,
     InvalidAcceptanceRunError,
 )
+from agents.qa_agent.core.domain.acceptance_verdict import InvalidAcceptanceVerdictError
 from agents.qa_agent.core.domain.acceptance_vocabulary import (
     GATE_FAIL,
     GATE_PASS,
@@ -250,3 +254,61 @@ def test_failed_event_copy_leaves_qa_completion_retryable_519(field: str) -> Non
     run.record_completion(**inputs)
     assert run.status is AcceptanceRunStatus.COMPLETED
     assert len(run.pull_events()) == 1
+
+
+class _UnreadableEvidence(UserDict[str, str]):
+    def __getitem__(self, key: str) -> str:
+        raise ValueError("evidence unavailable")
+
+
+@pytest.mark.parametrize(
+    "history", product(("start", "finish", "duration", "verdict", "evidence"), repeat=3)
+)
+def test_run_history_preserves_state_and_events_on_rejection(history: tuple[str, ...]) -> None:
+    run = AcceptanceRun.request(
+        run_id=AcceptanceRunId("qarun_history"), agent_name="qa_agent",
+        commit_sha=None, mr_iid=None, gitlab_project_id=None, trigger="api", level="l0",
+    )
+    requested, running, completed = (
+        AcceptanceRunStatus.REQUESTED, AcceptanceRunStatus.RUNNING, AcceptanceRunStatus.COMPLETED,
+    )
+    transitions = {(requested, "start"): running, (running, "finish"): completed}
+    errors = {
+        "duration": (InvalidAcceptanceRunError, "duration_seconds"),
+        "verdict": (InvalidAcceptanceVerdictError, "unknown l0_gate"),
+        "evidence": (ValueError, "evidence unavailable"),
+    }
+    expected = requested
+    for action in history:
+        before = deepcopy(vars(run))
+        target = transitions.get((expected, action))
+        error = (InvalidAcceptanceRunError, "only")
+        if expected is running and action in errors:
+            error = errors[action]
+        with pytest.raises(error[0], match=error[1]) if target is None else nullcontext():
+            if action == "start":
+                run.start()
+            else:
+                run.record_completion(
+                    summary={"l0_gate": "unknown"} if action == "verdict" else _summary(),
+                    duration_seconds=-1.0 if action == "duration" else 0.125,
+                    source_evidence=_UnreadableEvidence(source="test") if action == "evidence" else None,
+                    report_markdown="report",
+                    findings=[],
+                )
+        if target is None:
+            assert vars(run) == before
+        else:
+            expected = target
+        assert run.status is expected
+
+    events = run.pull_events()
+    assert len(events) == int(expected is completed)
+    if events:
+        event, = events
+        assert event.run_id == run.run_id
+        assert event.summary == _summary()
+        assert event.duration_seconds == run.duration_seconds == 0.125
+        assert event.report_markdown == run.report_markdown == "report"
+        assert event.completed_at == run.completed_at
+    assert run.pull_events() == []
