@@ -12,6 +12,15 @@ vi.mock("next-intl", () => ({
 import type { ControlPlaneOperatingMetrics } from "@/entities/control-plane";
 import { OperatingMetricsPanel } from "./operating-metrics-panel";
 
+const legacyCosts = {
+  accepted_outcome_count: 4, full_cost_usd_total: 0.12, full_cost_usd_per_accepted_outcome: 0.03,
+  full_cost_basis: "max reported or deduped", run_reported_cost_usd_total: 0.11, deduplicated_budget_usage_usd_total: 0.12,
+  failed_run_reported_cost_usd: 0.09, failed_run_budget_charges_usd: 0.11, estimated_ceiling_usd_total: 8,
+  estimated_ceiling_usd_per_accepted_outcome: 2, estimated_execution_count: 10,
+  unestimated_execution_count: 2, budget_usage_run_coverage: 9, run_cost_coverage: 7, unmetered_run_count: 3,
+};
+const costs = { ...legacyCosts, charged_ceiling_usd_total: 0.1, charged_ceiling_charge_count: 1 };
+
 const metrics: ControlPlaneOperatingMetrics = {
   company_id: "company-private",
   as_of_utc: "2026-10-01T12:00:00Z",
@@ -19,13 +28,7 @@ const metrics: ControlPlaneOperatingMetrics = {
   runs: { total: 12, by_status: { succeeded: 8, failed: 2, running: 2 }, success_rate: 0.8, adapter_errors: 1 },
   queue_delay: { p95_seconds: 3.25, sample_size: 8, sample_limit: 1000, sampled_work_items: 10, excluded_without_run: 2, source: "created to first run" },
   approvals: { pending: 2, oldest_pending_age_seconds: 540 },
-  costs: {
-    accepted_outcome_count: 4, full_cost_usd_total: 5.75, full_cost_usd_per_accepted_outcome: 1.4375,
-    full_cost_basis: "max reported or deduped", run_reported_cost_usd_total: 4, deduplicated_budget_usage_usd_total: 5.75,
-    failed_run_reported_cost_usd: 0.5, failed_run_budget_charges_usd: 0.6, estimated_ceiling_usd_total: 8,
-    estimated_ceiling_usd_per_accepted_outcome: 2, estimated_execution_count: 10,
-    unestimated_execution_count: 2, budget_usage_run_coverage: 9, run_cost_coverage: 7, unmetered_run_count: 3,
-  },
+  costs,
   unresolved_execution_leases: { count: 1, oldest_age_seconds: 600 },
   pending_outbox: { count: 3, oldest_age_seconds: 120 },
 };
@@ -33,12 +36,13 @@ const metrics: ControlPlaneOperatingMetrics = {
 describe("OperatingMetricsPanel", () => {
   beforeEach(() => metricsHook.mockReset().mockReturnValue({ data: metrics, isLoading: false }));
 
-  it("shows bounded queue sampling, outcomes, all-attempt cost, and coverage without leaking IDs", () => {
+  it("shows queue sampling, outcomes, costs, and coverage without leaking IDs", () => {
     render(<OperatingMetricsPanel companyId="company-private" />);
     expect(metricsHook).toHaveBeenCalledWith("company-private");
     expect(screen.getByText(/queueSample.*"size":8.*"sampled":10.*"cap":1000.*"excluded":2/)).toBeInTheDocument();
     expect(screen.getByText("acceptedOutcomes")).toBeInTheDocument();
-    expect(screen.getByText(/allAttemptCost.*"cost":"5.75"/)).toBeInTheDocument();
+    expect(screen.getByText(/allAttemptCost.*"cost":"\$0\.12"/)).toBeInTheDocument();
+    expect(screen.getByText(/estimatedCharges.*"amount":"\$0\.10"/)).toHaveTextContent(/"count":"?1"?[,}]/);
     expect(screen.getByText(/unmeteredOfRuns.*"unmetered":"3".*"total":"12"/)).toBeInTheDocument();
     expect(screen.getByText("unresolvedLeases")).toBeInTheDocument();
     expect(screen.getByText("pendingOutbox")).toBeInTheDocument();
@@ -60,5 +64,32 @@ describe("OperatingMetricsPanel", () => {
     render(<OperatingMetricsPanel />);
     expect((document.body.textContent?.match(/unknown/g) ?? []).length).toBeGreaterThanOrEqual(5);
     expect(screen.getByText(/queueSample.*"size":8.*"cap":1000/)).toBeInTheDocument();
+  });
+
+  it("reports unknown charges when the legacy response omits charge fields", () => {
+    metricsHook.mockReturnValue({ data: { ...metrics, costs: legacyCosts }, isLoading: false });
+    render(<OperatingMetricsPanel />);
+    expect(screen.getByText(/allAttemptCost.*"cost":"\$0\.12"/)).toBeInTheDocument();
+    expect(screen.getByText(/estimatedCharges.*"amount":"unknown"/)).toHaveTextContent(/"count":"unknown"/);
+  });
+
+  it.each([
+    ["zero", 0, 0, "$0.00"],
+    ["zero with an estimated charge", 0, 1, "$0.00"],
+    ["sub-cent", 0.001234, 1, "$0.001234"],
+    ["below one microdollar", 0.00000025, 1, "<$0.000001"],
+  ] as const)("formats %s costs", (_label, amount, count, formatted) => {
+    metricsHook.mockReturnValue({
+      data: {
+        ...metrics,
+        costs: { ...costs, full_cost_usd_total: amount, charged_ceiling_usd_total: amount, charged_ceiling_charge_count: count },
+      },
+      isLoading: false,
+    });
+    render(<OperatingMetricsPanel />);
+    expect(screen.getByText(/allAttemptCost/)).toHaveTextContent(`"cost":"${formatted}"`);
+    const estimatedCharges = screen.getByText(/estimatedCharges/);
+    expect(estimatedCharges).toHaveTextContent(`"amount":"${formatted}"`);
+    expect(estimatedCharges).toHaveTextContent(new RegExp(`"count":"?${count}"?[,}]`));
   });
 });

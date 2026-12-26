@@ -346,6 +346,14 @@ test("recovers a failed run and closes work only after a persisted artifact acce
     name: `I checked acceptance ${acceptanceId} for artifact ${artifact.artifact_id}.`,
   }).check();
   await expect(closeButton).toBeEnabled();
+
+  const acceptedOutcomes = page.getByRole("region", { name: "Operating metrics", exact: true })
+    .getByText("Accepted outcomes", { exact: true })
+    .locator("..");
+  await expect(acceptedOutcomes.getByText("1", { exact: true })).toBeVisible();
+  await expect(acceptedOutcomes.getByText(/All-attempt cost.*\$0\.12\b/)).toBeVisible();
+  await expect(acceptedOutcomes.getByText(/Estimated ceiling charges \(1\) \$0\.10\b/)).toBeVisible();
+
   const closed = await clickAndWaitForPost(closeButton, `${workPath}/close`);
   expect(closed.request().postDataJSON()).toMatchObject({
     company_id: companyId,
