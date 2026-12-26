@@ -10,6 +10,7 @@ from ..domain.sync_operation import SyncOperation, SyncOperationStatus, SyncSide
 from ..domain.sync_values import ParentSubtaskRollup, SyncProjectionPolicy
 from ..locking import acquire_sync_lock
 from ..mapper import data_mapper
+from ..outbox_delivery_use_cases import publish_staged_sync_events
 from ..sync_ports import FeishuBitableSyncStore, SyncLockStore
 
 logger = get_logger("sync_capability.feishu_bitable")
@@ -115,8 +116,7 @@ class FeishuBitableSyncEngine:
                 op.transition_to(SyncOperationStatus.FAILED)
                 return {"status": "failed", "processed": processed, "error": failure}
 
-        for event in staged_events:
-            await self._publish_staged_sync_event(event)
+        await publish_staged_sync_events(staged_events, self._sync_store, self._event_publisher)
         return result
 
     async def _update_parent_progress(
@@ -152,46 +152,3 @@ class FeishuBitableSyncEngine:
             },
             trace_id=trace_id,
         )
-
-    async def _publish_staged_sync_event(self, event: Event) -> None:
-        """Publish a Sync event already persisted in the Feishu-side outbox."""
-        if self._event_publisher is None:
-            return
-        try:
-            ok = await self._event_publisher.publish(event)
-            if not ok:
-                raise RuntimeError("sync_event_publish_rejected")
-            await self._mark_sync_event_published(event)
-        except Exception as exc:
-            await self._mark_sync_event_failed(event, exc)
-            logger.error(
-                "sync_event_publish_failed",
-                event_id=event.event_id,
-                event_type=event.event_type,
-                error=str(exc),
-            )
-
-    async def _mark_sync_event_published(self, event: Event) -> None:
-        """Best-effort mark for a successfully published outbox event."""
-        try:
-            await self._sync_store.mark_event_published(event.event_id)
-        except Exception as exc:
-            logger.warning(
-                "sync_outbox_mark_published_failed",
-                event_id=event.event_id,
-                event_type=event.event_type,
-                error=str(exc),
-            )
-
-    async def _mark_sync_event_failed(self, event: Event, error: Exception) -> None:
-        """Best-effort failure recording for an outbox event publish attempt."""
-        try:
-            await self._sync_store.mark_event_failed(event.event_id, str(error))
-        except Exception as exc:
-            logger.warning(
-                "sync_outbox_mark_failed_failed",
-                event_id=event.event_id,
-                event_type=event.event_type,
-                publish_error=str(error),
-                error=str(exc),
-            )

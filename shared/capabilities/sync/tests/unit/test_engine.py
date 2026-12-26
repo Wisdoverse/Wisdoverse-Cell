@@ -124,8 +124,8 @@ class FakeSyncStore:
         self.committed_events: list[Event] = []
         self.published_attempts: list[str] = []
         self.failed_attempts: list[tuple[str, str]] = []
-        self.mark_published_error: Exception | None = None
-        self.mark_failed_error: Exception | None = None
+        self.mark_published_error: BaseException | None = None
+        self.mark_failed_error: BaseException | None = None
 
     @asynccontextmanager
     async def transaction(self):
@@ -434,6 +434,8 @@ async def test_feishu_bitable_sync_rolls_up_parent_progress(
         ("mark_failed_error", "sync_event_publish_failed"),
         ("missing_publisher", None),
         ("cancelled", None),
+        ("mark_published_cancelled", None),
+        ("mark_failed_cancelled", "sync_event_publish_rejected"),
     ],
 )
 async def test_sync_event_delivery_after_commit(
@@ -502,15 +504,19 @@ async def test_sync_event_delivery_after_commit(
             raise RuntimeError(provider_sentinel)
         if case == "cancelled":
             raise CancelledError()
-        return case != "rejected"
+        return case not in {"rejected", "mark_failed_cancelled"}
 
     publisher.publish.side_effect = publish
     if case == "mark_published_error":
         store.mark_published_error = RuntimeError(store_sentinel)
     if case == "mark_failed_error":
         store.mark_failed_error = RuntimeError(store_sentinel)
+    if case == "mark_published_cancelled":
+        store.mark_published_error = CancelledError()
+    if case == "mark_failed_cancelled":
+        store.mark_failed_error = CancelledError()
 
-    cancellation = pytest.raises(CancelledError) if case == "cancelled" else nullcontext()
+    cancellation = pytest.raises(CancelledError) if case.endswith("cancelled") else nullcontext()
     with capture_logs(processors=[format_exc_info]) as logs, cancellation:
         assert await sync(trace_id="trace-sync") == {"status": "success", "processed": 1, "errors": []}
 
@@ -533,13 +539,13 @@ async def test_sync_event_delivery_after_commit(
         publisher.publish.assert_awaited_once_with(staged_event)
         assert publish_observations == [([staged_event], [], [])]
         assert store.published_attempts == (
-            [staged_event.event_id] if case in {"accepted", "mark_published_error"} else []
+            [staged_event.event_id] if case == "accepted" or case.startswith("mark_published") else []
         )
         assert store.failed_attempts == (
             [(staged_event.event_id, failure_reason)] if failure_reason is not None else []
         )
 
-    if failure_reason is not None or case == "mark_published_error":
+    if not case.endswith("cancelled") and (failure_reason is not None or case == "mark_published_error"):
         assert any(log["log_level"] in {"warning", "error"} for log in logs)
     for sentinel in (provider_sentinel, store_sentinel):
         assert sentinel not in repr(logs)

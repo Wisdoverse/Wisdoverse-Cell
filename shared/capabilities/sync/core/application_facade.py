@@ -143,7 +143,12 @@ class SyncApplicationFacade:
         try:
             await delivery.publish_staged_event(event)
         except Exception as exc:
-            logger.warning("sync_outbox_dispatch_deferred", event_id=event.event_id, error=str(exc))
+            logger.warning(
+                "sync_outbox_dispatch_deferred",
+                event_id=event.event_id,
+                event_type=event.event_type,
+                error_type=type(exc).__name__,
+            )
         return True
 
     def _outbox_delivery_use_case(self) -> SyncOutboxDeliveryUseCase:
