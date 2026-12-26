@@ -266,7 +266,11 @@ function runOutput(output: Record<string, unknown>) {
   return [{ payload: { output } }];
 }
 
-function runEvidence(run: ControlPlaneAgentRun, adapter: "http" | "process" = "process"): ControlPlaneArtifact {
+function runEvidence(
+  run: ControlPlaneAgentRun,
+  adapter: "http" | "process" = "process",
+  fields: Record<string, unknown> = {},
+): ControlPlaneArtifact {
   return {
     artifact_id: `art_01nkenpq8000000000_${run.run_id}`,
     artifact_type: "run_walkthrough",
@@ -279,7 +283,7 @@ function runEvidence(run: ControlPlaneAgentRun, adapter: "http" | "process" = "p
     content_hash: "a1b2c3d4".repeat(8),
     created_by_agent_id: run.agent_id,
     created_at: run.completed_at ?? run.started_at,
-    metadata: { evidence: { run_id: run.run_id, status: run.status, adapter_type: adapter } },
+    metadata: { evidence: { run_id: run.run_id, status: run.status, adapter_type: adapter, ...fields } },
   };
 }
 
@@ -477,6 +481,47 @@ describe("ControlPlaneWorkbenchPage", () => {
     await openArtifacts(reportState(response));
     expect(screen.queryByRole("region", reportRegion)).not.toBeInTheDocument();
     expect(screen.getByRole("tabpanel", { name: "Artifacts" })).not.toHaveTextContent(/\$(?:125,000|83,000|42,000)\.00/);
+  });
+
+  const nativeBinding = { metadata: { native_delivery_run_id: "run_other" } };
+  const previewConflicts: {
+    conflict: string;
+    evidence?: Record<string, unknown>;
+    payload?: Record<string, unknown>;
+    work?: Partial<NonNullable<ControlPlaneWorkbenchState["selectedWorkItem"]>>;
+    output?: Record<string, unknown>;
+  }[] = [
+    { conflict: "another company in the evidence", evidence: { company_id: "company_other" } },
+    { conflict: "another agent in the evidence", evidence: { agent_id: "agent_other" } },
+    { conflict: "another work item in the completion payload", payload: { work_item_id: "work_other" } },
+    { conflict: "another goal on the work item", work: { goal_id: "goal_other" } },
+    { conflict: "an adapter mismatch", evidence: { adapter_type: "http" } },
+    { conflict: "a failed output with a sample response", output: { status: "failed" } },
+    { conflict: "a synthetic report bound to another run", work: nativeBinding },
+    {
+      conflict: "ordinary process evidence bound to another run",
+      work: nativeBinding,
+      output: { response: { total: 7 } },
+    },
+  ];
+
+  it.each(previewConflicts)("hides both previews with $conflict", async ({ evidence, payload, work, output }) => {
+    const state = buildWorkbenchState();
+    const [run] = state.runs;
+    Object.assign(state.selectedWorkItem!, work);
+    const artifact = runEvidence(run, "process", evidence);
+    state.artifacts = [artifact];
+    run.output_events = [{ payload: {
+      run_id: run.run_id,
+      status: run.status,
+      ...payload,
+      output: { status: "ok", adapter: "process", cost_is_estimate: false, response: sampleReport, ...output },
+    } }];
+
+    await openArtifacts(state);
+    expect(screen.getByText(artifact.title)).toBeVisible();
+    expect(screen.queryByRole("region", reportRegion)).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Executor evidence" })).not.toBeInTheDocument();
   });
 
   it.each([
