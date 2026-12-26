@@ -285,7 +285,7 @@ def test_review_is_explicit_and_resuming_does_not_repeat_completed_effects(
     clock_seconds += 17
     options = _options(tmp_path, review_reason=REVIEW_REASON)
     reviewed = first_success.run_first_success(options, api)
-    repeated = first_success.run_first_success(options, api)
+    repeated = first_success.run_first_success(_options(tmp_path), api)
 
     assert reviewed["operating_report"] == {
         "period": fixture["period"],
@@ -299,9 +299,25 @@ def test_review_is_explicit_and_resuming_does_not_repeat_completed_effects(
     assert reviewed["timings"]["setup_time_seconds"] == 3.0
     assert reviewed["timings"]["output_time_seconds"] == 2.0
     assert reviewed["timings"]["workflow_to_acceptance_seconds"] == 24.0
+    assert repeated["status"] == "completed"
     assert repeated["timings"] == reviewed["timings"]
     assert repeated["acceptance_id"] == "acc_1"
     assert [api.post_counts[path] for path in (RUN_PATH, ACCEPT_PATH, CLOSE_PATH)] == [1, 1, 1]
+
+
+@pytest.mark.parametrize("field", ("acceptance_id", "accepted_artifact_id"))
+def test_completed_resume_rejects_conflicting_server_acceptance_without_mutation(
+    tmp_path: Path, field: str
+) -> None:
+    api = FakeControlPlaneApi()
+    first_success.run_first_success(_options(tmp_path, review_reason=REVIEW_REASON), api)
+    api.work_item["metadata"][field] = "stale_id"
+    counts = dict(api.post_counts)
+
+    with pytest.raises(first_success.FirstSuccessError):
+        first_success.run_first_success(_options(tmp_path), api)
+
+    assert api.post_counts == counts
 
 
 def _reject_review(options: first_success.RunOptions, api: FakeControlPlaneApi) -> None:
@@ -503,6 +519,9 @@ def test_invalid_close_receipt_preserves_acceptance_for_retry(
     assert checkpoint["acceptance_id"] == "acc_1"
     assert checkpoint["closed"] is False
     assert checkpoint["status"] != "completed"
+    assert [api.post_counts[path] for path in (RUN_PATH, ACCEPT_PATH, CLOSE_PATH)] == [1, 1, 1]
+
+    first_success.run_first_success(_options(tmp_path), api)
     assert [api.post_counts[path] for path in (RUN_PATH, ACCEPT_PATH, CLOSE_PATH)] == [1, 1, 1]
 
     recovered = first_success.run_first_success(options, api)
