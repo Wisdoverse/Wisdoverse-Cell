@@ -1,4 +1,4 @@
-import { render as renderComponent, screen } from "@testing-library/react";
+import { render as renderComponent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { NextIntlClientProvider } from "next-intl";
 import type { ReactElement } from "react";
@@ -266,7 +266,7 @@ function runOutput(output: Record<string, unknown>) {
   return [{ payload: { output } }];
 }
 
-function runEvidence(run: ControlPlaneAgentRun): ControlPlaneArtifact {
+function runEvidence(run: ControlPlaneAgentRun, adapter: "http" | "process" = "process"): ControlPlaneArtifact {
   return {
     artifact_id: `art_01nkenpq8000000000_${run.run_id}`,
     artifact_type: "run_walkthrough",
@@ -279,7 +279,7 @@ function runEvidence(run: ControlPlaneAgentRun): ControlPlaneArtifact {
     content_hash: "a1b2c3d4".repeat(8),
     created_by_agent_id: run.agent_id,
     created_at: run.completed_at ?? run.started_at,
-    metadata: { evidence: { run_id: run.run_id, status: run.status, adapter_type: "process" } },
+    metadata: { evidence: { run_id: run.run_id, status: run.status, adapter_type: adapter } },
   };
 }
 
@@ -507,17 +507,90 @@ describe("ControlPlaneWorkbenchPage", () => {
     expect(screen.queryAllByRole("button", reviewButtons)).toHaveLength(0);
   });
 
-  it("offers review for ordinary business output and withholds it for a recorded run", async () => {
-    const state = reportState({ result: "Work output" });
-    const { user, rerender } = await openArtifacts(state);
-    expect(screen.queryByRole("region", reportRegion)).not.toBeInTheDocument();
+  it("preserves review of legacy business output without assuming its format", async () => {
+    const { user } = await openArtifacts(reportState({ result: "Work output" }));
+    expect(screen.queryByRole("region", { name: "Executor evidence" })).not.toBeInTheDocument();
     await user.type(screen.getByRole("textbox", { name: "Reviewer reason" }), "Reviewed work output");
     expect(screen.getByRole("button", { name: "Accept artifact" })).toBeEnabled();
+  });
 
-    const recorded = { ...state.runs[0], output_events: runOutput({ status: "recorded", adapter: "builtin" }) };
+  it.each(["http", "process"] as const)("shows %s executor evidence before review and resets summary visibility", async (adapter) => {
+    const state = buildWorkbenchState();
+    const [run] = state.runs;
+    const summary = "Inventory reconciliation completed.";
+    const reference = "artifact://reports/r-1";
+    const externalUrl = "https://example.test/reports/r-1";
+    const privateOutput = /example\.test|nested_sample|raw_output|executor_receipt|private-|420,?171/;
+    const output = {
+      status: "ok", adapter, cost_usd: 0.02, cost_is_estimate: false, summary,
+      artifact_references: [reference, externalUrl],
+      response: {
+        discrepancies: 0,
+        total: 0,
+        nested_sample: { discrepancies: 420171, detail: "private-nested" },
+        raw_output: "private-raw",
+        executor_receipt: { id: "private-receipt" },
+        logs: ["private-log"],
+      },
+      stdout: "private-stdout",
+      stderr: "private-stderr",
+    };
+    run.output_events = [{ payload: { run_id: run.run_id, status: run.status, output } }];
+    const artifact = runEvidence(run, adapter);
+    state.artifacts = [artifact];
+
+    const { user, rerender } = await openArtifacts(state);
+    const panel = screen.getByRole("tabpanel", { name: "Artifacts" });
+    const evidence = screen.getByRole("region", { name: "Executor evidence" });
+    const reason = screen.getByRole("textbox", { name: "Reviewer reason" });
+    expect(screen.queryByRole("region", reportRegion)).not.toBeInTheDocument();
+    expect(evidence.compareDocumentPosition(reason)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(evidence).toHaveTextContent(/Discrepancies\s*:?\s*0(?![\d.,])/i);
+    expect(evidence).toHaveTextContent(/Total\s*:?\s*0(?![\d.,])/i);
+    const referenceText = screen.getByText(reference, { exact: true });
+    expect(evidence).toContainElement(referenceText);
+    expect(referenceText).toBeVisible();
+    expect(referenceText.closest("a, button, [role='link'], [role='button']")).toBeNull();
+    expect(panel).not.toHaveTextContent(privateOutput);
+    expect(panel.querySelector('[href*="example.test"]')).toBeNull();
+    expect(panel).not.toHaveTextContent(summary);
+    await user.type(reason, "Reviewed work output");
+    expect(screen.getByRole("button", { name: "Accept artifact" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Reject artifact" })).toBeEnabled();
+    expect(panel).not.toHaveTextContent(summary);
+    await user.click(screen.getByRole("button", { name: "Show summary" }));
+    expect(within(evidence).getByText(summary, { exact: true })).toBeVisible();
+    expect(panel).not.toHaveTextContent(privateOutput);
+    expect(panel.querySelector('[href*="example.test"]')).toBeNull();
+
+    const newHash = "f9e8d7c6".repeat(8);
+    state.artifacts = [{ ...artifact, content_hash: newHash }];
+    rerender(<ControlPlaneWorkbenchPage />);
+    expect(panel).not.toHaveTextContent(summary);
+    await user.click(screen.getByRole("button", { name: "Show summary" }));
+    expect(screen.getByRole("region", { name: "Executor evidence" })).toHaveTextContent(summary);
+
+    const nextRun = { ...run, run_id: "run_next" };
+    nextRun.output_events = [{ payload: { run_id: nextRun.run_id, status: nextRun.status, output } }];
+    Object.assign(state, {
+      activeRun: nextRun, activeRunId: nextRun.run_id, selectedRunId: nextRun.run_id, runs: [nextRun, run],
+      artifacts: [{ ...runEvidence(nextRun, adapter), content_hash: newHash }],
+    });
+    rerender(<ControlPlaneWorkbenchPage />);
+    expect(panel).not.toHaveTextContent(summary);
+    expect(screen.getByRole("button", { name: "Show summary" })).toBeVisible();
+
+    state.artifacts = [artifact];
+    rerender(<ControlPlaneWorkbenchPage />);
+    expect(screen.queryByRole("region", { name: "Executor evidence" })).not.toBeInTheDocument();
+
+    const recorded = { ...run, output_events: runOutput({ status: "recorded", adapter: "builtin" }) };
     state.activeRun = recorded;
+    state.activeRunId = recorded.run_id;
+    state.selectedRunId = recorded.run_id;
     state.runs = [recorded];
     rerender(<ControlPlaneWorkbenchPage />);
+    expect(screen.queryByRole("region", { name: "Executor evidence" })).not.toBeInTheDocument();
     expect(screen.queryAllByRole("button", reviewButtons)).toHaveLength(0);
   });
 

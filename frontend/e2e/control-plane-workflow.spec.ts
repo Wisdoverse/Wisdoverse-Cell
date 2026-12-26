@@ -162,6 +162,11 @@ test.describe("Control-plane work lifecycle", () => {
     await page.getByRole("button", { name: "Run work" }).click();
     await page.getByRole("tab", { name: "Artifacts" }).click();
     await expect(page.getByText("E2E artifact")).toBeVisible();
+    const evidence = page.getByRole("region", { name: "Executor evidence" });
+    await expect(evidence).toContainText(/Discrepancies\s*0/);
+    await expect(evidence.getByText(/Synthetic v1 HTTP review/)).toHaveCount(0);
+    await evidence.getByRole("button", { name: "Show summary" }).click();
+    await expect(evidence.getByText("Synthetic v1 HTTP review completed with zero discrepancies.")).toBeVisible();
     await page.getByLabel("Reviewer reason").fill("QA evidence reviewed and accepted");
     await page.getByRole("button", { name: "Accept artifact" }).click();
     await expect(page.getByRole("button", { name: "Close accepted work" })).toBeVisible();
