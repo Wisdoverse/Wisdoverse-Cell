@@ -136,6 +136,8 @@ Two policies can each record $0.02 for one execution. The summary shows $0.02.
 Rows without an execution ID remain separate by usage ID, even under the same trace.
 An estimate or ceiling charge marks the summary as estimated.
 An explicit zero appears as $0.00. Missing usage shows **No data**.
+Positive charges below one millionth of a dollar appear as `<$0.000001`.
+The summary and run table display up to six decimal places.
 Check the full ledger and provider receipts before reconciling costs.
 
 ## Recover an open call hold
