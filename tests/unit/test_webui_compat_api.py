@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 
 import pytest
 from fastapi import FastAPI
@@ -60,7 +61,7 @@ async def _install_control_plane_manager(monkeypatch, seed=None):
     return engine
 
 
-async def _seed_runtime_records(stores: ControlPlaneStores) -> None:
+async def _seed_runtime_roles(stores: ControlPlaneStores) -> None:
     company_id = settings.control_plane_company_id
     await stores.companies.create_company(
         CompanyContext(
@@ -89,9 +90,13 @@ async def _seed_runtime_records(stores: ControlPlaneStores) -> None:
             status="paused",
         )
     )
+
+
+async def _seed_runtime_records(stores: ControlPlaneStores) -> None:
+    await _seed_runtime_roles(stores)
     await stores.agent_runs.create_agent_run(
         AgentRun(
-            company_id=company_id,
+            company_id=settings.control_plane_company_id,
             agent_id="requirement-manager",
             status=AgentRunStatus.RUNNING,
         )
@@ -142,6 +147,71 @@ async def test_paused_agent_role_reports_stopped(monkeypatch) -> None:
     async with engine.begin() as conn:
         await conn.run_sync(control_plane_metadata.drop_all)
     await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "agent_id,reverse_insertion",
+    [("requirement-manager", False), ("qa-agent", True)],
+)
+@pytest.mark.parametrize("live_status", [AgentRunStatus.PENDING, AgentRunStatus.RUNNING])
+@pytest.mark.parametrize(
+    "terminal_status,error_count",
+    [
+        (AgentRunStatus.SUCCEEDED, 1),
+        (AgentRunStatus.FAILED, 2),
+        (AgentRunStatus.TIMED_OUT, 2),
+        (AgentRunStatus.CANCELLED, 1),
+    ],
+)
+async def test_live_run_outweighs_newer_terminal_run(
+    monkeypatch, agent_id, reverse_insertion, live_status, terminal_status, error_count
+) -> None:
+    start = datetime(2026, 12, 25, tzinfo=UTC)
+    last_active = start.replace(hour=4)
+
+    async def seed(stores: ControlPlaneStores) -> None:
+        await _seed_runtime_roles(stores)
+        history = [
+            (AgentRunStatus.FAILED, start, last_active),
+            (live_status, start.replace(hour=1), None),
+            (terminal_status, start.replace(hour=2), start.replace(hour=3)),
+        ]
+        if reverse_insertion:
+            history.reverse()
+        for status, started_at, completed_at in history:
+            await stores.agent_runs.create_agent_run(
+                AgentRun(
+                    company_id=settings.control_plane_company_id,
+                    agent_id=agent_id,
+                    status=status,
+                    started_at=started_at,
+                    completed_at=completed_at,
+                )
+            )
+
+    engine = await _install_control_plane_manager(monkeypatch, seed)
+    app = FastAPI()
+    app.include_router(router)
+    transport = ASGITransport(app=app)
+    try:
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            listed = await client.get("/api/v1/agents")
+            detail = await client.get(f"/api/v1/agents/{agent_id}/status")
+            filtered = await client.get("/api/v1/agents", params={"status": "running"})
+    finally:
+        await engine.dispose()
+
+    assert listed.status_code == detail.status_code == filtered.status_code == 200
+    summary = detail.json()
+    assert summary["agent_id"] == agent_id
+    assert summary["status"] == "running"
+    assert summary["health"] == 100
+    assert summary["task_count"] == 3
+    assert summary["error_count"] == error_count
+    assert datetime.fromisoformat(summary["last_active_at"]).replace(tzinfo=UTC) == last_active
+    assert summary in listed.json()["agents"]
+    assert filtered.json()["agents"] == [summary]
 
 
 async def _seed_approval_records(stores: ControlPlaneStores) -> None:
