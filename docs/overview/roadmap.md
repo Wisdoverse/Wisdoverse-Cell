@@ -163,7 +163,7 @@ company operations as well as software delivery.
   A local PostgreSQL check restarted the API after acceptance and after closure.
   Each completed replay read the same receipt without another write.
 - The [operator navigation checks](../../frontend/README.md#navigation-and-review)
-  cover mobile drawer dismissal and keyboard focus after canceling a requirement review.
+  cover mobile drawer dismissal and keyboard focus after canceling the requirement confirmation dialog.
   The homepage checks distinguish an enabled role from an agent with a running task.
 - The [isolated real-browser recovery case](../../frontend/e2e/control-plane-real-api.spec.ts)
   creates work that requires approval before each run. The first approved subprocess fails.

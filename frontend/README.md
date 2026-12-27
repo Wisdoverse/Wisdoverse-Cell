@@ -159,7 +159,7 @@ npm run test:e2e
 The [focus tests](e2e/focus.spec.ts) exercise mobile navigation and keyboard dismissal.
 Selecting a destination closes the mobile sidebar, including the current destination.
 Escape returns focus to the sidebar toggle.
-Canceling a requirement review returns focus to the original action when it remains available.
+Canceling the requirement confirmation dialog returns focus to the original action when it remains available.
 
 Run the navigation and runtime checks locally.
 
