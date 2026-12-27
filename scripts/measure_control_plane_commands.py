@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import hashlib
 import json
 import os
 import socket
@@ -11,6 +12,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from decimal import Decimal
 from functools import partial
+from pathlib import Path
 from time import perf_counter
 from unittest.mock import patch
 from uuid import uuid4
@@ -37,6 +39,7 @@ class RunAlignment:
 
 
 async def main(args):
+    driver_sha256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     os.environ["PM_API_KEY"] = AUTH["X-API-Key"]
 
     from scripts import roadmap_acceptance_server as fixture
@@ -369,6 +372,8 @@ async def main(args):
                     "concurrency": args.concurrency,
                     "dependencies": args.dependencies,
                     "pool": args.pool,
+                    "pool_timeout": args.pool_timeout,
+                    "driver_sha256": driver_sha256,
                     "pool_peak": pool_peak,
                     "elapsed_ms": (perf_counter() - measurement_started) * 1000,
                     "warmups": args.warmups,

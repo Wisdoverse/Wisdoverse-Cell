@@ -9,7 +9,6 @@ import pytest
 
 from scripts.compare_control_plane_commands import compare
 
-
 PRIVATE_FAILURE = "synthetic private failure detail"
 
 
