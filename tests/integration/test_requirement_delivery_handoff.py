@@ -33,7 +33,10 @@ from agents.pjm_agent.core.decomposition_recovery_workflow import DecompositionR
 from agents.pjm_agent.core.domain.lifecycle.decomposition_lifecycle import FAILED, WRITE_FAILED
 from agents.pjm_agent.core.op_writer import OPWriterService
 from agents.pjm_agent.db.database import DatabaseManager as PJMDatabase
-from agents.pjm_agent.db.decomposition_store import SqlAlchemyPJMDecompositionStore
+from agents.pjm_agent.db.decomposition_store import (
+    _SqlAlchemyPJMDecompositionTransaction,
+    SqlAlchemyPJMDecompositionStore,
+)
 from agents.pjm_agent.db.outbox_store import SqlAlchemyPJMEventOutboxStore
 from agents.pjm_agent.models.base import Base as PJMBase
 from agents.pjm_agent.models.pm import DecompositionRecord, PJMEventOutbox
@@ -1534,21 +1537,25 @@ async def test_legacy_pjm_task_refinement_http_approval(monkeypatch, decision):
         check_task.assert_awaited_once()
 
 
-async def _retry_with_competing_sync(sessions, bus, pjm, pm, planner, handoff, before, queue_length):
-    retry_url = f"{_PJM_REVIEW_URL}/retry"
-    wp_type = handoff.payload["wp_type"]
-    delayed = Event.create(
+def _earlier_sync(handoff):
+    return Event.create(
         event_type=handoff.event_type,
         source_agent="sync-module",
         payload={
             "wp_id": handoff.payload["wp_id"],
             "project_id": handoff.payload["project_id"],
             "subject": "Earlier Sync snapshot",
-            "wp_type": wp_type,
+            "wp_type": handoff.payload["wp_type"],
             "assignee_id": 67,
         },
         trace_id="tr_earlier_sync",
     )
+
+
+async def _retry_with_competing_sync(sessions, bus, pjm, pm, planner, handoff, before, queue_length):
+    retry_url = f"{_PJM_REVIEW_URL}/retry"
+    wp_type = handoff.payload["wp_type"]
+    delayed = _earlier_sync(handoff)
     retried = await pm.post(retry_url)
     assert retried.status_code == 200 and retried.json()["status"] == "retrying", retried.text
     assert await bus.get_queue_length(handoff.event_type) == queue_length + 1
@@ -1822,6 +1829,81 @@ async def test_postgres_pjm_manual_retry_preserves_rejection(monkeypatch, wp_typ
         pending = await _assert_no_legacy_dev(sessions, bus)
         assert pending.status == "pending"
         assert "retry_event_id" not in pending.decompose_result
+        assert delivery.creates == []
+
+
+@pytest.mark.parametrize("wp_type", ["Feature", "Task"])
+async def test_postgres_delayed_sync_during_reserved_retry_commit(monkeypatch, wp_type):
+    provider = FastAPI()
+    delivery = _legacy_delivery(provider, wp_type)
+    check_task = _task_refinement_check()
+    async with (
+        _database() as (sessions, _),
+        _delivery_bus() as bus,
+        _listen(provider) as endpoint,
+        _legacy_pjm(monkeypatch, sessions, bus, endpoint, check_task=check_task) as (pjm, decompose),
+        _pjm_http(monkeypatch, pjm) as pm,
+    ):
+        handoff, rejected, before = await _reject_legacy_proposal(sessions, bus, pjm, pm, wp_type)
+        retry = await pm.post(f"{_PJM_REVIEW_URL}/retry")
+        assert retry.status_code == 200 and retry.json()["status"] == "retrying", retry.text
+        requeued = await _next_delivery_event(bus, handoff.event_type, pjm.agent_id)
+        assert requeued.source_agent == pjm.agent_id
+        delayed = _earlier_sync(handoff)
+        planner = decompose if wp_type == "Feature" else check_task
+        planner.reset_mock()
+
+        commit = _SqlAlchemyPJMDecompositionTransaction.commit
+        paused = asyncio.get_running_loop().create_future()
+        release = asyncio.Event()
+
+        async def pause_replacement_commit(tx):
+            if not paused.done():
+                pending = await tx._session.scalar(select(DecompositionRecord).where(
+                    DecompositionRecord.wp_id == handoff.payload["wp_id"],
+                ))
+                assert pending.status == "pending"
+                assert pending.decompose_result["proposal_id"] != rejected["proposal_id"]
+                paused.set_result(await tx._session.scalar(text("SELECT pg_backend_pid()")))
+                await release.wait()
+            await commit(tx)
+
+        monkeypatch.setattr(_SqlAlchemyPJMDecompositionTransaction, "commit", pause_replacement_commit)
+        async with asyncio.timeout(30), asyncio.TaskGroup() as handlers:
+            replacing = handlers.create_task(pjm.handle_event(requeued))
+            try:
+                locker_pid = await paused
+                stale = handlers.create_task(pjm.handle_event(delayed))
+                async with sessions() as observer:
+                    while not stale.done():
+                        blocked = await observer.scalar(text(
+                            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity "
+                            "WHERE :locker_pid = ANY(pg_blocking_pids(pid)) "
+                            "AND query ILIKE '%pjm_agent_decomposition_records%FOR UPDATE%')"
+                        ), {"locker_pid": locker_pid})
+                        if blocked:
+                            break
+                        await observer.rollback()
+                        await asyncio.sleep(0.01)
+            finally:
+                release.set()
+
+        planner.assert_awaited_once()
+        assert stale.result() == []
+        (completed,) = replacing.result()
+        assert completed.event_type == EventTypes.PM_DECOMPOSE_COMPLETED
+        assert completed.payload["status"] == "pending"
+        pending = await _assert_no_legacy_dev(sessions, bus)
+        assert pending.status == "pending"
+        assert pending.assignee_id == before.assignee_id == handoff.payload["assignee_id"]
+        assert "retry_event_id" not in pending.decompose_result
+        async with sessions() as session:
+            approvals = await session.scalars(select(ApprovalRequestTable))
+            assert {row.approval_id: row.status for row in approvals} == {
+                rejected["control_plane_approval_id"]: "rejected",
+                pending.decompose_result["control_plane_approval_id"]: "pending",
+            }
+        assert await bus.get_queue_length(EventTypes.PM_DECOMPOSITION_FAILED) == 0
         assert delivery.creates == []
 
 
