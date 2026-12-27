@@ -59,7 +59,8 @@ never copy request headers or secret contents into tickets or logs.
 ## Interpret adapter errors
 
 `runs.adapter_errors` and `control_plane_adapter_errors_total` count failed runs for the selected company.
-Each run counts once if its error category starts with `adapter` or matches one of these categories.
+Each run counts once if its error category starts with lowercase `adapter` or matches one of these categories.
+The comparison is case-sensitive. A generic exception named `AdapterError` leaves the count unchanged.
 
 | Category | Recorded failure |
 |----------|------------------|
