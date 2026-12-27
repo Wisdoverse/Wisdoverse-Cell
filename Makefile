@@ -8,6 +8,7 @@ RUST_GATEWAY_LOCAL_EVIDENCE_REPORT ?= .artifacts/rust-gateway-local-shadow-check
 RUST_GATEWAY_PROD_EVIDENCE_REPORT ?= .artifacts/rust-gateway-prod-shadow-check.json
 
 PYTEST_PUBLIC_PATHS = \
+	tests/unit/test_repository_instructions.py \
 	tests/unit/test_dev_migration_rehearsal.py \
 	tests/unit/test_architecture_boundaries.py::test_pjm_decomposition_workflows_use_domain_policy_service \
 	tests/unit/test_agents_catalog.py \
