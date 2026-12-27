@@ -217,6 +217,10 @@ architecture rules. Treat it as a first-class test, not infrastructure.
 
 ### Runtime outbox dispatchers
 
+Run `make test-public` to check outbox reconstruction across 16 metadata combinations.
+The migration job also checks all four combinations of omitted and supplied QA JSONB fields.
+The [delivery field evidence](../evidence/roadmap-engineering-baseline-2026-12-01.md#persisted-delivery-fields) describes the tested values and failure controls.
+
 The shared dispatcher schedules calls to each runtime's own outbox operation.
 The [dispatcher tests](../../tests/unit/test_outbox_dispatcher_plugins.py)
 check the ten service app registrations, their dispatch methods, and the shared

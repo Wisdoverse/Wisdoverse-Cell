@@ -384,6 +384,10 @@ raw request paths. Python services and the standalone worker also filter
 outbound HTTP client logs. Local checks cover request URLs, response
 headers, retry warnings and full connection pools.
 
+The [delivery field checks](../evidence/roadmap-engineering-baseline-2026-12-01.md#persisted-delivery-fields)
+exercise 16 event metadata combinations and all four QA JSONB omission cases.
+They cover event reconstruction and database defaults. Broker recovery requires separate evidence.
+
 The default-off Requirement Manager handoff binds a confirmed native
 requirement to the selected Control Plane run and to existing OpenProject
 project and work package IDs. The Requirement Manager compares its own

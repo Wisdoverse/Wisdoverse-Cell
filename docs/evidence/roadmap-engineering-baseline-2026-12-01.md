@@ -853,6 +853,35 @@ All 26 previous tests passed with that error.
 The revised tests caught it in both event sequences for all 12 stores. Two competing Channel cases remained green.
 The unchanged inputs passed all 26 tests. A separate two-session probe passed all 48 overlapping writes.
 
+### Persisted delivery fields
+
+The [event checks](../../shared/schemas/tests/test_event_schema_version.py) extend the example from `7426e6e`.
+They cover every combination of two choices for four inputs.
+
+| Input | First value | Second value |
+|---|---|---|
+| Trace ID | Absent | Present |
+| Correlation ID | Absent | Present |
+| Retry count | 0 | 3 |
+| Schema version | 1.0 | 2.0 |
+
+Each case checks the stored identifiers, source, timestamp, metadata and nested payload after reconstruction and a JSON round trip.
+Changing the original list or dictionary leaves the event unchanged.
+Dropping correlation when the trace was absent failed four cases.
+Replacing zero retries with a positive count failed eight.
+The original example passed both deliberately altered decoders.
+
+The [QA checks](../../tests/integration/test_qa_acceptance_runs_defaults.py) extend `96091c6` on migrated PostgreSQL.
+Each raw insert independently includes or omits `files_changed` and `notification_summary`.
+An omitted list becomes `[]`. An omitted object becomes `{}`.
+Supplied fields retain their JSON values after commit.
+
+Three isolated database triggers simulated lost files, a lost notification summary and a boolean changed to an integer.
+The original omission check passed all three faulty variants.
+The expanded test rejected all three after comparing the notification summary as JSON.
+Each case removed its own committed row before checking the result.
+These bounded checks leave other payloads, broker delivery and provider behavior open.
+
 ### Overlapping writes
 
 A separate local PostgreSQL probe used two sessions and one event per case.
