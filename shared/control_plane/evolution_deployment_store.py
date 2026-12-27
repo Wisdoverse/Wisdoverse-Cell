@@ -197,7 +197,11 @@ class SqlAlchemyEvolutionDeploymentStore:
         if old is not None and any(getattr(old, key) != value for key, value in snapshot.items()):
             raise ExecutionDenied("frozen_release_configuration_changed")
         validate_live_release_evidence(
-            action, baseline_batch=report.baseline_batch, candidate_batch=report.candidate_batch
+            action,
+            baseline_batch=report.baseline_batch,
+            candidate_batch=report.candidate_batch,
+            policy=report.policy,
+            stored_eligible=report.comparison_report.get("eligible"),
         )
         if existing is not None and old is not None:
             if existing.desired_action == action and existing.state == "pending":

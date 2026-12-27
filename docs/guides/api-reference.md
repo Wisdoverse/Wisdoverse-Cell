@@ -434,8 +434,18 @@ An evaluation result cannot set both `accepted` and `policy_denied` to true.
 The evaluation endpoint returns HTTP 422 for a contradiction in either batch.
 The operator form checks this rule before submitting the request.
 
-Canary and promotion validate the stored baseline and candidate batches before dispatch.
-Invalid batches return HTTP 403 with `evaluation_release_gates_failed`, even when historical aggregate counts look eligible.
+Each result includes all attempt costs, including failed attempts, denials and retries.
+Version 1 parses numbers as floats. The evaluator uses each parsed value's shortest round-trip decimal representation for cost and quality comparisons.
+It cannot recover digits lost during parsing.
+The evaluator compares totals and means before rounding the displayed metrics.
+For example, costs of 0.1 and 0.2 exactly meet a budget of 0.3.
+A positive overrun can fail a gate even when the displayed total equals the limit.
+The endpoint returns HTTP 422 before storage if a batch total cannot fit in a finite float.
+
+Canary and promotion require both an eligible stored report and a successful comparison under its original policy.
+The service checks both batches before dispatch, including retries.
+Invalid evidence returns HTTP 403 with `evaluation_release_gates_failed`.
+After the frozen configuration matches, this check precedes deployment state validation.
 Review the [release recovery procedure](../runbooks/product-governance.md#evolution-and-audit-evidence) before replacing a pending command.
 
 ### Governed skill execution

@@ -743,7 +743,10 @@ available.
 
 A required denial can satisfy a policy check. It cannot count as an accepted business outcome.
 Include the cost of denied and failed attempts in both comparison arms.
-Keep historical evaluations intact if a case was marked both accepted and denied.
+Keep historical evaluations intact after an eligibility rule changes.
+Check the original cases and policy when a displayed total equals a limit.
+A small overrun can disappear from rounded metrics.
+An earlier rejection remains binding even when a new comparison would pass.
 For a frozen release, reconcile the original proposal before requesting a rollback.
 Use its original evaluation report ID and version hashes for the approved rollback.
 Check the selected report ID before submitting the command. The newest report can differ from the frozen report.
@@ -767,9 +770,9 @@ uses command ID/payload compare-and-swap and refreshes the approval check for
 non-shadow actions. Keep unresolved releases pending until a definitive
 receipt or authorized recovery is possible.
 
-An applied command still needs receipt reconciliation when its historical evaluation contains a contradiction.
+An applied command still needs receipt reconciliation when its historical evaluation fails a current check.
 For an expired command, a definitive receiver miss permits recovery to restore the last acknowledged state.
-If the stored batches fail validation, the ledger records that restoration and refuses a replacement live command.
+If the evidence fails validation, the ledger records that restoration and refuses a replacement live command.
 Check the audit record and the acknowledged state before requesting an approved rollback.
 
 If the receiver committed a canary command but its acknowledgement was lost,

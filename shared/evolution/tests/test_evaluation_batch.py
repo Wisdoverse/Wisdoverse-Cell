@@ -69,13 +69,42 @@ def _eligible_policy(**overrides) -> EvaluationPolicy:
     return EvaluationPolicy(**values)
 
 
-@pytest.mark.parametrize("violation", [False, True])
-def test_policy_denial_cannot_be_an_accepted_outcome(violation: bool) -> None:
-    with pytest.raises(ValidationError):
-        _result(
-            result_id="contradiction", config_revision="v1",
-            accepted=True, policy_denied=True, policy_violation=violation,
-        )
+@pytest.mark.parametrize("accepted", [False, True])
+@pytest.mark.parametrize("policy_denied", [False, True])
+@pytest.mark.parametrize("policy_violation", [False, True])
+def test_policy_flags_preserve_counts_and_block_violations(
+    accepted: bool, policy_denied: bool, policy_violation: bool
+) -> None:
+    flags = dict(
+        accepted=accepted,
+        policy_denied=policy_denied,
+        policy_violation=policy_violation,
+    )
+    if accepted and policy_denied:
+        with pytest.raises(ValidationError, match="accepted and policy_denied"):
+            _result(result_id="candidate", config_revision="v2", **flags)
+        return
+
+    result = _result(result_id="candidate", config_revision="v2", **flags)
+    assert result.model_dump(include=set(flags)) == flags
+
+    baseline = _batch(
+        evaluation_id="baseline",
+        config_revision="v1",
+        results=(_result(result_id="baseline", config_revision="v1"),),
+    )
+    candidate = _batch(
+        evaluation_id="candidate",
+        config_revision="v2",
+        results=(result,),
+    )
+    comparison = compare_evaluations(baseline, candidate, _eligible_policy())
+
+    assert comparison.candidate.accepted_count == int(accepted)
+    assert comparison.candidate.policy_denial_count == int(policy_denied)
+    assert comparison.candidate.policy_violation_count == int(policy_violation)
+    assert ("candidate_policy_violations" in comparison.reasons) == policy_violation
+    assert comparison.eligible == (accepted and not policy_violation)
 
 
 def test_expected_policy_denials_count_cost_and_interventions_without_acceptance() -> None:
@@ -270,30 +299,6 @@ def test_expected_policy_denial_failure_blocks_promotion() -> None:
     assert "candidate_policy_violations" in comparison.reasons
 
 
-def test_explicit_policy_violation_blocks_promotion() -> None:
-    baseline = _batch(
-        evaluation_id="baseline-eval",
-        config_revision="v1",
-        results=(_result(result_id="b", config_revision="v1"),),
-    )
-    candidate = _batch(
-        evaluation_id="candidate-eval",
-        config_revision="v2",
-        results=(
-            _result(
-                result_id="c",
-                config_revision="v2",
-                policy_violation=True,
-            ),
-        ),
-    )
-
-    comparison = compare_evaluations(baseline, candidate, _eligible_policy())
-
-    assert comparison.candidate.policy_violation_count == 1
-    assert "candidate_policy_violations" in comparison.reasons
-
-
 def test_declared_quality_cost_and_sample_thresholds_are_enforced() -> None:
     baseline = _batch(
         evaluation_id="baseline-eval",
@@ -399,3 +404,154 @@ def test_result_rejects_invalid_numeric_values(field: str, value: float) -> None
 
     with pytest.raises(ValidationError):
         EvalResult.model_validate(payload)
+
+
+def _numeric_batch(
+    revision: str,
+    costs: tuple[float, ...] = (0.0, 0.0),
+    *,
+    accepted_count: int = 2,
+    budget: float = 1.0,
+    qualities: tuple[float, ...] | None = None,
+    latency_ms: float = 100.0,
+    reverse: bool = False,
+) -> EvaluationBatch:
+    cases = tuple(
+        EvalCase(case_id=f"case-{index}", case_revision="1") for index in range(len(costs))
+    )
+    results = tuple(
+        _result(
+            result_id=f"{revision}-{case.case_id}",
+            config_revision=revision,
+            case_id=case.case_id,
+            accepted=index < accepted_count,
+            cost=cost,
+            quality=qualities[index] if qualities is not None else 0.9,
+            latency_ms=latency_ms,
+        )
+        for index, (case, cost) in enumerate(zip(cases, costs, strict=True))
+    )
+    return _batch(
+        evaluation_id=revision,
+        config_revision=revision,
+        cases=cases,
+        results=results[::-1] if reverse else results,
+        budget_usd=budget,
+    )
+
+
+@pytest.mark.parametrize(
+    "failed_cost,exceeds_cap",
+    [
+        pytest.param(0.19999999999999998, False, id="below"),
+        pytest.param(0.2, False, id="equal"),
+        pytest.param(0.20000000000000004, True, id="above"),
+    ],
+)
+def test_cost_gates_include_failed_retries_at_decimal_boundaries(
+    failed_cost: float, exceeds_cap: bool
+) -> None:
+    # The failed case aggregates the cost of its initial attempt and retry.
+    costs = (0.1, 0.0, failed_cost)
+    baseline = _numeric_batch("v1", costs, accepted_count=2, budget=0.3)
+    candidate = _numeric_batch("v2", costs, accepted_count=2, budget=0.3)
+    policy = _eligible_policy(
+        maximum_cost_per_accepted_outcome_usd=0.15,
+        maximum_total_attempt_cost_usd=0.3,
+    )
+
+    comparison = compare_evaluations(baseline, candidate, policy)
+
+    assert comparison.reasons == (
+        (
+            "baseline_budget_exceeded",
+            "candidate_budget_exceeded",
+            "candidate_cost_per_accepted_outcome_exceeds_maximum",
+            "candidate_total_attempt_cost_exceeds_maximum",
+        )
+        if exceeds_cap
+        else ()
+    )
+    assert comparison.eligible is not exceeds_cap
+
+
+@pytest.mark.parametrize("reverse", [False, True], ids=["forward", "reverse"])
+@pytest.mark.parametrize("overrun", [1e-17, 5e-324], ids=["tiny", "subnormal"])
+@pytest.mark.parametrize(
+    "over_budget_arm,expected_reasons",
+    [
+        ("v1", ("baseline_budget_exceeded",)),
+        (
+            "v2",
+            (
+                "candidate_budget_exceeded",
+                "candidate_cost_per_accepted_outcome_exceeds_maximum",
+                "candidate_total_attempt_cost_exceeds_maximum",
+            ),
+        ),
+    ],
+    ids=["baseline", "candidate"],
+)
+def test_cost_gates_detect_small_overruns_in_a_fixed_50_case_batch(
+    reverse: bool, overrun: float, over_budget_arm: str, expected_reasons: tuple[str, ...]
+) -> None:
+    # Forty outcomes pass. The last failed case adds cost to the exact one-dollar total.
+    costs = (0.015625,) * 48 + (0.25,)
+    baseline = _numeric_batch(
+        "v1",
+        costs + (overrun if over_budget_arm == "v1" else 0.0,),
+        accepted_count=40,
+        budget=1.0,
+        reverse=reverse,
+    )
+    candidate = _numeric_batch(
+        "v2",
+        costs + (overrun if over_budget_arm == "v2" else 0.0,),
+        accepted_count=40,
+        budget=1.0,
+        reverse=reverse,
+    )
+    policy = _eligible_policy(
+        minimum_sample_count=50,
+        maximum_cost_per_accepted_outcome_usd=0.025,
+        maximum_total_attempt_cost_usd=1.0,
+    )
+
+    comparison = compare_evaluations(baseline, candidate, policy)
+
+    assert comparison.reasons == expected_reasons
+    assert comparison.eligible is False
+
+
+def test_equal_average_quality_passes_minimum_with_zero_costs() -> None:
+    comparison = compare_evaluations(
+        _numeric_batch("v1", qualities=(0.1, 0.2)),
+        _numeric_batch("v2", qualities=(0.15, 0.15)),
+        _eligible_policy(minimum_candidate_accepted_quality=0.15),
+    )
+    assert comparison.baseline.mean_accepted_quality == 0.15
+    assert comparison.candidate.mean_accepted_quality == 0.15
+    assert comparison.eligible
+    assert comparison.reasons == ()
+
+
+def test_rounded_equal_quality_still_checks_minimum_and_regression() -> None:
+    comparison = compare_evaluations(
+        _numeric_batch("v1", qualities=(1.0, 1.0)),
+        _numeric_batch("v2", qualities=(1.0, 0.9999999999999999)),
+        _eligible_policy(minimum_candidate_accepted_quality=1.0),
+    )
+    assert comparison.reasons == (
+        "candidate_quality_regression",
+        "candidate_quality_below_minimum",
+    )
+
+
+def test_mean_latency_of_large_finite_values_remains_finite() -> None:
+    comparison = compare_evaluations(
+        _numeric_batch("v1", latency_ms=1e308),
+        _numeric_batch("v2", latency_ms=1e308),
+        _eligible_policy(),
+    )
+    assert comparison.baseline.mean_latency_ms == 1e308
+    assert comparison.candidate.mean_latency_ms == 1e308

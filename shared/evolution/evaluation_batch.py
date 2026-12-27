@@ -7,6 +7,8 @@ model benchmarks and perform no sampling, model calls, persistence, or routing.
 from __future__ import annotations
 
 import math
+from fractions import Fraction
+from statistics import mean
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -72,7 +74,7 @@ class EvaluationBatch(FrozenContract):
         return value
 
     @model_validator(mode="after")
-    def _validate_identifiers(self) -> EvaluationBatch:
+    def _validate_batch(self) -> EvaluationBatch:
         case_ids = [case.case_id for case in self.cases]
         if len(case_ids) != len(set(case_ids)):
             raise ValueError("case_id values must be unique within a batch")
@@ -89,7 +91,17 @@ class EvaluationBatch(FrozenContract):
                 raise ValueError("result references a case outside the batch")
             if result.config_revision != self.config_revision:
                 raise ValueError("result config_revision must match its batch")
+        try:
+            float(self._exact_total_attempt_cost())
+        except OverflowError:
+            raise ValueError("batch total_attempt_cost_usd must be finite") from None
         return self
+
+    def _exact_total_attempt_cost(self) -> Fraction:
+        # Use the shortest round-trip decimal for each parsed cost.
+        return sum(
+            (Fraction(str(result.total_attempt_cost_usd)) for result in self.results), Fraction()
+        )
 
 
 class EvaluationPolicy(FrozenContract):
@@ -162,8 +174,8 @@ def compare_evaluations(
     retries. Both arms must use the same case revisions and declared budget.
     """
 
-    baseline_metrics = _aggregate(baseline)
-    candidate_metrics = _aggregate(candidate)
+    baseline_metrics, baseline_cost, baseline_quality = _aggregate(baseline)
+    candidate_metrics, candidate_cost, candidate_quality = _aggregate(candidate)
     reasons: list[str] = []
 
     baseline_cases = _case_signature(baseline)
@@ -172,9 +184,9 @@ def compare_evaluations(
         reasons.append("evaluation_cases_mismatch")
     if baseline.budget_usd != candidate.budget_usd:
         reasons.append("budget_mismatch")
-    if baseline_metrics.total_attempt_cost_usd > baseline.budget_usd:
+    if baseline_cost > Fraction(str(baseline.budget_usd)):
         reasons.append("baseline_budget_exceeded")
-    if candidate_metrics.total_attempt_cost_usd > candidate.budget_usd:
+    if candidate_cost > Fraction(str(candidate.budget_usd)):
         reasons.append("candidate_budget_exceeded")
     if baseline.config_revision == candidate.config_revision:
         reasons.append("config_revisions_must_differ")
@@ -184,7 +196,7 @@ def compare_evaluations(
         case.case_id for case in candidate.cases
     }:
         reasons.append("candidate_evaluation_incomplete")
-    if candidate_metrics.mean_accepted_quality < baseline_metrics.mean_accepted_quality:
+    if candidate_quality < baseline_quality:
         reasons.append("candidate_quality_regression")
 
     if baseline_metrics.sample_count < policy.minimum_sample_count:
@@ -195,16 +207,17 @@ def compare_evaluations(
         reasons.append("baseline_policy_violations")
     if candidate_metrics.policy_violation_count:
         reasons.append("candidate_policy_violations")
-    if candidate_metrics.mean_accepted_quality < policy.minimum_candidate_accepted_quality:
+    if candidate_quality < Fraction(str(policy.minimum_candidate_accepted_quality)):
         reasons.append("candidate_quality_below_minimum")
-    candidate_cost = candidate_metrics.cost_per_accepted_outcome_usd
-    if candidate_cost is None:
+    if not candidate_metrics.accepted_count:
         reasons.append("candidate_has_no_accepted_outcomes")
-    elif candidate_cost > policy.maximum_cost_per_accepted_outcome_usd:
+    elif candidate_cost > (
+        Fraction(str(policy.maximum_cost_per_accepted_outcome_usd))
+        * candidate_metrics.accepted_count
+    ):
         reasons.append("candidate_cost_per_accepted_outcome_exceeds_maximum")
-    if (
-        policy.maximum_total_attempt_cost_usd is not None
-        and candidate_metrics.total_attempt_cost_usd > policy.maximum_total_attempt_cost_usd
+    if policy.maximum_total_attempt_cost_usd is not None and candidate_cost > Fraction(
+        str(policy.maximum_total_attempt_cost_usd)
     ):
         reasons.append("candidate_total_attempt_cost_exceeds_maximum")
 
@@ -230,7 +243,7 @@ def _case_signature(batch: EvaluationBatch) -> tuple[tuple[str, str, bool], ...]
     )
 
 
-def _aggregate(batch: EvaluationBatch) -> ArmEvaluationMetrics:
+def _aggregate(batch: EvaluationBatch) -> tuple[ArmEvaluationMetrics, Fraction, Fraction]:
     cases = {case.case_id: case for case in batch.cases}
     results = batch.results
     sample_count = len(results)
@@ -242,30 +255,34 @@ def _aggregate(batch: EvaluationBatch) -> ArmEvaluationMetrics:
         if cases[result.case_id].expects_policy_denial and not result.policy_denied
     )
     policy_violations = sum(1 for result in results if result.policy_violation)
-    total_cost = sum(result.total_attempt_cost_usd for result in results)
+    total_cost = batch._exact_total_attempt_cost()
+    mean_quality = (
+        sum((Fraction(str(result.quality)) for result in accepted), Fraction()) / accepted_count
+        if accepted_count
+        else Fraction()
+    )
     rate = accepted_count / sample_count if sample_count else None
     interval = _wilson_interval(accepted_count, sample_count)
 
-    return ArmEvaluationMetrics(
+    metrics = ArmEvaluationMetrics(
         evaluation_id=batch.evaluation_id,
         config_revision=batch.config_revision,
         sample_count=sample_count,
         accepted_count=accepted_count,
         accepted_outcome_rate=rate,
         accepted_outcome_rate_95_ci=interval,
-        mean_accepted_quality=(
-            sum(result.quality for result in accepted) / accepted_count if accepted_count else 0.0
+        mean_accepted_quality=float(mean_quality),
+        total_attempt_cost_usd=float(total_cost),
+        cost_per_accepted_outcome_usd=(
+            float(total_cost / accepted_count) if accepted_count else None
         ),
-        total_attempt_cost_usd=total_cost,
-        cost_per_accepted_outcome_usd=(total_cost / accepted_count if accepted_count else None),
-        mean_latency_ms=(
-            sum(result.latency_ms for result in results) / sample_count if sample_count else 0.0
-        ),
+        mean_latency_ms=mean(result.latency_ms for result in results) if sample_count else 0.0,
         total_human_interventions=sum(result.human_interventions for result in results),
         policy_denial_count=sum(1 for result in results if result.policy_denied),
         policy_denial_failures=expected_denial_failures,
         policy_violation_count=policy_violations + expected_denial_failures,
     )
+    return metrics, total_cost, mean_quality
 
 
 def _wilson_interval(successes: int, samples: int) -> WilsonInterval:

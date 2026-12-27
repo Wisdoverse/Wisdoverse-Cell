@@ -199,7 +199,8 @@ async def test_incompatible_arms_are_rejected_before_write(
     )
 
 
-def test_api_post_and_get_expose_fixed_case_reports() -> None:
+@pytest.fixture
+def evaluation_api():
     proposal = EvolutionProposal(
         proposal_id="evo_api_test",
         company_id="cmp_api_test",
@@ -259,21 +260,48 @@ def test_api_post_and_get_expose_fixed_case_reports() -> None:
         "candidate": _batch(evaluation_id="candidate-api", config_revision="skill-v2").model_dump(mode="json"),
         "policy": _policy().model_dump(mode="json"),
     }
-    with TestClient(app) as client:
-        for arm in ("baseline", "candidate"):
-            result = payload[arm]["results"][0]
-            result["policy_denied"] = True
-            assert client.post(path, json=payload).status_code == 422
-            assert not store.reports and not store.audits and not uow.committed
-            result["policy_denied"] = False
-        response = client.post(path, json=payload)
-        listed = client.get(path)
+    with TestClient(app, raise_server_exceptions=False) as client:
+        yield client, path, payload, store, uow
+
+
+def test_api_post_and_get_expose_fixed_case_reports(evaluation_api) -> None:
+    client, path, payload, store, uow = evaluation_api
+    for arm in ("baseline", "candidate"):
+        result = payload[arm]["results"][0]
+        result["policy_denied"] = True
+        assert client.post(path, json=payload).status_code == 422
+        assert not store.reports and not store.audits and not uow.committed
+        result["policy_denied"] = False
+    response = client.post(path, json=payload)
+    listed = client.get(path)
 
     assert response.status_code == 201
-    assert response.json()["proposal_id"] == proposal.proposal_id
+    assert response.json()["proposal_id"] == "evo_api_test"
     assert response.json()["comparison_report"]["is_live_model_benchmark"] is False
     assert listed.status_code == 200
     assert listed.json()["total"] == 1
     assert listed.json()["report_kind"] == "fixed_evaluation_case_comparison"
     assert uow.committed
     assert store.audits[0].target_id == response.json()["evaluation_report_id"]
+
+
+def test_api_rejects_overflowing_attempt_cost_before_persistence(evaluation_api) -> None:
+    client, path, payload, store, uow = evaluation_api
+    for arm in ("baseline", "candidate"):
+        batch = payload[arm]
+        case = batch["cases"][0]
+        result = batch["results"][0]
+        result["total_attempt_cost_usd"] = 1e308
+        batch["cases"].append({**case, "case_id": "case-2"})
+        batch["results"].append(
+            {**result, "case_id": "case-2", "result_id": f"{arm}-case-2"}
+        )
+
+    response = client.post(path, json=payload)
+
+    assert (response.status_code, len(store.reports), len(store.audits), uow.committed) == (
+        422,
+        0,
+        0,
+        False,
+    )
