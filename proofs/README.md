@@ -14,13 +14,19 @@ Declare public theorems at the start of a line inside the matching `Cell` namesp
 |---|---|---|
 | [Review](Review.lean) | Terminal states and event bounds over finite command lists. Replay rechecks the same evidence as an open review. | Approval, agent run and QA decisions, plus 80 executor review decisions. |
 | [Delivery](Delivery.lean) | Audit and receipt IDs agree on the first valid commit. Receipt stability, reported batch counts and cancellation. A retained native key grants dispatch at most once. Typed roster bounds precede authorization. A Feishu success requires HTTP 2xx and platform code zero. | SQLite checks eight publication sequences and 16 audit retries across validation, commit and rollback. Feishu receipt checks cover 78 SDK response shapes. |
-| [Evidence](Evidence.lean) | Scope, local writes, order and the 100-row limit. A newer visible run displaces earlier runs in preordered input. | SQLite autoflush, foreign companies and sibling runs. Six closure checks vary run timestamps and IDs. |
+| [Evidence](Evidence.lean) | Scope, local writes, order and the 100-row limit. Newer visible runs displace earlier runs. A stale receipt blocks guarded completion. | SQLite checks page scope, six run orderings, five receipt changes or retained values and twelve closure decisions. |
 | [Evaluation](Evaluation.lean) | Rational costs, quality, policy flags and trace ownership after input validation. Grouped decimal totals and cap preservation over finite reservation histories. Retained attempt IDs admit at most once. | Both stamp modes across 16 combinations of top-level and nested ownership claims. SQLite grouped charges, exact limits, outstanding holds, denials, and repeat attempts. |
 | [Heartbeat](Heartbeat.lean) | Integer slot containment and key equality for positive intervals. | Signed UTC offsets around three interval boundaries. |
 | [Transcript](Transcript.lean) | Incremental byte removal agrees with full rescans. Trimming retains a suffix after leading orphan removal. | Eight JSON byte limits with multibyte content and tool messages. |
 
 ## Counterexamples and assumptions
 
+- Two reviews of the same artifact can produce different receipts.
+  Once receipt A is replaced or cleared, a guarded close with A preserves completion status and adds no closure audit.
+  This holds for every finite review history that never writes A again.
+  Omitting the guard or silently substituting B can close the work under B.
+  The model assumes a valid completion transition, one scoped work item and no active lease.
+  The [closure checks](../docs/evidence/roadmap-engineering-baseline-2026-12-01.md#closing-work-after-a-replacement-review) cover database locks and browser behavior separately.
 - A Feishu response can report code zero with HTTP 500. The model rejects this pair.
   Missing and non-integer fields map to `none`. Python checks this mapping against the [SDK adapter](../shared/integrations/feishu/client.py).
 - A failed event copy once completed a QA run without emitting its event.

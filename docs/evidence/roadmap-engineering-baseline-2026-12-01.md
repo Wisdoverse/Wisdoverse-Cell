@@ -326,7 +326,7 @@ These finite checks cover one chat turn and two-event publication histories. The
 
 ### Check the public inventory
 
-The [repair map](historical-fixes.tsv) records 200 behaviors across 138 revisions through #623 at `665f5903d4b4e43c8b924bbd6c9dee994ff6083c`.
+The [repair map](historical-fixes.tsv) records 202 behaviors across 138 revisions through #623 at `665f5903d4b4e43c8b924bbd6c9dee994ff6083c`.
 The full history contains 489 non-merge commits. Of those, 93 subjects start with `fix` or `bugfix` followed by `(`, `:` or `!`, ignoring case.
 Every matching commit has a row. The other 45 mapped revisions cover selected changes with different titles.
 
@@ -339,7 +339,7 @@ The map cannot establish how many defects went unreported or whether every impli
 | `example` | 113 | Selected inputs, including parameterized examples. |
 | `enumeration` | 44 | Finite combinations, generated histories or comparisons with an independent model. |
 | `schedule` | 33 | Specified interleavings, interruptions or competing writes. |
-| `proof` | 2 | A named Lean theorem within the stated model. |
+| `proof` | 4 | A named Lean theorem within the stated model. |
 | `static` | 7 | A configuration, lockfile, checker or fixture path. |
 | `retired` | 1 | The Go gateway was removed. Its replacement cannot verify the old dependency update. |
 
@@ -1118,7 +1118,18 @@ Each committed review updates the pointer. Each rollback leaves it unchanged.
 Induction over earlier reviews gives the last committed pointer at lock acquisition.
 The lock prevents a competing review from replacing it before completion.
 A mismatch fails before transition or replay. A match still requires valid evidence.
-This argument excludes omitted preconditions, older servers and writes outside the transactional protocol.
+This transaction argument assumes a supplied precondition, the current server and writes through the same protocol.
+
+The [Lean model](../../proofs/Evidence.lean) starts after a review replaces or clears receipt A.
+It covers every finite sequence of writes, removals and retained values that never writes A again.
+A close guarded by A returns `acceptance_changed`, preserves completion status and adds no closure audit.
+If the caller omits A or substitutes B, a valid close can record B.
+
+The [SQLite comparison](../../tests/lean_conformance.py) checks five pointer observations and twelve close decisions against the model.
+It reads the stored status, the two distinct receipt IDs for one artifact and the audit details.
+Cases include rollback, rejection, a newer run and replay after successful closure.
+The model assumes serialized updates, a valid transition and no active lease.
+Its evidence failure covers `accepted_artifact_required`. Database isolation and the browser require separate checks.
 
 Eight local checks preloaded the original row and waited for PostgreSQL to confirm the close request was blocked.
 They crossed both review verdicts, commit or rollback and the original or replacement ID.
