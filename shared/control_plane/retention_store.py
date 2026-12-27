@@ -99,6 +99,27 @@ class SqlAlchemyRetentionStore:
         )
         outbox_count = 0
         if not command.dry_run:
+            if candidates:
+                removed = await self._session.execute(
+                    delete(ControlPlaneEventOutboxTable).where(
+                        ControlPlaneEventOutboxTable.correlation_id.in_(
+                            [row.audit_event_id for row in candidates]
+                        ),
+                        ControlPlaneEventOutboxTable.status == "published",
+                    )
+                )
+                outbox_count = type_cast(CursorResult[Any], removed).rowcount
+            existing_tombstone_ids: set[str] = set()
+            if knowledge:
+                existing_tombstone_ids = set(
+                    await self._session.scalars(
+                        select(KnowledgeTombstoneTable.knowledge_id).where(
+                            KnowledgeTombstoneTable.knowledge_id.in_(
+                                [row.knowledge_id for row in knowledge]
+                            )
+                        )
+                    )
+                )
             for row in candidates:
                 record = audit_event_record(row)
                 compact = record.model_dump(
@@ -124,19 +145,9 @@ class SqlAlchemyRetentionStore:
                         purged_at=now,
                     )
                 )
-                removed = await self._session.execute(
-                    delete(ControlPlaneEventOutboxTable).where(
-                        ControlPlaneEventOutboxTable.correlation_id == row.audit_event_id,
-                        ControlPlaneEventOutboxTable.status == "published",
-                    )
-                )
-                outbox_count += type_cast(CursorResult[Any], removed).rowcount
                 await self._session.delete(row)
             for knowledge_row in knowledge:
-                if (
-                    await self._session.get(KnowledgeTombstoneTable, knowledge_row.knowledge_id)
-                    is None
-                ):
+                if knowledge_row.knowledge_id not in existing_tombstone_ids:
                     self._session.add(
                         KnowledgeTombstoneTable(
                             knowledge_id=knowledge_row.knowledge_id,
