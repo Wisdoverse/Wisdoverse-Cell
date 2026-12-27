@@ -795,7 +795,10 @@ def test_user_interaction_webhook_delegates_intake_to_core_use_case() -> None:
     assert "FeishuWebhookIntakeUseCase" in api_source
     assert "_webhook_intake.extract_message_event(body)" in api_source
     assert "_webhook_intake.extract_text(incoming)" in api_source
-    assert "_webhook_intake.resolve_user_name(" in api_source
+    assert "incoming.is_private_user_message" in api_source
+    assert "resolve_user_name(" not in api_source
+    assert "get_user_info(" not in api_source
+    assert "raw_message" not in api_source
     assert "import hashlib" not in api_source
     assert 'message.get("message_type"' not in api_source
     assert "sender_id" not in api_source

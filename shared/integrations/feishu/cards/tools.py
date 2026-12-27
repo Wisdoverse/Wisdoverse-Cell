@@ -14,6 +14,8 @@ def _build_confirmation_card(builder: CardBuilder) -> dict[str, Any] | None:
         return None
     return card
 
+_MAX_REPLY_BYTES = 4096
+
 
 class FeishuToolCardRenderer:
     """Render tool confirmation cards using Feishu's interactive-card schema."""
@@ -173,11 +175,8 @@ class FeishuToolCardRenderer:
         return CardBuilder().set_header(title, template="grey").add_markdown(text).build()
 
     def build_ai_reply_card(self, *, reply: str, elapsed: float) -> dict[str, Any]:
-        return (
-            CardBuilder()
-            .set_header("🤖 项目经理", template="blue")
-            .add_markdown(reply)
-            .add_divider()
-            .add_note(f"⏱ {elapsed:.1f}s · AI 生成，仅供参考 · Wisdoverse Cell")
-            .build()
-        )
+        encoded = reply[:_MAX_REPLY_BYTES].encode("utf-8")
+        text = encoded[:_MAX_REPLY_BYTES].decode("utf-8", errors="ignore")
+        builder = CardBuilder().set_header("🤖 项目经理", template="blue").add_plain_text(text)
+        builder.config["enable_forward"] = False
+        return builder.build()

@@ -77,6 +77,10 @@ PYTEST_PUBLIC_PATHS = \
 	agents/requirement_manager/tests/test_requirement_mutation_api.py \
 	agents/requirement_manager/tests/unit/test_request_use_cases.py \
 	services/orchestration/coordinator/tests/unit/test_agent_compat.py \
+	services/gateways/user_interaction/tests/unit/test_chat_agent_client.py \
+	services/gateways/user_interaction/tests/unit/test_webhook.py \
+	services/gateways/user_interaction/tests/unit/test_webhook_intake.py \
+	services/gateways/user_interaction/tests/unit/test_webhook_processing.py \
 	agents/requirement_manager/tests/integrations/feishu \
 	shared/integrations/feishu/tests \
 	shared/integrations/wecom/tests \

@@ -7,6 +7,23 @@ chat-domain requests to the `chat-agent` runtime.
 Runtime ID: `user-interaction-gateway`.
 See [`docs/architecture/module-boundaries.md`](../../../docs/architecture/module-boundaries.md) §2.7.
 
+## Optional Python callback
+
+The standard deployment uses the Rust gateway.
+Use one ingress per Feishu application.
+The [compatibility route](api/webhook.py) accepts signed private text from a human sender.
+It requires readable event fields and ignores encrypted callback envelopes.
+It ignores group traffic, commands, approval callbacks and bot messages.
+It skips profile lookups and reactions.
+
+The gateway sends normalized messages to the configured Chat Agent over HTTP.
+Only that destination receives both service keys.
+The gateway sends at most one non-forwardable plain text card per claim.
+The card contains up to 4,096 UTF-8 bytes of reply text.
+An empty reply or failed delivery produces no fallback message.
+
+Follow the [callback recovery procedure](../../../docs/runbooks/product-governance.md#operate-the-python-feishu-callback) before switching ingress.
+
 ## Bounded Context
 
 | Field | Value |
