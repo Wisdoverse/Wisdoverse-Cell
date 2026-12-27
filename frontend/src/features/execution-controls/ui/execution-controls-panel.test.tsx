@@ -66,7 +66,7 @@ describe("ExecutionRecoveryPanel", () => {
     mutate.mockClear();
     props.onRefresh.mockClear();
     useUnresolvedExecutions.mockReset().mockReturnValue({ data: page, isLoading: false, mutate });
-    api.recoverAbandonedExecution.mockReset().mockResolvedValue({ run_id: lease.run_id, state: "recovered", handoff: "queued" });
+    api.recoverAbandonedExecution.mockReset().mockResolvedValue({ run_id: lease.run_id, state: "failed", handoff: "operator_reviewed_retry" });
   });
 
   it("pages on demand and clears the review when paging or closing", () => {
@@ -124,11 +124,23 @@ describe("ExecutionRecoveryPanel", () => {
     expect(screen.getByText(/recoveryCompleted/)).toBeVisible();
   });
 
-  it.each(["denied", "unmatched receipt"])("requires a fresh confirmation after %s", async (failure) => {
-    if (failure === "denied") {
+  it.each([
+    ["denied", { denied: true }],
+    ["unmatched receipt", { run_id: "another-run" }],
+    ["wrong state", { state: "recovered" }],
+    ["wrong handoff", { handoff: "queued" }],
+    ["missing state", { state: undefined }],
+    ["missing handoff", { handoff: undefined }],
+  ] as const)("requires a fresh confirmation after %s", async (failure, receiptOverrides) => {
+    if ("denied" in receiptOverrides) {
       api.recoverAbandonedExecution.mockRejectedValueOnce(new ApiClientError(403, "private detail"));
     } else {
-      api.recoverAbandonedExecution.mockResolvedValueOnce({ run_id: "another-run", state: "failed", handoff: "operator_reviewed_retry" });
+      api.recoverAbandonedExecution.mockResolvedValueOnce({
+        run_id: lease.run_id,
+        state: "failed",
+        handoff: "operator_reviewed_retry",
+        ...receiptOverrides,
+      });
     }
     render(<ExecutionRecoveryPanel {...props} />);
     fireEvent.click(button("viewRecovery"));
@@ -138,9 +150,12 @@ describe("ExecutionRecoveryPanel", () => {
     fireEvent.click(button("recover"));
     expect(await screen.findByRole("alert")).toHaveTextContent("recoveryFailed");
     expect(screen.queryByText(/private detail|recoveryCompleted/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(screen.getByText(lease.run_id, { exact: true })).toBeVisible();
     expect(reviewed()).not.toBeChecked();
     expect(button("recover")).toBeDisabled();
     expect(api.recoverAbandonedExecution).toHaveBeenCalledOnce();
+    expect(mutate).not.toHaveBeenCalled();
     expect(props.onRefresh).not.toHaveBeenCalled();
   });
 
