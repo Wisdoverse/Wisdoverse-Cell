@@ -68,6 +68,31 @@ def _run(
     )
 
 
+def _lease(
+    key: str, now: datetime, *, state: str = "succeeded", company: str = COMPANY,
+) -> ExecutionLeaseTable:
+    return ExecutionLeaseTable(
+        execution_id=f"exec-{key}", company_id=company, resource_id=f"work:{key}",
+        intent_hash=f"intent-{key}", run_id=f"run-{key}", owner_id="owner", state=state,
+        control_action="resume", expires_at=now + timedelta(minutes=1), created_at=now,
+    )
+
+
+def _reservation(key: str, budget: str, amount: float, now: datetime) -> ExecutionReservationTable:
+    return ExecutionReservationTable(
+        execution_id=f"exec-{key}", budget_id=budget, amount_usd=amount,
+        state="settled", created_at=now,
+    )
+
+
+def _pending_approval(created_at: datetime) -> ApprovalRequestTable:
+    return ApprovalRequestTable(
+        approval_id="approval-old", company_id=COMPANY, category="technical", status="pending",
+        requested_by="operator", source_agent_id="agent-test", proposed_action="review",
+        reason="risk", risk="risk", rollback_note="rollback", created_at=created_at,
+    )
+
+
 async def _add_company(session: AsyncSession, company_id: str) -> None:
     session.add(CompanyContextTable(company_id=company_id, name=company_id))
     await session.flush()
@@ -220,30 +245,15 @@ async def test_full_cost_includes_failed_attempts_and_deduplicates_policy_charge
                 period="daily",
                 limit_usd=100,
             ),
-            ExecutionLeaseTable(
-                execution_id="exec-success",
-                company_id=COMPANY,
-                resource_id="work:work-success",
-                intent_hash="intent",
-                run_id="run-success",
-                owner_id="owner",
-                state="succeeded",
-                control_action="resume",
-                expires_at=now,
-                created_at=now - timedelta(minutes=9),
+            BudgetPolicyTable(
+                budget_id="budget-foreign", company_id=OTHER_COMPANY, scope="company",
+                period="daily", limit_usd=100,
             ),
-            ExecutionLeaseTable(
-                execution_id="exec-failed",
-                company_id=COMPANY,
-                resource_id="work:failed",
-                intent_hash="intent-failed",
-                run_id="run-failed",
-                owner_id="owner",
-                state="failed",
-                control_action="resume",
-                expires_at=now,
-                created_at=now - timedelta(minutes=2),
-            ),
+            _lease("success", now - timedelta(minutes=9)),
+            _lease("failed", now - timedelta(minutes=2), state="failed"),
+            _lease("unestimated", now, state="running"),
+            _lease("zero", now),
+            _lease("foreign", now, company=OTHER_COMPANY),
         ]
     )
     await cost_session.flush()
@@ -276,34 +286,12 @@ async def test_full_cost_includes_failed_attempts_and_deduplicates_policy_charge
                 "rejected",
                 now,
             ),
-            ExecutionReservationTable(
-                execution_id="exec-success",
-                budget_id="budget-one",
-                amount_usd=10,
-                state="settled",
-                created_at=now,
-            ),
-            ExecutionReservationTable(
-                execution_id="exec-success",
-                budget_id="budget-two",
-                amount_usd=10,
-                state="settled",
-                created_at=now,
-            ),
-            ExecutionReservationTable(
-                execution_id="exec-failed",
-                budget_id="budget-one",
-                amount_usd=4,
-                state="settled",
-                created_at=now,
-            ),
-            ExecutionReservationTable(
-                execution_id="exec-failed",
-                budget_id="budget-two",
-                amount_usd=4,
-                state="settled",
-                created_at=now,
-            ),
+            _reservation("success", "budget-one", 10, now),
+            _reservation("success", "budget-two", 10, now),
+            _reservation("failed", "budget-one", 4, now),
+            _reservation("failed", "budget-two", 4, now),
+            _reservation("zero", "budget-one", 0, now),
+            _reservation("foreign", "budget-foreign", 100, now),
             # One charge recorded against overlapping budget policies is counted once.
             BudgetUsageTable(
                 usage_id="usage-success-one",
@@ -359,6 +347,9 @@ async def test_full_cost_includes_failed_attempts_and_deduplicates_policy_charge
     assert metrics["queue_delay"]["source"].startswith("work_item.created_at")
     assert metrics["costs"]["accepted_outcome_count"] == 1
     assert metrics["costs"]["estimated_ceiling_usd_per_accepted_outcome"] == 14
+    assert metrics["costs"]["estimated_ceiling_usd_total"] == 14
+    assert metrics["costs"]["estimated_execution_count"] == 3
+    assert metrics["costs"]["unestimated_execution_count"] == 1
     assert metrics["costs"]["deduplicated_budget_usage_usd_total"] == 3
     assert metrics["costs"]["failed_run_reported_cost_usd"] == 2
     assert metrics["costs"]["failed_run_budget_charges_usd"] == 2
@@ -442,7 +433,7 @@ async def test_distinct_usage_rows_with_same_trace_are_both_counted(
 
 
 @pytest.mark.asyncio
-async def test_postgres_cost_snapshot_excludes_mid_read_ceiling_charge(
+async def test_postgres_metrics_keep_related_values_consistent_during_commits(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     now = datetime(2025, 1, 1, 12, tzinfo=UTC)
@@ -452,9 +443,11 @@ async def test_postgres_cost_snapshot_excludes_mid_read_ceiling_charge(
         factory() as writer,
     ):
         await _add_company(writer, COMPANY)
+        run = _run(COMPANY, "run-a", now - timedelta(minutes=1), cost=0, status="running")
+        run.completed_at = None
         writer.add_all(
             [
-                _run(COMPANY, "run-failed", now - timedelta(minutes=1), cost=0, status="failed"),
+                run,
                 BudgetPolicyTable(
                     budget_id="budget-a",
                     company_id=COMPANY,
@@ -465,37 +458,45 @@ async def test_postgres_cost_snapshot_excludes_mid_read_ceiling_charge(
             ]
         )
         await writer.commit()
-        writer.add(
-            BudgetUsageTable(
-                usage_id="usage-a",
-                company_id=COMPANY,
-                budget_id="budget-a",
-                cost_usd=0.125,
-                model="m",
-                run_id="run-failed",
-                metadata_json={"charged_ceiling": True},
-                created_at=now,
-            )
-        )
 
-        charge_committed = False
+        pending = {AgentRunTable, ApprovalRequestTable, ExecutionReservationTable, BudgetUsageTable}
 
-        def commit_after_first_usage_read(query):
+        async def change(table):
+            if table is AgentRunTable:
+                run.status = "failed"
+                run.error_category = "process_failed"
+                run.completed_at = now
+            elif table is ApprovalRequestTable:
+                writer.add(_pending_approval(now - timedelta(seconds=30)))
+            elif table is ExecutionReservationTable:
+                writer.add(_lease("a", now, state="failed"))
+                await writer.flush()
+                writer.add(_reservation("a", "budget-a", 0.125, now))
+            else:
+                writer.add(BudgetUsageTable(
+                    usage_id="usage-a", company_id=COMPANY, budget_id="budget-a",
+                    cost_usd=0.125, model="m", run_id=run.run_id,
+                    metadata_json={"charged_ceiling": True}, created_at=now,
+                ))
+            await writer.commit()
+
+        def commit_after_first_read(query):
             async def wrapped(statement, *args, **kwargs):
-                nonlocal charge_committed
                 result = await query(statement, *args, **kwargs)
-                if not charge_committed and BudgetUsageTable.__tablename__ in str(statement):
-                    await writer.commit()
-                    charge_committed = True
+                sql = str(statement)
+                for table in tuple(pending):
+                    if table.__tablename__ in sql:
+                        await change(table)
+                        pending.remove(table)
                 return result
 
             return wrapped
 
-        monkeypatch.setattr(reader, "scalar", commit_after_first_usage_read(reader.scalar))
-        monkeypatch.setattr(reader, "execute", commit_after_first_usage_read(reader.execute))
+        monkeypatch.setattr(reader, "scalar", commit_after_first_read(reader.scalar))
+        monkeypatch.setattr(reader, "execute", commit_after_first_read(reader.execute))
         store = SqlAlchemyOperatingMetricsStore(reader)
         first = await store.get_metrics(COMPANY, now=now)
-        assert charge_committed, "The first metrics read must query budget usage"
+        assert not pending
         second = await store.get_metrics(COMPANY, now=now)
 
         for metrics, cost, metered in ((first, 0, 0), (second, 0.125, 1)):
@@ -508,8 +509,26 @@ async def test_postgres_cost_snapshot_excludes_mid_read_ceiling_charge(
                 "budget_usage_run_coverage": metered,
                 "run_cost_coverage": 0,
                 "unmetered_run_count": 1 - metered,
+                "estimated_ceiling_usd_total": cost,
+                "estimated_execution_count": metered,
+                "unestimated_execution_count": 0,
             }
             assert {field: metrics["costs"][field] for field in expected} == expected
+
+        assert first["runs"] == {
+            "total": 1,
+            "by_status": {"running": 1},
+            "success_rate": None,
+            "adapter_errors": 0,
+        }
+        assert second["runs"] == {
+            "total": 1,
+            "by_status": {"failed": 1},
+            "success_rate": 0,
+            "adapter_errors": 1,
+        }
+        assert first["approvals"] == {"pending": 0, "oldest_pending_age_seconds": None}
+        assert second["approvals"] == {"pending": 1, "oldest_pending_age_seconds": 30}
 
 
 @pytest.mark.asyncio
@@ -520,19 +539,7 @@ async def test_metrics_include_old_approval_and_unresolved_delivery_ages(
     await _add_company(db_session, COMPANY)
     db_session.add_all(
         [
-            ApprovalRequestTable(
-                approval_id="approval-old",
-                company_id=COMPANY,
-                category="technical",
-                status="pending",
-                requested_by="operator",
-                source_agent_id="agent-test",
-                proposed_action="review",
-                reason="risk",
-                risk="risk",
-                rollback_note="rollback",
-                created_at=now - timedelta(hours=2),
-            ),
+            _pending_approval(now - timedelta(hours=2)),
             ExecutionLeaseTable(
                 execution_id="exec-old",
                 company_id=COMPANY,

@@ -337,6 +337,8 @@ The [replay checks](../../tests/control_plane/test_api.py) verify one failed att
 
 The [cost snapshot](../evidence/control-plane-command-connections.md#operating-metrics-and-concurrent-charges) reads run costs, usage and coverage together.
 The [database tests](../../tests/control_plane/test_operating_metrics.py) distinguish a zero charge from missing usage and retain unmatched charges.
+The [metrics guide](../runbooks/control-plane-metrics.md#read-related-values-together) identifies which values share a query.
+PostgreSQL tests commit changes while reading run failures, pending approvals, estimates and charges.
 
 The [budget event tests](../../tests/control_plane/test_event_outbox_store.py) validate staged policy and usage snapshots against the v1 contracts.
 The [event catalog](../guides/event-catalog.md#budget-event-snapshots) describes pending records and separate usage notifications.
