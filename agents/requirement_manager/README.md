@@ -54,6 +54,10 @@ Requirement Manager uses explicit UoW-backed consistency scopes:
 
 Vector indexing and notifications are post-commit side effects.
 
+`GET /api/v1/questions/open` copies the seven response fields before the read transaction rolls back.
+The [HTTP regression](tests/test_requirement_mutation_api.py) checks an empty list and an ordered list that excludes answered questions.
+The response stays readable after the database session closes.
+
 ## Context-Map Relationships
 
 Per [`module-boundaries.md`](../../docs/architecture/module-boundaries.md) §2.2:

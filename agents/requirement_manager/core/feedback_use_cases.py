@@ -8,6 +8,7 @@ from .requirement_mutation_workflow import (
     RequirementMutationSideEffectPublisher,
     RequirementMutationWorkflow,
 )
+from .requirement_queries import OpenQuestionView
 from .unit_of_work_ports import RequirementUnitOfWorkFactory
 
 
@@ -95,9 +96,10 @@ class RequirementFeedbackUseCase:
 
         return result.entity
 
-    async def list_open_questions(self) -> list[object]:
+    async def list_open_questions(self) -> list[OpenQuestionView]:
         async with self._uow_factory() as uow:
-            return await uow.questions.list_open()
+            rows = await uow.questions.list_open()
+            return [OpenQuestionView.from_row(row) for row in rows]
 
     async def batch_confirm_requirements(
         self,
