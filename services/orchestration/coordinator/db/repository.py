@@ -1,54 +1,9 @@
 """Coordinator repository adapters."""
 
-import inspect
-
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
-
-from shared.infra.outbox import outbox_event_fields, outbox_failure_update, outbox_publish_update
-from shared.schemas.event import Event
+from shared.infra.outbox import SqlAlchemyOutboxRepository
 
 from .event_outbox import CoordinatorEventOutbox
 
 
-class CoordinatorEventOutboxRepository:
-    """Coordinator integration-event outbox data access."""
-
-    def __init__(self, session: AsyncSession):
-        self.session = session
-
-    async def add(self, event: Event) -> CoordinatorEventOutbox:
-        """Store an integration event in the local outbox."""
-        row = CoordinatorEventOutbox(
-            **outbox_event_fields(event),
-            status="pending",
-            attempts=0,
-        )
-        add_result = self.session.add(row)
-        if inspect.isawaitable(add_result):
-            await add_result
-        flush_result = self.session.flush()
-        if inspect.isawaitable(flush_result):
-            await flush_result
-        return row
-
-    async def list_pending(self, limit: int = 100) -> list[CoordinatorEventOutbox]:
-        """List pending events for retry dispatch."""
-        result = await self.session.execute(
-            select(CoordinatorEventOutbox)
-            .where(CoordinatorEventOutbox.status == "pending")
-            .order_by(
-                CoordinatorEventOutbox.created_at,
-                CoordinatorEventOutbox.event_id,
-            )
-            .limit(limit)
-        )
-        return list(result.scalars().all())
-
-    async def mark_published(self, event_id: str) -> None:
-        """Mark an outbox row as published."""
-        await self.session.execute(outbox_publish_update(CoordinatorEventOutbox, event_id))
-
-    async def mark_failed(self, event_id: str, error: str) -> None:
-        """Record a publish failure without removing the pending event."""
-        await self.session.execute(outbox_failure_update(CoordinatorEventOutbox, event_id, error))
+class CoordinatorEventOutboxRepository(SqlAlchemyOutboxRepository[CoordinatorEventOutbox]):
+    model = CoordinatorEventOutbox

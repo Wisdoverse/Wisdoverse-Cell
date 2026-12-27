@@ -4,12 +4,12 @@ import asyncio
 import json
 import os
 from contextlib import nullcontext
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import make_url, select, text
+from sqlalchemy import make_url, select, text, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.schema import CreateSchema, DropSchema
 
@@ -127,8 +127,14 @@ async def test_published_outbox_is_terminal(model, repository, outbox_sessions, 
             )
 
     async with outbox_sessions() as session:
-        await repository(session).add(subject)
-        assert await session.scalar(select(model.event_id)) == event_id
+        staged = await repository(session).add(subject)
+        with session.no_autoflush:
+            persisted = await session.get(model, event_id, populate_existing=True)
+        assert persisted is not None
+        if model in (ControlPlaneEventOutboxTable, IdentityEventOutbox):
+            assert staged is None
+        else:
+            assert staged is persisted
         await session.rollback()
     assert await snapshot() == ({}, [])
 
@@ -171,11 +177,28 @@ async def test_published_outbox_is_terminal(model, repository, outbox_sessions, 
     assert rows == expected
 
     async with outbox_sessions() as session:
+        outbox = repository(session)
+        subject_created_at = rows[event_id]["created_at"]
+        for offset in (-1, 0, 1):
+            await session.execute(
+                update(model)
+                .where(model.event_id == sibling_id)
+                .values(created_at=subject_created_at + timedelta(seconds=offset))
+            )
+            ordered_ids = [sibling_id, event_id] if offset <= 0 else [event_id, sibling_id]
+            for limit in range(3):
+                pending = await outbox.list_pending(limit=limit)
+                assert [row.event_id for row in pending] == ordered_ids[:limit]
+        await session.rollback()
+    assert await snapshot() == (expected, pending_ids)
+
+    async with outbox_sessions() as session:
         await repository(session).mark_failed(event_id, "rolled back failure")
         await session.rollback()
     assert await snapshot() == (expected, pending_ids)
 
-    for attempts, error in enumerate(("first failure", "retry failed " * 100), start=1):
+    errors = ("first failure", "retry failed " * 100, *("失" * size for size in (999, 1000, 1001)))
+    for attempts, error in enumerate(errors, start=1):
         async with outbox_sessions.begin() as session:
             await repository(session).mark_failed(event_id, error)
         expected[event_id].update(attempts=attempts, last_error=error[:1000])
@@ -192,7 +215,7 @@ async def test_published_outbox_is_terminal(model, repository, outbox_sessions, 
     published_at = rows[event_id]["published_at"]
     assert isinstance(published_at, datetime)
     expected[event_id].update(
-        status="published", attempts=3, last_error=None, published_at=published_at
+        status="published", attempts=len(errors) + 1, last_error=None, published_at=published_at
     )
     assert (rows, pending) == (expected, [sibling_id])
 

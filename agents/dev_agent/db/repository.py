@@ -1,5 +1,4 @@
 """Repository layer for dev_agent."""
-import inspect
 import json
 from datetime import UTC, datetime, timedelta
 
@@ -9,8 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.core.identifiers import DevTaskId, WorkPackageId
 from shared.core.ids import generate_id
-from shared.infra.outbox import outbox_event_fields, outbox_failure_update, outbox_publish_update
-from shared.schemas.event import Event
+from shared.infra.outbox import SqlAlchemyOutboxRepository
 from shared.utils.logger import get_logger
 
 from ..core.domain.lifecycle.task_lifecycle import (
@@ -311,41 +309,5 @@ class DevWorkflowLogRepository:
         return first
 
 
-class DevEventOutboxRepository:
-    """Dev integration-event outbox data access."""
-
-    def __init__(self, session: AsyncSession):
-        self.session = session
-
-    async def add(self, event: Event) -> DevAgentEventOutbox:
-        """Store an integration event in the local transaction outbox."""
-        row = DevAgentEventOutbox(
-            **outbox_event_fields(event),
-            status="pending",
-            attempts=0,
-        )
-        add_result = self.session.add(row)
-        if inspect.isawaitable(add_result):
-            await add_result
-        flush_result = self.session.flush()
-        if inspect.isawaitable(flush_result):
-            await flush_result
-        return row
-
-    async def list_pending(self, limit: int = 100) -> list[DevAgentEventOutbox]:
-        """List pending events for retry dispatch."""
-        result = await self.session.execute(
-            select(DevAgentEventOutbox)
-            .where(DevAgentEventOutbox.status == "pending")
-            .order_by(DevAgentEventOutbox.created_at, DevAgentEventOutbox.event_id)
-            .limit(limit)
-        )
-        return list(result.scalars().all())
-
-    async def mark_published(self, event_id: str) -> None:
-        """Mark an outbox row as published."""
-        await self.session.execute(outbox_publish_update(DevAgentEventOutbox, event_id))
-
-    async def mark_failed(self, event_id: str, error: str) -> None:
-        """Record a publish failure without removing the pending event."""
-        await self.session.execute(outbox_failure_update(DevAgentEventOutbox, event_id, error))
+class DevEventOutboxRepository(SqlAlchemyOutboxRepository[DevAgentEventOutbox]):
+    model = DevAgentEventOutbox

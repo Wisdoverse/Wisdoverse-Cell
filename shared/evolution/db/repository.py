@@ -8,8 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.config import settings
 from shared.evolution.domain import EvolutionExperiment as EvolutionExperimentAggregate
-from shared.infra.outbox import outbox_event_fields, outbox_failure_update, outbox_publish_update
-from shared.schemas.event import Event
+from shared.infra.outbox import SqlAlchemyOutboxRepository
 
 from ..release_contract import skill_config_hash
 from .release_tables import EvolutionSkillRelease
@@ -511,40 +510,5 @@ class EvolutionRepository:
         await self.session.flush()
 
 
-class EvolutionEventOutboxRepository:
-    """Evolution integration-event outbox data access."""
-
-    def __init__(self, session: AsyncSession):
-        self.session = session
-
-    async def add(self, event: Event) -> EvolutionEventOutbox:
-        """Store an integration event in the local transaction outbox."""
-        row = EvolutionEventOutbox(
-            **outbox_event_fields(event),
-            status="pending",
-            attempts=0,
-        )
-        await _maybe_await(self.session.add(row))
-        await _maybe_await(self.session.flush())
-        return row
-
-    async def list_pending(self, limit: int = 100) -> list[EvolutionEventOutbox]:
-        """List pending events for retry dispatch."""
-        result = await self.session.execute(
-            select(EvolutionEventOutbox)
-            .where(EvolutionEventOutbox.status == "pending")
-            .order_by(
-                EvolutionEventOutbox.created_at,
-                EvolutionEventOutbox.event_id,
-            )
-            .limit(limit)
-        )
-        return list(result.scalars().all())
-
-    async def mark_published(self, event_id: str) -> None:
-        """Mark an outbox row as published."""
-        await self.session.execute(outbox_publish_update(EvolutionEventOutbox, event_id))
-
-    async def mark_failed(self, event_id: str, error: str) -> None:
-        """Record a publish failure without removing the pending event."""
-        await self.session.execute(outbox_failure_update(EvolutionEventOutbox, event_id, error))
+class EvolutionEventOutboxRepository(SqlAlchemyOutboxRepository[EvolutionEventOutbox]):
+    model = EvolutionEventOutbox

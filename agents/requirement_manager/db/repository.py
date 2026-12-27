@@ -3,7 +3,6 @@ Repository data-access layer.
 """
 from __future__ import annotations
 
-import inspect
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Optional
 
@@ -20,9 +19,8 @@ from shared.core.identifiers import (
     OpenQuestionId,
     RequirementId,
 )
-from shared.infra.outbox import outbox_event_fields, outbox_failure_update, outbox_publish_update
+from shared.infra.outbox import SqlAlchemyOutboxRepository
 from shared.observability.privacy import hash_identifier
-from shared.schemas.event import Event
 from shared.utils.logger import get_logger
 
 from ..core.domain.lifecycle.requirement_lifecycle import (
@@ -424,42 +422,8 @@ class QuestionRepository:
         return question
 
 
-class RequirementEventOutboxRepository:
-    """Requirement integration-event outbox data access."""
-
-    def __init__(self, session: AsyncSession):
-        self.session = session
-
-    async def add(self, event: Event) -> RequirementEventOutbox:
-        """Store an integration event in the local transaction outbox."""
-        row = RequirementEventOutbox(
-            **outbox_event_fields(event),
-            status="pending",
-            attempts=0,
-        )
-        self.session.add(row)
-        result = self.session.flush()
-        if inspect.isawaitable(result):
-            await result
-        return row
-
-    async def list_pending(self, limit: int = 100) -> list[RequirementEventOutbox]:
-        """List pending events for retry dispatch."""
-        result = await self.session.execute(
-            select(RequirementEventOutbox)
-            .where(RequirementEventOutbox.status == "pending")
-            .order_by(RequirementEventOutbox.created_at, RequirementEventOutbox.event_id)
-            .limit(limit)
-        )
-        return list(result.scalars().all())
-
-    async def mark_published(self, event_id: str) -> None:
-        """Mark an outbox row as published."""
-        await self.session.execute(outbox_publish_update(RequirementEventOutbox, event_id))
-
-    async def mark_failed(self, event_id: str, error: str) -> None:
-        """Record a publish failure without removing the pending event."""
-        await self.session.execute(outbox_failure_update(RequirementEventOutbox, event_id, error))
+class RequirementEventOutboxRepository(SqlAlchemyOutboxRepository[RequirementEventOutbox]):
+    model = RequirementEventOutbox
 
 
 class LLMUsageRepository:
