@@ -13,6 +13,7 @@ from shared.control_plane.domain_event_audit import (
 )
 from shared.control_plane.models import Artifact, ArtifactType
 from shared.control_plane.run_evidence_ports import ControlPlaneRunEvidenceStore
+from shared.core.identifiers import CompanyId
 from shared.core.ids import IDPrefix, generate_id
 
 
@@ -46,21 +47,7 @@ async def create_run_evidence_artifact(
     generated_by: str = "control_plane",
     artifact_id: str | None = None,
 ) -> Artifact:
-    approvals = await repo.list_approvals(
-        company_id=company_id,
-        run_id=run_id,
-        limit=100,
-    )
-    budget_usage = await repo.list_budget_usage(
-        company_id=company_id,
-        run_id=run_id,
-        limit=100,
-    )
-    audit_events = await repo.list_audit_events(
-        company_id=company_id,
-        run_id=run_id,
-        limit=100,
-    )
+    ids = await repo.list_run_evidence_ids(company_id=CompanyId(company_id), run_id=run_id)
     evidence = {
         "schema_version": "1.0",
         "run_id": run_id,
@@ -88,9 +75,9 @@ async def create_run_evidence_artifact(
                 if event.get("event_type")
             ],
         },
-        "approvals": [row.approval_id for row in approvals],
-        "budget_usage": [row.usage_id for row in budget_usage],
-        "audit_events": [row.audit_event_id for row in audit_events],
+        "approvals": ids.approvals,
+        "budget_usage": ids.budget_usage,
+        "audit_events": ids.audit_events,
         "output_summary": output_summary,
         "error_category": error_category,
         "error_message": error_message,
