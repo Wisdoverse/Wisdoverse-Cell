@@ -25,7 +25,7 @@ export function AnswerForm({ questionId, onSuccess }: AnswerFormProps) {
 
     setLoading(true);
     try {
-      await answerQuestion(questionId, answer.trim());
+      await answerQuestion(questionId, answer.trim(), "user");
       toast.success(t("answerSuccess"));
       setAnswer("");
       onSuccess();
