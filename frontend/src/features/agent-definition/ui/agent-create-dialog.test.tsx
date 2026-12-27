@@ -1,8 +1,8 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent, { PointerEventsCheckLevel } from "@testing-library/user-event";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { AgentCreateDialog } from "./agent-create-dialog";
+import { AgentCreateDialog } from "./agent-definition-dialog";
 
 beforeAll(() => {
   Element.prototype.scrollIntoView = Element.prototype.scrollIntoView ?? (() => {});
@@ -23,7 +23,7 @@ describe("AgentCreateDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "createAgent" }));
     expect(screen.getByText("operatorBasics")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "showAdvanced" })).toBeInTheDocument();
-    await user.click(screen.getAllByRole("combobox")[0]);
+    await user.click(screen.getByRole("combobox", { name: "roleTemplate" }));
     await user.click(await screen.findByRole("option", { name: "CTO" }));
     fireEvent.click(screen.getByRole("button", { name: "showAdvanced" }));
 
@@ -68,4 +68,39 @@ describe("AgentCreateDialog", () => {
       escalation_policy: { approval_required: true },
     });
   }, 45_000);
+
+  it("keeps a custom ID in a canceled draft and resets it after creation", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({}));
+    vi.stubGlobal("fetch", fetchMock);
+    const onCreated = vi.fn();
+    render(<AgentCreateDialog availableAgents={[]} onCreated={onCreated} />);
+    const open = () => fireEvent.click(screen.getByRole("button", { name: "createAgent" }));
+
+    open();
+    fireEvent.change(screen.getByLabelText("agentName"), { target: { value: "Initial name" } });
+    fireEvent.click(screen.getByRole("button", { name: "showAdvanced" }));
+    const agentId = screen.getByLabelText("agentId");
+    expect(agentId).toHaveValue("initial-name");
+    fireEvent.change(agentId, { target: { value: "CUSTOM_ID" } });
+    fireEvent.change(screen.getByLabelText("agentName"), { target: { value: "New name" } });
+    expect(agentId).toHaveValue("custom_id");
+    fireEvent.change(screen.getByLabelText("maxCostLabel"), { target: { value: "0" } });
+    fireEvent.click(screen.getByRole("button", { name: "cancel" }));
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    open();
+    expect(screen.getByLabelText("agentName")).toHaveValue("New name");
+    expect(screen.getByLabelText("agentId")).toHaveValue("custom_id");
+    fireEvent.click(screen.getByRole("button", { name: "save" }));
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({
+      agent_id: "custom_id",
+      display_name: "New name",
+    });
+    await waitFor(() => expect(onCreated).toHaveBeenCalledOnce());
+
+    open();
+    expect(screen.getByLabelText("agentName")).toHaveValue("");
+    expect(screen.getByRole("button", { name: "save" })).toBeDisabled();
+  });
 });

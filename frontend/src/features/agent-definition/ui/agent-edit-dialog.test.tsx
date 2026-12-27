@@ -3,7 +3,7 @@ import userEvent, { PointerEventsCheckLevel } from "@testing-library/user-event"
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { ControlPlaneAgentDefinition } from "@/entities/agent";
-import { AgentEditDialog } from "./agent-edit-dialog";
+import { AgentEditDialog } from "./agent-definition-dialog";
 
 beforeAll(() => {
   Element.prototype.scrollIntoView = Element.prototype.scrollIntoView ?? (() => {});
@@ -113,12 +113,13 @@ describe("AgentEditDialog", () => {
     await user.click(screen.getByRole("button", { name: "editAgent" }));
     expect(screen.getByText("operatorBasics")).toBeInTheDocument();
     expect(screen.getByLabelText("capabilities")).toHaveValue("architecture");
-    expect(screen.getAllByRole("combobox")[0]).toHaveTextContent("agentRoles.cto");
+    expect(screen.getByRole("combobox", { name: "role" })).toHaveTextContent("agentRoles.cto");
     expect(screen.queryByLabelText("customRoleValue")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "showAdvanced" }));
 
     expect(screen.getByLabelText("agentName")).toHaveValue("CTO");
     expect(screen.getByLabelText("agentId")).toHaveValue("cto");
+    expect(screen.getByLabelText("agentId")).toBeDisabled();
     expect(screen.getByLabelText("titleField")).toHaveValue("Chief Technology Officer");
     expect(screen.getByLabelText("baseUrl")).toHaveValue("https://agents.internal");
     expect(document.getElementById("agent-execution-permissions")).toHaveValue("");
@@ -148,7 +149,7 @@ describe("AgentEditDialog", () => {
 
     await user.click(screen.getByRole("button", { name: "editAgent" }));
 
-    const roleSelect = screen.getAllByRole("combobox")[0];
+    const roleSelect = screen.getByRole("combobox", { name: "role" });
     expect(roleSelect).toHaveTextContent("agentRoles.project-management-agent");
 
     await user.click(roleSelect);
@@ -219,7 +220,7 @@ describe("AgentEditDialog", () => {
 
     await user.click(screen.getByRole("button", { name: "editAgent" }));
     await user.click(screen.getByRole("button", { name: "showAdvanced" }));
-    await user.click(screen.getAllByRole("combobox").at(-1)!);
+    await user.click(screen.getByRole("combobox", { name: "adapterType" }));
     await user.click(await screen.findByRole("option", { name: "adapterTypeOptions.http" }));
     expect(screen.getByLabelText("command")).toHaveValue("");
     expect(screen.getByLabelText("workingDirectory")).toHaveValue("");

@@ -1,17 +1,19 @@
 "use client";
 
 import { FormEvent, useMemo, useState, type ReactNode } from "react";
-import { Loader2, Pencil, Save, Settings2 } from "lucide-react";
+import { Loader2, Pencil, Save, Settings2, UserPlus } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
 
 import {
   AGENT_ROLE_OPTIONS,
   buildAgentAdapterConfig,
+  createControlPlaneAgent,
   DOMAIN_LIST,
   getAgentRoleOption,
   getControlPlaneAgent,
   isValidHeartbeatInterval,
+  ORGANIZATION_ROLE_TEMPLATES,
   readAgentAdapterFields,
   updateControlPlaneAgent,
   type AgentDomain,
@@ -38,6 +40,11 @@ import { Label } from "@/shared/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/shared/ui/select";
 import { Textarea } from "@/shared/ui/textarea";
 
+interface AgentCreateDialogProps {
+  availableAgents: AgentMeta[];
+  onCreated?: () => void;
+}
+
 interface AgentEditDialogProps {
   agent: ControlPlaneAgentDefinition;
   availableAgents: AgentMeta[];
@@ -54,6 +61,18 @@ const AGENT_KIND_OPTIONS = [
 
 const INTERACTION_MODE_OPTIONS = ["direct", "routed", "internal", "none"] as const;
 const ADAPTER_TYPES = ["builtin", "codex_local", "claude_local", "process", "http"] as const;
+const CONTEXT_SOURCE_OPTIONS = [
+  "control_plane",
+  "feishu",
+  "openproject",
+  "gitlab",
+  "agentforge",
+  "event_bus",
+  "scratchpad",
+] as const;
+
+const CUSTOM_TEMPLATE_VALUE = "custom";
+
 const CUSTOM_ROLE_VALUE = "__custom_role__";
 const ROLE_OPTION_IDS: ReadonlySet<string> = new Set(AGENT_ROLE_OPTIONS.map((option) => option.id));
 
@@ -81,6 +100,21 @@ function FieldNote({ children }: { children: ReactNode }) {
   return <p className="text-muted-foreground text-xs leading-5">{children}</p>;
 }
 
+function defaultInteractionMode(agentKind: AgentKind): AgentInteractionMode {
+  if (agentKind === "organization_role") return "routed";
+  if (agentKind === "integration_gateway") return "direct";
+  return "internal";
+}
+
+function slugify(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64);
+}
+
 function lines(values: string[]): string {
   return values.join("\n");
 }
@@ -101,8 +135,34 @@ function shouldUseSuggestedTitle(currentTitle: string, currentRole: string) {
   return !currentTitle.trim() || currentTitle === currentRoleOption?.title;
 }
 
-function formFromAgent(agent: ControlPlaneAgentDefinition) {
+function createForm() {
   return {
+    roleTemplate: CUSTOM_TEMPLATE_VALUE,
+    agentId: "",
+    displayName: "",
+    agentKind: "organization_role" as AgentKind,
+    interactionMode: "routed" as AgentInteractionMode,
+    role: "engineer",
+    title: "",
+    domain: "engineering" as AgentDomain,
+    reportsTo: "none",
+    adapterType: "http",
+    permissions: "",
+    ...readAgentAdapterFields(),
+    path: "/agent/request",
+    approvalRequired: false,
+    contextSources: "control_plane",
+    capabilities: "",
+    responsibilities: "",
+    subscribedEvents: "",
+    publishedEvents: "",
+  };
+}
+
+function formFromAgent(agent: ControlPlaneAgentDefinition): ReturnType<typeof createForm> {
+  return {
+    roleTemplate: CUSTOM_TEMPLATE_VALUE,
+    agentId: agent.agent_id,
     displayName: agent.display_name,
     agentKind: agent.agent_kind,
     interactionMode: agent.interaction_mode,
@@ -122,19 +182,37 @@ function formFromAgent(agent: ControlPlaneAgentDefinition) {
   };
 }
 
-export function AgentEditDialog({ agent, availableAgents, onUpdated }: AgentEditDialogProps) {
+export function AgentCreateDialog(props: AgentCreateDialogProps) {
+  return <AgentDefinitionDialog mode="create" {...props} />;
+}
+
+export function AgentEditDialog(props: AgentEditDialogProps) {
+  return <AgentDefinitionDialog mode="edit" {...props} />;
+}
+
+type AgentDefinitionDialogProps =
+  | (AgentCreateDialogProps & { mode: "create" })
+  | (AgentEditDialogProps & { mode: "edit" });
+
+function AgentDefinitionDialog(props: AgentDefinitionDialogProps) {
+  const { availableAgents } = props;
+  const agent = props.mode === "edit" ? props.agent : undefined;
+  const editing = props.mode === "edit";
+  const agentId = agent?.agent_id;
+  const fieldId = (name: string) => `${editing ? "edit-" : ""}agent-${name}`;
   const t = useTranslations("agents");
   const td = useTranslations("agentDetail");
   const tc = useTranslations("common");
   const [open, setOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [agentIdTouched, setAgentIdTouched] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [conflicted, setConflicted] = useState(false);
   const [snapshot, setSnapshot] = useState(agent);
-  const [form, setForm] = useState(() => formFromAgent(agent));
+  const [form, setForm] = useState(() => agent ? formFromAgent(agent) : createForm());
 
   function handleOpenChange(nextOpen: boolean) {
-    if (nextOpen) {
+    if (nextOpen && agent) {
       setSnapshot(agent);
       setForm(formFromAgent(agent));
       setAdvancedOpen(false);
@@ -146,17 +224,49 @@ export function AgentEditDialog({ agent, availableAgents, onUpdated }: AgentEdit
   const managerOptions = useMemo(
     () =>
       availableAgents
-        .filter((item) => item.id !== agent.agent_id)
+        .filter((item) => item.id !== agentId)
         .sort((a, b) => a.name.localeCompare(b.name)),
-    [agent.agent_id, availableAgents],
+    [agentId, availableAgents],
   );
-  const selectedRoleValue = roleSelectValue(form.role);
-  const canSubmit = Boolean(form.displayName.trim() && form.role.trim());
+  const selectedRoleValue = editing ? roleSelectValue(form.role) : form.role;
+  const canSubmit = Boolean(form.displayName.trim() && (editing ? form.role.trim() : form.agentId.trim()));
+
+  function selectRoleTemplate(roleTemplate: string) {
+    const template = ORGANIZATION_ROLE_TEMPLATES.find(
+      (item) => item.agentId === roleTemplate,
+    );
+    if (!template) {
+      setForm((current) => ({
+        ...current,
+        roleTemplate: CUSTOM_TEMPLATE_VALUE,
+      }));
+      return;
+    }
+    setForm((current) => ({
+      ...current,
+      roleTemplate,
+      agentId: template.agentId,
+      displayName: template.displayName,
+      agentKind: template.agentKind,
+      interactionMode: template.interactionMode,
+      role: template.role,
+      title: template.title,
+      domain: template.domain,
+      reportsTo: "none",
+      adapterType: current.adapterType || "http",
+      contextSources: "control_plane",
+      subscribedEvents: "",
+      publishedEvents: "",
+    }));
+    setAgentIdTouched(true);
+  }
 
   function changeAdapterType(adapterType: string) {
     setForm((current) => ({
       ...current,
-      ...readAgentAdapterFields(adapterType === snapshot.adapter_type ? snapshot.adapter_config : {}),
+      ...(snapshot ? readAgentAdapterFields(
+        adapterType === snapshot.adapter_type ? snapshot.adapter_config : {},
+      ) : {}),
       adapterType,
       maxCostUsd: current.maxCostUsd,
       heartbeatEnabled: current.heartbeatEnabled,
@@ -165,6 +275,7 @@ export function AgentEditDialog({ agent, availableAgents, onUpdated }: AgentEdit
   }
 
   async function reloadDefinition() {
+    if (!snapshot) return;
     setSubmitting(true);
     try {
       const current = await getControlPlaneAgent(snapshot.agent_id, snapshot.company_id);
@@ -180,21 +291,14 @@ export function AgentEditDialog({ agent, availableAgents, onUpdated }: AgentEdit
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (conflicted || submitting) return;
+    if (editing && (conflicted || submitting)) return;
     if (form.heartbeatEnabled && !isValidHeartbeatInterval(form.heartbeatIntervalSeconds)) {
       setAdvancedOpen(true);
       return;
     }
     setSubmitting(true);
-    const approvalPolicy = { ...snapshot.escalation_policy };
-    if (form.approvalRequired !== (approvalPolicy.approval_required === true)) {
-      approvalPolicy.approval_required = form.approvalRequired;
-    }
-
     try {
-      const updated = await updateControlPlaneAgent(snapshot.agent_id, {
-        company_id: snapshot.company_id,
-        agent_id: snapshot.agent_id,
+      const fields = {
         display_name: form.displayName,
         agent_kind: form.agentKind,
         interaction_mode: form.interactionMode,
@@ -205,25 +309,49 @@ export function AgentEditDialog({ agent, availableAgents, onUpdated }: AgentEdit
         adapter_type: form.adapterType,
         adapter_config: buildAgentAdapterConfig(
           form,
-          form.adapterType === snapshot.adapter_type ? snapshot.adapter_config : undefined,
+          snapshot && form.adapterType === snapshot.adapter_type ? snapshot.adapter_config : undefined,
         ),
         permissions: parseLines(form.permissions),
-        escalation_policy: approvalPolicy,
-        budget_policy_id: snapshot.budget_policy_id,
         context_sources: parseLines(form.contextSources),
         capabilities: parseLines(form.capabilities),
         responsibilities: parseLines(form.responsibilities),
         subscribed_events: parseLines(form.subscribedEvents),
         published_events: parseLines(form.publishedEvents),
         created_by: "frontend",
-        metadata: snapshot.metadata,
-        expected_updated_at: snapshot.updated_at,
-      });
-      toast.success(td("agentUpdateSuccess"));
-      setOpen(false);
-      onUpdated?.(updated);
+      };
+
+      if (props.mode === "edit" && snapshot) {
+        const approvalPolicy = { ...snapshot.escalation_policy };
+        if (form.approvalRequired !== (approvalPolicy.approval_required === true)) {
+          approvalPolicy.approval_required = form.approvalRequired;
+        }
+        const updated = await updateControlPlaneAgent(snapshot.agent_id, {
+          ...fields,
+          company_id: snapshot.company_id,
+          agent_id: snapshot.agent_id,
+          escalation_policy: approvalPolicy,
+          budget_policy_id: snapshot.budget_policy_id,
+          metadata: snapshot.metadata,
+          expected_updated_at: snapshot.updated_at,
+        });
+        toast.success(td("agentUpdateSuccess"));
+        setOpen(false);
+        props.onUpdated?.(updated);
+      } else if (props.mode === "create") {
+        await createControlPlaneAgent({
+          ...fields,
+          agent_id: form.agentId,
+          escalation_policy: form.approvalRequired ? { approval_required: true } : undefined,
+        });
+        toast.success(t("createSuccess"));
+        setOpen(false);
+        setForm(createForm());
+        setAgentIdTouched(false);
+        setAdvancedOpen(false);
+        props.onCreated?.();
+      }
     } catch (error) {
-      if (error instanceof ApiClientError && error.status === 409 && error.detail === "agent_role_changed") {
+      if (editing && error instanceof ApiClientError && error.status === 409 && error.detail === "agent_role_changed") {
         setConflicted(true);
       } else {
         toast.error(tc("error"));
@@ -233,18 +361,41 @@ export function AgentEditDialog({ agent, availableAgents, onUpdated }: AgentEdit
     }
   }
 
+  const titleField = (
+    <div className="space-y-2">
+      <Label htmlFor={fieldId("title")}>{t("titleField")}</Label>
+      <Input
+        id={fieldId("title")}
+        value={form.title}
+        onChange={(event) =>
+          setForm((current) => ({
+            ...current,
+            title: event.target.value,
+          }))
+        }
+      />
+    </div>
+  );
+
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogTrigger asChild>
-        <Button type="button" variant="outline">
-          <Pencil />
-          {td("editAgent")}
-        </Button>
+        {editing ? (
+          <Button type="button" variant="outline">
+            <Pencil />
+            {td("editAgent")}
+          </Button>
+        ) : (
+          <Button>
+            <UserPlus />
+            {t("createAgent")}
+          </Button>
+        )}
       </DialogTrigger>
       <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-3xl">
         <DialogHeader>
-          <DialogTitle>{td("editAgent")}</DialogTitle>
-          <DialogDescription>{td("editAgentDescription")}</DialogDescription>
+          <DialogTitle>{editing ? td("editAgent") : t("createAgent")}</DialogTitle>
+          <DialogDescription>{editing ? td("editAgentDescription") : t("createAgentDescription")}</DialogDescription>
         </DialogHeader>
 
         <form className="space-y-5" onSubmit={onSubmit}>
@@ -257,22 +408,50 @@ export function AgentEditDialog({ agent, availableAgents, onUpdated }: AgentEdit
             </div>
           )}
           <FormSection title={t("operatorBasics")} description={t("operatorBasicsDescription")}>
+            {!editing && (
+              <div className="space-y-2 md:col-span-2">
+                <Label htmlFor={fieldId("role-template")}>{t("roleTemplate")}</Label>
+                <Select
+                  value={form.roleTemplate}
+                  onValueChange={selectRoleTemplate}
+                >
+                  <SelectTrigger id={fieldId("role-template")} className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={CUSTOM_TEMPLATE_VALUE}>{t("customRole")}</SelectItem>
+                    {ORGANIZATION_ROLE_TEMPLATES.map((template) => (
+                      <SelectItem key={template.agentId} value={template.agentId}>
+                        {template.displayName}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <FieldNote>{t("roleTemplateHelp")}</FieldNote>
+              </div>
+            )}
             <div className="space-y-2">
-              <Label htmlFor="edit-agent-name">{t("agentName")}</Label>
+              <Label htmlFor={fieldId("name")}>{t("agentName")}</Label>
               <Input
-                id="edit-agent-name"
+                id={fieldId("name")}
                 value={form.displayName}
-                onChange={(event) =>
+                onChange={(event) => {
+                  const displayName = event.target.value;
                   setForm((current) => ({
                     ...current,
-                    displayName: event.target.value,
-                  }))
-                }
+                    displayName,
+                    ...(editing ? {} : {
+                      roleTemplate: CUSTOM_TEMPLATE_VALUE,
+                      agentId: agentIdTouched ? current.agentId : slugify(displayName),
+                    }),
+                  }));
+                }}
                 required
               />
             </div>
+            {!editing && titleField}
             <div className="space-y-2">
-              <Label>{t("role")}</Label>
+              <Label htmlFor={fieldId("role-select")}>{t("role")}</Label>
               <Select
                 value={selectedRoleValue}
                 onValueChange={(role) => {
@@ -292,7 +471,7 @@ export function AgentEditDialog({ agent, availableAgents, onUpdated }: AgentEdit
                   }));
                 }}
               >
-                <SelectTrigger className="w-full">
+                <SelectTrigger id={fieldId("role-select")} className="w-full">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -301,14 +480,14 @@ export function AgentEditDialog({ agent, availableAgents, onUpdated }: AgentEdit
                       {t(`agentRoles.${role.id}`)}
                     </SelectItem>
                   ))}
-                  <SelectItem value={CUSTOM_ROLE_VALUE}>{t("customRole")}</SelectItem>
+                  {editing && <SelectItem value={CUSTOM_ROLE_VALUE}>{t("customRole")}</SelectItem>}
                 </SelectContent>
               </Select>
-              {selectedRoleValue === CUSTOM_ROLE_VALUE && (
+              {editing && selectedRoleValue === CUSTOM_ROLE_VALUE && (
                 <div className="space-y-2">
-                  <Label htmlFor="edit-agent-role">{t("customRoleValue")}</Label>
+                  <Label htmlFor={fieldId("role")}>{t("customRoleValue")}</Label>
                   <Input
-                    id="edit-agent-role"
+                    id={fieldId("role")}
                     value={form.role}
                     onChange={(event) =>
                       setForm((current) => ({ ...current, role: event.target.value }))
@@ -319,21 +498,9 @@ export function AgentEditDialog({ agent, availableAgents, onUpdated }: AgentEdit
                 </div>
               )}
             </div>
+            {editing && titleField}
             <div className="space-y-2">
-              <Label htmlFor="edit-agent-title">{t("titleField")}</Label>
-              <Input
-                id="edit-agent-title"
-                value={form.title}
-                onChange={(event) =>
-                  setForm((current) => ({
-                    ...current,
-                    title: event.target.value,
-                  }))
-                }
-              />
-            </div>
-            <div className="space-y-2">
-              <Label>{t("domain")}</Label>
+              <Label htmlFor={fieldId("domain")}>{t("domain")}</Label>
               <Select
                 value={form.domain}
                 onValueChange={(domain) =>
@@ -343,7 +510,7 @@ export function AgentEditDialog({ agent, availableAgents, onUpdated }: AgentEdit
                   }))
                 }
               >
-                <SelectTrigger className="w-full">
+                <SelectTrigger id={fieldId("domain")} className="w-full">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -356,12 +523,12 @@ export function AgentEditDialog({ agent, availableAgents, onUpdated }: AgentEdit
               </Select>
             </div>
             <div className="space-y-2 md:col-span-2">
-              <Label>{t("reportsTo")}</Label>
+              <Label htmlFor={fieldId("reports-to")}>{t("reportsTo")}</Label>
               <Select
                 value={form.reportsTo}
                 onValueChange={(reportsTo) => setForm((current) => ({ ...current, reportsTo }))}
               >
-                <SelectTrigger className="w-full">
+                <SelectTrigger id={fieldId("reports-to")} className="w-full">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -375,9 +542,9 @@ export function AgentEditDialog({ agent, availableAgents, onUpdated }: AgentEdit
               </Select>
             </div>
             <div className="space-y-2">
-              <Label htmlFor="edit-agent-capabilities">{t("capabilities")}</Label>
+              <Label htmlFor={fieldId("capabilities")}>{t("capabilities")}</Label>
               <Textarea
-                id="edit-agent-capabilities"
+                id={fieldId("capabilities")}
                 value={form.capabilities}
                 onChange={(event) =>
                   setForm((current) => ({
@@ -385,15 +552,16 @@ export function AgentEditDialog({ agent, availableAgents, onUpdated }: AgentEdit
                     capabilities: event.target.value,
                   }))
                 }
-                className="min-h-24"
+                rows={editing ? undefined : 4}
+                className={editing ? "min-h-24" : undefined}
                 placeholder={t("capabilitiesPlaceholder")}
               />
               <FieldNote>{t("onePerLine")}</FieldNote>
             </div>
             <div className="space-y-2">
-              <Label htmlFor="edit-agent-responsibilities">{t("responsibilities")}</Label>
+              <Label htmlFor={fieldId("responsibilities")}>{t("responsibilities")}</Label>
               <Textarea
-                id="edit-agent-responsibilities"
+                id={fieldId("responsibilities")}
                 value={form.responsibilities}
                 onChange={(event) =>
                   setForm((current) => ({
@@ -401,7 +569,8 @@ export function AgentEditDialog({ agent, availableAgents, onUpdated }: AgentEdit
                     responsibilities: event.target.value,
                   }))
                 }
-                className="min-h-24"
+                rows={editing ? undefined : 4}
+                className={editing ? "min-h-24" : undefined}
                 placeholder={t("responsibilitiesPlaceholder")}
               />
               <FieldNote>{t("onePerLine")}</FieldNote>
@@ -427,22 +596,40 @@ export function AgentEditDialog({ agent, availableAgents, onUpdated }: AgentEdit
               <CollapsibleContent>
                 <div className="mt-4 grid gap-4 md:grid-cols-2">
                   <div className="space-y-2">
-                    <Label htmlFor="edit-agent-id">{t("agentId")}</Label>
-                    <Input id="edit-agent-id" value={agent.agent_id} disabled />
+                    <Label htmlFor={fieldId("id")}>{t("agentId")}</Label>
+                    {editing ? (
+                      <Input id={fieldId("id")} value={agentId} disabled />
+                    ) : (
+                      <Input
+                        id={fieldId("id")}
+                        value={form.agentId}
+                        pattern="^[a-z0-9][a-z0-9._-]*$"
+                        onChange={(event) => {
+                          setAgentIdTouched(true);
+                          setForm((current) => ({
+                            ...current,
+                            roleTemplate: CUSTOM_TEMPLATE_VALUE,
+                            agentId: slugify(event.target.value),
+                          }));
+                        }}
+                      />
+                    )}
                     <FieldNote>{t("agentIdHelp")}</FieldNote>
                   </div>
                   <div className="space-y-2">
-                    <Label>{t("agentKind")}</Label>
+                    <Label htmlFor={fieldId("kind")}>{t("agentKind")}</Label>
                     <Select
                       value={form.agentKind}
-                      onValueChange={(agentKind) =>
+                      onValueChange={(agentKind) => {
+                        const nextKind = agentKind as AgentKind;
                         setForm((current) => ({
                           ...current,
-                          agentKind: agentKind as AgentKind,
-                        }))
-                      }
+                          agentKind: nextKind,
+                          interactionMode: editing ? current.interactionMode : defaultInteractionMode(nextKind),
+                        }));
+                      }}
                     >
-                      <SelectTrigger className="w-full">
+                      <SelectTrigger id={fieldId("kind")} className="w-full">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -455,7 +642,7 @@ export function AgentEditDialog({ agent, availableAgents, onUpdated }: AgentEdit
                     </Select>
                   </div>
                   <div className="space-y-2">
-                    <Label>{t("interactionMode")}</Label>
+                    <Label htmlFor={fieldId("interaction-mode")}>{t("interactionMode")}</Label>
                     <Select
                       value={form.interactionMode}
                       onValueChange={(interactionMode) =>
@@ -465,7 +652,7 @@ export function AgentEditDialog({ agent, availableAgents, onUpdated }: AgentEdit
                         }))
                       }
                     >
-                      <SelectTrigger className="w-full">
+                      <SelectTrigger id={fieldId("interaction-mode")} className="w-full">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -481,12 +668,12 @@ export function AgentEditDialog({ agent, availableAgents, onUpdated }: AgentEdit
                     </FieldNote>
                   </div>
                   <div className="space-y-2">
-                    <Label>{t("adapterType")}</Label>
+                    <Label htmlFor={fieldId("adapter-type")}>{t("adapterType")}</Label>
                     <Select
                       value={form.adapterType}
                       onValueChange={changeAdapterType}
                     >
-                      <SelectTrigger className="w-full">
+                      <SelectTrigger id={fieldId("adapter-type")} className="w-full">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -512,9 +699,9 @@ export function AgentEditDialog({ agent, availableAgents, onUpdated }: AgentEdit
                     onApprovalRequiredChange={(approvalRequired) => setForm((current) => ({ ...current, approvalRequired }))}
                   />
                   <div className="space-y-2">
-                    <Label htmlFor="edit-agent-model">{t("model")}</Label>
+                    <Label htmlFor={fieldId("model")}>{t("model")}</Label>
                     <Input
-                      id="edit-agent-model"
+                      id={fieldId("model")}
                       value={form.model}
                       onChange={(event) =>
                         setForm((current) => ({
@@ -525,9 +712,9 @@ export function AgentEditDialog({ agent, availableAgents, onUpdated }: AgentEdit
                     />
                   </div>
                   <div className="space-y-2">
-                    <Label htmlFor="edit-agent-base-url">{t("baseUrl")}</Label>
+                    <Label htmlFor={fieldId("base-url")}>{t("baseUrl")}</Label>
                     <Input
-                      id="edit-agent-base-url"
+                      id={fieldId("base-url")}
                       value={form.baseUrl}
                       onChange={(event) =>
                         setForm((current) => ({
@@ -538,9 +725,9 @@ export function AgentEditDialog({ agent, availableAgents, onUpdated }: AgentEdit
                     />
                   </div>
                   <div className="space-y-2">
-                    <Label htmlFor="edit-agent-path">{t("requestPath")}</Label>
+                    <Label htmlFor={fieldId("path")}>{t("requestPath")}</Label>
                     <Input
-                      id="edit-agent-path"
+                      id={fieldId("path")}
                       value={form.path}
                       onChange={(event) =>
                         setForm((current) => ({
@@ -551,9 +738,9 @@ export function AgentEditDialog({ agent, availableAgents, onUpdated }: AgentEdit
                     />
                   </div>
                   <div className="space-y-2">
-                    <Label htmlFor="edit-agent-cwd">{t("workingDirectory")}</Label>
+                    <Label htmlFor={fieldId("cwd")}>{t("workingDirectory")}</Label>
                     <Input
-                      id="edit-agent-cwd"
+                      id={fieldId("cwd")}
                       value={form.cwd}
                       onChange={(event) =>
                         setForm((current) => ({
@@ -564,9 +751,9 @@ export function AgentEditDialog({ agent, availableAgents, onUpdated }: AgentEdit
                     />
                   </div>
                   <div className="space-y-2 md:col-span-2">
-                    <Label htmlFor="edit-agent-command">{t("command")}</Label>
+                    <Label htmlFor={fieldId("command")}>{t("command")}</Label>
                     <Input
-                      id="edit-agent-command"
+                      id={fieldId("command")}
                       value={form.command}
                       onChange={(event) =>
                         setForm((current) => ({
@@ -577,9 +764,10 @@ export function AgentEditDialog({ agent, availableAgents, onUpdated }: AgentEdit
                     />
                   </div>
                   <div className="space-y-2">
-                    <Label htmlFor="edit-agent-context">{t("contextSources")}</Label>
+                    <Label htmlFor={editing ? fieldId("context") : fieldId("context-sources")}>{t("contextSources")}</Label>
                     <Textarea
-                      id="edit-agent-context"
+                      id={editing ? fieldId("context") : fieldId("context-sources")}
+                      placeholder={editing ? undefined : CONTEXT_SOURCE_OPTIONS.join("\n")}
                       value={form.contextSources}
                       onChange={(event) =>
                         setForm((current) => ({
@@ -587,13 +775,14 @@ export function AgentEditDialog({ agent, availableAgents, onUpdated }: AgentEdit
                           contextSources: event.target.value,
                         }))
                       }
-                      className="min-h-24 font-mono text-sm"
+                      rows={editing ? undefined : 4}
+                      className={editing ? "min-h-24 font-mono text-sm" : undefined}
                     />
                   </div>
                   <div className="space-y-2">
-                    <Label htmlFor="edit-agent-subscribed">{t("subscribedEvents")}</Label>
+                    <Label htmlFor={editing ? fieldId("subscribed") : fieldId("subscribed-events")}>{t("subscribedEvents")}</Label>
                     <Textarea
-                      id="edit-agent-subscribed"
+                      id={editing ? fieldId("subscribed") : fieldId("subscribed-events")}
                       value={form.subscribedEvents}
                       onChange={(event) =>
                         setForm((current) => ({
@@ -601,13 +790,14 @@ export function AgentEditDialog({ agent, availableAgents, onUpdated }: AgentEdit
                           subscribedEvents: event.target.value,
                         }))
                       }
-                      className="min-h-24 font-mono text-sm"
+                      rows={editing ? undefined : 4}
+                      className={editing ? "min-h-24 font-mono text-sm" : undefined}
                     />
                   </div>
                   <div className="space-y-2">
-                    <Label htmlFor="edit-agent-published">{t("publishedEvents")}</Label>
+                    <Label htmlFor={editing ? fieldId("published") : fieldId("published-events")}>{t("publishedEvents")}</Label>
                     <Textarea
-                      id="edit-agent-published"
+                      id={editing ? fieldId("published") : fieldId("published-events")}
                       value={form.publishedEvents}
                       onChange={(event) =>
                         setForm((current) => ({
@@ -615,13 +805,14 @@ export function AgentEditDialog({ agent, availableAgents, onUpdated }: AgentEdit
                           publishedEvents: event.target.value,
                         }))
                       }
-                      className="min-h-24 font-mono text-sm"
+                      rows={editing ? undefined : 4}
+                      className={editing ? "min-h-24 font-mono text-sm" : undefined}
                     />
                   </div>
                   <div className="space-y-2">
-                    <Label htmlFor="edit-agent-prompt-template">{t("promptTemplate")}</Label>
+                    <Label htmlFor={fieldId("prompt-template")}>{t("promptTemplate")}</Label>
                     <Textarea
-                      id="edit-agent-prompt-template"
+                      id={fieldId("prompt-template")}
                       value={form.promptTemplate}
                       onChange={(event) =>
                         setForm((current) => ({
@@ -629,7 +820,8 @@ export function AgentEditDialog({ agent, availableAgents, onUpdated }: AgentEdit
                           promptTemplate: event.target.value,
                         }))
                       }
-                      className="min-h-24 font-mono text-sm"
+                      rows={editing ? undefined : 4}
+                      className={editing ? "min-h-24 font-mono text-sm" : undefined}
                     />
                   </div>
                 </div>
@@ -642,8 +834,9 @@ export function AgentEditDialog({ agent, availableAgents, onUpdated }: AgentEdit
               {tc("cancel")}
             </Button>
             <Button type="submit" disabled={submitting || conflicted || !canSubmit}>
-              {submitting ? <Loader2 className="animate-spin" /> : <Save />}
-              {submitting ? td("agentUpdating") : td("saveAgent")}
+              {submitting && <Loader2 className="animate-spin" />}
+              {editing && !submitting && <Save />}
+              {editing ? td(submitting ? "agentUpdating" : "saveAgent") : tc("save")}
             </Button>
           </DialogFooter>
         </form>

@@ -119,6 +119,10 @@ Cross-slice imports must use the target slice public API, such as
 5. Place tests beside the slice they protect.
 6. Update the API docs or event catalog when a cross-boundary contract changes.
 
+The `agent-definition` feature shares form fields across the create and edit dialogs.
+The create dialog offers role templates and an editable ID.
+The edit dialog checks the definition version on save and can reload after a conflict.
+
 ## Testing and Quality Gates
 
 ESLint 10 uses the official `@eslint/compat` adapter for older Next.js plugins.
