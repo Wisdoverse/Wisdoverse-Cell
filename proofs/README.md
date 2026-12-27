@@ -12,7 +12,7 @@ Declare public theorems at the start of a line inside the matching `Cell` namesp
 
 | Model | What Lean checks | What the Python examples exercise |
 |---|---|---|
-| [Review](Review.lean) | Terminal states and event bounds over finite command lists. Evidence requirements and successful replay witnesses. | Every approval, agent run and QA command pair, including failed event preparation. |
+| [Review](Review.lean) | Terminal states and event bounds over finite command lists. Replay rechecks the same evidence as an open review. | Approval, agent run and QA decisions, plus 80 executor review decisions. |
 | [Delivery](Delivery.lean) | Receipt stability, reported batch counts and cancellation. A retained native key grants dispatch at most once. Typed roster bounds precede authorization. | All eight three-write publication and failure sequences on SQLite. |
 | [Evidence](Evidence.lean) | Scope, local writes, order and the 100-row limit. A newer visible run displaces earlier runs in preordered input. | SQLite autoflush, foreign companies and sibling runs. Six closure checks vary run timestamps and IDs. |
 | [Evaluation](Evaluation.lean) | Rational costs, quality, policy flags and trace ownership after input validation. | Both stamp modes across 16 combinations of top-level and nested ownership claims. |

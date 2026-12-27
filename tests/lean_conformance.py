@@ -13,7 +13,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from agents.chat_agent.core.domain.conversation import ConversationTranscript
 from agents.qa_agent.tests.unit import test_acceptance_run_aggregate as qa
 from shared.control_plane.domain.agent_wakeup_adapter import heartbeat_slot
+from shared.control_plane.domain.execution_policy import ExecutionDenied
+from shared.control_plane.domain.outcome_acceptance import validate_outcome
 from shared.control_plane.event_outbox_store import SqlAlchemyControlPlaneEventOutboxStore
+from shared.control_plane.models import AgentRun, AgentRunStatus, Artifact, WorkItem, WorkItemStatus
 from shared.control_plane.run_evidence_store import SqlAlchemyControlPlaneRunEvidenceStore
 from shared.control_plane.tables import (
     BudgetUsageTable,
@@ -96,6 +99,50 @@ def review_cases():
                 assert len(events) == int(inputs is not None)
                 result = f".advanced {state(run.status)} {str(bool(events)).lower()}"
             yield f"example : Cell.Review.qaDecision {state(before)} {command} = {result} := rfl"
+    yield from outcome_cases()
+
+
+def outcome_cases():
+    work = WorkItem(company_id="company", title="Review")
+    run = AgentRun(
+        company_id=work.company_id,
+        work_item_id=work.work_item_id,
+        agent_id="agent",
+        status=AgentRunStatus.SUCCEEDED,
+    )
+    artifact = Artifact(
+        company_id=work.company_id,
+        work_item_id=work.work_item_id,
+        run_id=run.run_id,
+        title="Report",
+        uri="artifact://report",
+        content_hash="digest",
+    )
+    evidence = [
+        ({}, ".absent, .absent, .absent"),
+        ({"summary": " "}, ".text false, .absent, .absent"),
+        ({"summary": "done"}, ".text true, .absent, .absent"),
+        ({"response": {"count": 0}}, ".absent, .object true, .absent"),
+        ({"artifact_references": [0, "a"]}, ".absent, .absent, .array [.other, .text true]"),
+    ]
+    for adapter, verdict, closed, replay, (fields, model) in product(
+        ("http", "process"), ("accepted", "rejected"), (True, False), (True, False), evidence
+    ):
+        work.status = WorkItemStatus.COMPLETED if closed else WorkItemStatus.BLOCKED
+        output = {"status": "ok", "adapter": adapter, "cost_is_estimate": False, **fields}
+        run.output_events = [{"payload": {"output": output}}]
+        try:
+            validate_outcome(work, run, artifact, reason="Review", verdict=verdict, replay=replay)
+        except ExecutionDenied:
+            allowed = False
+        else:
+            allowed = True
+        yield (
+            "open Cell.Review in example (proof : NativeProof) : "
+            f"outcomeAllowed ⟨.{verdict}, true, {str(closed).lower()}, {str(replay).lower()}, "
+            f"true, true, true, some ⟨true, .ok, .{adapter}, true, {model}⟩, none, proof⟩ "
+            f"= {str(allowed).lower()} := rfl"
+        )
 
 
 def heartbeat_cases():

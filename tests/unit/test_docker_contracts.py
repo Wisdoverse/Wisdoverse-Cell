@@ -157,27 +157,115 @@ def test_docker_smoke_uses_final_agents_stage(docker_smoke_services: dict) -> No
     assert build.get("target") in {None, "", final_alias}
 
 
-def test_docker_smoke_launches_requirements(docker_smoke_services: dict, tmp_path: Path) -> None:
+@pytest.fixture
+def launcher_path(tmp_path: Path) -> Path:
     entrypoint = Path("docker/agents-entrypoint.sh").resolve()
     (tmp_path / "wisdoverse-agent").symlink_to(entrypoint)
     (tmp_path / "sh").symlink_to("/bin/sh")
-    for name, script in {"alembic": "exit 0", "gunicorn": 'printf "%s\\n" "$@"'}.items():
+    for name, script in {
+        "alembic": "exit 0",
+        "gunicorn": 'printf "%s\\n" "${0##*/}" "$@"',
+        "python": 'printf "%s\\n" "${0##*/}" "$@"',
+    }.items():
         executable = tmp_path / name
         executable.write_text(f"#!/bin/sh\n{script}\n")
         executable.chmod(0o755)
+    return tmp_path
+
+
+def _gunicorn_args(app: str, port: int) -> list[str]:
+    return [
+        "gunicorn",
+        app,
+        "--worker-class",
+        "uvicorn.workers.UvicornWorker",
+        "--workers",
+        "1",
+        "--bind",
+        f"0.0.0.0:{port}",
+        "--timeout",
+        "120",
+        "--graceful-timeout",
+        "30",
+        "--keep-alive",
+        "5",
+        "--access-logfile",
+        "-",
+        "--access-logformat",
+        '%(h)s %(l)s %(u)s %(t)s "%(r)s" %(s)s %(b)s %(D)s',
+    ]
+
+
+def test_docker_smoke_launches_requirements(
+    docker_smoke_services: dict, launcher_path: Path
+) -> None:
     service = docker_smoke_services["ai-core"]
     command = service["command"]
     args = shlex.split(command) if isinstance(command, str) else command
     environment = {name: str(value) for name, value in service["environment"].items()}
     result = subprocess.run(
-        [entrypoint, *args],
-        env={**environment, "PATH": str(tmp_path)},
+        [launcher_path / "wisdoverse-agent", *args],
+        env={**environment, "PATH": str(launcher_path)},
         capture_output=True,
         text=True,
         timeout=5,
     )
     assert result.returncode == 0, result.stderr
-    assert PYTHON_RUNTIME_ROLES["ai-core"] in result.stdout.splitlines()
+    assert result.stdout.splitlines() == _gunicorn_args(PYTHON_RUNTIME_ROLES["ai-core"], 8000)
+
+
+@pytest.mark.parametrize(
+    ("role", "port"),
+    [
+        ("ai-core", 8000),
+        ("requirement-manager", 8000),
+        ("sync-module", 8010),
+        ("analysis-module", 8011),
+        ("pjm-agent", 8012),
+        ("chat-agent", 8013),
+        ("qa-agent", 8014),
+        ("dev-agent", 8015),
+        ("evolution-module", 8016),
+        ("user-interaction-gateway", 8013),
+        ("cell", None),
+    ],
+)
+@pytest.mark.parametrize("selection", ["positional", "empty-env", "env", "conflict"])
+def test_launcher_dispatches_selected_role(
+    launcher_path: Path, role: str, port: int | None, selection: str
+) -> None:
+    flags = ["--name", "runtime contract"]
+    environment = {"PATH": str(launcher_path)}
+    other_role = "sync-module" if role == "ai-core" else "ai-core"
+    role_args = {
+        "positional": [role],
+        "empty-env": [role],
+        "env": [],
+        "conflict": [other_role],
+    }[selection]
+    if selection == "empty-env":
+        environment["WISDOVERSE_AGENT"] = ""
+    if selection in {"env", "conflict"}:
+        environment["WISDOVERSE_AGENT"] = role
+
+    result = subprocess.run(
+        [launcher_path / "wisdoverse-agent", *role_args, *flags],
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+
+    if port is None:
+        expected = ["python", "/usr/local/bin/wisdoverse-cell-supervisor"]
+    else:
+        app_role = "ai-core" if role == "requirement-manager" else role
+        apps = PYTHON_RUNTIME_ROLES | PYTHON_COMPATIBILITY_ROLES
+        expected = _gunicorn_args(apps[app_role], port)
+    if selection == "conflict":
+        expected.append(other_role)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [*expected, *flags]
 
 
 def test_docker_smoke_requires_integration_services(docker_smoke_services: dict) -> None:
