@@ -1519,6 +1519,126 @@ async def test_claim_checkpoint_survives_crash_and_expiry_requires_recovery(
 
 
 @pytest.mark.asyncio
+async def test_postgres_unresolved_execution_list_is_company_scoped_and_read_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    company_id, foreign_id = "cmp_unresolved", "cmp_unresolved_foreign"
+    token_header = "X-Control-Plane-Operator-Token"
+    monkeypatch.setattr(settings, "control_plane_operators_json", json.dumps([
+        {
+            "actor_id": f"test:{scope}",
+            "token_sha256": hashlib.sha256(token.encode()).hexdigest(),
+            "companies": [company_id],
+            "scopes": [scope],
+        }
+        for token, scope in (
+            ("execution-reader", "control-plane:read"),
+            ("execution-controller", "execution:control"),
+        )
+    ]))
+    now = datetime.now(UTC).replace(microsecond=0)
+    older, tied, newer = (now - timedelta(hours=hours) for hours in (4, 3, 2))
+    expired_at, future_expiry = now - timedelta(hours=1), now + timedelta(hours=1)
+    async with _postgres_schema_factory("test_unresolved_executions") as factory:
+        async with factory() as session:
+            session.add_all(CompanyContextTable(company_id=key, name=key) for key in (company_id, foreign_id))
+            await session.flush()
+            session.add_all([
+                AgentRunTable(
+                    run_id="run-b", company_id=company_id, agent_id="local-agent",
+                    status="running", started_at=tied, input_event={"task": "synthetic input"},
+                ),
+                AgentRunTable(run_id="run-c", company_id=foreign_id, agent_id="foreign-agent"),
+            ])
+            session.add_all([
+                ExecutionLeaseTable(
+                    execution_id=f"lease-{run_id}", company_id=company, resource_id=f"work:{run_id}",
+                    run_id=run_id, state=state, created_at=created_at, expires_at=expires_at,
+                    owner_id="synthetic-owner", intent_hash="synthetic-intent",
+                )
+                for run_id, company, state, created_at, expires_at in (
+                    ("run-c", company_id, "recovery_required", tied, future_expiry),
+                    ("run-b", company_id, "running", tied, expired_at),
+                    ("run-a", company_id, "recovery_required", newer, expired_at),
+                    ("run-live", company_id, "running", older, future_expiry),
+                    ("run-failed", company_id, "failed", older, expired_at),
+                    ("run-succeeded", company_id, "succeeded", older, expired_at),
+                    ("run-foreign", foreign_id, "running", older, expired_at),
+                )
+            ])
+            await session.commit()
+
+        app = FastAPI()
+        app.include_router(create_control_plane_router(session_provider=factory))
+        path = "executions/unresolved"
+        params = {"company_id": company_id}
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test/api/v1/control-plane",
+            headers={token_header: "execution-reader"},
+        ) as client:
+            for company, token in (
+                (company_id, "execution-controller"), (foreign_id, "execution-reader"),
+            ):
+                denied = await client.get(path, params={"company_id": company}, headers={token_header: token})
+                assert denied.status_code == 403
+                assert denied.json()["detail"] == "operator_scope_denied"
+
+            response = await client.get(path, params=params)
+            assert response.status_code == 200
+            data = response.json()
+            assert set(data) == {"items", "next_cursor"}
+            assert data["next_cursor"] is None
+            items = data["items"]
+            for item, (run_id, agent_id, state, created_at, expires_at, expired) in zip(
+                items,
+                [
+                    ("run-b", "local-agent", "running", tied, expired_at, True),
+                    ("run-c", None, "recovery_required", tied, future_expiry, False),
+                    ("run-a", None, "recovery_required", newer, expired_at, True),
+                ],
+                strict=True,
+            ):
+                timestamps = {
+                    field: datetime.fromisoformat(item[field])
+                    for field in ("created_at", "expires_at")
+                }
+                assert all(stamp.utcoffset() == timedelta(0) for stamp in timestamps.values())
+                assert item | timestamps == {
+                    "run_id": run_id, "resource_id": f"work:{run_id}", "agent_id": agent_id,
+                    "state": state, "created_at": created_at, "expires_at": expires_at,
+                    "expired": expired,
+                }
+                assert item["expired"] is expired
+
+            metrics = await client.get("operating-metrics", params=params)
+            assert metrics.status_code == 200
+            assert metrics.json()["unresolved_execution_leases"]["count"] == len(items)
+
+            first = await client.get(path, params=params | {"limit": 1})
+            assert first.status_code == 200
+            assert first.json() == {"items": items[:1], "next_cursor": "run-b"}
+            async with factory() as session:
+                lease = await session.get(ExecutionLeaseTable, "lease-run-b")
+                assert lease is not None and lease.state == "running"
+                lease.state = "failed"
+                await session.commit()
+
+            next_page = await client.get(path, params=params | {"cursor": "run-b", "limit": 2})
+            assert next_page.status_code == 200
+            assert next_page.json() == {"items": items[1:], "next_cursor": None}
+            for cursor in ("run-unknown", "run-foreign"):
+                rejected = await client.get(path, params=params | {"cursor": cursor})
+                assert rejected.status_code == 400
+                assert rejected.json()["detail"] == "execution_cursor_invalid"
+            for limit in (0, 101):
+                rejected = await client.get(path, params=params | {"limit": limit})
+                assert rejected.status_code == 422
+            largest = await client.get(path, params=params | {"limit": 100})
+            assert largest.status_code == 200
+            assert largest.json() == {"items": items[1:], "next_cursor": None}
+
+
+@pytest.mark.asyncio
 async def test_postgres_claims_serialize_same_resource_in_generated_schema() -> None:
     raw_url = os.getenv("TEST_DATABASE_URL")
     if not raw_url:

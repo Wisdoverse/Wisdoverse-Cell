@@ -507,6 +507,7 @@ async def test_real_workers_hold_effect_after_api_owner_death_for_operator_recon
         runtime.api("standby-api") as (standby_url, _),
     ):
         await runtime.seed(owner_url, approval_required=False)
+        unresolved_path = "/executions/unresolved"
         async with runtime.worker(owner_url, "owner-worker"):
             async def reports() -> list[dict]:
                 return runtime.effects
@@ -542,6 +543,9 @@ async def test_real_workers_hold_effect_after_api_owner_death_for_operator_recon
                 runtime.release_response.set()
                 still_running = await runtime.get(standby_url, f"/runs/{run_id}")
                 assert still_running["status"] == "running"
+                assert await runtime.get(standby_url, unresolved_path) == {
+                    "items": [], "next_cursor": None
+                }
                 assert not await _read_list(runtime, standby_url, "/budgets/usage", "usage")
                 body = {
                     "company_id": COMPANY,
@@ -574,6 +578,14 @@ async def test_real_workers_hold_effect_after_api_owner_death_for_operator_recon
                     assert (row["status"], row["skipped_reason"], row["run_id"]) == (
                         "skipped", "execution_recovery_required", run_id
                     ), row
+                    unresolved = await runtime.get(replacement_url, unresolved_path)
+                    item, = unresolved["items"]
+                    assert unresolved["next_cursor"] is None
+                    assert item["run_id"] == run_id
+                    assert item["resource_id"] == f"agent:{ROLE}"
+                    assert item["agent_id"] == ROLE
+                    assert item["state"] == "recovery_required"
+                    assert item["expired"] is True
 
                     denied = await runtime.request(
                         replacement_url, "POST", path, token=WORKER, json=body
@@ -600,6 +612,7 @@ async def test_real_workers_hold_effect_after_api_owner_death_for_operator_recon
                         )
                         assert refused.status_code == 422, (field, value)
 
+                    assert await runtime.get(replacement_url, unresolved_path) == unresolved
                     assert (await runtime.get(replacement_url, "/operating-metrics"))[
                         "unresolved_execution_leases"
                     ]["count"] == 1
@@ -623,12 +636,37 @@ async def test_real_workers_hold_effect_after_api_owner_death_for_operator_recon
                     assert usage["metadata"]["charged_ceiling"] is True
                     metrics = await runtime.get(replacement_url, "/operating-metrics")
                     assert metrics["unresolved_execution_leases"]["count"] == 0
+                    assert await runtime.get(replacement_url, unresolved_path) == {
+                        "items": [], "next_cursor": None
+                    }
                     assert metrics["costs"]["charged_ceiling_usd_total"] == pytest.approx(CEILING)
                     audits = await _read_list(runtime, replacement_url, "/audit-events", "audit_events")
                     audit, = (row for row in audits if row["action"] == "execution.reconciled")
                     assert audit["actor_id"] == OPERATOR_ACTOR
                     assert audit["detail"]["run_id"] == run_id
                     assert audit["detail"]["reason"] == body["reason"]
+
+
+@pytest.mark.asyncio
+async def test_worker_lists_uncertain_http_effect_without_replaying_it(runtime: Runtime) -> None:
+    runtime.release_response.clear()
+    async with runtime.api("uncertain-api") as (url, _):
+        await runtime.seed(url, approval_required=False)
+        async with runtime.worker(url, "uncertain-worker"):
+            async def unresolved() -> list[dict]:
+                return await _read_list(runtime, url, "/executions/unresolved", "items")
+
+            # The receiver writes the report but withholds its reply until the HTTP call times out.
+            item, = await _eventually(unresolved, bool, timeout=40, reason="Missing uncertain HTTP run")
+            runtime.release_response.set()
+            effect, = runtime.effects
+            assert item["run_id"] == effect["run_id"]
+            assert item["state"] == "recovery_required"
+            assert item["expired"] is True
+            assert (await _scheduler_result(runtime, url))["skipped_reason"] == "execution_recovery_required"
+            assert await unresolved() == [item]
+            assert not await _read_list(runtime, url, "/budgets/usage", "usage")
+            assert runtime.effects == [effect]
 
 
 @pytest.mark.asyncio
