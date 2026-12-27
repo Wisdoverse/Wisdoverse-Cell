@@ -837,3 +837,40 @@ Both arms verified 24 outcomes with one process, USD 0.02 in synthetic charges a
 The acceptance timer excludes closure. The updated arm had a lower median in three of four pairs.
 Host CPU pressure exceeded 90% at each batch start. The timing ranges overlap.
 This successful synthetic workload leaves the mixed browser workload, live costs and 100× target unverified.
+
+## Audit append and outbox staging
+
+At `a17cd3bbb`, the audit adapter flushed before validating the budget event.
+A caller could catch the validation error and commit other changes.
+That commit recorded the audit without an outbox entry.
+A corrected retry with the same key returned the earlier audit and never staged the missing event.
+
+The [audit adapter](../../shared/control_plane/audit_event_store.py) now prepares the receipt before adding the audit.
+Both rows flush together. The caller still owns the transaction.
+[Regression tests](../../tests/control_plane/test_audit_event_store.py) change the target ID, target type or action.
+They commit after rejection, retry twice and check the receipt link.
+A fourth case checks rollback with autoflush disabled.
+All four failed before the change on SQLite and passed afterward on SQLite and PostgreSQL 18.7.
+
+The [Lean model](../../proofs/Delivery.lean) covers one initially unused domain audit key across serialized attempts before retention.
+It proves that the first valid commit determines both IDs and exhibits a lost retry under the old ordering.
+The [conformance driver](../../tests/lean_conformance.py) compares all 16 two-attempt validation and commit schedules with SQLite.
+The model excludes concurrent transactions and broker delivery.
+
+### Flush measurements
+
+The [loopback driver](../../scripts/measure_control_plane_commands.py) used one process, one client, one schema and eight connections.
+The baseline used the two append methods from `a17cd3bbb`.
+After eight warmups, 32 workflows alternated baseline and updated methods in four ABBA BAAB blocks.
+All workflows verified one process launch and one synthetic USD 0.02 charge.
+
+| Per workflow | Baseline | Updated |
+|---|---:|---:|
+| ORM flushes through closure | 24 | 19 |
+| Audit rows / outbox entries | 10 / 5 | 10 / 5 |
+| Flushes containing both row types | 0 | 5 |
+| Acceptance p50 / nearest-rank p95 (ms) | 5,190 / 7,891 | 5,056 / 8,701 |
+| Median Python process CPU through acceptance (ms) | 220 | 210 |
+
+An ORM flush can issue multiple SQL statements. The process CPU measurement excludes PostgreSQL and the child process.
+The updated arm had lower acceptance latency in seven of 16 neighboring pairs. These samples do not demonstrate a reliable speedup.

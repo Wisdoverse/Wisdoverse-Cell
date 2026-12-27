@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Protocol
 
 from shared.schemas.event import Event
@@ -13,7 +14,7 @@ class ControlPlaneEventOutboxStore(Protocol):
     async def add(self, event: Event) -> None:
         """Stage an event before external publish."""
 
-    async def list_pending(self, limit: int = 100) -> list[object]:
+    async def list_pending(self, limit: int = 100) -> Sequence[object]:
         """Return pending outbox rows."""
 
     async def mark_published(self, event_id: str) -> None:
