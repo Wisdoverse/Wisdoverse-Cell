@@ -13,7 +13,7 @@ import os
 import signal
 import sys
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from functools import partial
@@ -27,6 +27,7 @@ from httpx import ASGITransport, AsyncClient, MockTransport, Request, Response
 from sqlalchemy import event, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.sql import Select, visitors
 
 from shared.config import settings
 from shared.control_plane.agent_registry_ports import AgentRoleChangedError
@@ -80,6 +81,10 @@ from shared.control_plane.tables import (
     control_plane_metadata,
 )
 from shared.control_plane.work_item_execution_use_cases import run_work_item_with_agent
+from shared.control_plane.work_item_use_cases import (
+    WorkItemDependencyNotFoundError,
+    create_work_item_with_audit,
+)
 from shared.core.identifiers import AgentRoleId, AgentRunId, BudgetPolicyId, CompanyId
 from shared.schemas.event import EventTypes
 
@@ -2299,6 +2304,248 @@ async def test_postgres_company_budget_serializes_distinct_work_item_claims() ->
             ).all()
         assert len(reservations) == 1
         assert sum(float(row.amount_usd) for row in reservations) == pytest.approx(0.75)
+
+
+@contextmanager
+def _observe_dependency_reads(session: AsyncSession, work: WorkItem):
+    reads = []
+    table = WorkItemTable.__table__
+
+    def observe(_connection, _cursor, _sql, parameters, context, _executemany):
+        query = context.compiled.statement if context.compiled is not None else None
+        if not isinstance(query, Select) or not any(
+            source.is_derived_from(table) for source in query.get_final_froms()
+        ):
+            return
+        bindings = {
+            value
+            for parameter in parameters
+            for value in (parameter if isinstance(parameter, (list, tuple)) else (parameter,))
+            if isinstance(value, str)
+        }
+        # Claim also reads the work item itself.
+        if bindings - {work.company_id} == {work.work_item_id}:
+            return
+
+        filters = {
+            column.key
+            for column in visitors.iterate(query.whereclause)
+            if getattr(column, "table", None) is table
+        }
+        reads.append((filters, bindings))
+
+    engine = session.get_bind()
+    event.listen(engine, "before_cursor_execute", observe)
+    try:
+        yield reads
+    finally:
+        event.remove(engine, "before_cursor_execute", observe)
+
+
+async def _claim_dependency_work(
+    session: AsyncSession, agent: AgentRole, work: WorkItem
+) -> ExecutionTicket:
+    return await SqlAlchemyExecutionGovernanceStore(session).claim(
+        agent,
+        run_id=work.work_item_id,
+        payload={"task": "Check dependency acceptance"},
+        work_item_id=work.work_item_id,
+        goal_id=None,
+        actor_id="human:operator",
+        idempotency_key=work.work_item_id,
+    )
+
+
+async def test_postgres_work_item_dependency_reads_are_bounded() -> None:
+    company_id = "cmp_dependency_reads"
+    dependency_ids = [f"wrk_dependency_{index:03d}" for index in range(100)]
+    async with _postgres_schema_factory("test_dependency_reads") as factory:
+        async with factory.begin() as session:
+            agent, _ = await _seed_agent(
+                session, company_id=company_id, agent_id="dependency-agent", command=[]
+            )
+            session.add_all(
+                WorkItemTable(
+                    work_item_id=dependency_id,
+                    company_id=company_id,
+                    title="Completed dependency",
+                    status=WorkItemStatus.COMPLETED,
+                )
+                for dependency_id in dependency_ids
+            )
+
+        reads_by_case = {}
+        for case, dependencies in (
+            ("empty", []),
+            ("one", dependency_ids[:1]),
+            ("hundred", dependency_ids[::-1]),
+            ("reordered_duplicates", [dependency_ids[2], dependency_ids[0], dependency_ids[2]]),
+        ):
+            work = WorkItem(
+                company_id=company_id,
+                title=f"Work with {case} dependencies",
+                owner_agent_id=agent.agent_id,
+                status=WorkItemStatus.READY,
+                dependencies=dependencies,
+            )
+            async with factory.begin() as session:
+                with _observe_dependency_reads(session, work) as create_reads:
+                    created = await create_work_item_with_audit(
+                        ControlPlaneStores(session).work_items, work, created_by="operator"
+                    )
+                assert created.dependencies == dependencies
+
+            async with factory.begin() as session:
+                with _observe_dependency_reads(session, work) as claim_reads:
+                    ticket = await _claim_dependency_work(session, agent, work)
+                assert not ticket.replay
+                assert await session.scalar(
+                    select(WorkItemTable.dependencies).where(
+                        WorkItemTable.work_item_id == work.work_item_id
+                    )
+                ) == dependencies
+            reads_by_case[case] = (dependencies, create_reads, claim_reads)
+
+        assert {
+            case: (len(create_reads), len(claim_reads))
+            for case, (_, create_reads, claim_reads) in reads_by_case.items()
+        } == {"empty": (0, 0), "one": (1, 1), "hundred": (1, 1), "reordered_duplicates": (1, 1)}
+        for dependencies, create_reads, claim_reads in reads_by_case.values():
+            for filters, bindings in create_reads + claim_reads:
+                assert {"company_id", "work_item_id"} <= filters
+                assert bindings - {WorkItemStatus.COMPLETED} == {company_id, *dependencies}
+
+
+async def _assert_dependency_claim_denied(
+    session: AsyncSession, agent: AgentRole, work: WorkItem
+) -> None:
+    with pytest.raises(ExecutionDenied, match="^work_item_dependency_not_accepted$") as caught:
+        await _claim_dependency_work(session, agent, work)
+    assert caught.value.status_code == 403
+    execution_id = execution_identifier(agent.company_id, work.work_item_id)
+    assert await session.get(ExecutionLeaseTable, execution_id) is None
+    assert await session.scalar(
+        select(ExecutionReservationTable.execution_id).where(
+            ExecutionReservationTable.execution_id == execution_id
+        )
+    ) is None
+    assert await session.scalar(
+        select(WorkItemTable.status).where(WorkItemTable.work_item_id == work.work_item_id)
+    ) == WorkItemStatus.READY
+    audit = await ControlPlaneStores(session).audit_events.list_audit_events(
+        company_id=work.company_id, target_type="execution", target_id=f"work:{work.work_item_id}"
+    )
+    assert [entry.action for entry in audit] == ["execution.denied"]
+
+
+async def test_postgres_work_item_dependency_errors_preserve_input_order_and_deny_claim() -> None:
+    company_id = "cmp_dependency_validation"
+    foreign_company = "cmp_dependency_foreign"
+    accepted, missing, foreign, unfinished = (
+        "wrk_dependency_accepted",
+        "wrk_dependency_missing",
+        "wrk_dependency_foreign",
+        "wrk_dependency_unfinished",
+    )
+    async with _postgres_schema_factory("test_dependency_validation") as factory:
+        async with factory.begin() as session:
+            agent, _ = await _seed_agent(
+                session, company_id=company_id, agent_id="dependency-agent", command=[], ceiling=0.25
+            )
+            stores = ControlPlaneStores(session)
+            await stores.budgets.create_budget_policy(
+                BudgetPolicy(
+                    company_id=company_id,
+                    scope=BudgetScope.COMPANY,
+                    period=BudgetPeriod.DAILY,
+                    limit_usd=1,
+                )
+            )
+            await stores.companies.create_company(
+                CompanyContext(company_id=foreign_company, name="Foreign company")
+            )
+            session.add_all(
+                WorkItemTable(work_item_id=work_id, company_id=owner, title=work_id, status=status)
+                for work_id, owner, status in (
+                    (accepted, company_id, WorkItemStatus.COMPLETED),
+                    (foreign, foreign_company, WorkItemStatus.COMPLETED),
+                    (unfinished, company_id, WorkItemStatus.READY),
+                )
+            )
+            await session.flush()
+
+            work_items = []
+            for first, last in ((missing, foreign), (foreign, missing)):
+                work = WorkItem(
+                    company_id=company_id,
+                    title="Work with invalid dependencies",
+                    status=WorkItemStatus.READY,
+                    dependencies=[accepted, first, last, first],
+                )
+                with pytest.raises(WorkItemDependencyNotFoundError) as caught:
+                    await create_work_item_with_audit(stores.work_items, work, created_by="operator")
+                assert caught.value.args == (first,)
+                assert await session.get(WorkItemTable, work.work_item_id) is None
+                work.dependencies = [accepted, first]
+                work_items.append(await stores.work_items.create_work_item(work))
+
+            work_items.append(
+                await create_work_item_with_audit(
+                    stores.work_items,
+                    WorkItem(
+                        company_id=company_id,
+                        title="Work with an unfinished dependency",
+                        status=WorkItemStatus.READY,
+                        dependencies=[accepted, unfinished],
+                    ),
+                    created_by="operator",
+                )
+            )
+
+        for work in work_items:
+            async with factory() as session:
+                await _assert_dependency_claim_denied(session, agent, work)
+
+
+async def test_postgres_work_item_claim_reads_current_dependency_status() -> None:
+    company_id = "cmp_dependency_freshness"
+    dependency_id = "wrk_cached_dependency"
+    async with _postgres_schema_factory("test_dependency_freshness") as factory:
+        async with factory.begin() as session:
+            agent, _ = await _seed_agent(
+                session, company_id=company_id, agent_id="dependency-agent", command=[]
+            )
+            session.add(
+                WorkItemTable(
+                    work_item_id=dependency_id,
+                    company_id=company_id,
+                    title="Previously completed dependency",
+                    status=WorkItemStatus.COMPLETED,
+                )
+            )
+            work = await ControlPlaneStores(session).work_items.create_work_item(
+                WorkItem(
+                    company_id=company_id,
+                    title="Work with a cached dependency",
+                    status=WorkItemStatus.READY,
+                    dependencies=[dependency_id],
+                )
+            )
+
+        async with factory() as claimant:
+            cached = await claimant.get(WorkItemTable, dependency_id)
+            assert cached is not None
+            assert cached.status == WorkItemStatus.COMPLETED
+            async with factory.begin() as writer:
+                dependency = await writer.get(WorkItemTable, dependency_id)
+                assert dependency is not None
+                dependency.status = WorkItemStatus.FAILED
+
+            assert cached.status == WorkItemStatus.COMPLETED
+            assert await claimant.scalar(
+                select(WorkItemTable.status).where(WorkItemTable.work_item_id == dependency_id)
+            ) == WorkItemStatus.FAILED
+            await _assert_dependency_claim_denied(claimant, agent, work)
 
 
 @pytest.mark.asyncio

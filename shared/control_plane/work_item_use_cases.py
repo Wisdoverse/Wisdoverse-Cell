@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from shared.core.identifiers import CompanyId, GoalId, WorkItemId
 from shared.schemas.event import EventTypes
 
 from .domain_event_audit import (
@@ -44,7 +45,7 @@ async def list_work_items(
 ) -> list[WorkItem]:
     """List work items for one company."""
     return await store.list_work_items(
-        company_id=company_id,
+        company_id=CompanyId(company_id),
         status=status,
         priority=priority,
         goal_id=goal_id,
@@ -62,7 +63,7 @@ async def get_work_item(
     work_item_id: str,
 ) -> WorkItem:
     """Return one work item in a company or raise not found."""
-    work_item = await store.get_work_item(work_item_id)
+    work_item = await store.get_work_item(WorkItemId(work_item_id))
     if work_item is None or work_item.company_id != company_id:
         raise WorkItemNotFoundError(work_item_id)
     return work_item
@@ -77,14 +78,16 @@ async def create_work_item_with_audit(
     """Create a work item, validate links, and record its audit event."""
     await _ensure_company(store, work_item.company_id)
     if work_item.goal_id:
-        goal = await store.get_goal(work_item.goal_id)
+        goal = await store.get_goal(GoalId(work_item.goal_id))
         if goal is None or goal.company_id != work_item.company_id:
             raise WorkItemGoalNotFoundError(work_item.goal_id)
 
-    for dependency_id in work_item.dependencies:
-        dependency = await store.get_work_item(dependency_id)
-        if dependency is None or dependency.company_id != work_item.company_id:
-            raise WorkItemDependencyNotFoundError(dependency_id)
+    if work_item.dependencies:
+        dependency_ids = [WorkItemId(dependency_id) for dependency_id in work_item.dependencies]
+        statuses = await store.get_work_item_statuses(CompanyId(work_item.company_id), dependency_ids)
+        for dependency_id in dependency_ids:
+            if dependency_id not in statuses:
+                raise WorkItemDependencyNotFoundError(dependency_id)
 
     created = await store.create_work_item(work_item)
     await store.append_audit_event(
@@ -124,7 +127,7 @@ async def update_work_item_status_with_audit(
     """Update a work-item status and record its audit event."""
     result = await store.change_work_item_status(
         company_id,
-        work_item_id,
+        WorkItemId(work_item_id),
         status=status,
         owner_agent_id=owner_agent_id,
         owner_user_id=owner_user_id,
@@ -188,7 +191,7 @@ async def _ensure_company(
     store: ControlPlaneWorkItemStore,
     company_id: str,
 ) -> None:
-    if await store.get_company(company_id) is not None:
+    if await store.get_company(CompanyId(company_id)) is not None:
         return
     await store.create_company(
         CompanyContext(

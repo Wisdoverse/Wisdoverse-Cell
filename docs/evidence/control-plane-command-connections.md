@@ -605,3 +605,44 @@ nearest-rank 95th percentile. Read times show the median sum per attempt.
 The host was shared. Empty-history medians increased slightly. Small
 samples and variable host load limit comparisons of tail latency.
 The buffer counts and timings do not establish a general speedup.
+
+## Dependency checks at creation and claim
+
+The API accepts up to 100 dependencies. Creation checks membership in the same company.
+The claim checks completion again under the existing company lock.
+Each step reads the requested IDs and statuses in one query. Empty lists require no query.
+The stored list retains its order and duplicates. Creation still reports the first missing or foreign ID.
+
+A second PostgreSQL session changed a completed dependency to failed while the claimant retained the old object.
+The previous claim issued a ticket. The new scalar query saw the committed failure.
+The claim returned `work_item_dependency_not_accepted` without creating a lease or reservation.
+This fixture simulates stored drift. It uses a direct database write.
+
+### Measurement
+
+Compare baseline `43a2e5887c896c65245527d3289b12224622e25c` (A) with the dependency change (B).
+Use the [reproduction procedure](#reproduction) with the same candidate driver in both worktrees.
+Pass `--dependencies 0` and `--dependencies 100` for each block.
+Reverse their order in even blocks. Run ABBA at concurrency one then four.
+Repeat with BAAB at concurrency four then one. Leave executor alignment disabled.
+Use eight connections, two warmups per block and 28 serial or 16 concurrent samples.
+
+The driver seeds completed dependencies before warmup. Real HTTP calls create, reassign and run work through a local process.
+The timer ends after artifact retrieval and acceptance. The driver also closes each item and verifies the persisted outcome.
+The table gives pooled median and nearest-rank p95 times in milliseconds.
+
+| Concurrent clients | Dependencies | Samples per revision | A median | B median | A p95 | B p95 |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 0 | 112 | 646.5 | 657.8 | 1171.5 | 1877.6 |
+| 1 | 100 | 112 | 1070.9 | 681.9 | 2825.1 | 1351.6 |
+| 4 | 0 | 64 | 1442.7 | 1213.9 | 4443.4 | 2165.9 |
+| 4 | 100 | 64 | 3411.2 | 1726.5 | 5596.1 | 3527.4 |
+
+All 704 measured workflows and 64 warmups passed. Each revision started 352 measured processes and recorded 352 synthetic charges totaling USD 7.04.
+No measured run used model tokens. The shared host had variable load. Serial control latency increased in both rounds.
+These timings establish no production latency guarantee.
+
+With 100 distinct dependencies, creation and claim together issued two dependency queries instead of 200.
+The six commands used 80 SQL statements after the change and 278 before it.
+Creation used five and execution used 47. The zero-dependency control used 78 statements on both revisions.
+The PostgreSQL integration test checks the creation and execution limits separately.

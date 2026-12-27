@@ -43,7 +43,16 @@ async def main(args):
     from shared.control_plane import work_item_execution_use_cases
     from shared.control_plane.agent_runner import ControlPlaneAgentRunner
     from shared.control_plane.run_evidence import hash_evidence
-    from shared.control_plane.tables import AgentRunTable, BudgetUsageTable
+    from shared.control_plane.tables import AgentRunTable, BudgetUsageTable, WorkItemTable
+
+    dependency_ids = [f"wi_dependency_{index:03d}" for index in range(args.dependencies, 0, -1)]
+    create_request = {
+        "title": "Synthetic command measurement",
+        "goal_id": "g_browser",
+        "status": "ready",
+    }
+    if dependency_ids:
+        create_request["dependencies"] = dependency_ids
 
     await fixture.engine.dispose()
     fixture.engine = create_async_engine(
@@ -176,8 +185,9 @@ async def main(args):
                     await alignment.first_executor.wait()
             item = await call(
                 "create", "POST", "/work-items", status=201,
-                json={"title": "Synthetic command measurement", "goal_id": "g_browser", "status": "ready"},
+                json=create_request,
             )
+            assert item["dependencies"] == dependency_ids
             work_id = row["work_item_id"] = item["work_item_id"]
             work = f"/work-items/{work_id}"
             await call(
@@ -221,6 +231,7 @@ async def main(args):
         history = await fetch(f"/work-items/{work_id}/activity")
         acceptance = receipt["acceptance"]
         assert history["work_item"]["status"] == "completed"
+        assert history["work_item"]["dependencies"] == dependency_ids
         assert history["work_item"]["metadata"]["acceptance_id"] == acceptance["acceptance_id"]
         assert acceptance["actor_id"] == "browser-operator"
         assert closed["status"] == "completed"
@@ -307,6 +318,17 @@ async def main(args):
                 headers=AUTH, trust_env=False, timeout=30,
             ) as client:
                 (await client.get("/health")).raise_for_status()
+                if dependency_ids:
+                    async with fixture.sessions.begin() as session:
+                        session.add_all(
+                            WorkItemTable(
+                                work_item_id=dependency_id,
+                                company_id=fixture.COMPANY_ID,
+                                title="Synthetic dependency",
+                                status="completed",
+                            )
+                            for dependency_id in dependency_ids
+                        )
                 warmup_failures = []
                 for index in range(args.warmups):
                     warmup, evidence = await execute(client, index - args.warmups)
@@ -338,6 +360,7 @@ async def main(args):
                     )))
                 result = {
                     "concurrency": args.concurrency,
+                    "dependencies": args.dependencies,
                     "pool": args.pool,
                     "pool_peak": pool_peak,
                     "elapsed_ms": (perf_counter() - measurement_started) * 1000,
@@ -369,10 +392,14 @@ if __name__ == "__main__":
     parser.add_argument("--pool-timeout", type=float, default=3)
     parser.add_argument("--samples", type=int, default=8)
     parser.add_argument("--warmups", type=int, default=1)
+    parser.add_argument("--dependencies", type=int, default=0, metavar="N",
+                        help="Set the number of completed dependencies per work item (0 to 100).")
     parser.add_argument("--align-run-finalization", action="store_true")
     args = parser.parse_args()
     if min(args.pool, args.concurrency, args.samples) < 1 or args.warmups < 0:
         parser.error("Use positive sample, pool, and concurrency counts and nonnegative warmups.")
+    if not 0 <= args.dependencies <= 100:
+        parser.error("--dependencies must be between 0 and 100.")
     with redirect_stdout(sys.stderr):
         result = asyncio.run(main(args))
     print(json.dumps(result))

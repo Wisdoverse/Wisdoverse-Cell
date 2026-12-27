@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from shared.core.identifiers import CompanyId, WorkItemId
+from shared.core.identifiers import CompanyId, GoalId, WorkItemId
 
 from .company_store import SqlAlchemyControlPlaneCompanyStore
 from .domain.execution_policy import ExecutionDenied
@@ -33,7 +35,7 @@ class SqlAlchemyControlPlaneWorkItemStore(ControlPlaneWorkItemStore):
     async def get_company(self, company_id: CompanyId) -> CompanyContext | None:
         return await self._companies.get_company(company_id)
 
-    async def get_goal(self, goal_id: str) -> Goal | None:
+    async def get_goal(self, goal_id: GoalId) -> Goal | None:
         return await self._goals.get_goal(goal_id)
 
     async def create_work_item(self, work_item: WorkItem) -> WorkItem:
@@ -45,6 +47,19 @@ class SqlAlchemyControlPlaneWorkItemStore(ControlPlaneWorkItemStore):
     async def get_work_item(self, work_item_id: WorkItemId) -> WorkItem | None:
         row = await self._get_work_item_row(work_item_id)
         return work_item_record(row) if row is not None else None
+
+    async def get_work_item_statuses(
+        self, company_id: CompanyId, work_item_ids: Sequence[WorkItemId]
+    ) -> dict[WorkItemId, str]:
+        if not work_item_ids:
+            return {}
+        result = await self._session.execute(
+            select(WorkItemTable.work_item_id, WorkItemTable.status).where(
+                WorkItemTable.company_id == company_id,
+                WorkItemTable.work_item_id.in_(tuple(dict.fromkeys(work_item_ids))),
+            )
+        )
+        return {WorkItemId(work_item_id): status for work_item_id, status in result}
 
     async def change_work_item_status(
         self,
