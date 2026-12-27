@@ -372,6 +372,69 @@ def _decomposition_record(status, *, native=False, record_id=1):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("change", [
+    None, "status", "native", "write", "missing", "source", "type", "version", "trace",
+    "proposal_scope", "proposal_lineage", "malformed",
+    "wp_id", "project_id", "assignee_id", "company_id", "requirement_id",
+    "requirement_hash", "goal_id", "work_item_id",
+])
+async def test_requeue_reserved_retry_requires_matching_scoped_pjm_event(change):
+    from agents.pjm_agent.core.decomposition_recovery_workflow import requeue_reserved_retry
+
+    context = {
+        "company_id": COMPANY_ID, "requirement_id": "req_1", "requirement_hash": "b" * 64,
+        "goal_id": "goal_1", "work_item_id": "work_1",
+    }
+    record = _decomposition_record("pending" if change == "status" else "failed")
+    record.decompose_result = {"delivery_context": context, "retry_event_id": "evt_reserved"}
+    payload = {**context, "wp_id": 123, "project_id": 456, "assignee_id": 789, "subject": "Recover", "wp_type": "Feature"}
+    if change == "native":
+        context["native_intake"] = {"run_id": "run_1"}
+    if change == "write":
+        record.decompose_result["openproject_write"] = {"attempted": True}
+    if change == "trace":
+        record.decompose_result["proposal_trace_id"] = "tr_other"
+    if change == "proposal_scope":
+        record.decompose_result["proposal_scope"] = {"company_id": "cmp_other"}
+    if change == "proposal_lineage":
+        record.decompose_result["proposal_lineage"] = {"goal_id": "goal_other"}
+    if change == "malformed":
+        payload["wp_id"] = "123"
+    if change in payload:
+        payload[change] = 999 if isinstance(payload[change], int) else "different"
+    event = Event(
+        event_id="evt_reserved",
+        event_type=EventTypes.PM_DECOMPOSE_COMPLETED if change == "type" else EventTypes.SYNC_TASK_NEEDS_DECOMPOSE,
+        source_agent="sync-module" if change == "source" else "pjm-agent",
+        schema_version="2.0" if change == "version" else "1.0",
+        payload=payload,
+    )
+    transaction = SimpleNamespace(
+        get_by_wp_id=AsyncMock(return_value=record),
+        get_published_event=AsyncMock(return_value=None if change == "missing" else event),
+        update_status=AsyncMock(return_value=True),
+    )
+    result = await requeue_reserved_retry(
+        _decomposition_store(transaction), wp_id=123, expected_event_id=event.event_id, company_id=COMPANY_ID,
+    )
+    if change is not None:
+        assert result is None
+        transaction.update_status.assert_not_awaited()
+        transaction.stage_event.assert_not_awaited()
+        transaction.commit.assert_not_awaited()
+        return
+
+    transaction.stage_event.assert_awaited_once()
+    (replacement,) = transaction.stage_event.await_args.args
+    assert result == replacement.event_id != event.event_id
+    assert replacement.payload == event.payload
+    transaction.update_status.assert_awaited_once_with(
+        123, "failed", decompose_result={**record.decompose_result, "retry_event_id": result},
+    )
+    transaction.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("status", "native"),
     [
