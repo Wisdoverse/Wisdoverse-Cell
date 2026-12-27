@@ -10,6 +10,7 @@ import re
 import socket
 from collections.abc import AsyncIterator
 from contextlib import aclosing, asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from importlib import import_module
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
@@ -26,6 +27,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from agents.pjm_agent.api import pm as pjm_api
+from agents.pjm_agent.core import decomposition_request_workflow
 from agents.pjm_agent.core.config import PJMCoreConfig
 from agents.pjm_agent.core.decompose import DecomposeError
 from agents.pjm_agent.core.decomposition_orchestrator import DecompositionOrchestrator
@@ -83,7 +85,14 @@ from shared.capabilities.sync.service.agent import SyncModule
 from shared.config import settings
 from shared.control_plane.api import create_control_plane_router
 from shared.control_plane.approval_gate import ApprovalGateService
-from shared.control_plane.models import AgentRole, CompanyContext, Goal, WorkItem, WorkItemStatus
+from shared.control_plane.models import (
+    AgentRole,
+    ApprovalRequest,
+    CompanyContext,
+    Goal,
+    WorkItem,
+    WorkItemStatus,
+)
 from shared.control_plane.store_factory import ControlPlaneStores
 from shared.control_plane.tables import ApprovalRequestTable, control_plane_metadata
 from shared.core.identifiers import OpenProjectProjectId, WorkPackageId
@@ -3387,7 +3396,8 @@ async def test_postgres_competing_pjm_retries_stage_one_requeue(monkeypatch):
 
 
 @pytest.mark.parametrize("wp_type", ["Feature", "Task"])
-async def test_postgres_retry_replay_after_approval_rejection(monkeypatch, wp_type):
+@pytest.mark.parametrize("decision", ["rejected", "expired"])
+async def test_postgres_retry_replay_after_approval_closes(monkeypatch, wp_type, decision):
     provider = FastAPI()
     delivery = _legacy_delivery(provider, wp_type)
     check_task = _task_refinement_check()
@@ -3416,6 +3426,10 @@ async def test_postgres_retry_replay_after_approval_rejection(monkeypatch, wp_ty
             requeued = await _next_delivery_event(bus, EventTypes.SYNC_TASK_NEEDS_DECOMPOSE, pjm.agent_id)
             assert requeued.source_agent == pjm.agent_id and requeued.payload["wp_type"] == wp_type
             request_approval = ApprovalGateService.request_approval_once
+            expiry = datetime.now(UTC) + timedelta(hours=1)
+
+            class ExpiringApproval(ApprovalRequest):
+                expires_at: datetime | None = expiry
 
             async def lose_receipt(gate, request):
                 await request_approval(gate, request)
@@ -3424,6 +3438,8 @@ async def test_postgres_retry_replay_after_approval_rejection(monkeypatch, wp_ty
             with monkeypatch.context() as fault, pytest.raises(
                 RetryableEventError, match="Synthetic lost approval reply",
             ):
+                if decision == "expired":
+                    fault.setattr(decomposition_request_workflow, "ApprovalRequest", ExpiringApproval)
                 fault.setattr(ApprovalGateService, "request_approval_once", lose_receipt)
                 await pjm.handle_event(requeued)
             planner = decompose if wp_type == "Feature" else check_task
@@ -3431,24 +3447,35 @@ async def test_postgres_retry_replay_after_approval_rejection(monkeypatch, wp_ty
             async with sessions() as session:
                 (approval,) = await session.scalars(select(ApprovalRequestTable))
                 assert approval.status == "pending"
+                (saved,) = await session.scalars(select(DecompositionRecord))
+                lost_proposal_id = saved.decompose_result["retry_proposal"]["plan"]["proposal_id"]
 
-            token = _operator_token(
-                monkeypatch, companies=[_PJM_COMPANY], scopes=["control-plane:read", "approval:resolve"],
-            )
-            rejection = await pm.post(
-                f"/api/v1/control-plane/approvals/{approval.approval_id}/reject",
-                headers={"X-Control-Plane-Operator-Token": token},
-                json={},
-            )
-            assert rejection.status_code == 200, rejection.text
+            if decision == "rejected":
+                token = _operator_token(
+                    monkeypatch, companies=[_PJM_COMPANY], scopes=["control-plane:read", "approval:resolve"],
+                )
+                rejection = await pm.post(
+                    f"/api/v1/control-plane/approvals/{approval.approval_id}/reject",
+                    headers={"X-Control-Plane-Operator-Token": token},
+                    json={},
+                )
+                assert rejection.status_code == 200, rejection.text
+                closed_decision = ("rejected", _PJM_REVIEWER)
+            else:
+                assert approval.expires_at == expiry
+                monkeypatch.setattr(
+                    decomposition_request_workflow, "datetime", Mock(now=Mock(return_value=expiry)),
+                )
+                closed_decision = ("pending", None)
 
+        delayed = _earlier_sync(requeued)
         check_task.reset_mock()
         async with (
             _legacy_pjm(monkeypatch, sessions, bus, endpoint, check_task=check_task) as (restarted, decompose),
             _pjm_http(monkeypatch, restarted) as pm,
         ):
             assert await restarted.handle_event(requeued) == []
-            assert await restarted.handle_event(_earlier_sync(requeued)) == []
+            assert await restarted.handle_event(delayed) == []
             decompose.assert_not_awaited()
             check_task.assert_not_awaited()
             assert delivery.creates == []
@@ -3463,9 +3490,39 @@ async def test_postgres_retry_replay_after_approval_rejection(monkeypatch, wp_ty
             assert response.status_code == 200 and response.json()["decompose_result"] == original.decompose_result
             async with sessions() as session:
                 (closed,) = await session.scalars(select(ApprovalRequestTable))
-            assert (closed.approval_id, closed.status, closed.resolved_by) == (
-                approval.approval_id, "rejected", _PJM_REVIEWER,
-            )
+            assert closed.approval_id == approval.approval_id
+            assert (closed.status, closed.resolved_by) == closed_decision
+            assert closed.expires_at == approval.expires_at
 
             retried = await pm.post(retry_url)
             assert retried.status_code == 200 and retried.json()["status"] == "retrying", retried.text
+            resumed = await _next_delivery_event(bus, requeued.event_type, restarted.agent_id)
+            assert resumed.event_id != requeued.event_id
+            emitted = await restarted.handle_event(resumed)
+            assert [event.event_type for event in emitted] == [EventTypes.PM_DECOMPOSE_COMPLETED]
+            fresh = await _pjm_proposal(pm, _PJM_REVIEW_URL)
+            assert fresh["proposal_id"] != lost_proposal_id
+            fresh_approval_id = fresh["control_plane_approval_id"]
+            assert fresh_approval_id != approval.approval_id
+            pending = await _assert_no_legacy_dev(sessions, bus)
+            assert (pending.status, pending.assignee_id, pending.decompose_result) == (
+                "pending", original.assignee_id, fresh,
+            )
+
+            assert await restarted.handle_event(delayed) == []
+            assert await restarted.handle_event(resumed) == []
+            planner = decompose if wp_type == "Feature" else check_task
+            planner.assert_awaited_once()
+            unchanged = await _assert_no_legacy_dev(sessions, bus)
+            for field in DecompositionRecord.__table__.columns.keys():
+                assert getattr(unchanged, field) == getattr(pending, field), field
+            async with sessions() as session:
+                approvals = await session.scalars(select(ApprovalRequestTable))
+                assert {
+                    row.approval_id: (row.status, row.resolved_by, row.affected_resources)
+                    for row in approvals
+                } == {
+                    approval.approval_id: (*closed_decision, approval.affected_resources),
+                    fresh_approval_id: ("pending", None, fresh["proposal_resources"]),
+                }
+            assert delivery.creates == []
