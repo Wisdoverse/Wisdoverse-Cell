@@ -231,6 +231,49 @@ async def test_signed_webhook_can_retry_after_redis_failure(signed_webhook, mock
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("committed", "retry_deliveries"), [(True, 0), (False, 1)])
+async def test_signed_webhook_claim_timeout(
+    signed_webhook, mock_redis, single_webhook_turn, monkeypatch, committed, retry_deliveries
+):
+    from services.gateways.user_interaction.api import webhook
+
+    hook = signed_webhook
+    hook.agent.handle_request.return_value = {"reply": "hello"}
+    claimed = set()
+
+    async def claim(key, *_args, **_kwargs):
+        if mock_redis.set.await_count == 1:
+            if committed:
+                claimed.add(key)
+            await asyncio.Event().wait()
+        if key in claimed:
+            return None
+        claimed.add(key)
+        return True
+
+    mock_redis.set.side_effect = claim
+    event = _private_event()
+    with monkeypatch.context() as deadline:
+        deadline.setattr(webhook, "_CLAIM_TIMEOUT_SECONDS", 0)
+        assert (await asyncio.wait_for(hook.post(event), timeout=5)).status_code == 503
+
+    assert mock_redis.mock_calls == [call.set(f"chat:dedup:{MESSAGE_ID}", "1", nx=True, ex=300)]
+    hook.metrics.MESSAGE_DEDUP.inc.assert_not_called()
+    hook.agent.handle_request.assert_not_called()
+    hook.feishu.send_message.assert_not_called()
+    hook.feishu.reply_message.assert_not_called()
+
+    for _ in range(2):
+        assert (await hook.post(event)).status_code == 200
+        assert hook.agent.handle_request.await_count == retry_deliveries
+        assert hook.feishu.send_message.await_count == retry_deliveries
+
+    assert (await hook.post(_private_event(message_id="om_synthetic_other"))).status_code == 200
+    assert hook.agent.handle_request.await_count == retry_deliveries + 1
+    assert hook.feishu.send_message.await_count == retry_deliveries + 1
+
+
+@pytest.mark.asyncio
 async def test_signed_webhook_timeout_keeps_claim_and_releases_capacity(
     signed_webhook, mock_redis, single_webhook_turn, monkeypatch
 ):

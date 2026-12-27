@@ -354,6 +354,8 @@ It logs the exception type on failure. Keep the webhook URL private.
 ## Operate the Python Feishu callback
 
 Use this procedure only for the optional [Python gateway](../../services/gateways/user_interaction/README.md#optional-python-callback).
+The gateway expects a signed JSON event with readable fields. It ignores encrypted envelopes.
+Verify the event format before changing ingress. Keep signature verification enabled.
 
 1. Deploy the Chat Agent with tool access disabled for gateway turns.
 2. Set `CHAT_AGENT_URL` to the private Chat Agent service.
@@ -367,6 +369,7 @@ Use this procedure only for the optional [Python gateway](../../services/gateway
 Each process admits 32 concurrent turns.
 The claim timeout is two seconds.
 The background turn timeout is 40 seconds.
+The Chat HTTP client has a separate 12-second timeout for each network operation.
 Redis normally retains a message claim for 300 seconds, including after a timeout.
 Losing the claim acknowledgement can suppress a retry without starting a turn.
 A restart after acknowledgement can lose a reply.

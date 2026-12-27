@@ -734,6 +734,7 @@ Malformed JSON and invalid challenges return HTTP 400.
 Disabling verification permits development challenges and disables message dispatch.
 
 Only signed private human text can start a `chat_user_assistant` request.
+The Python route ignores encrypted envelopes. It does not decrypt event payloads.
 HTTP 200 with `{"code":0}` acknowledges the callback, including duplicates and ignored messages.
 HTTP 503 indicates unavailable claim storage or exhausted capacity.
 Check [delivery status](../runbooks/product-governance.md#operate-the-python-feishu-callback) separately.

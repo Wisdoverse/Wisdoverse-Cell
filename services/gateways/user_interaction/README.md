@@ -12,6 +12,7 @@ See [`docs/architecture/module-boundaries.md`](../../../docs/architecture/module
 The standard deployment uses the Rust gateway.
 Use one ingress per Feishu application.
 The [compatibility route](api/webhook.py) accepts signed private text from a human sender.
+It requires readable event fields and ignores encrypted callback envelopes.
 It ignores group traffic, commands, approval callbacks and bot messages.
 It skips profile lookups and reactions.
 
