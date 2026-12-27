@@ -717,16 +717,54 @@ Compare values within each pair. The datasets and host load differed across comp
 
 ## Run evidence reads at settlement
 
-Execution and runtime plugins need three ordered ID lists for the persisted artifact.
-Both adapters use the owning approval, budget and audit stores, in that order, within the caller's transaction.
-Each store filters by company and run, then sorts by descending creation time and primary key before taking 100 rows.
+Execution and runtime plugins use [one query](../../shared/control_plane/run_evidence_store.py) for the approval, usage and audit IDs in a run artifact.
+Each subquery filters by company and run, sorts by descending creation time and primary key, then takes at most 100 rows.
 Unique primary keys give tied timestamps a total order. Each list has its own cutoff.
-The same input snapshot therefore gives the same three lists and the same artifact hash.
-Under PostgreSQL READ COMMITTED, a transaction can commit an approval and its audit event between the two reads.
-The later read can then include the audit event while the earlier list lacks the approval.
+PostgreSQL builds three arrays in one statement. SQLite aggregates each ordered page as JSON.
+The caller still owns the transaction.
 
-The [ordering properties](../../tests/control_plane/test_run_evidence_order.py) compare the persisted evidence with the owning stores and an independent ordering.
-Cases cover shuffled ties, empty lists, foreign companies, unrelated runs, pending writes and independent cutoffs on SQLite and PostgreSQL.
+### Concurrent charge and audit
+
+At `74ab937ae`, PostgreSQL READ COMMITTED could expose a charge and its audit in different snapshots.
+The [two-session test](../../tests/control_plane/test_run_evidence_order.py) starts with one committed charge and its audit.
+The reader locks the run and starts building the artifact.
+A second session commits another charge and its audit immediately after the usage query returns.
+Both old adapters persisted the second audit without its charge. The stored hash still verified.
+
+One PostgreSQL statement uses one snapshot for all three subqueries.
+A transaction committing after that snapshot cannot contribute any rows to the statement.
+The test reads the persisted artifact from a fresh session and checks that only the first pair appears.
+It also verifies that the second pair committed. This argument concerns visibility, independent of each list's cutoff.
+The snapshot excludes later commits and cannot guarantee completeness at artifact commit time.
+
+The same suite checks pending writes, disabled autoflush, shuffled ties, empty lists, foreign companies, unrelated runs and independent cutoffs.
+It compares both adapters with full records from the owning stores and an independent ordering on SQLite and PostgreSQL.
+
+### PostgreSQL 18.7 measurements
+
+A serial comparison alternated `74ab937ae` and the snapshot query in one process using ABBA and BAAB blocks.
+Each adapter and fixture had four warmups and 24 timed calls per implementation.
+The small fixture had one charge and one audit.
+The larger fixture had 121 approvals, 123 charges and 125 audit events, plus 21 excluded rows per type.
+Timing covered artifact creation through the artifact, audit and outbox inserts. The client verified all three rows before rolling back each sample.
+All 192 calls and 32 warmups matched ordered IDs and hashes. Pre-insert reads fell from three to one.
+The table reports median and nearest-rank p95 latency in milliseconds.
+
+| Adapter | Fixture | Three reads | One snapshot |
+|---|---|---:|---:|
+| Execution | Small | 20.3 / 473.5 | 20.0 / 293.7 |
+| Execution | Larger | 50.5 / 144.0 | 18.2 / 89.5 |
+| Runtime | Small | 169.3 / 403.4 | 155.7 / 351.5 |
+| Runtime | Larger | 56.5 / 644.4 | 30.5 / 290.7 |
+
+The [loopback driver](../../scripts/measure_control_plane_commands.py) used four clients, eight pooled connections, a 30-second pool timeout and no dependencies.
+Eight blocks followed ABBA BAAB order. Each had two warmups and eight timed workflows.
+All 64 workflows and 16 warmups reached closure. The measured workflows started 64 children and recorded USD 1.28 in synthetic charges.
+Run statements fell from 46–47 to 44–45.
+Acceptance median and p95 moved from 8,614 / 17,657 ms to 8,132 / 16,739 ms.
+Host CPU pressure samples ranged from 84% to 95%. This sample cannot establish a stable speedup or the 100× target.
+
+### Earlier adapter comparison at `74ab937ae`
 
 A fixed-input PostgreSQL comparison captured identical SQL text, parameters and statement order before and after the shared adapter change.
 All 300 selected IDs and the recomputed artifact hash matched.
@@ -759,4 +797,4 @@ Each timed workflow started one child, recorded USD 0.02 and used zero model tok
 The confirmation used BAAB, ABBA and BAAB blocks after the local test suites finished.
 The prototype's median improved in four confirmation pairs. The other two increased by more than four seconds.
 Median host CPU pressure exceeded 87% for both revisions. Shared load limits causal attribution.
-Both four-client samples had worse pooled median and tail latency, so the accepted implementation retains the three reads.
+Both four-client samples had worse pooled median and tail latency, so that revision retained three reads.
