@@ -106,6 +106,7 @@ def test_pools_verified_latencies_and_accounts_for_all_measured_attempts():
     }
     assert result["candidate"]["verified_outcomes"] == 6
     assert result["candidate"]["warmup_failures"] == 0
+    assert result["acceptance_speedup"] == {"median": 4, "p95": 8}
     assert result["acceptance_100x_met"] is False
     assert PRIVATE_FAILURE not in json.dumps(result, allow_nan=False)
 
@@ -126,6 +127,7 @@ def test_arm_with_no_verified_outcomes_has_null_latency_and_ratios(zero_arm):
     assert summary["accepted_ms"] == summary["closed_ms"] == {"median": None, "p95": None}
     assert summary["recorded_budget_usd_per_verified_outcome"] is None
     assert summary["fixture_processes_per_verified_outcome"] is None
+    assert result["acceptance_speedup"] == {"median": None, "p95": None}
     assert result["acceptance_100x_met"] is False
 
 
@@ -196,6 +198,7 @@ def test_rejects_different_actual_sample_counts():
         ("report", "elapsed_ms", 0),
         ("report", "elapsed_ms", float("nan")),
         ("attempt", "accepted_ms", float("inf")),
+        ("attempt", "accepted_ms", 0),
         ("attempt", "closed_ms", float("nan")),
         ("attempt", "closed_ms", -1),
         ("attempt", "closed_ms", 99),
@@ -254,3 +257,21 @@ def test_p95_uses_nearest_rank_and_keeps_unbilled_starts():
     assert result["baseline"]["accepted_ms"] == {"median": 10.5, "p95": 19}
     assert result["candidate"]["recorded_budget_usd_per_verified_outcome"] == pytest.approx(0.02)
     assert result["candidate"]["fixture_nominal_usd_per_verified_outcome"] == pytest.approx(0.40 / 19)
+
+
+@pytest.mark.parametrize(("candidate", "met"), [(7.96, True), (7.96001, False)])
+def test_target_uses_the_unrounded_ratio(candidate, met):
+    a = _report(_verified(796, 800))
+    b = _report(_verified(candidate, 8))
+    assert compare([a], [b])["acceptance_100x_met"] is met
+
+
+def test_cli_rejects_reuse_of_a_batch(tmp_path):
+    source = tmp_path / "report.json"
+    source.write_text(json.dumps(_report(_verified())), encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, "-m", "scripts.compare_control_plane_commands", "--baseline", source, "--candidate", source],
+        capture_output=True, timeout=30,
+    )
+    assert result.returncode != 0
+    assert not result.stdout
