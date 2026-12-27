@@ -28,7 +28,8 @@ receipt](../evidence/native-executor-engineering-2026-10-01.md).
 
 Additional isolated PostgreSQL acceptance covers one company reuse round trip,
 one guarded L1 evolution loop over 50 fixed paired cases, two recurring-work
-cases, seven Control Plane audit/knowledge-retention cases, and one Requirement Manager handoff case.
+cases, eight Control Plane audit/knowledge-retention cases, including mixed-batch
+cleanup, and one Requirement Manager handoff case.
 One real-browser test covers a synthetic create/reassign/run/review/close path
 through the authenticated operator proxy and verifies persisted evidence.
 These are synthetic/injected checks, not live provider/platform/model/QA or

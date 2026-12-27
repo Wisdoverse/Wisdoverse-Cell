@@ -9,12 +9,13 @@ import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from time import perf_counter
 from uuid import uuid4
 
 import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import func, select, text
+from sqlalchemy import event, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from shared.config import settings
@@ -264,6 +265,116 @@ async def test_pending_and_artifact_pinned_audits_survive_then_published_outbox_
         assert await session.get(ControlPlaneEventOutboxTable, "event_pending") is not None
         assert await session.get(ControlPlaneEventOutboxTable, "event_published") is None
         assert await session.get(ArtifactTable, "artifact_pin") is not None
+
+
+async def _measure_mixed_batch(size: int) -> tuple[int, float]:
+    company_id = "cmp_retention_mixed"
+    command = RetentionCommand(company_id=company_id, dry_run=False, batch_size=size)
+    async with _postgres_session() as session:
+        now = datetime(2026, 10, 1, 12, tzinfo=UTC)
+        cutoff = now - timedelta(days=90)
+        old = cutoff - timedelta(days=1)
+        audit_ids = [f"audit_mixed_{index}" for index in range(size)]
+        published = {
+            f"{audit_id}-published-{index}": (audit_id, "published")
+            for audit_id in audit_ids
+            for index in range(2)
+        }
+        protected = {
+            "event_mixed_pending": ("audit_mixed_pending", "pending"),
+            "event_mixed_published": ("audit_mixed_pending", "published"),
+        }
+        expired_ids = [f"knowledge_mixed_{index}" for index in range(size - 1)]
+        deleted_id = "knowledge_mixed_deleted"
+
+        await _seed_company(session, company_id)
+        session.add(ArtifactTable(
+            artifact_id="artifact_mixed", company_id=company_id, artifact_type="report",
+            title="Knowledge source", uri="s3://synthetic/mixed-source",
+        ))
+        await session.flush()
+        session.add_all([
+            _audit(event_id=audit_id, company_id=company_id, created_at=old, key=audit_id)
+            for audit_id in audit_ids
+        ])
+        session.add(_audit(
+            event_id="audit_mixed_pending", company_id=company_id,
+            created_at=old - timedelta(days=1), key="audit_mixed_pending",
+        ))
+        session.add_all([
+            ControlPlaneEventOutboxTable(
+                event_id=event_id, event_type="test.event", source_agent="test",
+                payload={"audit_event_id": audit_id}, schema_version="1.0",
+                correlation_id=audit_id, status=status, attempts=1,
+            )
+            for event_id, (audit_id, status) in (published | protected).items()
+        ])
+        for knowledge_id in [*expired_ids, deleted_id]:
+            pointer = KnowledgeTable(
+                knowledge_id=knowledge_id, company_id=company_id,
+                source_artifact_id="artifact_mixed", source_company_id=company_id,
+                owner_actor_id="owner", version=3, retention_until=cutoff,
+                created_at=old, updated_at=old,
+            )
+            if knowledge_id == deleted_id:
+                pointer.retention_until = None
+                pointer.deleted_at = old
+                pointer.deleted_by_actor_id = "operator"
+            session.add(pointer)
+        session.add(KnowledgeTombstoneTable(
+            knowledge_id=deleted_id, company_id=company_id, actor_id="operator",
+            version=3, deleted_at=old,
+        ))
+        await session.commit()
+
+        statements = 0
+
+        def count_statement(_conn, _cursor, _statement, _params, _context, _executemany):
+            nonlocal statements
+            statements += 1
+
+        store = SqlAlchemyRetentionStore(session)
+        engine = session.get_bind()
+        event.listen(engine, "before_cursor_execute", count_statement)
+        try:
+            started_at = perf_counter()
+            receipt = await store.apply(command, request_id="mixed-request", now=now, cutoff=cutoff)
+            await session.flush()
+            elapsed_ms = (perf_counter() - started_at) * 1000
+        finally:
+            event.remove(engine, "before_cursor_execute", count_statement)
+        await session.commit()
+
+        assert receipt.eligible_audit_events == receipt.purged_audit_events == len(audit_ids)
+        assert receipt.purged_published_outbox_events == len(published)
+        assert receipt.expired_knowledge == receipt.purged_knowledge == len(expired_ids) + 1
+        replay = await store.apply(
+            command, request_id="mixed-request", now=now + timedelta(minutes=1), cutoff=cutoff,
+        )
+        assert replay == receipt
+        assert set(await session.scalars(select(AuditEventTable.audit_event_id))) == {
+            "audit_mixed_pending"
+        }
+        outbox_ids = await session.scalars(select(ControlPlaneEventOutboxTable.event_id))
+        assert set(outbox_ids) == protected.keys()
+        compact_ids = await session.scalars(select(AuditRetentionTombstoneTable.audit_event_id))
+        assert set(compact_ids) == set(audit_ids)
+        assert not (await session.scalars(select(KnowledgeTable.knowledge_id))).all()
+        tombstones = await session.scalars(select(KnowledgeTombstoneTable))
+        assert {
+            (row.knowledge_id, row.company_id, row.actor_id, row.version, row.deleted_at)
+            for row in tombstones
+        } == {
+            (knowledge_id, company_id, "retention", 3, now) for knowledge_id in expired_ids
+        } | {(deleted_id, company_id, "operator", 3, old)}
+        assert list(await session.scalars(select(RetentionRunTable.request_id))) == ["mixed-request"]
+        assert statements > 0
+        return statements, elapsed_ms
+
+
+async def test_apply_mixed_batch_uses_bounded_sql():
+    statements, _ = await _measure_mixed_batch(12)
+    assert statements <= 12
 
 
 async def test_compact_tombstone_blocks_duplicate_audit_and_outbox_republication():

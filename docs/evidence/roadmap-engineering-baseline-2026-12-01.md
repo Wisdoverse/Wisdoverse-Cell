@@ -659,6 +659,78 @@ files, up 778 lines from the preceding phase. The original size target is
 74,331 lines. The historical defect inventory and proofs outside the
 documented invariants remain open.
 
+## Physical retention batches on 2026-12-27
+
+The [retention store](../../shared/control_plane/retention_store.py) still locks the company and selects eligible rows with `SKIP LOCKED`.
+It deletes published events for the locked audit IDs together.
+It reads existing knowledge tombstone IDs once for the locked pointers.
+An empty group skips its operation. Each existing tombstone keeps its original actor, version and time.
+
+The [mixed-batch check](../../tests/integration/test_physical_retention.py) gives each eligible audit two published events.
+An older audit has both pending and published events. Both must survive.
+One pointer already has a deletion marker. The others have expired.
+Each sample commits, verifies the receipt, replays the request and checks the remaining IDs.
+A separate local run held one audit and one pointer in a second session.
+Preview and apply skipped both. Rolling back restored the original rows and allowed the same request key after unlocking.
+
+### Store measurements
+
+A used `206281dc33a839f7184a7cf03438160c344ad14b`. B batched the two operations.
+Each size counts eligible audits and knowledge pointers separately.
+Times cover `apply` and flush on a connection used for setup. They exclude setup, commit, replay and verification.
+One SQLAlchemy `before_cursor_execute` event counts as one call, even for an entire `executemany` batch.
+This count cannot establish network trips or the number of statements PostgreSQL executed.
+
+| Size | Cursor calls A → B | Median ms A → B | Median ratio | P95 ms A → B |
+|---:|---:|---:|---:|---:|
+| 1 | 10 → 10 | 108.6 → 85.5 | 1.27× | 221.2 → 231.1 |
+| 100 | 604 → 11 | 2,213.2 → 197.4 | 11.21× | 3,811.2 → 462.1 |
+| 1,000 | 6,004 → 11 | 16,091.3 → 1,253.7 | 12.84× | 46,406.3 → 2,518.2 |
+
+All 120 timed samples and 24 warmups passed. The one-row P95 rose by 4.5%.
+Host load varied. At size 1,000, block medians ranged from 8,960 to 29,529 ms on A and 801 to 1,912 ms on B.
+The largest batch reduced cursor calls by 99.8%. The workflow latency target remains open.
+
+### Repeat the retention measurement
+
+Use disposable PostgreSQL 18.7 and set `TEST_DATABASE_URL` to its asyncpg URL.
+Use Python 3.12.12, SQLAlchemy 2.1.10 and asyncpg 0.31.0.
+Run from B at the repository root with assertions enabled.
+The shared fixture file had SHA-256 `e0c8926fa3d096081c0554afd602e1f3d0b3b4ee88171b762b0f8bc4a0240dac`.
+
+~~~bash
+set -eu
+fixture="$PWD/tests/integration/test_physical_retention.py"
+baseline="$(mktemp -d)/before"
+git worktree add --detach "$baseline" 206281dc33a839f7184a7cf03438160c344ad14b
+for tree in "$baseline" "$PWD" "$PWD" "$baseline" "$PWD" "$baseline" "$baseline" "$PWD"
+do
+  (
+    cd "$tree"
+    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD" python - "$fixture" <<'PY'
+import asyncio
+import runpy
+import sys
+
+measure = runpy.run_path(sys.argv[1])["_measure_mixed_batch"]
+
+async def run():
+    for size in (1, 100, 1000):
+        for attempt in range(6):
+            calls, ms = await measure(size)
+            print(size, attempt, calls, ms, flush=True)
+
+asyncio.run(run())
+PY
+  )
+done
+git worktree remove "$baseline"
+rmdir "$(dirname "$baseline")"
+~~~
+
+The block order is ABBA BAAB. Exclude attempt zero at each size in every block.
+Pool the remaining 20 times per version and size. Use the median and the 19th smallest time for P95.
+
 ## December maintenance results
 
 ### Workflow latency and source size

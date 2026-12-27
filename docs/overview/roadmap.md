@@ -105,7 +105,7 @@ operator policy and metrics operations.
 | M4 — company reuse | Secret-scrubbed company template export/import and artifact-backed knowledge provenance, role ACL, versioning, expiry and deletion are implemented. One isolated PostgreSQL synthetic acceptance covers redacted round-trip, paused imported permissions and knowledge lifecycle. | Broader organization/product reuse acceptance and target-environment retention operations remain open. |
 | Frontend architecture | Operator surfaces use Feature-Sliced Design. The mounted home command center owns the greeting and runtime metrics, with regression coverage for catalog-active agents with and without live runs. One real-browser test now drives the isolated synthetic backend through the operator proxy and verifies linked persisted evidence. | The browser case does not cover QA-agent acceptance, external integrations, retries, restart, or a business pilot. |
 | R0 — deployment | Readiness checker and deployment gates are implemented; Dev S4.1 synthetic engineering evidence passed. PR #395 merged at `42b06d0c1a9de9f2878ead1b0b5c6d011979a0f4` for that S4.1 work. | At least 14 days and 1,000 matching requests in target staging, cloud/deployment acceptance, replay and rollback evidence, and operator sign-off remain required. This is not an S4.2 or production-split acceptance claim. |
-| Retention | Redacted, company-scoped audit export has a 90-day query window. Seven isolated PostgreSQL acceptance cases cover default-off preview/apply, bounded batches, replay, pending and artifact-pinned audit preservation, compact tombstones and knowledge expiry. | The policy defaults off, enforces a minimum 90-day age and caps batches at 1,000. It does not erase WAL or backup copies; operational retention/purge sign-off remains pending. Native runtime-ledger retention is separate and remains open. |
+| Retention | Redacted, company-scoped audit export has a 90-day query window. Eight isolated PostgreSQL acceptance cases cover default-off preview/apply, bounded batches, replay, pending and artifact-pinned audit preservation, mixed-batch cleanup, compact tombstones and knowledge expiry. | The policy defaults off, enforces a minimum 90-day age and caps batches at 1,000. It does not erase WAL or backup copies; operational retention/purge sign-off remains pending. Native runtime-ledger retention is separate and remains open. |
 
 This delivery closure is frozen in the [new engineering receipt](../evidence/roadmap-delivery-closure-2026-10-01.md); it records PostgreSQL, browser and schema checks separately from live acceptance. The [delivery and retention runbook](../runbooks/roadmap-delivery-retention.md) defines rollout, replay and rollback.
 
@@ -123,7 +123,7 @@ Additional PostgreSQL acceptance sources are [company reuse](../../tests/integra
 (1 case), [L1 evolution](../../tests/integration/test_evolution_loop_acceptance.py)
 (1 loop with 50 fixed paired cases), [recurring work](../../tests/integration/test_recurring_work_acceptance.py)
 (2 cases), [physical retention](../../tests/integration/test_physical_retention.py)
-(7 cases), and [delivery handoff](../../tests/integration/test_requirement_delivery_handoff.py)
+(8 cases), and [delivery handoff](../../tests/integration/test_requirement_delivery_handoff.py)
 with PostgreSQL, Redis and loopback HTTP for native and operator paths. The [real-browser operator case](../../frontend/e2e/control-plane-real-api.spec.ts)
 adds one synthetic full-stack create-to-close flow.
 
@@ -430,8 +430,10 @@ HTTP tests exercise complete and partial writes. See
 
 Control Plane retention has a default-off, company-scoped path with a minimum
 90-day cutoff, batches capped at 1,000, pending-event and artifact-evidence
-pins, and compact replay tombstones. Seven isolated PostgreSQL cases cover its
-preview/apply, batching and replay behavior. The path does not erase WAL or
+pins, and compact replay tombstones. Eight isolated PostgreSQL cases cover preview, apply, batching and replay.
+The [batch measurements](../evidence/roadmap-engineering-baseline-2026-12-01.md#physical-retention-batches-on-2026-12-27)
+cover up to 1,000 audits and 1,000 knowledge pointers per request.
+The path does not erase WAL or
 backup copies, and operational retention/recovery sign-off remains open.
 Physical retention of the four native receipt ledgers remains open.
 Live provider pilots and R0 deployment acceptance also remain open.
