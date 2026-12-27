@@ -38,6 +38,8 @@ Cross-link to the company-wide vocabulary:
 - Ordinary intake can replace only an unreserved pre-write failure.
 - A rejection stands until an operator requests another review.
 - An explicit retry reserves one event ID and retains the old decision until PJM saves the new proposal.
+- With Control Plane approvals enabled, PJM saves the retry plan and approval ID before requesting review.
+- Redelivery reuses that plan and ID. A retry receipt never authorizes an OpenProject write.
 - Follow [retry recovery](../../docs/runbooks/product-governance.md#recover-an-exhausted-pjm-retry) if the broker exhausts delivery.
 - Each non-native review names one `proposal_id`. The review binds the plan, owner, destination and source context.
 - PJM saves each create marker before it sends the request to OpenProject.

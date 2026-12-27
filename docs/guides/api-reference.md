@@ -699,6 +699,8 @@ Correct the OpenProject description before requesting another retry.
 
 Read `decompose_result.retry_event_id` on the status route to identify a pending retry.
 The status remains `failed` or `rejected` during planning. Another retry returns HTTP 400 on the PM route.
+The status route hides the draft until PJM publishes the replacement for review.
+An orphaned draft or conflicting ownership blocks a new retry before PJM reads OpenProject.
 The event ID grants no approval. A new plan requires a new decision.
 Ordinary `sync.task-needs-decompose` delivery preserves rejections, reservations, pending reviews, outstanding writes and approved records.
 See [exhausted retry recovery](../runbooks/product-governance.md#recover-an-exhausted-pjm-retry) if broker delivery stops.

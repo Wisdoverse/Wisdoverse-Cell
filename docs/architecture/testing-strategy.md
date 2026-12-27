@@ -291,6 +291,10 @@ Both read OpenProject before locking the row again.
 Only one transaction can reserve a retry ID and stage its event. The other preserves the reservation.
 The [PostgreSQL delivery tests](../../tests/integration/test_requirement_delivery_handoff.py) exercise delayed intake, rejection, failed replacement and competing operator recovery after publication.
 They check the old decision, new review, outbox records and absence of additional provider writes.
+Two cases lose the approval reply after commit, rotate the delivery ID and restart PJM.
+The replacement uses the same plan and approval without another model call.
+The [approval tests](../../tests/control_plane/test_approval_gate.py) race two PostgreSQL sessions on one approval ID.
+Matching requests share a receipt. A boolean and an integer in the same metadata field represent different requests.
 The [runtime checks](../../tests/unit/test_runtime_timeout.py) separate a retry deadline from shutdown and ordinary dead-letter handling.
 The native uncertain-write case verifies that replay and retry preserve provider IDs and issue no additional creates.
 

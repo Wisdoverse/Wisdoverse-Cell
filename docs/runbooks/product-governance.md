@@ -581,6 +581,9 @@ Drain old PJM retry events from the outbox and broker with the original consumer
 Include unacknowledged deliveries and active handlers.
 Resolve any missing or exhausted deliveries before switching versions.
 Do not mix versions. Old consumers ignore reservations, and new consumers discard PJM retries without a matching reservation.
+Check for outstanding approvals before upgrading or rolling back PJM.
+Older consumers can leave a draft without a reservation or a separate approval without a matching plan.
+Refer these records to the project owner. Do not copy approval IDs between plans.
 
 1. Pause all Dev consumers, Coordinator dispatch, approval callbacks, PJM writers and outbox delivery.
 2. Drain requests in flight before changing versions.
@@ -655,7 +658,13 @@ Read the reservation and available receipts after any refusal or uncertain resul
 Leave missing, inconsistent or unverified records with the project owner.
 
 Resume one PJM consumer and its dispatcher.
+With Control Plane approvals enabled, PJM reuses any saved retry plan and its approval request.
+Restore the matching company, destination and approval configuration if delivery cannot resume.
+If PJM finds a resolved or expired approval on replay, it preserves the earlier decision and clears the reservation.
+Reconcile that approval before requesting another retry.
+
 Verify the new proposal and linked approval before restoring normal operation.
+Check the status route even if no notification arrives. PJM can commit the proposal before sending the card.
 Require a new human review. Never release Dev manually from a retry receipt.
 
 ### Inspect an interrupted write

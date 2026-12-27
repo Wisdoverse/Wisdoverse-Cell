@@ -410,6 +410,10 @@ PJM checks the failure again under lock before removing it.
 A rejection requires an explicit retry. PJM reserves the new event ID and retains the old decision.
 Ordinary deliveries see the reservation until the replacement commits.
 Only the matching PJM delivery can replace that record with a new proposal.
+With Control Plane approvals enabled, PJM commits a private plan and approval request before submitting that request.
+The Control Plane reuses the saved approval ID only when the original request matches.
+Redelivery after a lost reply uses the same plan, handoff and approval ID.
+Operator requeue changes the broker event ID. The saved plan retains its original handoff ID.
 A terminal planning failure clears its reservation without a completion event.
 For a failed Feature retry, PJM attempts one sanitized notification after clearing the reservation.
 The [PJM retry API](api-reference.md#review-a-pjm-proposal) resumes a saved non-native write without another decomposition request.
