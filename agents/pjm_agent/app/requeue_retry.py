@@ -17,6 +17,7 @@ class _ArgumentParser(argparse.ArgumentParser):
 
 async def _requeue(wp_id: WorkPackageId, expected_event_id: str) -> str | None:
     from shared.config import settings
+    from shared.infra.input_validator import InputValidator
 
     from ..core.decomposition_recovery_workflow import requeue_reserved_retry
     from ..db.database import db_manager
@@ -28,6 +29,9 @@ async def _requeue(wp_id: WorkPackageId, expected_event_id: str) -> str | None:
             wp_id=wp_id,
             expected_event_id=expected_event_id,
             company_id=settings.control_plane_company_id,
+            validate_retry_payload=InputValidator(
+                max_payload_bytes=settings.max_payload_size_bytes,
+            ).validate,
         )
     finally:
         await db_manager.close()

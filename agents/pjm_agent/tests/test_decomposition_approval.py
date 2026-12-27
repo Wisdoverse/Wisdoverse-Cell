@@ -36,6 +36,7 @@ from agents.pjm_agent.models.schemas import DecomposePayload, TaskCheckResult, W
 from shared.api import ApiErrorCode
 from shared.control_plane import ApprovalGateService
 from shared.control_plane.models import ApprovalCategory, ApprovalRequest, ApprovalStatus
+from shared.infra.input_validator import InputValidator
 from shared.schemas.event import Event, EventTypes
 
 COMPANY_ID = "cmp_pjm_delivery"
@@ -374,7 +375,7 @@ def _decomposition_record(status, *, native=False, record_id=1):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("change", [
     None, "status", "native", "write", "missing", "source", "type", "version", "trace",
-    "proposal_scope", "proposal_lineage", "malformed",
+    "proposal_scope", "proposal_lineage", "malformed", "oversized",
     "wp_id", "project_id", "assignee_id", "company_id", "requirement_id",
     "requirement_hash", "goal_id", "work_item_id",
 ])
@@ -402,6 +403,8 @@ async def test_requeue_reserved_retry_requires_matching_scoped_pjm_event(change)
         payload["wp_id"] = "123"
     if change in payload:
         payload[change] = 999 if isinstance(payload[change], int) else "different"
+    if change == "oversized":
+        payload["provider_note"] = "Synthetic note. " * 33
     event = Event(
         event_id="evt_reserved",
         event_type=EventTypes.PM_DECOMPOSE_COMPLETED if change == "type" else EventTypes.SYNC_TASK_NEEDS_DECOMPOSE,
@@ -416,6 +419,7 @@ async def test_requeue_reserved_retry_requires_matching_scoped_pjm_event(change)
     )
     result = await requeue_reserved_retry(
         _decomposition_store(transaction), wp_id=123, expected_event_id=event.event_id, company_id=COMPANY_ID,
+        validate_retry_payload=InputValidator(max_payload_bytes=512).validate,
     )
     if change is not None:
         assert result is None
@@ -450,6 +454,7 @@ async def test_handle_decompose_preserves_records_that_block_replay(status, nati
     decompose_service = MagicMock()
     decompose_service.decompose = AsyncMock()
     orchestrator = DecompositionOrchestrator(
+        validate_retry_payload=InputValidator().validate,
         db_manager=_db_manager_with_session(),
         op_writer=MagicMock(),
         decompose_service=decompose_service,
@@ -516,6 +521,7 @@ async def test_handle_decompose_failure_keeps_safe_evidence(
     event_publisher = MagicMock()
     outbox_store = _outbox_store()
     orchestrator = DecompositionOrchestrator(
+        validate_retry_payload=InputValidator().validate,
         db_manager=_db_manager_with_session(),
         op_writer=MagicMock(),
         decompose_service=decompose_service,
@@ -730,6 +736,7 @@ async def test_retry_decompose_requeues_legacy_recoverable_records(
     event_publisher.publish = AsyncMock()
     outbox_store = _outbox_store()
     orchestrator = DecompositionOrchestrator(
+        validate_retry_payload=InputValidator().validate,
         db_manager=_db_manager_with_session(),
         op_writer=MagicMock(),
         decompose_service=MagicMock(),
@@ -818,6 +825,7 @@ async def test_retry_decompose_checks_status_and_lineage_twice(status, native, a
     fetch = AsyncMock(return_value={"subject": "Split feature"})
     publish = AsyncMock()
     orchestrator = DecompositionOrchestrator(
+        validate_retry_payload=InputValidator().validate,
         db_manager=MagicMock(),
         op_writer=MagicMock(),
         decompose_service=MagicMock(),
@@ -848,6 +856,7 @@ async def test_retry_decompose_checks_status_and_lineage_twice(status, native, a
 @pytest.mark.asyncio
 async def test_retry_decompose_requires_wp_id_error_code():
     orchestrator = DecompositionOrchestrator(
+        validate_retry_payload=InputValidator().validate,
         db_manager=MagicMock(),
         op_writer=MagicMock(),
         decompose_service=MagicMock(),
@@ -867,6 +876,7 @@ async def test_retry_decompose_requires_wp_id_error_code():
 @pytest.mark.asyncio
 async def test_retry_decompose_missing_record_error_code():
     orchestrator = DecompositionOrchestrator(
+        validate_retry_payload=InputValidator().validate,
         db_manager=_db_manager_with_session(),
         op_writer=MagicMock(),
         decompose_service=MagicMock(),
@@ -902,6 +912,7 @@ async def test_approve_decomposition_publishes_only_committed_worker_events(monk
     event_publisher = MagicMock(publish=AsyncMock(return_value=True))
     outbox_store = _outbox_store()
     orchestrator = DecompositionOrchestrator(
+        validate_retry_payload=InputValidator().validate,
         db_manager=MagicMock(),
         op_writer=MagicMock(),
         decompose_service=MagicMock(),
@@ -1453,6 +1464,7 @@ async def test_historical_pending_review_retains_plan_and_cannot_reuse_old_appro
     recovery = DecompositionRecoveryWorkflow(
         decomposition_store=store, op_client=None,
         approval_workflow=approval, request_workflow=workflow,
+        validate_retry_payload=InputValidator().validate,
     )
     old_decision = await approval.approve_decomposition(321, "human:previous")
     assert old_decision.response["error_code"] == "decomposition_proposal_mismatch"
@@ -1583,6 +1595,7 @@ async def test_story_subject_limit_applies_to_native_review(
     transaction = _MutableDecompositionTransaction()
     op_writer = MagicMock(write_target=WRITE_TARGET)
     orchestrator = DecompositionOrchestrator(
+        validate_retry_payload=InputValidator().validate,
         db_manager=MagicMock(),
         op_writer=op_writer,
         decompose_service=DecomposeService(llm),

@@ -11,6 +11,7 @@ from typing import Optional
 from shared.config import settings as app_settings
 from shared.infra.event_bus import EventBus, event_bus
 from shared.infra.event_publisher import EventBusEventPublisher
+from shared.infra.input_validator import InputValidator
 from shared.infra.llm_gateway import llm_gateway
 from shared.integrations.feishu.bitable import bitable_service
 from shared.integrations.feishu.client import get_feishu_client
@@ -162,6 +163,9 @@ class PMAgent(BaseAgent):
             outbox_store=SqlAlchemyPJMEventOutboxStore(self._db_manager),
             decomposition_store=self._decomposition_store,
             config=self._core_config,
+            validate_retry_payload=InputValidator(
+                max_payload_bytes=app_settings.max_payload_size_bytes,
+            ).validate,
         )
         await self._config.refresh()
 

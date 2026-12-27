@@ -86,6 +86,7 @@ from shared.control_plane.tables import ApprovalRequestTable, control_plane_meta
 from shared.core.identifiers import OpenProjectProjectId, WorkPackageId
 from shared.infra.agent_client import PMAgentClient
 from shared.infra.event_bus import EventBus
+from shared.infra.input_validator import InputValidator
 from shared.infra.native_executor_store import SqlAlchemyNativeExecutorLedger
 from shared.integrations.feishu import bitable as feishu_bitable
 from shared.integrations.feishu.client import FeishuClient
@@ -1155,6 +1156,9 @@ def _pjm_orchestrator(pjm, op, decompose, bus, company_id, *, check_task=None):
             enforced=True,
         ),
         config=PJMCoreConfig(company_id=company_id),
+        validate_retry_payload=InputValidator(
+            max_payload_bytes=settings.max_payload_size_bytes,
+        ).validate,
     )
 
 
@@ -1861,6 +1865,9 @@ async def test_postgres_pjm_recovers_published_retry_reservation(monkeypatch, wp
             async def recover(expected_event_id, company_id=_PJM_COMPANY):
                 return await requeue_reserved_retry(
                     pjm._decomposition_store, wp_id=wp_id, expected_event_id=expected_event_id, company_id=company_id,
+                    validate_retry_payload=InputValidator(
+                        max_payload_bytes=settings.max_payload_size_bytes,
+                    ).validate,
                 )
 
             assert await recover(handoff.event_id) is None
@@ -1922,6 +1929,9 @@ async def test_postgres_pjm_recovers_published_retry_reservation(monkeypatch, wp
             assert await requeue_reserved_retry(
                 restarted._decomposition_store, wp_id=wp_id, expected_event_id=replacement_id,
                 company_id=_PJM_COMPANY,
+                validate_retry_payload=InputValidator(
+                    max_payload_bytes=settings.max_payload_size_bytes,
+                ).validate,
             ) is None
             async with sessions() as session:
                 approvals = await session.scalars(select(ApprovalRequestTable))
@@ -3040,6 +3050,9 @@ async def test_postgres_competing_pjm_retries_stage_one_requeue(monkeypatch):
             op_client=Mock(get_work_package=read_work_package),
             approval_workflow=Mock(),
             request_workflow=Mock(),
+            validate_retry_payload=InputValidator(
+                max_payload_bytes=settings.max_payload_size_bytes,
+            ).validate,
         )
         async with sessions() as locker, sessions() as observer:
             await locker.execute(select(DecompositionRecord).with_for_update())

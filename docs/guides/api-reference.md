@@ -693,6 +693,10 @@ Read the saved status after a timeout or an uncertain result.
 | `writing` or `write_failed` with saved progress | PJM rechecks the approval and receipts. Only a complete handoff returns `success=true`. |
 | Old write without progress, current pending review, or completed work | PJM refuses to replace the plan. |
 
+PJM checks the complete retry payload against the consumer's configured input limits before reserving an event.
+An oversized description returns HTTP 400. The previous decision and outbox remain unchanged.
+Correct the OpenProject description before requesting another retry.
+
 Read `decompose_result.retry_event_id` on the status route to identify a pending retry.
 The status remains `failed` or `rejected` during planning. Another retry returns HTTP 400 on the PM route.
 The event ID grants no approval. A new plan requires a new decision.

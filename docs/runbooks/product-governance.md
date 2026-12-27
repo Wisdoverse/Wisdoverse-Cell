@@ -645,9 +645,13 @@ python -m agents.pjm_agent.app.requeue_retry \
   --wp-id "$WP_ID" --expected-event-id "$RETRY_EVENT_ID" --confirm-drained
 ```
 
-The command stages the same payload with a new event ID in the PJM outbox.
+The command checks the stored payload against the current consumer limits.
+If a lower limit excludes that payload, PJM preserves the reservation and refuses recovery.
+Refer the limit change to the project owner. Do not edit the stored event.
+
+On success, the command stages the same payload with a new event ID in the PJM outbox.
 It prints the replacement ID after commit. A competing command with the original ID cannot replace it again.
-On refusal or uncertain completion, read the reservation and both outbox receipts before taking further action.
+Read the reservation and available receipts after any refusal or uncertain result.
 Leave missing, inconsistent or unverified records with the project owner.
 
 Resume one PJM consumer and its dispatcher.

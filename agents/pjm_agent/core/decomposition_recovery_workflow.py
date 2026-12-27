@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
-
-from pydantic import ValidationError
 
 from shared.core import request_error
 from shared.core.identifiers import OpenProjectProjectId, WorkPackageId
@@ -31,6 +30,7 @@ async def requeue_reserved_retry(
     wp_id: WorkPackageId,
     expected_event_id: str,
     company_id: str,
+    validate_retry_payload: Callable[[dict], None],
 ) -> str | None:
     """Replace a published retry after the previous consumer attempt stops."""
     if not expected_event_id.strip() or not company_id.strip():
@@ -72,7 +72,8 @@ async def requeue_reserved_retry(
             return None
         try:
             payload = SyncTaskNeedsDecomposePayload.model_validate(original.payload, strict=True)
-        except ValidationError:
+            validate_retry_payload(original.payload)
+        except ValueError:
             return None
 
         scope_values = {
@@ -153,11 +154,13 @@ class DecompositionRecoveryWorkflow:
         op_client: PJMOpenProjectReadPort | None,
         approval_workflow: DecompositionApprovalWorkflow,
         request_workflow: DecompositionRequestWorkflow,
+        validate_retry_payload: Callable[[dict], None],
     ) -> None:
         self._decomposition_store = decomposition_store
         self._op = op_client
         self._approval_workflow = approval_workflow
         self._request_workflow = request_workflow
+        self._validate_retry_payload = validate_retry_payload
         self._workflow_policy = DecompositionWorkflowPolicy()
 
     def _require_decomposition_store(self) -> PJMDecompositionStore:
@@ -241,6 +244,7 @@ class DecompositionRecoveryWorkflow:
                 trace_id=result.get("proposal_trace_id") or context.get("trace_id"),
             )
             self._request_workflow.validate_decompose_event(event)
+            self._validate_retry_payload(event.payload)
         except ValueError:
             return DecompositionRecoveryResult(
                 request_error(

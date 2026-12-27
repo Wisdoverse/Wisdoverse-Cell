@@ -1,5 +1,7 @@
 """Decomposition workflow orchestration for PMAgent."""
 
+from collections.abc import Callable
+
 from shared.control_plane import ApprovalGateService
 from shared.core import (
     EventPublisher,
@@ -46,6 +48,8 @@ class DecompositionOrchestrator:
         outbox_store: PJMEventOutboxStore | None = None,
         decomposition_store: PJMDecompositionStore | None = None,
         config: PJMCoreConfig | None = None,
+        *,
+        validate_retry_payload: Callable[[dict], None],
     ):
         self._op_writer = op_writer
         self._decompose = decompose_service
@@ -59,6 +63,7 @@ class DecompositionOrchestrator:
         self._outbox_store = outbox_store
         self._decomposition_store = decomposition_store
         self._config = config or PJMCoreConfig()
+        self._validate_retry_payload = validate_retry_payload
 
     def _require_outbox_store(self) -> PJMEventOutboxStore:
         if self._outbox_store is None:
@@ -105,6 +110,7 @@ class DecompositionOrchestrator:
             op_client=self._op,
             approval_workflow=self._approval_workflow(),
             request_workflow=self._request_workflow(),
+            validate_retry_payload=self._validate_retry_payload,
         )
 
     async def publish_pending_pjm_events(self, limit: int = 100) -> dict[str, int]:
