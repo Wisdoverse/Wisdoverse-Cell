@@ -214,7 +214,7 @@ Current control-plane slices:
 | `entities/control-plane` | Goals, work items, runs, decisions, artifacts, approvals, budgets, evolution proposals, audit timeline |
 | `entities/agent` | Agent kind, interaction mode, context source, registry, and control-plane agent API hooks |
 | `entities/activity`, `entities/approval`, `entities/question`, `entities/requirement`, `entities/usage` | Domain fixtures, filters, and API hooks for operator surfaces |
-| `features/agent-create` | Operator-created role/module dialog with organization-role vs capability-module separation |
+| `features/agent-definition` | Creates and edits role and module definitions while preserving the agent kind and version checks |
 | `features/agent-wakeup` | Manual agent wakeup action |
 | `widgets/control-plane-workbench` | `/[locale]/workflows` operator console, including evolution proposal visibility |
 | `widgets/agent-fleet`, `widgets/agent-detail`, `widgets/requirements`, and other page widgets | Composed operator surfaces used by thin route files |

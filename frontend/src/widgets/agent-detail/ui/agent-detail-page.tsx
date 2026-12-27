@@ -22,7 +22,7 @@ import {
   type ControlPlaneWorkItem,
   type WorkItemStatus,
 } from "@/entities/control-plane";
-import { AgentEditDialog } from "@/features/agent-edit";
+import { AgentEditDialog } from "@/features/agent-definition";
 import { AgentControlActions } from "@/features/agent-wakeup";
 import { AgentConfig } from "./agent-config";
 import { AgentDetailLayout } from "./agent-detail-layout";

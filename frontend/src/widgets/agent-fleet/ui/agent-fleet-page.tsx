@@ -15,7 +15,7 @@ import {
   type AgentRuntimeStatus,
   type ControlPlaneAgentDefinition,
 } from "@/entities/agent";
-import { AgentCreateDialog } from "@/features/agent-create";
+import { AgentCreateDialog } from "@/features/agent-definition";
 import { PageHeader } from "@/shared/ui/page-header";
 import { Skeleton } from "@/shared/ui/skeleton";
 import { cn } from "@/lib/utils";

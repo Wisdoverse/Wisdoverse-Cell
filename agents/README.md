@@ -82,7 +82,7 @@ agents through the Feature-Sliced Design agent surface:
 | Frontend path | Responsibility |
 |---------------|----------------|
 | `frontend/src/entities/agent/` | Agent domain model, registry, API hooks, and small entity UI |
-| `frontend/src/features/agent-create/` | Creates persisted `AgentRole` records |
+| `frontend/src/features/agent-definition/` | Creates and edits persisted `AgentRole` records |
 | `frontend/src/features/agent-wakeup/` | Triggers persisted `AgentRole` wakeups |
 | `frontend/src/widgets/agent-fleet/` | Fleet operator surface with kind/status/search filters |
 | `frontend/src/widgets/agent-detail/` | Detail operator surface for built-ins and persisted roles |
