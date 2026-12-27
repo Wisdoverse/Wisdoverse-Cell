@@ -16,6 +16,7 @@ from .decomposition_ports import DecompositionSnapshot, PJMDecompositionStore
 from .decomposition_request_workflow import DecompositionRequestWorkflow
 from .domain.decomposition_policy import (
     RETRY_EVENT_ID,
+    RETRY_PROPOSAL,
     DecompositionRetryDecision,
     DecompositionWorkflowPolicy,
 )
@@ -287,13 +288,12 @@ class DecompositionRecoveryWorkflow:
             if not record:
                 return {}
             result = record.decompose_result
-            context = result.get("delivery_context", {}) if isinstance(result, dict) else None
-            if isinstance(result, dict) and isinstance(context, dict) and context.get("native_intake"):
-                result = {
-                    key: value
-                    for key, value in result.items()
-                    if key not in {"native_delivery_claim", "native_delivery_release"}
-                }
+            if isinstance(result, dict):
+                hidden = {RETRY_PROPOSAL}
+                context = result.get("delivery_context", {})
+                if isinstance(context, dict) and context.get("native_intake"):
+                    hidden.update({"native_delivery_claim", "native_delivery_release"})
+                result = {key: value for key, value in result.items() if key not in hidden}
             return {
                 "wp_id": record.wp_id,
                 "project_id": record.project_id,

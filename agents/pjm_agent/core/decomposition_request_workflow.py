@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Protocol
 
 from shared.control_plane import ApprovalCategory, ApprovalGateService, ApprovalRequiredError
@@ -24,8 +25,12 @@ from .decomposition_ports import (
     PJMDecompositionStore,
     PJMDecompositionTransaction,
 )
-from .domain.decomposition_policy import RETRY_EVENT_ID, DecompositionWorkflowPolicy
-from .domain.decomposition_proposal import bind_legacy_proposal
+from .domain.decomposition_policy import RETRY_EVENT_ID, RETRY_PROPOSAL, DecompositionWorkflowPolicy
+from .domain.decomposition_proposal import (
+    bind_legacy_proposal,
+    legacy_proposal_resources,
+    legacy_proposal_scope,
+)
 from .domain.lifecycle.decomposition_lifecycle import FAILED, PENDING
 from .domain.native_delivery import native_wbs_review, wbs_approval_resources
 from .domain.openproject_write import OpenProjectWritePlan
@@ -202,42 +207,57 @@ class DecompositionRequestWorkflow:
         if payload.native_intake is not None:
             delivery_context["native_intake"] = payload.native_intake.model_dump()
 
-        if wp_type == "Task":
-            return await self._handle_task_check(
-                wp_id=wp_id,
-                project_id=project_id,
-                subject=subject,
-                description=description,
-                project_name=project_name,
-                assignee=assignee,
-                assignee_id=assignee_id,
-                trace_id=trace_id,
-                delivery_context=delivery_context,
-                retry_snapshot=retry_snapshot,
-            )
+        durable_retry = retry_snapshot is not None and (
+            RETRY_PROPOSAL in retry_snapshot.decompose_result or self._approval_gate.enabled
+        )
+        if durable_retry:
+            assert retry_snapshot is not None
+            self._validate_retry_scope(retry_snapshot, payload, trace_id)
+            if RETRY_PROPOSAL in retry_snapshot.decompose_result:
+                return await self._submit_retry_proposal(retry_snapshot, payload, delivery_context, trace_id)
 
+        approval_id = None
         try:
-            result = await self._decompose.decompose(
-                wp_id=wp_id,
-                subject=subject,
-                description=description,
-                wp_type=wp_type,
-                project_name=project_name,
-                assignee=assignee,
-            )
-            result_dict = result.model_dump()
+            if wp_type == "Task":
+                result_dict = await self._handle_task_check(
+                    wp_id=wp_id,
+                    project_id=project_id,
+                    subject=subject,
+                    description=description,
+                    project_name=project_name,
+                    assignee=assignee,
+                    assignee_id=assignee_id,
+                    trace_id=trace_id,
+                    delivery_context=delivery_context,
+                    retry_snapshot=retry_snapshot,
+                )
+                if result_dict is None:
+                    return []
+            else:
+                result = await self._decompose.decompose(
+                    wp_id=wp_id,
+                    subject=subject,
+                    description=description,
+                    wp_type=wp_type,
+                    project_name=project_name,
+                    assignee=assignee,
+                )
+                result_dict = result.model_dump()
             if delivery_context:
                 result_dict["delivery_context"] = delivery_context
-            approval_id = await self.request_decomposition_approval(
-                wp_id=wp_id,
-                project_id=project_id,
-                subject=subject,
-                result_dict=result_dict,
-                trace_id=trace_id,
-                assignee_id=assignee_id,
-                retrying=retry_snapshot is not None,
-            )
+            if not durable_retry:
+                approval_id = await self.request_decomposition_approval(
+                    wp_id=wp_id,
+                    project_id=project_id,
+                    subject=subject,
+                    result_dict=result_dict,
+                    trace_id=trace_id,
+                    assignee_id=assignee_id,
+                    retrying=retry_snapshot is not None,
+                )
         except DecomposeError as exc:
+            if wp_type == "Task":
+                raise
             return await self._handle_decompose_failure(
                 wp_id=wp_id,
                 project_id=project_id,
@@ -247,6 +267,12 @@ class DecompositionRequestWorkflow:
                 delivery_context=delivery_context,
                 retry_snapshot=retry_snapshot,
             )
+        if durable_retry:
+            assert retry_snapshot is not None
+            saved = await self._save_retry_proposal(retry_snapshot, result_dict, subject, trace_id)
+            if saved is None:
+                return []
+            return await self._submit_retry_proposal(saved, payload, delivery_context, trace_id)
         if payload.native_intake is not None and not approval_id:
             raise ApprovalRequiredError("native_intake_requires_control_plane_approval")
         if approval_id:
@@ -261,24 +287,34 @@ class DecompositionRequestWorkflow:
             ):
                 return []
         except Exception as exc:
-            logger.error("decompose_save_failed", wp_id=wp_id, error_type=type(exc).__name__)
+            logger.error(
+                "task_check_save_failed" if wp_type == "Task" else "decompose_save_failed",
+                wp_id=wp_id,
+                error_type=type(exc).__name__,
+            )
             raise
+        return await self._complete_proposal(wp_id, subject, result_dict, trace_id)
 
-        story_count = len(result.subtasks)
-        task_count = sum(len(story.children) for story in result.subtasks)
-        logger.info(
-            "decompose_done",
-            wp_id=wp_id,
-            stories=story_count,
-            tasks=task_count,
-            trace_id=trace_id,
-        )
-        if payload.native_intake is None:
-            await self._send_decomposition_approval_card(
+    async def _complete_proposal(
+        self, wp_id: WorkPackageId, subject: str, result: dict, trace_id: str | None,
+    ) -> list[Event]:
+        subtasks = result["subtasks"]
+        if result.get("type") == "task_refinement":
+            story_count, task_count = 0, len(subtasks)
+            logger.info("task_check_needs_refinement", wp_id=wp_id, subtasks=task_count, trace_id=trace_id)
+            await self._send_task_refinement_approval_card(
                 wp_id=wp_id,
                 subject=subject,
-                result_dict=result_dict,
+                reason=result["reason"],
+                subtasks=subtasks,
+                proposal_id=result["proposal_id"],
             )
+        else:
+            story_count = len(subtasks)
+            task_count = sum(len(story["children"]) for story in subtasks)
+            logger.info("decompose_done", wp_id=wp_id, stories=story_count, tasks=task_count, trace_id=trace_id)
+            if not result.get("delivery_context", {}).get("native_intake"):
+                await self._send_decomposition_approval_card(wp_id=wp_id, subject=subject, result_dict=result)
         return [
             self._create_event(
                 EventTypes.PM_DECOMPOSE_COMPLETED,
@@ -320,40 +356,14 @@ class DecompositionRequestWorkflow:
             approval_kwargs["metadata"] = {"native_wbs_review": review.model_dump(mode="json")}
         else:
             requires_approval = bool(self._approval_gate.enabled or requires_approval)
-            context = result_dict.get("delivery_context", {})
-            run_context = get_current_run_context()
-            if run_context and run_context.company_id != self._config.company_id:
-                raise ApprovalRequiredError("decomposition_approval_company_mismatch")
-            trace_id = trace_id or (run_context.trace_id if run_context else None)
-            lineage = previous_approval or run_context
-            bind_legacy_proposal(
-                result_dict,
-                company_id=self._config.company_id,
-                project_id=project_id,
-                wp_id=wp_id,
-                assignee_id=assignee_id,
-                trace_id=trace_id,
-                requires_approval=requires_approval,
-                write_target=self._write_target,
-                run_id=lineage.run_id if lineage else None,
-                goal_id=context.get("goal_id") or (lineage.goal_id if lineage else None),
-                work_item_id=context.get("work_item_id") or (lineage.work_item_id if lineage else None),
+            trace_id = self._bind_legacy_proposal(
+                wp_id, project_id, assignee_id, result_dict, trace_id, requires_approval, previous_approval,
             )
             resources = result_dict["proposal_resources"]
             approval_kwargs = {"company_id": self._config.company_id, **result_dict["proposal_lineage"]}
         try:
             approval = await self._approval_gate.request_approval(
-                category=ApprovalCategory.CUSTOMER,
-                proposed_action=f"Write approved decomposition for OP WP#{wp_id}",
-                reason=subject or f"Review the decomposition for OP WP#{wp_id}.",
-                risk=(
-                    "Creates or refines OpenProject work packages from an AI-generated "
-                    "decomposition."
-                ),
-                rollback_note=(
-                    "Reject the decomposition before OP write; after write, revert created "
-                    "OpenProject work packages manually."
-                ),
+                **self._approval_intent(wp_id, subject),
                 affected_resources=resources,
                 trace_id=trace_id,
                 **approval_kwargs,
@@ -375,6 +385,206 @@ class DecompositionRequestWorkflow:
             return None
         result_dict["approval_requested_at"] = approval.created_at.isoformat()
         return approval.approval_id
+
+    @staticmethod
+    def _approval_intent(wp_id: WorkPackageId, subject: str) -> dict:
+        return {
+            "category": ApprovalCategory.CUSTOMER,
+            "proposed_action": f"Write approved decomposition for OP WP#{wp_id}",
+            "reason": subject or f"Review the decomposition for OP WP#{wp_id}.",
+            "risk": "Creates or refines OpenProject work packages from an AI-generated decomposition.",
+            "rollback_note": (
+                "Reject the decomposition before OP write; after write, revert created "
+                "OpenProject work packages manually."
+            ),
+        }
+
+    def _bind_legacy_proposal(
+        self,
+        wp_id: WorkPackageId,
+        project_id: OpenProjectProjectId,
+        assignee_id: int | None,
+        result: dict,
+        trace_id: str | None,
+        requires_approval: bool,
+        previous_approval: ApprovalRequest | None = None,
+    ) -> str | None:
+        context = result.get("delivery_context", {})
+        run_context = get_current_run_context()
+        if run_context and run_context.company_id != self._config.company_id:
+            raise ApprovalRequiredError("decomposition_approval_company_mismatch")
+        trace_id = trace_id or (run_context.trace_id if run_context else None)
+        lineage = previous_approval or run_context
+        bind_legacy_proposal(
+            result,
+            company_id=self._config.company_id,
+            project_id=project_id,
+            wp_id=wp_id,
+            assignee_id=assignee_id,
+            trace_id=trace_id,
+            requires_approval=requires_approval,
+            write_target=self._write_target,
+            run_id=lineage.run_id if lineage else None,
+            goal_id=context.get("goal_id") or (lineage.goal_id if lineage else None),
+            work_item_id=context.get("work_item_id") or (lineage.work_item_id if lineage else None),
+        )
+        return trace_id
+
+    def _validate_retry_scope(
+        self, snapshot: DecompositionSnapshot, payload: DecomposePayload, trace_id: str | None,
+    ) -> None:
+        result = snapshot.decompose_result
+        context = result.get("delivery_context", {})
+        scope = result.get("proposal_scope", {})
+        proposal_trace = result.get("proposal_trace_id")
+        context_trace = context.get("trace_id")
+        if (
+            (payload.wp_id, payload.project_id, payload.assignee_id)
+            != (snapshot.wp_id, snapshot.project_id, snapshot.assignee_id)
+            or context.get("company_id") not in (None, self._config.company_id)
+            or not isinstance(scope, dict)
+            or any(
+                key in scope and scope[key] != value
+                for key, value in legacy_proposal_scope(
+                    self._config.company_id, snapshot.project_id, snapshot.wp_id, snapshot.assignee_id,
+                    self._write_target,
+                ).items()
+                if key != "write_target"
+            )
+            or any(
+                getattr(payload, key) != context.get(key)
+                for key in ("company_id", "requirement_id", "requirement_hash", "goal_id", "work_item_id")
+            )
+            or trace_id != (proposal_trace or context_trace)
+            or (proposal_trace is not None and context_trace is not None and proposal_trace != context_trace)
+        ):
+            raise RetryableEventError("The decomposition retry scope does not match the saved record.")
+
+    async def _save_retry_proposal(
+        self, snapshot: DecompositionSnapshot, result: dict, subject: str, trace_id: str | None,
+    ) -> DecompositionSnapshot | None:
+        trace_id = self._bind_legacy_proposal(
+            snapshot.wp_id, snapshot.project_id, snapshot.assignee_id, result, trace_id, True,
+        )
+        approval = ApprovalRequest(
+            **self._approval_intent(snapshot.wp_id, subject),
+            company_id=self._config.company_id,
+            requested_by="agent:pjm-agent",
+            source_agent_id="pjm-agent",
+            affected_resources=result["proposal_resources"],
+            trace_id=trace_id,
+            **result["proposal_lineage"],
+        )
+        draft = {
+            "plan": result,
+            "approval": approval.model_dump(mode="json"),
+            "handoff_event_id": snapshot.decompose_result[RETRY_EVENT_ID],
+        }
+        async with self._decomposition_store.transaction() as decomposition:
+            if not await self._lock_retry_reservation(decomposition, snapshot):
+                return None
+            if not await decomposition.update_status(
+                snapshot.wp_id, snapshot.status,
+                decompose_result={**snapshot.decompose_result, RETRY_PROPOSAL: draft},
+            ):
+                raise RetryableEventError("PJM could not save the decomposition retry draft.")
+            saved = await decomposition.get_by_wp_id(snapshot.wp_id)
+            if saved is None:
+                raise RetryableEventError("PJM could not read the decomposition retry draft.")
+            updated = DecompositionSnapshot.from_record(saved)
+            await decomposition.commit()
+            return updated
+
+    def _read_retry_proposal(
+        self, snapshot: DecompositionSnapshot, payload: DecomposePayload, delivery_context: dict,
+        trace_id: str | None,
+    ) -> tuple[dict, ApprovalRequest]:
+        draft = snapshot.decompose_result[RETRY_PROPOSAL]
+        if not isinstance(draft, dict) or set(draft) != {"plan", "approval", "handoff_event_id"}:
+            raise ValueError("retry_proposal_invalid")
+        plan = draft["plan"]
+        handoff_id = draft["handoff_event_id"]
+        if not isinstance(plan, dict) or not isinstance(handoff_id, str) or not handoff_id.strip():
+            raise ValueError("retry_proposal_invalid")
+        approval = ApprovalRequest.model_validate(draft["approval"])
+        intent = self._approval_intent(snapshot.wp_id, payload.subject)
+        intent["reason"] = intent["reason"].strip()
+        expected_context = {**delivery_context, "handoff_event_id": handoff_id} if delivery_context else {}
+        expected_type = "task_refinement" if payload.wp_type == "Task" else None
+        if (
+            approval.model_dump(mode="json") != draft["approval"]
+            or approval.model_dump(include=set(intent)) != intent
+            or approval.status != ApprovalStatus.PENDING
+            or approval.resolved_by is not None
+            or approval.resolved_at is not None
+            or approval.company_id != self._config.company_id
+            or approval.requested_by != "agent:pjm-agent"
+            or approval.source_agent_id != "pjm-agent"
+            or not approval.approval_id.strip()
+            or approval.approval_id == snapshot.decompose_result.get("control_plane_approval_id")
+            or approval.metadata
+            or approval.artifact_links
+            or plan.get("delivery_context", {}) != expected_context
+            or plan.get("type") != expected_type
+            or not isinstance(plan.get("proposal_id"), str)
+            or not plan["proposal_id"].strip()
+            or plan["proposal_id"] == snapshot.decompose_result.get("proposal_id")
+            or plan.get("proposal_requires_approval") is not True
+            or not self._write_target
+            or plan.get("proposal_scope") != legacy_proposal_scope(
+                self._config.company_id, snapshot.project_id, snapshot.wp_id, snapshot.assignee_id,
+                self._write_target,
+            )
+            or plan.get("proposal_trace_id") != approval.trace_id
+            or (trace_id is not None and trace_id != approval.trace_id)
+            or plan.get("proposal_lineage") != {
+                "run_id": approval.run_id, "goal_id": approval.goal_id, "work_item_id": approval.work_item_id,
+            }
+            or any(
+                expected_context.get(key) and expected_context[key] != getattr(approval, key)
+                for key in ("goal_id", "work_item_id")
+            )
+            or not {"openproject_write", "control_plane_approval_id", "approval_requested_at",
+                    RETRY_EVENT_ID, RETRY_PROPOSAL}.isdisjoint(plan)
+            or plan.get("proposal_resources") != approval.affected_resources
+            or approval.affected_resources != legacy_proposal_resources(snapshot.project_id, snapshot.wp_id, plan)
+        ):
+            raise ValueError("retry_proposal_invalid")
+        OpenProjectWritePlan.from_result(plan)
+        if not isinstance(plan.get("summary"), str) or (
+            expected_type == "task_refinement" and not isinstance(plan.get("reason"), str)
+        ):
+            raise ValueError("retry_proposal_invalid")
+        return plan, approval
+
+    async def _submit_retry_proposal(
+        self, snapshot: DecompositionSnapshot, payload: DecomposePayload, delivery_context: dict,
+        trace_id: str | None,
+    ) -> list[Event]:
+        plan, request = self._read_retry_proposal(snapshot, payload, delivery_context, trace_id)
+        approval = await self._approval_gate.request_approval_once(request)
+        expiry = approval.expires_at
+        if approval.status != ApprovalStatus.PENDING or (
+            expiry is not None and expiry.replace(tzinfo=expiry.tzinfo or UTC) <= datetime.now(UTC)
+        ):
+            await self._clear_retry_reservation(snapshot)
+            return []
+        if approval.resolved_at is not None or approval.resolved_by is not None:
+            raise RetryableEventError("The decomposition retry approval has an inconsistent status.")
+        result = {
+            **plan,
+            "control_plane_approval_id": approval.approval_id,
+            "approval_requested_at": approval.created_at.isoformat(),
+        }
+        if not await self._save_proposal(
+            wp_id=snapshot.wp_id,
+            project_id=snapshot.project_id,
+            result_dict=result,
+            assignee_id=snapshot.assignee_id,
+            retry_snapshot=snapshot,
+        ):
+            return []
+        return await self._complete_proposal(snapshot.wp_id, payload.subject, result, trace_id)
 
     async def refresh_legacy_proposal(self, snapshot: DecompositionSnapshot) -> dict:
         """Issue a fresh review for an old pending plan with its original lineage."""
@@ -405,7 +615,7 @@ class DecompositionRequestWorkflow:
         refreshed = {
             key: value
             for key, value in result.items()
-            if key not in {"control_plane_approval_id", "approval_requested_at"}
+            if key not in {"control_plane_approval_id", "approval_requested_at", RETRY_PROPOSAL}
         }
         if old_approval:
             refreshed["previous_approval_id"] = old_approval.approval_id
@@ -532,7 +742,7 @@ class DecompositionRequestWorkflow:
         trace_id: str | None,
         delivery_context: dict,
         retry_snapshot: DecompositionSnapshot | None = None,
-    ) -> list[Event]:
+    ) -> dict | None:
         try:
             check_result = await self._decompose.check_task_detail(
                 wp_id=wp_id,
@@ -547,7 +757,7 @@ class DecompositionRequestWorkflow:
             )
             if retry_snapshot is not None:
                 await self._clear_retry_reservation(retry_snapshot)
-                return []
+                return None
             await self._save_decomposition_failure(
                 wp_id=wp_id,
                 project_id=project_id,
@@ -559,7 +769,7 @@ class DecompositionRequestWorkflow:
                 ),
                 delivery_context=delivery_context,
             )
-            return []
+            return None
 
         if check_result.detailed:
             logger.info(
@@ -571,90 +781,14 @@ class DecompositionRequestWorkflow:
         if check_result.detailed or (retry_snapshot is not None and not check_result.subtasks):
             if retry_snapshot is not None:
                 await self._clear_retry_reservation(retry_snapshot)
-            return []
+            return None
 
-        return await self._record_task_refinement(
-            wp_id=wp_id,
-            project_id=project_id,
-            subject=subject,
-            assignee_id=assignee_id,
-            trace_id=trace_id,
-            check_result=check_result,
-            delivery_context=delivery_context,
-            retry_snapshot=retry_snapshot,
-        )
-
-    async def _record_task_refinement(
-        self,
-        *,
-        wp_id: WorkPackageId,
-        project_id: OpenProjectProjectId,
-        subject: str,
-        assignee_id: int | None,
-        trace_id: str | None,
-        check_result: TaskCheckResult,
-        delivery_context: dict,
-        retry_snapshot: DecompositionSnapshot | None,
-    ) -> list[Event]:
-        subtasks = [task.model_dump() for task in check_result.subtasks]
-        result_dict: dict = {
+        return {
             "type": "task_refinement",
             "summary": subject,
             "reason": check_result.reason,
-            "subtasks": subtasks,
+            "subtasks": [task.model_dump() for task in check_result.subtasks],
         }
-        if delivery_context:
-            result_dict["delivery_context"] = delivery_context
-        approval_id = await self.request_decomposition_approval(
-            wp_id=wp_id,
-            project_id=project_id,
-            subject=subject,
-            result_dict=result_dict,
-            trace_id=trace_id,
-            assignee_id=assignee_id,
-            retrying=retry_snapshot is not None,
-        )
-        if approval_id:
-            result_dict["control_plane_approval_id"] = approval_id
-        try:
-            if not await self._save_proposal(
-                wp_id=wp_id,
-                project_id=project_id,
-                result_dict=result_dict,
-                assignee_id=assignee_id,
-                retry_snapshot=retry_snapshot,
-            ):
-                return []
-        except Exception as exc:
-            logger.error("task_check_save_failed", wp_id=wp_id, error_type=type(exc).__name__)
-            raise
-
-        subtask_count = len(check_result.subtasks)
-        logger.info(
-            "task_check_needs_refinement",
-            wp_id=wp_id,
-            subtasks=subtask_count,
-            trace_id=trace_id,
-        )
-        await self._send_task_refinement_approval_card(
-            wp_id=wp_id,
-            subject=subject,
-            reason=check_result.reason,
-            subtasks=subtasks,
-            proposal_id=result_dict["proposal_id"],
-        )
-        return [
-            self._create_event(
-                EventTypes.PM_DECOMPOSE_COMPLETED,
-                {
-                    "wp_id": wp_id,
-                    "status": "pending",
-                    "user_story_count": 0,
-                    "task_count": subtask_count,
-                },
-                trace_id=trace_id,
-            )
-        ]
 
     async def _save_proposal(
         self,
@@ -686,6 +820,7 @@ class DecompositionRequestWorkflow:
                 return False
             result = dict(snapshot.decompose_result)
             del result[RETRY_EVENT_ID]
+            result.pop(RETRY_PROPOSAL, None)
             if not await decomposition.update_status(
                 snapshot.wp_id, snapshot.status, decompose_result=result,
             ):
