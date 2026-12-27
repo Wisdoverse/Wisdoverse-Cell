@@ -49,9 +49,11 @@ class ControlPlaneWorkItemStore(Protocol):
         status: WorkItemStatus | str | None,
         owner_agent_id: str | None,
         owner_user_id: str | None,
+        expected_acceptance_id: str | None = None,
     ) -> tuple[WorkItem, WorkItemAggregate] | None:
         """Apply a scoped change under lock and return the record and undrained aggregate.
 
+        A supplied acceptance ID must match the locked record.
         A missing status retains the current status. The use case drains the aggregate
         before staging audit and outbox records in the same transaction.
         """

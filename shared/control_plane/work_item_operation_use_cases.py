@@ -75,6 +75,7 @@ async def close_work_item(
     status: WorkItemStatus,
     actor_id: str,
     reason: str | None = None,
+    expected_acceptance_id: str | None = None,
 ) -> WorkItem:
     """Close a work item with a terminal status."""
     if not is_work_item_close_status(status):
@@ -89,6 +90,7 @@ async def close_work_item(
         actor_id=actor_id,
         command="close",
         reason=reason,
+        expected_acceptance_id=expected_acceptance_id,
     )
 
 

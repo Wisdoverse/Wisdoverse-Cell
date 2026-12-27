@@ -69,10 +69,16 @@ class SqlAlchemyControlPlaneWorkItemStore(ControlPlaneWorkItemStore):
         status: WorkItemStatus | str | None,
         owner_agent_id: str | None,
         owner_user_id: str | None,
+        expected_acceptance_id: str | None = None,
     ) -> tuple[WorkItem, WorkItemAggregate] | None:
         row = await self._lock_work_item(company_id, work_item_id)
         if row is None:
             return None
+        if (
+            expected_acceptance_id is not None
+            and expected_acceptance_id != (row.metadata_json or {}).get("acceptance_id")
+        ):
+            raise ExecutionDenied("acceptance_changed", 409)
         aggregate = WorkItemAggregate.from_record(work_item_record(row))
         if status is not None:
             aggregate.transition_to(status)

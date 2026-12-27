@@ -751,6 +751,21 @@ async def test_review_history_is_invariant_under_adjacent_retries(db_session, ve
     expected = dict(zip(seen, decisions, strict=True))
     assert len(expected) == len(blocks)
 
+    work_items = ControlPlaneStores(db_session).work_items
+    current_acceptance_id = seen[-1] if last_verdict == "accepted" else None
+    for acceptance_id in expected:
+        if acceptance_id == current_acceptance_id:
+            continue
+        with pytest.raises(ExecutionDenied, match="acceptance_changed"):
+            await close_work_item(
+                work_items,
+                company_id=work.company_id,
+                work_item_id=work.work_item_id,
+                status=WorkItemStatus.COMPLETED,
+                actor_id="reviewer",
+                expected_acceptance_id=acceptance_id,
+            )
+
     rows = await db_session.scalars(select(OutcomeAcceptanceTable))
     assert {row.acceptance_id: (row.actor_id, row.verdict, row.reason) for row in rows} == expected
 

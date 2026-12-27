@@ -125,6 +125,22 @@ const listResponses = new Map<string, unknown>([
 
 type ReviewResult = Awaited<ReturnType<typeof acceptControlPlaneWorkItemArtifact>>;
 
+const reviewReply = {
+  work_item: {
+    ...workA,
+    metadata: { acceptance_id: "acc_a", accepted_artifact_id: artifactA.artifact_id },
+  },
+  acceptance: {
+    acceptance_id: "acc_a",
+    artifact_id: review.artifact_id,
+    artifact_hash: artifactA.content_hash,
+    run_id: runA.run_id,
+    verdict: review.verdict,
+    actor_id: review.actor_id,
+    reason: review.reason,
+  },
+} satisfies ReviewResult;
+
 function renderWorkbench() {
   return renderHook(useControlPlaneWorkbench, {
     wrapper: ({ children }) => (
@@ -349,26 +365,21 @@ describe("useControlPlaneWorkbench", () => {
     expect(result.current.summary).toMatchObject(noCost);
   });
 
-  it("keeps the selected work, run, and artifacts after a late review succeeds", async () => {
+  it("keeps the selection and reviewed receipt after a late review succeeds", async () => {
     const { result, request, completion, selectWorkB } = await startReview();
     await selectWorkB();
+    const refreshedWork = {
+      ...reviewReply.work_item,
+      metadata: { ...reviewReply.work_item.metadata, acceptance_id: "acc_other_operator" },
+    };
+    const get = vi.mocked(apiClient.get);
+    const defaultGet = get.getMockImplementation()!;
+    get.mockImplementation(async (path, filters) => path === "/control-plane/work-items"
+      ? { work_items: [refreshedWork, workB], total: 2 }
+      : defaultGet(path, filters));
 
     await act(async () => {
-      request.resolve({
-        work_item: {
-          ...workA,
-          metadata: { acceptance_id: "acc_a", accepted_artifact_id: artifactA.artifact_id },
-        },
-        acceptance: {
-          acceptance_id: "acc_a",
-          artifact_id: review.artifact_id,
-          artifact_hash: artifactA.content_hash,
-          run_id: runA.run_id,
-          verdict: review.verdict,
-          actor_id: review.actor_id,
-          reason: review.reason,
-        },
-      });
+      request.resolve(reviewReply);
       await completion;
     });
 
@@ -376,6 +387,29 @@ describe("useControlPlaneWorkbench", () => {
     expect(result.current.selectedRunId).toBe(runB.run_id);
     expect(result.current.activeRunId).toBe(runB.run_id);
     expect(result.current.artifacts).toEqual([artifactB]);
+    expect(result.current.reviewedAcceptance).toBeUndefined();
+
+    act(() => result.current.selectWorkItem(workA.work_item_id));
+    await waitFor(() => expect(result.current.selectedWorkItem).toEqual(refreshedWork));
+    expect(result.current.reviewedAcceptance).toEqual({
+      acceptanceId: reviewReply.acceptance.acceptance_id,
+      artifactId: artifactA.artifact_id,
+    });
+  });
+
+  it("clears the reviewed receipt when the reply identifies a different artifact", async () => {
+    const { result, request, completion } = await startReview();
+
+    await act(async () => {
+      request.resolve({
+        ...reviewReply,
+        acceptance: { ...reviewReply.acceptance, artifact_id: artifactB.artifact_id },
+      });
+      await completion;
+    });
+
+    expect(result.current.activeWorkItemId).toBe(workA.work_item_id);
+    expect(result.current.reviewedAcceptance).toBeNull();
   });
 
   it.each([

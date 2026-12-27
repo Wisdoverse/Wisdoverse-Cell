@@ -4,7 +4,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Query
 from fastapi import status as http_status
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from shared.api import raise_control_plane_api_error
 
@@ -175,10 +175,15 @@ class WorkItemBlockRequest(BaseModel):
 
 
 class WorkItemCloseRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     company_id: str | None = Field(default=None, min_length=1, max_length=48)
     status: WorkItemStatus = WorkItemStatus.COMPLETED
     actor_id: str = Field(default="api", min_length=1, max_length=128)
     reason: str | None = Field(default=None, max_length=2_000)
+    expected_acceptance_id: str | None = Field(
+        default=None, strict=True, min_length=1, max_length=48, pattern=r"^\S+$"
+    )
 
     @field_validator("company_id", "reason", mode="before")
     @classmethod
@@ -481,7 +486,17 @@ def create_work_item_router(
         await uow.commit()
         return row_to_dict(row)
 
-    @router.post("/work-items/{work_item_id}/close")
+    @router.post(
+        "/work-items/{work_item_id}/close",
+        responses={
+            409: {
+                "description": (
+                    "A stale expected_acceptance_id returns acceptance_changed. "
+                    "Completion also requires valid evidence and no active execution."
+                ),
+            },
+        },
+    )
     async def close_work_item_route(
         work_item_id: str,
         body: WorkItemCloseRequest,
@@ -497,6 +512,7 @@ def create_work_item_router(
                 status=body.status,
                 actor_id=principal.actor_id,
                 reason=body.reason,
+                expected_acceptance_id=body.expected_acceptance_id,
             )
         except WorkItemNotFoundError:
             raise_control_plane_api_error(status_code=404, detail="work_item_not_found")

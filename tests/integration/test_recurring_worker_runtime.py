@@ -624,7 +624,8 @@ async def test_real_api_preserves_outcome_review_and_closure_across_restarts(run
     close_path = f"{work_path}/close"
     review_body = {"company_id": COMPANY, "artifact_id": artifact.artifact_id}
     rejected_reason = "The report needs a second review."
-    accepted_reason = "The report meets the requirements."
+    accepted_reason_a = "The report meets the requirements."
+    accepted_reason_b = "The source data confirms the report."
     close_body = {"company_id": COMPANY, "status": "completed", "reason": "Report accepted."}
 
     async def review(url: str, verdict: str, reason: str) -> dict:
@@ -634,6 +635,15 @@ async def test_real_api_preserves_outcome_review_and_closure_across_restarts(run
         )
         assert response.status_code == 200, response.text
         return response.json()["acceptance"]
+
+    async def reject_stale_close(url: str, review_id: str, expected_work: dict) -> None:
+        stale = await runtime.request(
+            url, "POST", close_path, token=REVIEWER,
+            json={**close_body, "expected_acceptance_id": review_id},
+        )
+        assert stale.status_code == 409, stale.text
+        assert stale.json()["detail"] == "acceptance_changed"
+        assert await runtime.get(url, work_path) == expected_work
 
     async with runtime.api("reject-api") as (api_url, reject_api):
         rejected = await review(api_url, "rejected", rejected_reason)
@@ -649,38 +659,69 @@ async def test_real_api_preserves_outcome_review_and_closure_across_restarts(run
         assert denied.status_code == 409, denied.text
         assert denied.json()["detail"] == "accepted_artifact_required"
 
-        accepted = await review(api_url, "accepted", accepted_reason)
-        acceptance_id = accepted["acceptance_id"]
-        assert acceptance_id != rejection_id
+        accepted_a = await review(api_url, "accepted", accepted_reason_a)
+        acceptance_id_a = accepted_a["acceptance_id"]
+        assert acceptance_id_a != rejection_id
 
     async with runtime.api("close-api") as (api_url, close_api):
         metadata = (await runtime.get(api_url, work_path))["metadata"]
-        assert metadata["last_outcome_review_id"] == metadata["acceptance_id"] == acceptance_id
+        assert metadata["last_outcome_review_id"] == metadata["acceptance_id"] == acceptance_id_a
         assert metadata["accepted_artifact_id"] == artifact.artifact_id
-        assert await review(api_url, "accepted", accepted_reason) == accepted
-        closed = await runtime.request(api_url, "POST", close_path, token=REVIEWER, json=close_body)
+        assert await review(api_url, "accepted", accepted_reason_a) == accepted_a
+
+        accepted_b = await review(api_url, "accepted", accepted_reason_b)
+        acceptance_id_b = accepted_b["acceptance_id"]
+        assert acceptance_id_b not in {rejection_id, acceptance_id_a}
+        before_close = await runtime.get(api_url, work_path)
+        assert before_close["status"] == "blocked"
+        metadata = before_close["metadata"]
+        assert metadata["last_outcome_review_id"] == metadata["acceptance_id"] == acceptance_id_b
+        assert metadata["accepted_artifact_id"] == artifact.artifact_id
+
+        await reject_stale_close(api_url, acceptance_id_a, before_close)
+        audits = await _read_list(runtime, api_url, "/audit-events", "audit_events")
+        assert not any(row["detail"].get("command") == "close" for row in audits)
+
+        current_close_body = {**close_body, "expected_acceptance_id": acceptance_id_b}
+        closed = await runtime.request(
+            api_url, "POST", close_path, token=REVIEWER, json=current_close_body,
+        )
         assert closed.status_code == 200, closed.text
-        assert closed.json()["status"] == "completed"
         completed = closed.json()
+        assert completed["status"] == "completed"
+        assert completed["metadata"]["acceptance_id"] == acceptance_id_b
+        audits = await _read_list(runtime, api_url, "/audit-events", "audit_events")
+        original_closure, = (row for row in audits if row["detail"].get("command") == "close")
 
     async with runtime.api("replay-close-api") as (api_url, replay_api):
         assert len({reject_api.pid, accept_api.pid, close_api.pid, replay_api.pid}) == 4
         persisted = await runtime.get(api_url, work_path)
         assert persisted == completed
-        replay = await runtime.request(api_url, "POST", close_path, token=REVIEWER, json=close_body)
+        await reject_stale_close(api_url, acceptance_id_a, persisted)
+        replay = await runtime.request(
+            api_url, "POST", close_path, token=REVIEWER, json=current_close_body,
+        )
         assert replay.status_code == 200, replay.text
         assert replay.json() == persisted == await runtime.get(api_url, work_path)
 
         audits = await _read_list(runtime, api_url, "/audit-events", "audit_events")
         review_events = [row for row in audits if row["action"].startswith("outcome.")]
-        assert sorted((row["action"], row["detail"]["acceptance_id"]) for row in review_events) == [
-            ("outcome.accepted", acceptance_id), ("outcome.rejected", rejection_id),
-        ]
+        review_actions = sorted(
+            (row["action"], row["detail"]["acceptance_id"], row["detail"]["reason"])
+            for row in review_events
+        )
+        assert review_actions == sorted([
+            ("outcome.accepted", acceptance_id_a, accepted_reason_a),
+            ("outcome.accepted", acceptance_id_b, accepted_reason_b),
+            ("outcome.rejected", rejection_id, rejected_reason),
+        ])
         for event in review_events:
             assert event["actor_id"] == REVIEWER_ACTOR and event["target_id"] == artifact.artifact_id
             assert event["run_id"] == run.run_id and event["detail"]["artifact_hash"] == artifact.content_hash
         closure, = (row for row in audits if row["detail"].get("command") == "close")
+        assert closure == original_closure
         assert closure["actor_id"] == REVIEWER_ACTOR
+        assert closure["detail"]["acceptance_id"] == acceptance_id_b
         assert closure["detail"]["reason"] == close_body["reason"]
 
     review_query = select(OutcomeAcceptanceTable).where(
@@ -691,7 +732,8 @@ async def test_real_api_preserves_outcome_review_and_closure_across_restarts(run
         reviews = (await session.scalars(review_query)).all()
     assert {row.acceptance_id: (row.verdict, row.reason) for row in reviews} == {
         rejection_id: ("rejected", rejected_reason),
-        acceptance_id: ("accepted", accepted_reason),
+        acceptance_id_a: ("accepted", accepted_reason_a),
+        acceptance_id_b: ("accepted", accepted_reason_b),
     }
     for row in reviews:
         assert row.actor_id == REVIEWER_ACTOR

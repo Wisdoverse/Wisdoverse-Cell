@@ -1057,3 +1057,40 @@ The broker operates outside the transaction. Two senders can read the same pendi
 In a Redis probe, a delayed failure produced two stream entries before the fix and one after it.
 Losing an acknowledgment after a successful send produced three entries before the fix and two after it.
 All copies carried the original event ID. The [operator procedure](../runbooks/product-governance.md#recover-outbox-publication) covers old rows and uncertain effects.
+
+## Closing work after a replacement review
+
+The same artifact can have two acceptance receipts with different reasons.
+In three successive API processes, a stale request for the first receipt completed work under the second receipt.
+The response returned HTTP 200. One closure audit was stored.
+
+Consider calls with a non-null `expected_acceptance_id` on PostgreSQL under Read Committed.
+Both [review](../../shared/control_plane/outcome_store.py) and [closure](../../shared/control_plane/work_item_store.py) lock and refresh the same company-scoped work row.
+Assume the transaction retains this lock until commit or rollback.
+For each competing review, there are three cases.
+
+| Review relative to the close lock | Receipt observed by closure |
+|-----------------------------------|-----------------------------|
+| Committed first | The replacement ID after acceptance, or no ID after rejection |
+| Rolled back first | The previously committed ID |
+| Waiting for closure | The ID at lock acquisition |
+
+Each committed review updates the pointer. Each rollback leaves it unchanged.
+Induction over earlier reviews gives the last committed pointer at lock acquisition.
+The lock prevents a competing review from replacing it before completion.
+A mismatch fails before transition or replay. A match still requires valid evidence.
+This argument excludes omitted preconditions, older servers and writes outside the transactional protocol.
+
+Eight local checks preloaded the original row and waited for PostgreSQL to confirm the close request was blocked.
+They crossed both review verdicts, commit or rollback and the original or replacement ID.
+Only a current acceptance allowed completion. Every other request preserved the blocked state and recorded no closure.
+The [restart test](../../tests/integration/test_recurring_worker_runtime.py) checks stale requests before and after a successful close.
+
+The lock cannot tell which receipt the operator reviewed.
+In Chromium, a second review committed before the browser received the first response.
+The refreshed list showed the second receipt. The previous workbench submitted it and closed the work with one audit entry.
+
+The [workbench test](../../frontend/e2e/control-plane-workflow.spec.ts) changes the receipt on the same artifact before the click.
+The workbench keeps the original response for that company and work item.
+A different receipt blocks closure until another review or explicit confirmation after reload.
+The confirmation belongs to one acceptance and artifact pair. A change to either ID clears it.

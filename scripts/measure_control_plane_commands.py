@@ -204,7 +204,13 @@ async def main(args):
                 json={"artifact_id": artifact_id, "verdict": "accepted", "reason": reason},
             )
             row["accepted_ms"] = (perf_counter() - start) * 1000
-            closed = await call("close", "POST", work + "/close", json={"status": "completed"})
+            closed = await call(
+                "close", "POST", work + "/close",
+                json={
+                    "status": "completed",
+                    "expected_acceptance_id": receipt["acceptance"]["acceptance_id"],
+                },
+            )
             row["closed_ms"] = (perf_counter() - start) * 1000
 
             row.update(run_id=run_id, artifact_id=artifact_id)
@@ -237,6 +243,7 @@ async def main(args):
         assert closed["status"] == "completed"
         assert closed["company_id"] == fixture.COMPANY_ID
         assert closed["metadata"]["accepted_artifact_id"] == artifact_id
+        assert closed["metadata"]["acceptance_id"] == acceptance["acceptance_id"]
         assert len(runs) == 1 and runs[0]["run_id"] == run_id and runs[0]["status"] == "succeeded"
         assert runs[0]["cost_usd"] == FIXTURE_COST_USD
         assert len(artifacts) == 1 and artifacts[0]["artifact_id"] == artifact_id

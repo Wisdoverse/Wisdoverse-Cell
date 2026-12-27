@@ -210,6 +210,7 @@ function buildWorkbenchState(): ControlPlaneWorkbenchState {
     retryWorkItem: vi.fn().mockResolvedValue(undefined),
     reassignWorkItem: vi.fn().mockResolvedValue(undefined),
     blockWorkItem: vi.fn().mockResolvedValue(undefined),
+    reviewedAcceptance: undefined,
     closeWorkItem: vi.fn().mockResolvedValue(undefined),
     acceptWorkItemArtifact: vi.fn().mockResolvedValue(undefined),
     workItemAction: undefined,
@@ -508,17 +509,57 @@ describe("ControlPlaneWorkbenchPage", () => {
     expect(state.retryWorkItem).toHaveBeenCalledWith("work_alpha", { company_id: "company_1", actor_id: "human:operator" });
   });
 
-  it("requires an accepted artifact before showing close and surfaces action errors", () => {
+  it("hides Close without usable acceptance metadata and shows action errors", () => {
     const state = buildWorkbenchState();
     state.workItemError = "approval_required";
     useControlPlaneWorkbenchMock.mockReturnValue(state);
-    render(<ControlPlaneWorkbenchPage />);
+    const { rerender } = render(<ControlPlaneWorkbenchPage />);
+    const closeButton = () => screen.queryByRole("button", { name: "closeWork" });
     expect(screen.getByRole("alert")).toHaveTextContent("approval_required");
-    expect(screen.queryByRole("button", { name: "closeWork" })).not.toBeInTheDocument();
-    state.selectedWorkItem!.metadata = { accepted_artifact_id: "artifact_alpha" };
+    expect(closeButton()).not.toBeInTheDocument();
+
+    for (const acceptance of [{}, { acceptance_id: "" }, { acceptance_id: "  " }, { acceptance_id: 123 }]) {
+      const refreshed = buildWorkbenchState();
+      refreshed.selectedWorkItem!.metadata = { accepted_artifact_id: "artifact_alpha", ...acceptance };
+      useControlPlaneWorkbenchMock.mockReturnValue(refreshed);
+      rerender(<ControlPlaneWorkbenchPage />);
+      expect(closeButton()).not.toBeInTheDocument();
+    }
+  });
+
+  it("requires a fresh confirmation if the loaded receipt changes on the same artifact", async () => {
+    const user = userEvent.setup();
+    const state = buildWorkbenchState();
+    state.selectedWorkItem!.metadata = {
+      accepted_artifact_id: "artifact_alpha",
+      acceptance_id: "acc_79c5cc16c3914a97872cef667326717a",
+    };
     useControlPlaneWorkbenchMock.mockReturnValue(state);
-    render(<ControlPlaneWorkbenchPage />);
-    expect(screen.getByRole("button", { name: "closeWork" })).toBeInTheDocument();
+    const { rerender } = render(<ControlPlaneWorkbenchPage />, englishMessages);
+    const close = () => screen.getByRole("button", { name: "Close accepted work" });
+    const confirmation = () => screen.getByRole("checkbox", { name: /I checked acceptance .* for artifact artifact_alpha/ });
+    expect(close()).toBeDisabled();
+    expect(confirmation()).toHaveAccessibleName(/acc_79c5cc16/);
+    await user.click(confirmation());
+    expect(close()).toBeEnabled();
+
+    const acceptanceId = "acc_91feaf26930b4c91a93d7e723ae13c11";
+    const refreshed = buildWorkbenchState();
+    refreshed.selectedWorkItem!.metadata = { ...state.selectedWorkItem!.metadata, acceptance_id: acceptanceId };
+    useControlPlaneWorkbenchMock.mockReturnValue(refreshed);
+    rerender(<ControlPlaneWorkbenchPage />);
+
+    expect(confirmation()).toHaveAccessibleName(new RegExp(acceptanceId));
+    expect(confirmation()).not.toBeChecked();
+    expect(close()).toBeDisabled();
+    await user.click(close());
+    expect(refreshed.closeWorkItem).not.toHaveBeenCalled();
+    await user.click(confirmation());
+    await user.click(close());
+    expect(refreshed.closeWorkItem).toHaveBeenCalledWith("work_alpha", expect.objectContaining({
+      company_id: "company_1",
+      expected_acceptance_id: acceptanceId,
+    }));
   });
 
   it("clears the draft when the same artifact ID has a new hash and report", async () => {

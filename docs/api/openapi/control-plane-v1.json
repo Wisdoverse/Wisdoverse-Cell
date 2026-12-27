@@ -2409,6 +2409,7 @@
         "type": "object"
       },
       "WorkItemCloseRequest": {
+        "additionalProperties": false,
         "properties": {
           "actor_id": {
             "default": "api",
@@ -2429,6 +2430,20 @@
               }
             ],
             "title": "Company Id"
+          },
+          "expected_acceptance_id": {
+            "anyOf": [
+              {
+                "maxLength": 48,
+                "minLength": 1,
+                "pattern": "^\\S+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Acceptance Id"
           },
           "reason": {
             "anyOf": [
@@ -7294,6 +7309,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "409": {
+            "description": "A stale expected_acceptance_id returns acceptance_changed. Completion also requires valid evidence and no active execution."
           },
           "422": {
             "content": {

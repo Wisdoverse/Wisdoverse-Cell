@@ -168,6 +168,7 @@ class FakeControlPlaneApi:
                 }
             }
         if path == CLOSE_PATH:
+            assert body["expected_acceptance_id"] == self.work_item["metadata"]["acceptance_id"]
             self.work_item["status"] = body["status"]
             return self.work_item
         raise AssertionError(f"unexpected POST path: {path}")

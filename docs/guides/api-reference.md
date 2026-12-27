@@ -285,6 +285,19 @@ Earlier records without this link return a null ID on replay.
 | `idempotency_key_conflict` | The bound intent changed. A review can change the work metadata included in that intent. |
 | `execution_recovery_required` | Recovery is pending or the recorded result cannot be read safely. |
 
+Send `expected_acceptance_id` to `POST /work-items/{work_item_id}/close` to bind the request to a specific acceptance.
+Use the `acceptance.acceptance_id` returned by the successful review.
+The value must contain 1 to 48 characters without whitespace.
+An absent or null value preserves the existing close behavior.
+Unknown fields and malformed IDs return HTTP 422.
+Deploy the updated API before relying on this check. Earlier servers ignore the additional field.
+
+The service compares the supplied ID with the current acceptance under the work item lock.
+A replaced or missing acceptance returns HTTP 409 with `acceptance_changed`, including on replay.
+The work item stays unchanged. The service records no closure.
+Completion still requires valid evidence for the latest run.
+The completion audit records the acceptance ID that authorized closure.
+
 Template v1 exports contain up to 500 goals, 200 roles, and 500 portable budget
 policies. Work-item-scoped budget policies are excluded before applying the
 budget limit. If a company exceeds a limit, the export returns HTTP 422 with

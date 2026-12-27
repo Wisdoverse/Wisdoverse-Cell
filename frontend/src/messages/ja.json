@@ -841,6 +841,8 @@
     "retryWork": "失敗した実行を再試行",
     "blockWork": "作業をブロック",
     "closeWork": "承認済み作業を完了",
+    "acceptanceChanged": "受け入れ内容が変更されました。作業を完了する前に、成果物をもう一度確認してください。",
+    "confirmAcceptance": "成果物 {artifact} の受け入れ記録 {receipt} を確認しました。",
     "actionReason": "ブロック理由",
     "blockReasonPlaceholder": "作業がブロックされている理由",
     "approvalRequiredState": "この作業は必要な人間の承認を待っています。",
