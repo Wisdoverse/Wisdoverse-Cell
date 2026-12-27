@@ -1948,7 +1948,8 @@ async def test_postgres_delayed_sync_during_reserved_retry_commit(monkeypatch, w
 
 
 @pytest.mark.parametrize("wp_type", ["Feature", "Task"])
-async def test_postgres_pjm_recovers_published_retry_reservation(monkeypatch, wp_type):
+@pytest.mark.parametrize("lost_receipt", [False, True], ids=["no-draft", "lost-approval-reply"])
+async def test_postgres_pjm_recovers_published_retry_reservation(monkeypatch, wp_type, lost_receipt):
     from agents.pjm_agent.core.decomposition_recovery_workflow import requeue_reserved_retry
 
     provider = FastAPI()
@@ -1962,14 +1963,13 @@ async def test_postgres_pjm_recovers_published_retry_reservation(monkeypatch, wp
         _listen(provider) as endpoint,
     ):
         async with (
-            _legacy_pjm(monkeypatch, sessions, bus, endpoint, check_task=check_task) as (pjm, _),
+            _legacy_pjm(monkeypatch, sessions, bus, endpoint, check_task=check_task) as (pjm, decompose),
             _pjm_http(monkeypatch, pjm) as pm,
         ):
             handoff, proposal, before = await _reject_legacy_proposal(sessions, bus, pjm, pm, wp_type)
             wp_id = WorkPackageId(handoff.payload["wp_id"])
             retried = await pm.post(retry_url)
             assert retried.status_code == 200 and retried.json()["status"] == "retrying", retried.text
-            # Take the delivery without running the handler to model broker exhaustion.
             original = await _next_delivery_event(bus, handoff.event_type, pjm.agent_id)
             assert original.source_agent == pjm.agent_id and original.event_id != handoff.event_id
             queue_length = await bus.get_queue_length(handoff.event_type)
@@ -1983,6 +1983,37 @@ async def test_postgres_pjm_recovers_published_retry_reservation(monkeypatch, wp
             assert published["event_id"] == original.event_id and published["status"] == "published"
             provider_reads.reset_mock()
             assert (await pm.post(retry_url)).status_code == 400
+            expected_reserved = {**before.decompose_result, "retry_event_id": original.event_id}
+            if lost_receipt:
+                planner = decompose if wp_type == "Feature" else check_task
+                planner.reset_mock()
+                request_approval = ApprovalGateService.request_approval_once
+
+                async def lose_receipt(gate, request):
+                    await request_approval(gate, request)
+                    raise RetryableEventError("Synthetic lost approval reply")
+
+                with monkeypatch.context() as fault, pytest.raises(
+                    RetryableEventError, match="Synthetic lost approval reply",
+                ):
+                    fault.setattr(ApprovalGateService, "request_approval_once", lose_receipt)
+                    await pjm.handle_event(original)
+                planner.assert_awaited_once()
+                review = await pm.get(_PJM_REVIEW_URL)
+                assert review.status_code == 200 and review.json()["status"] == "rejected", review.text
+                assert review.json()["decompose_result"] == expected_reserved
+                draft = (await _assert_no_legacy_dev(sessions, bus)).decompose_result["retry_proposal"]
+                expected_reserved["retry_proposal"] = draft
+                if wp_type == "Feature":
+                    assert draft["plan"]["delivery_context"] == {
+                        **proposal["delivery_context"], "handoff_event_id": original.event_id,
+                    }
+                async with sessions() as session:
+                    (prior_approval,) = await session.scalars(select(ApprovalRequestTable).where(
+                        ApprovalRequestTable.status == "pending",
+                    ))
+                assert prior_approval.approval_id == draft["approval"]["approval_id"]
+                assert prior_approval.affected_resources == draft["plan"]["proposal_resources"]
 
             async def recover(expected_event_id, company_id=_PJM_COMPANY):
                 return await requeue_reserved_retry(
@@ -2005,7 +2036,7 @@ async def test_postgres_pjm_recovers_published_retry_reservation(monkeypatch, wp
             async with sessions.begin() as session:
                 await session.execute(text("ALTER TABLE pjm_agent_event_outbox DROP CONSTRAINT refuse_pending"))
             reserved = await _assert_no_legacy_dev(sessions, bus)
-            assert reserved.decompose_result == {**before.decompose_result, "retry_event_id": original.event_id}
+            assert reserved.decompose_result == expected_reserved
             assert await retry_rows() == {original.event_id: published}
 
             outcomes = await asyncio.gather(recover(original.event_id), recover(original.event_id))
@@ -2033,7 +2064,9 @@ async def test_postgres_pjm_recovers_published_retry_reservation(monkeypatch, wp
             planner.assert_not_awaited()
             retained = await _assert_no_legacy_dev(sessions, bus)
             assert (retained.id, retained.status, retained.approved_by) == (before.id, "rejected", _PJM_REVIEWER)
-            assert retained.decompose_result == {**before.decompose_result, "retry_event_id": replacement_id}
+            assert retained.decompose_result == {**expected_reserved, "retry_event_id": replacement_id}
+            for field in set(DecompositionRecord.__table__.columns.keys()) - {"decompose_result", "updated_at"}:
+                assert getattr(retained, field) == getattr(reserved, field), field
 
             assert await restarted.publish_pending_pjm_events() == {"total": 1, "published": 1, "failed": 0}
             received = await _next_delivery_event(bus, original.event_type, restarted.agent_id)
@@ -2043,11 +2076,20 @@ async def test_postgres_pjm_recovers_published_retry_reservation(monkeypatch, wp
             emitted = await restarted.handle_event(received)
             assert [event.event_type for event in emitted] == [EventTypes.PM_DECOMPOSE_COMPLETED]
             assert await restarted.handle_event(received) == []
-            planner.assert_awaited_once()
             fresh = await _pjm_proposal(pm, _PJM_REVIEW_URL)
             assert fresh["proposal_id"] != proposal["proposal_id"]
+            if lost_receipt:
+                decompose.assert_not_awaited()
+                check_task.assert_not_awaited()
+                assert fresh == {
+                    **draft["plan"], "control_plane_approval_id": prior_approval.approval_id,
+                    "approval_requested_at": prior_approval.created_at.isoformat(),
+                }
+            else:
+                planner.assert_awaited_once()
             pending = await _assert_no_legacy_dev(sessions, bus)
-            assert "retry_event_id" not in pending.decompose_result
+            assert pending.decompose_result == fresh
+            assert pending.decompose_result.keys().isdisjoint({"retry_event_id", "retry_proposal"})
             assert await requeue_reserved_retry(
                 restarted._decomposition_store, wp_id=wp_id, expected_event_id=replacement_id,
                 company_id=_PJM_COMPANY,
@@ -2057,9 +2099,9 @@ async def test_postgres_pjm_recovers_published_retry_reservation(monkeypatch, wp
             ) is None
             async with sessions() as session:
                 approvals = await session.scalars(select(ApprovalRequestTable))
-                assert {row.approval_id: row.status for row in approvals} == {
-                    proposal["control_plane_approval_id"]: "rejected",
-                    fresh["control_plane_approval_id"]: "pending",
+                assert {row.approval_id: (row.status, row.resolved_by, row.affected_resources) for row in approvals} == {
+                    proposal["control_plane_approval_id"]: ("rejected", _PJM_REVIEWER, proposal["proposal_resources"]),
+                    fresh["control_plane_approval_id"]: ("pending", None, fresh["proposal_resources"]),
                 }
             rows = await retry_rows()
             assert set(rows) == {original.event_id, replacement_id}

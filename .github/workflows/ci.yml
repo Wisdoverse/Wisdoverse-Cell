@@ -184,6 +184,7 @@ jobs:
             tests/control_plane/test_budget_use_cases.py \
             tests/control_plane/test_tool_budget_registry.py \
             tests/control_plane/test_agent_run_store.py \
+            tests/control_plane/test_approval_gate.py \
             tests/control_plane/test_operating_metrics.py \
             tests/control_plane/test_outcome_acceptance.py \
             tests/control_plane/test_parent_delivery.py \
@@ -198,7 +199,7 @@ jobs:
           import xml.etree.ElementTree as ET
 
           cases = ET.parse('/tmp/execution-concurrency.xml').findall('.//testcase')
-          if len(cases) != 121 or any(case.find('skipped') is not None for case in cases):
+          if len(cases) != 123 or any(case.find('skipped') is not None for case in cases):
               sys.exit('Execution concurrency or run evidence test was skipped or not collected')
           if any(case.find('failure') is not None or case.find('error') is not None for case in cases):
               sys.exit('Execution concurrency or run evidence test failed')
@@ -258,7 +259,7 @@ jobs:
           import xml.etree.ElementTree as ET
 
           cases = ET.parse('/tmp/roadmap-acceptance.xml').findall('.//testcase')
-          if len(cases) != 187 or any(case.find('skipped') is not None for case in cases):
+          if len(cases) != 189 or any(case.find('skipped') is not None for case in cases):
               sys.exit('Roadmap PostgreSQL or Redis acceptance was skipped or not collected')
           if any(case.find('failure') is not None or case.find('error') is not None for case in cases):
               sys.exit('Roadmap PostgreSQL or Redis acceptance failed')

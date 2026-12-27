@@ -1,5 +1,6 @@
 """Tests for shared approval enforcement."""
 
+import asyncio
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 
@@ -22,6 +23,7 @@ from shared.control_plane.models import (
     CompanyContext,
 )
 from shared.core.identifiers import ApprovalRequestId, CompanyId
+from tests.control_plane.test_execution_governance import _postgres_schema_factory
 
 
 @pytest.mark.asyncio
@@ -174,8 +176,12 @@ async def bound_approval(db_session: AsyncSession) -> ApprovalRequest:
     company = await SqlAlchemyControlPlaneCompanyStore(db_session).create_company(
         CompanyContext(name="Wisdoverse Cell")
     )
+    return _bound_approval(company.company_id)
+
+
+def _bound_approval(company_id: str) -> ApprovalRequest:
     return ApprovalRequest(
-        company_id=company.company_id,
+        company_id=company_id,
         category=ApprovalCategory.CUSTOMER,
         requested_by="agent:pjm-agent",
         source_agent_id="pjm-agent",
@@ -299,3 +305,52 @@ async def test_request_approval_once_rejects_invalid_initial_state(
 
     store = SqlAlchemyControlPlaneApprovalStore(db_session)
     assert await store.get_approval(ApprovalRequestId(bound_approval.approval_id)) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("second_value", [True, 1], ids=["same-intent", "conflict"])
+async def test_postgres_concurrent_approval_requests_share_one_receipt(
+    monkeypatch: pytest.MonkeyPatch, second_value: bool | int
+) -> None:
+    barrier = asyncio.Barrier(2)
+    get_approval = SqlAlchemyControlPlaneApprovalStore.get_approval
+
+    async def read_together(
+        store: SqlAlchemyControlPlaneApprovalStore, approval_id: ApprovalRequestId
+    ) -> ApprovalRequest | None:
+        receipt = await get_approval(store, approval_id)
+        if receipt is None:
+            await asyncio.wait_for(barrier.wait(), timeout=10)
+        return receipt
+
+    monkeypatch.setattr(SqlAlchemyControlPlaneApprovalStore, "get_approval", read_together)
+    async with _postgres_schema_factory("test_approval_race") as factory:
+        async with factory.begin() as session:
+            company = await SqlAlchemyControlPlaneCompanyStore(session).create_company(
+                CompanyContext(name="Wisdoverse Cell")
+            )
+        approval = _bound_approval(company.company_id)
+        requests = [
+            approval.model_copy(update={"metadata": {**approval.metadata, "replacement": value}})
+            for value in (True, second_value)
+        ]
+        gate = ApprovalGateService(
+            source_agent_id=approval.source_agent_id, session_provider=factory.begin, enabled=True
+        )
+        async with asyncio.timeout(20):
+            results = await asyncio.gather(
+                *(gate.request_approval_once(request) for request in requests), return_exceptions=True
+            )
+        async with factory() as session:
+            store = SqlAlchemyControlPlaneApprovalStore(session)
+            (stored,) = await store.list_approvals(company_id=CompanyId(company.company_id))
+
+    receipt_json = stored.model_dump_json()
+    assert receipt_json in [request.model_dump_json() for request in requests]
+    for request, result in zip(requests, results, strict=True):
+        if request.model_dump_json() == receipt_json:
+            assert isinstance(result, ApprovalRequest)
+            assert result.model_dump_json() == receipt_json
+        else:
+            assert isinstance(result, ApprovalRequiredError)
+            assert str(result) == "approval_request_conflict"
