@@ -179,19 +179,20 @@ jobs:
             tests/control_plane/test_outcome_acceptance.py \
             tests/control_plane/test_parent_delivery.py \
             tests/control_plane/test_runtime_plugin.py \
+            tests/control_plane/test_run_evidence_order.py \
             tests/control_plane/test_work_item_use_cases.py \
             shared/evolution/tests/test_skill_release_postgres.py \
             tests/integration/test_control_plane_command_connections.py \
-            -k postgres --junitxml=/tmp/execution-concurrency.xml
+            -k 'postgres or test_run_evidence_matches_full_rows' --junitxml=/tmp/execution-concurrency.xml
           python - <<'PY'
           import sys
           import xml.etree.ElementTree as ET
 
           cases = ET.parse('/tmp/execution-concurrency.xml').findall('.//testcase')
-          if len(cases) != 97 or any(case.find('skipped') is not None for case in cases):
-              sys.exit('PostgreSQL execution concurrency test was skipped or not collected')
+          if len(cases) != 106 or any(case.find('skipped') is not None for case in cases):
+              sys.exit('Execution concurrency or run evidence test was skipped or not collected')
           if any(case.find('failure') is not None or case.find('error') is not None for case in cases):
-              sys.exit('PostgreSQL execution concurrency test failed')
+              sys.exit('Execution concurrency or run evidence test failed')
           PY
       - name: Native PostgreSQL receiver ownership must run
         env:

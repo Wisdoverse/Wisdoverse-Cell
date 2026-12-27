@@ -8,15 +8,8 @@ from typing import Any, Protocol
 
 from shared.core.identifiers import AgentRoleId, CompanyId
 
-from .models import (
-    AgentRole,
-    AgentRun,
-    ApprovalRequest,
-    Artifact,
-    AuditEvent,
-    BudgetUsage,
-    CompanyContext,
-)
+from .models import AgentRole, AgentRun, CompanyContext
+from .run_evidence_ports import ControlPlaneRunEvidenceStore
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,7 +21,7 @@ class HeartbeatCandidate:
     recovery_run_id: str | None
 
 
-class ControlPlaneAgentOperationStore(Protocol):
+class ControlPlaneAgentOperationStore(ControlPlaneRunEvidenceStore, Protocol):
     """Persistence operations required by agent wakeup and scheduling."""
 
     async def get_company(self, company_id: CompanyId) -> CompanyContext | None:
@@ -80,36 +73,3 @@ class ControlPlaneAgentOperationStore(Protocol):
         **values: Any,
     ) -> AgentRun | None:
         """Update an agent run status."""
-
-    async def list_approvals(
-        self,
-        *,
-        company_id: CompanyId,
-        run_id: str | None = None,
-        limit: int = 50,
-    ) -> list[ApprovalRequest]:
-        """Return approvals for a run."""
-
-    async def list_budget_usage(
-        self,
-        *,
-        company_id: CompanyId,
-        run_id: str | None = None,
-        limit: int = 50,
-    ) -> list[BudgetUsage]:
-        """Return budget usage for a run."""
-
-    async def list_audit_events(
-        self,
-        *,
-        company_id: CompanyId,
-        run_id: str | None = None,
-        limit: int = 100,
-    ) -> list[AuditEvent]:
-        """Return audit events for a run."""
-
-    async def create_artifact(self, artifact: Artifact) -> Artifact:
-        """Create an artifact."""
-
-    async def append_audit_event(self, event: AuditEvent) -> AuditEvent:
-        """Append an audit event."""
