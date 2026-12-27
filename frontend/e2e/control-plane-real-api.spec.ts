@@ -489,7 +489,7 @@ test("recovers a failed run and closes work only after a persisted artifact acce
     await expect(entry("Work reassigned").getByText(ownerAgentId, { exact: true })).toBeVisible();
     await expect(entry("Artifact rejected").getByText(rejectionId, { exact: true })).toBeVisible();
     const acceptedEntry = entry("Artifact accepted");
-    for (const value of [acceptanceId, artifact.artifact_id, artifact.content_hash]) {
+    for (const value of [acceptanceId, artifact.artifact_id, artifact.content_hash, runId, "browser-operator"]) {
       await expect(acceptedEntry.getByText(value, { exact: true })).toBeVisible();
     }
     await expect(entry("Work closed").getByText(acceptanceId, { exact: true })).toBeVisible();
