@@ -62,13 +62,19 @@ have drifted and should be cleaned in phases:
 | Area | Current State | Target |
 |------|---------------|--------|
 | `agents/` | Contains only real business runtime agents | Keep non-agent services and common capabilities out of this tree |
-| `agents/requirement_manager/` | Large business agent with `api/`, `app/`, `core/`, `db/`, `grpc/`, `integrations/`, `prompts/`, `skills/`, and devtools | Keep service-owned backend pieces here; move real UI to root `frontend/` and keep dev-only artifacts under `devtools/` |
+| `agents/requirement_manager/` | Business agent with `api/`, `app/`, `core/`, `db/`, `grpc/`, `integrations/`, `prompts/`, and `skills/` | Keep the backend here. The [Next.js operator console](../../frontend/README.md) provides the supported UI. |
 | `services/gateways/channel/` | Implemented channel gateway runtime | Keep gateway lifecycle and event dispatch here; reusable messaging primitives remain under `shared/messaging/outbound/`; not part of the default Compose topology yet |
 | `shared/integrations/` | Reusable platform adapters, clients, routers, and card builders | Keep platform primitives here; capability-owned Feishu gateway handlers belong under `agents/requirement_manager/integrations/feishu/` |
 | `shared/integrations/feishu/cards/` | Platform-level Feishu card builder plus shared Feishu presentation contracts | Keep `CardBuilder` and cross-capability Feishu card payload contracts here. These files must only build Feishu payloads and action values; workflow logic stays inside the owning capability |
 | `shared/grpc/` runtime entry points | Retired; this tree keeps protocol artifacts only | Use `agents/requirement_manager/grpc/server.py` for the requirements gRPC runtime |
 | `frontend/src/components/agents/` | Legacy agent detail UI location | Migrated to `frontend/src/widgets/agent-detail/`; do not add new agent surfaces under `components/agents` |
 | Tests | Mixed module-local tests and cross-cutting root tests | Keep module-local tests beside their service; use root `tests/` only for cross-module, protocol, e2e, and load tests |
+
+If you served the former Requirement Manager dashboard manually, save its last copy from Git.
+
+```bash
+git show acee7ad9530ae1a51d57e8c4057fe2e97bdea399:agents/requirement_manager/devtools/frontend/index.html > requirement-manager-dashboard.html
+```
 
 ## Migration Rules
 
