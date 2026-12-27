@@ -46,9 +46,9 @@ class DecompositionRetryDecision:
 class DecompositionWorkflowPolicy:
     """Owns cross-record decomposition workflow rules.
 
-    PJM keeps one meaningful decomposition per OpenProject work package. New
-    intake skips active/write-in-progress records, replaces failed or rejected
-    records, and requeue is allowed only before an OpenProject write.
+    PJM keeps one meaningful decomposition per OpenProject work package.
+    New intake replaces failed records and skips all other existing records.
+    Explicit retry can requeue failed or rejected records only before an OpenProject write.
     """
 
     def intake_decision(
@@ -57,7 +57,7 @@ class DecompositionWorkflowPolicy:
     ) -> DecompositionIntakeDecision:
         if existing_status is None:
             return DecompositionIntakeDecision("start")
-        if existing_status not in _RECOVERABLE_STATUSES:
+        if existing_status != FAILED:
             return DecompositionIntakeDecision("skip", existing_status=existing_status)
         return DecompositionIntakeDecision("replace", existing_status=existing_status)
 
