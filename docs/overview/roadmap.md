@@ -40,7 +40,8 @@ Redis run with synthetic providers. Live business acceptance, observed
 provider cost and Forge commit authorship remain open. See the [joined
 delivery evidence](../evidence/roadmap-engineering-baseline-2026-12-01.md#governed-parent-delivery).
 
-If a parent delivery command loses its reply, the browser checks progress once.
+If a parent delivery command loses its reply, the browser reads progress without repeating the command.
+The [client](../../frontend/src/lib/api/client.ts) allows up to three GET attempts for transient failures.
 It checks the approval and any known run before displaying recovered evidence.
 An unresolved result requires an [operator refresh](../../frontend/README.md).
 
