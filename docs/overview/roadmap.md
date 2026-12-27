@@ -664,6 +664,7 @@ The [browser workflow](../../frontend/e2e/control-plane-real-api.spec.ts) accept
 Its final acceptance rate is 100%. Its run success rate is 50%.
 The [counting rules](../runbooks/control-plane-metrics.md#read-goal-linked-acceptance) describe the denominators and evidence limits.
 The [local measurements](../evidence/control-plane-command-connections.md#goal-linked-acceptance) separate the cost of the new counts from earlier query savings.
+The [three scripted cases](../evidence/fixed-outcomes-2026-12-27.md#scripted-interventions) count required approvals separately from recovery actions and additional reviews.
 The local workflow establishes no pilot baseline.
 
 ## Maintenance and Public Evidence

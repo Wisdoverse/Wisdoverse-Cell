@@ -271,6 +271,7 @@ def test_review_is_explicit_and_resuming_does_not_repeat_completed_effects(
     monkeypatch.setattr(api, "post", post_with_elapsed_time)
     pending = first_success.run_first_success(_options(tmp_path), api)
     assert "workflow_to_acceptance_seconds" not in pending["timings"]
+    assert api.work_item["approval_required"] is False
     output = api.run["output_events"][-1]["payload"]["output"]
     if legacy_output:
         del output["cost_is_estimate"]
@@ -301,6 +302,7 @@ def test_review_is_explicit_and_resuming_does_not_repeat_completed_effects(
     assert reviewed["timings"]["output_time_seconds"] == 2.0
     assert reviewed["timings"]["workflow_to_acceptance_seconds"] == 24.0
     assert repeated["status"] == "completed"
+    assert repeated["closed"] is True
     assert repeated["timings"] == reviewed["timings"]
     assert repeated["acceptance_id"] == "acc_1"
     assert [api.post_counts[path] for path in (RUN_PATH, ACCEPT_PATH, CLOSE_PATH)] == [1, 1, 1]

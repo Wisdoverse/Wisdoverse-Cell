@@ -1,6 +1,7 @@
 import { expect, test, type Locator } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import type { ControlPlaneTimelineItem } from "../src/entities/control-plane";
 import { loginAsAdmin } from "./helpers/auth";
 
 /**
@@ -76,6 +77,7 @@ test("recovers a failed run and closes work only after a persisted artifact acce
   const approvalsPath = "/api/operator/control-plane/approvals";
   const workApprovalsPath = `${approvalsPath}?company_id=${encodeURIComponent(companyId)}&work_item_id=${encodeURIComponent(workItemId)}`;
   const metricsPath = `/api/operator/control-plane/operating-metrics?company_id=${encodeURIComponent(companyId)}`;
+  const activityLimit = 100;
   const readRuns = async () => {
     const response = await page.request.get(runsPath);
     expect(response.status(), await response.text()).toBe(200);
@@ -83,7 +85,9 @@ test("recovers a failed run and closes work only after a persisted artifact acce
   };
   const runIds = async () => (await readRuns()).runs.map((run: { run_id: string }) => run.run_id);
   const readActivity = async () => {
-    const response = await page.request.get(`${workPath}/activity?limit=100`);
+    const response = await page.request.get(`${workPath}/activity`, {
+      params: { company_id: companyId, limit: activityLimit },
+    });
     expect(response.status(), await response.text()).toBe(200);
     return response.json();
   };
@@ -399,17 +403,26 @@ test("recovers a failed run and closes work only after a persisted artifact acce
       accepted_artifact_id: artifact.artifact_id,
     },
   });
-  const reviewEvents = completed.activity.filter((item: { type: string; data?: { action?: string } }) =>
-    item.type === "audit_event" && item.data?.action?.startsWith("outcome."),
-  );
+  type ActivityItem = ControlPlaneTimelineItem & { data: { action?: string; detail?: { command?: string } } };
+  const activity: ActivityItem[] = completed.activity;
+  expect(activity.length).toBeLessThan(activityLimit);
+  const auditEvents = activity.filter(({ type }) => type === "audit_event");
+  const reviewEvents = auditEvents.filter(({ data }) => data.action?.startsWith("outcome."));
   expect(reviewEvents).toHaveLength(2);
   expect(reviewEvents).toContainEqual(reviewEvent("rejected", rejectionReason, rejectionId));
   expect(reviewEvents).toContainEqual(reviewEvent("accepted", reviewerReason, acceptanceId));
+
+  const approvalRecords = activity.filter(({ type }) => type === "approval");
+  const approvalDecisions = auditEvents.filter(({ data }) =>
+    data.action === "approval.granted" || data.action === "approval.rejected",
+  );
+  expect(approvalRecords).toHaveLength(2);
+  expect(approvalDecisions).toHaveLength(2);
   for (const [approval, approvedRun, charge] of [
     [failedApproval, failedRun, failedCharge],
     [successfulApproval, run, first],
   ] as const) {
-    expect(completed.activity).toContainEqual(expect.objectContaining({
+    expect(approvalRecords).toContainEqual(expect.objectContaining({
       type: "approval",
       data: expect.objectContaining({
         ...runScope,
@@ -425,7 +438,7 @@ test("recovers a failed run and closes work only after a persisted artifact acce
         }),
       }),
     }));
-    expect(completed.activity).toContainEqual(expect.objectContaining({
+    expect(approvalDecisions).toContainEqual(expect.objectContaining({
       type: "audit_event",
       data: expect.objectContaining({
         action: "approval.granted",
@@ -436,6 +449,19 @@ test("recovers a failed run and closes work only after a persisted artifact acce
       }),
     }));
   }
+  const reassignments = auditEvents.filter(({ data }) => data.detail?.command === "reassign");
+  expect(reassignments).toHaveLength(2);
+  for (const owner of [failingAgentId, ownerAgentId]) {
+    expect(reassignments).toContainEqual(expect.objectContaining({
+      data: expect.objectContaining({
+        company_id: companyId, work_item_id: workItemId, action: "work_item.updated",
+        target_type: "work_item", target_id: workItemId, actor_id: "browser-operator",
+        detail: expect.objectContaining({ owner_agent_id: owner }),
+      }),
+    }));
+  }
+  const closedRunIds = activity.filter(({ type }) => type === "agent_run").map(({ data }) => data.run_id);
+  expect(closedRunIds.sort()).toEqual([failedRun.run_id, runId].sort());
 
   await test.step("require a new deletion review after a competing access revision", async () => {
     const operatorPath = "/api/operator/control-plane";
