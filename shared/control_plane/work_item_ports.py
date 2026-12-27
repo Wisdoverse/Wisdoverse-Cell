@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Protocol
 
-from shared.core.identifiers import CompanyId, WorkItemId
+from shared.core.identifiers import CompanyId, GoalId, WorkItemId
 
 from .domain.work_item import WorkItem as WorkItemAggregate
 from .models import AuditEvent, CompanyContext, Goal, WorkItem, WorkItemStatus
@@ -27,7 +27,7 @@ class ControlPlaneWorkItemStore(Protocol):
     async def get_company(self, company_id: CompanyId) -> CompanyContext | None:
         """Return a company context if it exists."""
 
-    async def get_goal(self, goal_id: str) -> Goal | None:
+    async def get_goal(self, goal_id: GoalId) -> Goal | None:
         """Return one goal for linkage validation."""
 
     async def create_work_item(self, work_item: WorkItem) -> WorkItem:
