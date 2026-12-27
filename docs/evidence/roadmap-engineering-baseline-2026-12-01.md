@@ -345,7 +345,8 @@ The map cannot establish how many defects went unreported or whether every impli
 
 The [gateway cases](../../tests/unit/test_llm_control_plane_budget.py) count reservations, dispatches and charges across eight overload histories.
 Two more cases change the request cap while the gateway awaits a daily budget read or retries a provider.
-The original cap must permit fallback at the exact price and reject it one floating-point step below.
+The gateway permits fallback when the original cap equals its floating-point cost estimate.
+It rejects fallback when the cap is one representable step lower.
 Provider and metering doubles cannot verify a live bill.
 
 Run these commands at the repository root. The second requires a full clone.
