@@ -1726,16 +1726,18 @@ async def test_legacy_handoff_replay_preserves_operator_rejection(monkeypatch, w
             assert delivery.creates == []
 
 
-@pytest.mark.parametrize(("wp_type", "outcome"), [
+@pytest.mark.parametrize(("provider_type", "outcome"), [
     pytest.param("Feature", "decompose-error", id="feature-decompose-error"),
     pytest.param("Task", "decompose-error", id="task-decompose-error"),
     pytest.param("Task", "detailed", id="task-already-detailed"),
     pytest.param("Feature", "database-error", id="replacement-database-error"),
+    pytest.param("Story", "database-error", id="renamed-type-replacement-database-error"),
     pytest.param("Task", "database-error", id="task-replacement-database-error"),
 ])
-async def test_postgres_pjm_manual_retry_preserves_rejection(monkeypatch, wp_type, outcome):
+async def test_postgres_pjm_manual_retry_preserves_rejection(monkeypatch, provider_type, outcome):
     provider = FastAPI()
-    delivery = _legacy_delivery(provider, wp_type)
+    delivery = _legacy_delivery(provider, provider_type)
+    wp_type = "Task" if provider_type == "Task" else "Feature"
     check_task = _task_refinement_check()
     async with (
         _database(single_connection=True) as (sessions, _),

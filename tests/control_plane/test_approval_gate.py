@@ -67,6 +67,9 @@ def _session_provider(db_session: AsyncSession):
 
 @pytest.mark.asyncio
 async def test_approval_gate_service_requests_and_approves(db_session: AsyncSession):
+    await SqlAlchemyControlPlaneCompanyStore(db_session).create_company(
+        CompanyContext(company_id="cmp_test", name="Approval test")
+    )
     service = ApprovalGateService(
         source_agent_id="dev-agent",
         session_provider=_session_provider(db_session),
