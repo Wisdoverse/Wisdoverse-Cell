@@ -632,6 +632,14 @@ documented invariants remain open.
 
 ### Workflow latency and source size
 
+The [December 27 command comparison](control-plane-command-connections.md#local-command-comparison-on-2026-12-27) includes 176 measured attempts and 16 warmups.
+Its sequential acceptance median was 2,280.8 ms and its p95 was 4,474.5 ms on the candidate.
+Both exceed the original targets. The earlier reference remains fixed across host changes.
+
+The original source rule counts 158,643 lines at `98b2fe992`, including scripts.
+The comparison command and driver fields add 196 implementation lines. This leaves 158,839 lines, 84,508 above the target.
+The test files count separately under the original [source rules](#source-size).
+
 The frozen sequential workflow reference is 516 ms at p50 and 796 ms at
 p95. A 100× improvement would require at most 5.16 ms and 7.96 ms with
 the same accepted evidence, effects and cost. The paired reassignment trial

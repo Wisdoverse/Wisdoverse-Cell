@@ -50,6 +50,11 @@ The [frontend source count](../evidence/roadmap-engineering-baseline-2026-12-01.
 records 959 fewer implementation lines after removing unused private components.
 The overall reduction target remains open.
 
+The [command comparison](../evidence/control-plane-command-connections.md#comparing-saved-command-reports)
+checks matched batches and reports verified outcomes, timings and costs across all attempts.
+The latest sequential comparison reached 1.30× at the median and 1.15× at p95.
+The four-worker trial completed more work but had a higher p95. The 100× end-to-end target remains open.
+
 The synthetic report operator can recover from a failed run, reassign and
 retry, reject evidence, reload and close only after acceptance. The v1
 company template exporter rejects a roster or portable budget set too large
