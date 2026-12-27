@@ -382,6 +382,11 @@ def outcomeAllowed (request : OutcomeRequest) : Bool :=
         | none => true
         | some bound => nativeProvenance bound output.status request.nativeProof
 
+theorem replayRechecksOpenRequirements (request : OutcomeRequest) :
+    outcomeAllowed { request with replay := true } =
+      outcomeAllowed { request with workClosed := false, replay := false } := by
+  simp [outcomeAllowed]
+
 theorem normalizedAcceptanceRequiresEvidence (request : OutcomeRequest) (output : StoredOutput)
     (stored : request.output = some output) (accepted : request.verdict = .accepted)
     (normalized : normalizedExecutor output = true) (allowed : outcomeAllowed request = true) :

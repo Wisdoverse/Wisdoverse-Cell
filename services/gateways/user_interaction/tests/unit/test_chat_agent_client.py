@@ -119,6 +119,35 @@ async def test_alternate_chat_destination_gets_no_service_keys(chat_http, altern
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("internal_key", [None, INTERNAL_KEY], ids=["internal-key-unset", "internal-key-set"])
+@pytest.mark.parametrize("api_key", [None, API_KEY], ids=["api-key-unset", "api-key-set"])
+@pytest.mark.parametrize("trace_id", [None, "trace-routing"], ids=["trace-absent", "trace-present"])
+@pytest.mark.parametrize("configured_destination", [True, False], ids=["configured-destination", "alternate-destination"])
+async def test_chat_request_routes_keys_only_to_normalized_configured_destination(
+    chat_http,
+    monkeypatch,
+    internal_key,
+    api_key,
+    trace_id,
+    configured_destination,
+) -> None:
+    requests, _ = chat_http
+    monkeypatch.setattr(settings, "internal_service_key", internal_key)
+    monkeypatch.setattr(settings, "pm_api_key", api_key)
+    destination = f"{CHAT_URL}/" if configured_destination else "https://other.example:8013/"
+
+    await ChatAgentRequestClient(base_url=destination).handle_request(
+        {"trace_id": trace_id} if trace_id else {}
+    )
+
+    [request] = requests
+    assert str(request.url) == f"{destination.rstrip('/')}{CHAT_REQUEST_PATH}"
+    assert request.headers.get("X-Trace-ID") == trace_id
+    assert request.headers.get("X-Internal-Key") == (internal_key if configured_destination else None)
+    assert request.headers.get("X-API-Key") == (api_key if configured_destination else None)
+
+
+@pytest.mark.asyncio
 async def test_generic_agent_client_does_not_send_api_key(chat_http) -> None:
     requests, _ = chat_http
 

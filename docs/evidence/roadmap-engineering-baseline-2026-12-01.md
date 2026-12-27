@@ -267,6 +267,27 @@ The [Lean checks](../../proofs/README.md) cover six models and their assumptions
 The QA event preparation counterexample has a [retry regression](../../agents/qa_agent/tests/unit/test_acceptance_run_aggregate.py).
 Lean files count as other text under the original source filter.
 
+### Public fixes through `62cb079cf`
+
+The subject filter finds 89 public fixes through #614.
+[Acceptance and closure](../../tests/control_plane/test_outcome_acceptance.py) exercise eight stale receipts and four PostgreSQL rerun schedules.
+The [paired measurement](control-plane-command-connections.md#isolated-measurement) records statement counts and timing limits.
+
+| Earlier PR | Additional checks |
+|---:|---|
+| #542 | [Lean and Python](../../tests/lean_conformance.py) compare 80 decisions across adapters, verdicts, work status, replay and five evidence forms. |
+| #554 | [Operator polling](../../tests/control_plane/test_execution_governance.py) checks all nine two-action sequences under commit and rollback. Polls release idle connections and preserve caller transactions. |
+| #590 | [Terminal replay](../../tests/control_plane/test_execution_governance.py) varies 88 histories after one process effect. Each replay preserves the run, stored history and effect count. |
+| #591 | [Chat forwarding](../../services/gateways/user_interaction/tests/unit/test_chat_agent_client.py) crosses two optional keys, trace presence and two destinations in 16 mock requests. |
+| #600 | [Launcher checks](../../tests/unit/test_docker_contracts.py) exercise 11 role names under four selection modes. The shell runs with substitute executables. |
+
+[Lean](../../proofs/Review.lean) proves that replay rechecks the requirements for an open review.
+Allowing every replay changed eight of the 80 Python decisions. Lean rejected the first changed decision.
+These cases supplement the subject inventory. Private history and total defect coverage remain unknown.
+
+The source filter counts 159,005 lines at `62cb079cf`, down 400 from `d5e41669c`.
+The original target of 74,331 lines remains 84,674 lines away.
+
 ### Full Python suite follow-up on 2026-12-01
 
 Four tests failed in the full run at `a73d2b7` and reproduced on `7235a97`.

@@ -17,6 +17,7 @@ from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from functools import partial
+from itertools import product
 from pathlib import Path
 from uuid import uuid4
 
@@ -535,41 +536,38 @@ async def test_duplicate_execution_replays_one_effect_and_changed_intent_conflic
         assert marker_file.read().splitlines() == ["effect"]
 
 
+def _terminal_replay_cases():
+    completion = {"event_type": EventTypes.AGENT_WAKEUP_COMPLETED}
+    yield None, {}, None
+    yield completion, {}, None
+    yield {**completion, "payload": {"status": "succeeded"}}, {}, None
+    yield {"payload": {"output": {}}}, {}, None
+
+    invalid = [None, True, False, 123, 0, "", ["invalid"], []]
+    for value in [*invalid, "invalid"]:
+        yield {"payload": value}, None, None
+        yield {"payload": {"output": value}}, None, None
+
+    output = {"summary": "Historical output", "items": [False, 2, None]}
+    evidence = "art_historical"
+    for kind in (completion, {"event_type": EventTypes.AGENT_RUN_SUCCEEDED}, {}):
+        event = {**kind, "payload": {"output": output}}
+        yield event, output, None
+        for metadata in [*invalid, "invalid", {"trace_id": "trace-old"}]:
+            yield {**event, "metadata": metadata}, output, None
+        for value in [*invalid, " \t", {"artifact": evidence}]:
+            yield {**event, "metadata": {"evidence_artifact_id": value}}, output, None
+        linked = {**event, "metadata": {"evidence_artifact_id": evidence}}
+        yield linked, output, evidence if kind == completion else None
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("event_fields", "requires_recovery"),
-    [
-        pytest.param({"payload": None}, True, id="null-payload"),
-        pytest.param({"payload": []}, True, id="list-payload"),
-        pytest.param({"payload": "invalid"}, True, id="string-payload"),
-        pytest.param({"payload": {"output": None}}, True, id="null-output"),
-        pytest.param({"payload": {"output": []}}, True, id="list-output"),
-        pytest.param({"payload": {"output": "invalid"}}, True, id="string-output"),
-        pytest.param({}, False, id="legacy-completion"),
-        pytest.param({"metadata": []}, False, id="malformed-metadata"),
-        pytest.param(
-            {"metadata": {"evidence_artifact_id": 123}},
-            False,
-            id="malformed-artifact-id",
-        ),
-        pytest.param(
-            {
-                "event_type": EventTypes.AGENT_RUN_SUCCEEDED,
-                "metadata": {"evidence_artifact_id": "art_unrelated"},
-            },
-            False,
-            id="unrelated-event",
-        ),
-        pytest.param(None, False, id="no-output-events"),
-    ],
-)
 async def test_terminal_replay_validates_historical_output_without_repeating_effects(
     execution_session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    event_fields: dict[str, object] | None,
-    requires_recovery: bool,
 ) -> None:
+    company_id = CompanyId("cmp_exec_legacy_replay")
     agent_id = "legacy-replay-runner"
     marker = tmp_path / "effects.txt"
     wakeup = {
@@ -581,7 +579,7 @@ async def test_terminal_replay_validates_historical_output_without_repeating_eff
     async with execution_session_factory() as session:
         agent, _ = await _seed_agent(
             session,
-            company_id=CompanyId("cmp_exec_legacy_replay"),
+            company_id=company_id,
             agent_id=agent_id,
             command=_append_marker_command(str(marker)),
         )
@@ -591,26 +589,44 @@ async def test_terminal_replay_validates_historical_output_without_repeating_eff
         run = await session.get(AgentRunTable, first.run_id)
         assert run is not None
         assert run.status == AgentRunStatus.SUCCEEDED
-        event = dict(run.output_events[-1])
-        del event["metadata"]
-        run.output_events = [] if event_fields is None else [{**event, **event_fields}]
+        original_history = run.output_events
+        assert original_history
         await session.commit()
 
-    async with execution_session_factory() as session:
-        runner = ControlPlaneAgentRunner(ControlPlaneStores(session).agent_operations)
-        if requires_recovery:
-            with pytest.raises(AgentWakeupError, match="^execution_recovery_required$") as exc:
-                await runner.wake(agent, **wakeup)
-            assert exc.value.status_code == 409
-            assert exc.value.replay
-        else:
-            replay = await runner.wake(agent, **wakeup)
-            assert replay.replay
-            assert replay.run_id == first.run_id
-            assert replay.output == (first.output if event_fields is not None else {})
-            assert replay.evidence_artifact_id is None
+    for event_fields, expected_output, expected_evidence in _terminal_replay_cases():
+        case = repr(event_fields)
+        history = [] if event_fields is None else [*original_history, event_fields]
+        async with execution_session_factory.begin() as session:
+            run = await session.get(AgentRunTable, first.run_id)
+            assert run is not None, case
+            run.output_events = history
 
-    assert marker.read_text(encoding="utf-8").splitlines() == ["effect"]
+        async with execution_session_factory() as session:
+            runner = ControlPlaneAgentRunner(ControlPlaneStores(session).agent_operations)
+            try:
+                replay = await runner.wake(agent, **wakeup)
+            except AgentWakeupError as error:
+                assert expected_output is None, case
+                assert str(error) == "execution_recovery_required", case
+                assert error.status_code == 409 and error.replay, case
+            except Exception as error:
+                error.add_note(case)
+                raise
+            else:
+                assert expected_output is not None, case
+                assert replay.replay and replay.run_id == first.run_id, case
+                assert replay.output == expected_output, case
+                assert replay.evidence_artifact_id == expected_evidence, case
+
+        async with execution_session_factory() as session:
+            runs = await ControlPlaneStores(session).agent_runs.list_agent_runs(company_id=company_id)
+            assert len(runs) == 1, case
+            persisted = runs[0]
+            assert persisted.run_id == first.run_id, case
+            assert persisted.status == AgentRunStatus.SUCCEEDED, case
+            assert persisted.output_events == history, case
+
+        assert marker.read_text(encoding="utf-8").splitlines() == ["effect"], case
 
 
 @pytest.mark.asyncio
@@ -1382,8 +1398,14 @@ async def test_postgres_budget_claim_checks_windows_and_denial_order(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "actions", product(("pause", "resume", "terminate"), repeat=2), ids="-".join
+)
+@pytest.mark.parametrize("commit", [False, True], ids=["rollback", "commit"])
 async def test_claim_checkpoint_survives_crash_and_expiry_requires_recovery(
     execution_session_factory: async_sessionmaker[AsyncSession],
+    actions: tuple[str, str],
+    commit: bool,
 ) -> None:
     company_id = "cmp_exec_recovery"
     agent_id = "recovery-runner"
@@ -1416,24 +1438,29 @@ async def test_claim_checkpoint_survives_crash_and_expiry_requires_recovery(
             run_id=ticket.run_id,
         )
         await governance.checkpoint()
-        assert await governance.control_action(ticket) == "resume"
-        pause = await governance.request_control(
-            run_id=ticket.run_id,
-            company_id=company_id,
-            action="pause",
-            reason="Operator is checking the external workspace.",
-            actor_id="human:operator",
-        )
-        assert pause["state"] == "requested"
-        assert await governance.control_action(ticket) == "pause"
-        await governance.request_control(
-            run_id=ticket.run_id,
-            company_id=company_id,
-            action="resume",
-            reason="The workspace check is complete.",
-            actor_id="human:operator",
-        )
-        assert await governance.control_action(ticket) == "resume"
+        committed_action = "resume"
+        assert await governance.control_action(ticket) == committed_action
+        assert not session.in_transaction()
+        for action in actions:
+            decision = await governance.request_control(
+                run_id=ticket.run_id,
+                company_id=company_id,
+                action=action,
+                reason="Operator checked the external workspace.",
+                actor_id="human:operator",
+            )
+            assert decision["state"] == "requested"
+            transaction = session.get_transaction()
+            assert transaction is not None
+            assert await governance.control_action(ticket) == action
+            assert session.get_transaction() is transaction
+            if commit:
+                await transaction.commit()
+                committed_action = action
+            else:
+                await transaction.rollback()
+            assert await governance.control_action(ticket) == committed_action
+            assert not session.in_transaction()
 
     async with execution_session_factory() as session:
         lease = await session.get(ExecutionLeaseTable, ticket.execution_id)
