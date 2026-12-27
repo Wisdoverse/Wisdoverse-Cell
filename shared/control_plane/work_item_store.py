@@ -71,9 +71,10 @@ class SqlAlchemyControlPlaneWorkItemStore(ControlPlaneWorkItemStore):
         owner_user_id: str | None,
         expected_acceptance_id: str | None = None,
     ) -> tuple[WorkItem, WorkItemAggregate] | None:
-        row = await self._lock_work_item(company_id, work_item_id)
-        if row is None:
+        locked = await self._lock_work_item(company_id, work_item_id)
+        if locked is None:
             return None
+        row, has_active_lease = locked
         if (
             expected_acceptance_id is not None
             and expected_acceptance_id != (row.metadata_json or {}).get("acceptance_id")
@@ -82,7 +83,8 @@ class SqlAlchemyControlPlaneWorkItemStore(ControlPlaneWorkItemStore):
         aggregate = WorkItemAggregate.from_record(work_item_record(row))
         if status is not None:
             aggregate.transition_to(status)
-        await self._require_no_active_execution(row)
+        if has_active_lease:
+            raise ExecutionDenied("execution_control_or_recovery_required", 409)
         updated = await self._apply_status(
             row, aggregate.status.value, owner_agent_id, owner_user_id
         )
@@ -98,7 +100,7 @@ class SqlAlchemyControlPlaneWorkItemStore(ControlPlaneWorkItemStore):
 
     async def _lock_work_item(
         self, company_id: str, work_item_id: WorkItemId
-    ) -> WorkItemTable | None:
+    ) -> tuple[WorkItemTable, bool] | None:
         # FOR NO KEY UPDATE preserves company-first ordering and permits FK key-share locks
         # already held by concurrent execution settlement.
         await self._session.scalar(
@@ -106,14 +108,25 @@ class SqlAlchemyControlPlaneWorkItemStore(ControlPlaneWorkItemStore):
             .where(CompanyContextTable.company_id == company_id)
             .with_for_update(key_share=True)
         )
-        return await self._session.scalar(
-            select(WorkItemTable)
+        # Read leases in a new statement snapshot after acquiring the company lock.
+        has_active_lease = (
+            select(ExecutionLeaseTable.execution_id)
+            .where(
+                ExecutionLeaseTable.company_id == company_id,
+                ExecutionLeaseTable.resource_id == f"work:{work_item_id}",
+                ExecutionLeaseTable.state.in_(["running", "recovery_required"]),
+            )
+            .exists()
+        )
+        result = await self._session.execute(
+            select(WorkItemTable, has_active_lease)
             .where(
                 WorkItemTable.company_id == company_id, WorkItemTable.work_item_id == work_item_id
             )
-            .with_for_update()
+            .with_for_update(of=WorkItemTable)
             .execution_options(populate_existing=True)
         )
+        return result.tuples().one_or_none()
 
     async def list_work_items(
         self,
@@ -163,24 +176,15 @@ class SqlAlchemyControlPlaneWorkItemStore(ControlPlaneWorkItemStore):
         row = await self._get_work_item_row(work_item_id)
         if row is None:
             return None
-        row = await self._lock_work_item(row.company_id, work_item_id)
-        if row is None:
+        locked = await self._lock_work_item(row.company_id, work_item_id)
+        if locked is None:
             return None
-        await self._require_no_active_execution(row)
+        row, has_active_lease = locked
+        if has_active_lease:
+            raise ExecutionDenied("execution_control_or_recovery_required", 409)
         aggregate = WorkItemAggregate.from_record(work_item_record(row))
         aggregate.transition_to(status)
         return await self._apply_status(row, status, owner_agent_id, owner_user_id)
-
-    async def _require_no_active_execution(self, row: WorkItemTable) -> None:
-        active = await self._session.scalar(
-            select(ExecutionLeaseTable.execution_id).where(
-                ExecutionLeaseTable.company_id == row.company_id,
-                ExecutionLeaseTable.resource_id == f"work:{row.work_item_id}",
-                ExecutionLeaseTable.state.in_(["running", "recovery_required"]),
-            )
-        )
-        if active is not None:
-            raise ExecutionDenied("execution_control_or_recovery_required", 409)
 
     async def _apply_status(
         self, row: WorkItemTable, status: str, owner_agent_id: str | None, owner_user_id: str | None

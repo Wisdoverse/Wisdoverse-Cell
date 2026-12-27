@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import asynccontextmanager
+from datetime import timedelta
 
 import pytest
 from fastapi import FastAPI
@@ -12,9 +13,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.config import settings
 from shared.control_plane.api import create_control_plane_router
+from shared.control_plane.domain.execution_policy import ExecutionDenied
 from shared.control_plane.domain.work_item import InvalidWorkItemTransitionError
+from shared.control_plane.execution_models import ExecutionLeaseTable
 from shared.control_plane.models import WorkItem, WorkItemStatus
-from shared.control_plane.tables import AuditEventTable, ControlPlaneEventOutboxTable, WorkItemTable
+from shared.control_plane.tables import (
+    AuditEventTable,
+    CompanyContextTable,
+    ControlPlaneEventOutboxTable,
+    WorkItemTable,
+)
 from shared.control_plane.work_item_store import SqlAlchemyControlPlaneWorkItemStore
 from shared.control_plane.work_item_use_cases import (
     create_work_item_with_audit,
@@ -186,6 +194,110 @@ async def test_work_item_status_use_case_blocks_illegal_domain_transition(
     assert await _snapshot(db_session, original) == before
     await db_session.rollback()
     assert await _snapshot(db_session, original) == before
+
+
+@pytest.mark.asyncio
+async def test_postgres_work_item_status_reads_lease_after_company_lock() -> None:
+    async with _postgres_schema_factory(
+        "lease_snapshot", isolation_level="READ COMMITTED"
+    ) as factory:
+        for initial_state, next_state in (
+            (None, "running"),
+            ("running", "succeeded"),
+            ("recovery_required", "failed"),
+        ):
+            for writer_commits in (True, False):
+                try:
+                    await _exercise_lease_snapshot(
+                        factory, initial_state, next_state, writer_commits
+                    )
+                except Exception as error:
+                    error.add_note(f"{initial_state=}, {next_state=}, {writer_commits=}")
+                    raise
+
+
+async def _exercise_lease_snapshot(factory, initial_state, next_state, writer_commits):
+    work = WorkItem(
+        company_id="cmp_lease_snapshot", title="Delivery task", status=WorkItemStatus.RUNNING
+    )
+    expected = work.model_copy(update={"status": "blocked", "owner_agent_id": "next-owner"})
+    committed_state = next_state if writer_commits else initial_state
+    denied = committed_state in {"running", "recovery_required"}
+    lease = ExecutionLeaseTable(
+        execution_id=work.work_item_id,
+        company_id=work.company_id,
+        resource_id=f"work:{work.work_item_id}",
+        intent_hash="delivery-intent",
+        run_id=work.work_item_id,
+        owner_id="lease-owner",
+        state=initial_state or next_state,
+        created_at=work.created_at,
+        expires_at=work.created_at + timedelta(minutes=1),
+    )
+    async with factory() as writer, factory() as editor:
+        before = await _create_work(writer, work)
+        if initial_state is not None:
+            writer.add(lease)
+            await writer.commit()
+
+        writer_pid = await writer.scalar(text("SELECT pg_backend_pid()"))
+        editor_pid = await editor.scalar(text("SELECT pg_backend_pid()"))
+        company = await writer.get(
+            CompanyContextTable, work.company_id, with_for_update={"key_share": True}
+        )
+        assert company is not None
+        pending = asyncio.create_task(
+            update_work_item_status_with_audit(
+                SqlAlchemyControlPlaneWorkItemStore(editor),
+                company_id=work.company_id,
+                work_item_id=work.work_item_id,
+                status=WorkItemStatus.BLOCKED,
+                owner_agent_id="next-owner",
+                owner_user_id=None,
+                actor_id="operator",
+            )
+        )
+        try:
+            await _wait_for_transaction_lock(writer, writer_pid, editor_pid)
+            # Start the lease write after the editor's locking statement acquires its snapshot.
+            if initial_state is None:
+                writer.add(lease)
+            else:
+                lease.state = next_state
+            await writer.flush()
+            if writer_commits:
+                await writer.commit()
+            else:
+                await writer.rollback()
+
+            if denied:
+                with pytest.raises(
+                    ExecutionDenied, match="execution_control_or_recovery_required"
+                ) as failure:
+                    await asyncio.wait_for(pending, timeout=10)
+                assert failure.value.status_code == 409
+                assert await _snapshot(editor, work) == before
+                await editor.rollback()
+            else:
+                updated = await asyncio.wait_for(pending, timeout=10)
+                _assert_work_record(updated.model_dump(), expected)
+                await editor.commit()
+        finally:
+            pending.cancel()
+            await asyncio.gather(pending, return_exceptions=True)
+
+    async with factory() as reader:
+        state = await reader.scalar(
+            select(ExecutionLeaseTable.state).where(
+                ExecutionLeaseTable.execution_id == work.work_item_id
+            )
+        )
+        assert state == committed_state
+        after = await _snapshot(reader, work)
+        if denied:
+            assert after == before
+        else:
+            _assert_update(before, after, work, expected, "operator")
 
 
 @pytest.mark.asyncio
