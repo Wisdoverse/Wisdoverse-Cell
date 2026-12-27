@@ -442,6 +442,77 @@ async def test_distinct_usage_rows_with_same_trace_are_both_counted(
 
 
 @pytest.mark.asyncio
+async def test_postgres_cost_snapshot_excludes_mid_read_ceiling_charge(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = datetime(2025, 1, 1, 12, tzinfo=UTC)
+    async with (
+        _postgres_schema_factory("metrics_snapshot", isolation_level="READ COMMITTED") as factory,
+        factory() as reader,
+        factory() as writer,
+    ):
+        await _add_company(writer, COMPANY)
+        writer.add_all(
+            [
+                _run(COMPANY, "run-failed", now - timedelta(minutes=1), cost=0, status="failed"),
+                BudgetPolicyTable(
+                    budget_id="budget-a",
+                    company_id=COMPANY,
+                    scope="company",
+                    period="daily",
+                    limit_usd=100,
+                ),
+            ]
+        )
+        await writer.commit()
+        writer.add(
+            BudgetUsageTable(
+                usage_id="usage-a",
+                company_id=COMPANY,
+                budget_id="budget-a",
+                cost_usd=0.125,
+                model="m",
+                run_id="run-failed",
+                metadata_json={"charged_ceiling": True},
+                created_at=now,
+            )
+        )
+
+        charge_committed = False
+
+        def commit_after_first_usage_read(query):
+            async def wrapped(statement, *args, **kwargs):
+                nonlocal charge_committed
+                result = await query(statement, *args, **kwargs)
+                if not charge_committed and BudgetUsageTable.__tablename__ in str(statement):
+                    await writer.commit()
+                    charge_committed = True
+                return result
+
+            return wrapped
+
+        monkeypatch.setattr(reader, "scalar", commit_after_first_usage_read(reader.scalar))
+        monkeypatch.setattr(reader, "execute", commit_after_first_usage_read(reader.execute))
+        store = SqlAlchemyOperatingMetricsStore(reader)
+        first = await store.get_metrics(COMPANY, now=now)
+        assert charge_committed, "The first metrics read must query budget usage"
+        second = await store.get_metrics(COMPANY, now=now)
+
+        for metrics, cost, metered in ((first, 0, 0), (second, 0.125, 1)):
+            expected = {
+                "deduplicated_budget_usage_usd_total": cost,
+                "full_cost_usd_total": cost,
+                "charged_ceiling_usd_total": cost,
+                "charged_ceiling_charge_count": metered,
+                "failed_run_budget_charges_usd": cost,
+                "budget_usage_run_coverage": metered,
+                "run_cost_coverage": 0,
+                "unmetered_run_count": 1 - metered,
+            }
+            assert {field: metrics["costs"][field] for field in expected} == expected
+
+
+@pytest.mark.asyncio
 async def test_metrics_include_old_approval_and_unresolved_delivery_ages(
     db_session: AsyncSession,
 ) -> None:
@@ -615,3 +686,62 @@ async def test_full_cost_sums_disjoint_run_and_usage_ledger_costs(
     metrics = await SqlAlchemyOperatingMetricsStore(cost_session).get_metrics(COMPANY, now=now)
     assert metrics["costs"]["full_cost_usd_total"] == 3
     assert metrics["costs"]["full_cost_usd_per_accepted_outcome"] == 3
+
+
+@pytest.mark.asyncio
+async def test_cost_reconciliation_preserves_coverage_and_company_scope(
+    cost_session: AsyncSession,
+) -> None:
+    now = datetime(2025, 1, 1, 12, tzinfo=UTC)
+    started_at = now - timedelta(minutes=1)
+    await _add_company(cost_session, COMPANY)
+    await _add_company(cost_session, OTHER_COMPANY)
+    cost_session.add_all(
+        [
+            _run(COMPANY, "run-reported-higher", started_at, cost=8, status="failed"),
+            _run(COMPANY, "run-usage-higher", started_at, cost=1),
+            _run(COMPANY, "run-zero-metered", started_at, cost=0),
+            _run(COMPANY, "run-zero-unmetered", started_at, cost=0),
+            _run(OTHER_COMPANY, "run-foreign", started_at, cost=64, status="failed"),
+            BudgetPolicyTable(
+                budget_id="budget-a", company_id=COMPANY, scope="company", period="daily",
+                limit_usd=100,
+            ),
+        ]
+    )
+    await cost_session.flush()
+    charges = (
+        ("run-reported-higher", 2),
+        ("run-usage-higher", 2),
+        ("run-usage-higher", 4),
+        ("run-zero-metered", 0),
+        (None, 8),
+        ("run-foreign", 16),
+    )
+    cost_session.add_all(
+        BudgetUsageTable(
+            usage_id=f"usage-{index}", company_id=COMPANY, budget_id="budget-a",
+            cost_usd=amount, model="m", run_id=run_id, created_at=now,
+        )
+        for index, (run_id, amount) in enumerate(charges)
+    )
+    await cost_session.flush()
+
+    store = SqlAlchemyOperatingMetricsStore(cost_session)
+    costs = (await store.get_metrics(COMPANY, now=now))["costs"]
+    assert costs["full_cost_usd_total"] == 8 + 6 + 8 + 16
+    assert costs["run_reported_cost_usd_total"] == 9
+    assert costs["deduplicated_budget_usage_usd_total"] == 32
+    assert costs["failed_run_reported_cost_usd"] == 8
+    assert costs["failed_run_budget_charges_usd"] == 2
+    assert costs["budget_usage_run_coverage"] == 4
+    assert costs["run_cost_coverage"] == 2
+    assert costs["unmetered_run_count"] == 1
+
+    foreign_costs = (await store.get_metrics(OTHER_COMPANY, now=now))["costs"]
+    assert foreign_costs["full_cost_usd_total"] == 64
+    assert foreign_costs["deduplicated_budget_usage_usd_total"] == 0
+    assert foreign_costs["failed_run_reported_cost_usd"] == 64
+    assert foreign_costs["failed_run_budget_charges_usd"] == 0
+    assert foreign_costs["budget_usage_run_coverage"] == 0
+    assert foreign_costs["run_cost_coverage"] == 1

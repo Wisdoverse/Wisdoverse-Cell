@@ -6,7 +6,7 @@ import math
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import and_, case, func, not_, or_, select
+from sqlalchemy import and_, case, func, not_, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .execution_models import ExecutionLeaseTable, ExecutionReservationTable
@@ -209,133 +209,77 @@ class SqlAlchemyOperatingMetricsStore:
         deduplicated_usage = (
             select(
                 BudgetUsageTable.run_id.label("run_id"),
-                charge_key.label("charge_key"),
                 func.max(BudgetUsageTable.cost_usd).label("cost_usd"),
                 func.max(case((charged_ceiling.is_(True), 1), else_=0)).label("charged_ceiling"),
             )
             .where(BudgetUsageTable.company_id == company_id)
             .group_by(BudgetUsageTable.run_id, charge_key)
-            .subquery()
+            .cte()
         )
-        budget_usage_total = await self._session.scalar(
-            select(func.coalesce(func.sum(deduplicated_usage.c.cost_usd), 0))
-        )
-        budget_usage_run_count = int(
-            (
-                await self._session.scalar(
-                    select(func.count(func.distinct(deduplicated_usage.c.run_id))).select_from(
-                        deduplicated_usage
-                    )
-                )
-            )
-            or 0
-        )
-        failed_run_cost_total = await self._session.scalar(
-            select(func.coalesce(func.sum(AgentRunTable.cost_usd), 0)).where(
-                AgentRunTable.company_id == company_id,
-                AgentRunTable.status == "failed",
-            )
-        )
-        failed_usage_total = await self._session.scalar(
-            select(func.coalesce(func.sum(deduplicated_usage.c.cost_usd), 0))
-            .select_from(deduplicated_usage)
-            .join(AgentRunTable, AgentRunTable.run_id == deduplicated_usage.c.run_id)
-            .where(AgentRunTable.company_id == company_id, AgentRunTable.status == "failed")
-        )
-        usage_cost_by_run = (
+        failed_run = AgentRunTable.status == "failed"
+        ceiling_charge = deduplicated_usage.c.charged_ceiling == 1
+        usage_run_id = deduplicated_usage.c.run_id
+        usage_cost = deduplicated_usage.c.cost_usd
+        usage_totals = (
             select(
-                deduplicated_usage.c.run_id.label("run_id"),
-                func.sum(deduplicated_usage.c.cost_usd).label("usage_cost_usd"),
+                func.coalesce(func.sum(usage_cost), 0).label("budget_usage_total"),
+                func.count(usage_run_id.distinct()).label("budget_usage_run_count"),
+                func.coalesce(func.sum(usage_cost).filter(failed_run), 0).label("failed_usage_total"),
+                func.coalesce(func.sum(usage_cost).filter(AgentRunTable.run_id.is_(None)), 0).label(
+                    "unattributed_usage_total"
+                ),
+                func.coalesce(func.sum(usage_cost).filter(ceiling_charge), 0).label(
+                    "charged_ceiling_total"
+                ),
+                func.count().filter(ceiling_charge).label("charged_ceiling_count"),
             )
-            .where(deduplicated_usage.c.run_id.is_not(None))
-            .group_by(deduplicated_usage.c.run_id)
-            .subquery()
-        )
-        reconciled_run_costs = (
-            select(
-                AgentRunTable.run_id.label("run_id"),
-                case(
-                    (
-                        AgentRunTable.cost_usd
-                        > func.coalesce(usage_cost_by_run.c.usage_cost_usd, 0),
-                        AgentRunTable.cost_usd,
-                    ),
-                    else_=func.coalesce(usage_cost_by_run.c.usage_cost_usd, 0),
-                ).label("cost_usd"),
-            )
-            .outerjoin(usage_cost_by_run, usage_cost_by_run.c.run_id == AgentRunTable.run_id)
-            .where(AgentRunTable.company_id == company_id)
-            .subquery()
-        )
-        full_run_cost_total = await self._session.scalar(
-            select(func.coalesce(func.sum(reconciled_run_costs.c.cost_usd), 0))
-        )
-        unattributed_usage_total = await self._session.scalar(
-            select(func.coalesce(func.sum(deduplicated_usage.c.cost_usd), 0))
             .select_from(deduplicated_usage)
             .outerjoin(
                 AgentRunTable,
                 and_(
-                    AgentRunTable.run_id == deduplicated_usage.c.run_id,
+                    AgentRunTable.run_id == usage_run_id,
                     AgentRunTable.company_id == company_id,
                 ),
             )
-            .where(AgentRunTable.run_id.is_(None))
+            .subquery()
         )
-        run_cost_total = await self._session.scalar(
-            select(func.coalesce(func.sum(AgentRunTable.cost_usd), 0)).where(
-                AgentRunTable.company_id == company_id,
+        usage_cost_by_run = (
+            select(usage_run_id, func.sum(usage_cost).label("usage_cost_usd"))
+            .where(usage_run_id.is_not(None))
+            .group_by(usage_run_id)
+            .subquery()
+        )
+        run_cost = AgentRunTable.cost_usd
+        run_usage_cost = func.coalesce(usage_cost_by_run.c.usage_cost_usd, 0)
+        reconciled_run_cost = case((run_cost > run_usage_cost, run_cost), else_=run_usage_cost)
+        run_totals = (
+            select(
+                func.coalesce(func.sum(run_cost), 0).label("run_cost_total"),
+                func.coalesce(func.sum(run_cost).filter(failed_run), 0).label(
+                    "failed_run_cost_total"
+                ),
+                func.coalesce(func.sum(reconciled_run_cost), 0).label("full_run_cost_total"),
+                func.count().filter(run_cost > 0).label("run_cost_coverage"),
+                func.count()
+                .filter(run_cost <= 0, usage_cost_by_run.c.run_id.is_(None))
+                .label("unmetered_run_count"),
             )
+            .select_from(AgentRunTable)
+            .outerjoin(usage_cost_by_run, usage_cost_by_run.c.run_id == AgentRunTable.run_id)
+            .where(AgentRunTable.company_id == company_id)
+            .subquery()
         )
-        charged_ceiling_total = await self._session.scalar(
-            select(func.coalesce(func.sum(deduplicated_usage.c.cost_usd), 0)).where(
-                deduplicated_usage.c.charged_ceiling == 1
+        # Both summaries must observe the same committed charges.
+        totals = (
+            await self._session.execute(
+                select(usage_totals, run_totals).select_from(usage_totals.join(run_totals, true()))
             )
-        )
-        charged_ceiling_count = int(
-            (
-                await self._session.scalar(
-                    select(func.count())
-                    .select_from(deduplicated_usage)
-                    .where(deduplicated_usage.c.charged_ceiling == 1)
-                )
-            )
-            or 0
-        )
-        run_cost_coverage = int(
-            (
-                await self._session.scalar(
-                    select(func.count())
-                    .select_from(AgentRunTable)
-                    .where(
-                        AgentRunTable.company_id == company_id,
-                        AgentRunTable.cost_usd > 0,
-                    )
-                )
-            )
-            or 0
-        )
-        unmetered_run_count = int(
-            (
-                await self._session.scalar(
-                    select(func.count())
-                    .select_from(AgentRunTable)
-                    .where(
-                        AgentRunTable.company_id == company_id,
-                        AgentRunTable.cost_usd <= 0,
-                        not_(
-                            select(deduplicated_usage.c.run_id)
-                            .where(deduplicated_usage.c.run_id == AgentRunTable.run_id)
-                            .exists()
-                        ),
-                    )
-                )
-            )
-            or 0
-        )
+        ).one()
         # Reconcile mirror records per run, then retain unassociated usage as its
         # own cost. This preserves disjoint runs represented by different ledgers.
-        full_cost_total = float(full_run_cost_total or 0) + float(unattributed_usage_total or 0)
+        full_cost_total = (
+            float(totals.full_run_cost_total) + float(totals.unattributed_usage_total)
+        )
 
         recovery_lease_filter = or_(
             ExecutionLeaseTable.state == "recovery_required",
@@ -395,21 +339,21 @@ class SqlAlchemyOperatingMetricsStore:
                     full_cost_total / accepted_count if accepted_count else None
                 ),
                 "full_cost_basis": "sum per-run max(run cost, deduplicated usage) plus unattributed usage",
-                "run_reported_cost_usd_total": float(run_cost_total or 0),
-                "deduplicated_budget_usage_usd_total": float(budget_usage_total or 0),
-                "failed_run_reported_cost_usd": float(failed_run_cost_total or 0),
-                "failed_run_budget_charges_usd": float(failed_usage_total or 0),
-                "charged_ceiling_usd_total": float(charged_ceiling_total or 0),
-                "charged_ceiling_charge_count": charged_ceiling_count,
+                "run_reported_cost_usd_total": float(totals.run_cost_total),
+                "deduplicated_budget_usage_usd_total": float(totals.budget_usage_total),
+                "failed_run_reported_cost_usd": float(totals.failed_run_cost_total),
+                "failed_run_budget_charges_usd": float(totals.failed_usage_total),
+                "charged_ceiling_usd_total": float(totals.charged_ceiling_total),
+                "charged_ceiling_charge_count": totals.charged_ceiling_count,
                 "estimated_ceiling_usd_total": float(estimated_total or 0),
                 "estimated_ceiling_usd_per_accepted_outcome": (
                     float(estimated_total or 0) / accepted_count if accepted_count else None
                 ),
                 "estimated_execution_count": estimated_execution_count,
                 "unestimated_execution_count": unestimated_execution_count,
-                "budget_usage_run_coverage": budget_usage_run_count,
-                "run_cost_coverage": run_cost_coverage,
-                "unmetered_run_count": unmetered_run_count,
+                "budget_usage_run_coverage": totals.budget_usage_run_count,
+                "run_cost_coverage": totals.run_cost_coverage,
+                "unmetered_run_count": totals.unmetered_run_count,
             },
             "unresolved_execution_leases": {
                 "count": int(lease_count or 0),
