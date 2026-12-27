@@ -1586,6 +1586,14 @@ async def test_legacy_handoff_replay_preserves_operator_rejection(monkeypatch, w
             assert delivery.creates == []
 
             queue_length = await bus.get_queue_length(handoff.event_type)
+            with monkeypatch.context() as malformed:
+                malformed.setitem(delivery.packages[902]["description"], "raw", False)
+                refused = await pm.post(f"{_PJM_REVIEW_URL}/retry")
+                assert refused.status_code == 400
+                assert await bus.get_queue_length(handoff.event_type) == queue_length
+                current = await _assert_no_legacy_dev(sessions, bus)
+                assert (current.id, current.status) == (before.id, "rejected")
+
             retried = await pm.post(f"{_PJM_REVIEW_URL}/retry")
             assert retried.status_code == 200 and retried.json()["status"] == "retrying", retried.text
             assert await bus.get_queue_length(handoff.event_type) == queue_length + 1
@@ -1593,6 +1601,7 @@ async def test_legacy_handoff_replay_preserves_operator_rejection(monkeypatch, w
             assert requeued.source_agent == pjm.agent_id
             assert requeued.event_id not in {handoff.event_id, fresh.event_id}
             assert requeued.payload["wp_type"] == wp_type
+            assert requeued.payload["description"] == ""
             await pjm.handle_event(requeued)
             new_proposal = await _pjm_proposal(pm, _PJM_REVIEW_URL)
             assert new_proposal["proposal_id"] != proposal["proposal_id"]

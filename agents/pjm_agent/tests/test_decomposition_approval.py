@@ -32,7 +32,7 @@ from agents.pjm_agent.core.domain.native_delivery import (
     wbs_approval_resources,
 )
 from agents.pjm_agent.core.push_service import PushService
-from agents.pjm_agent.models.schemas import TaskCheckResult, WBSResult
+from agents.pjm_agent.models.schemas import DecomposePayload, TaskCheckResult, WBSResult
 from shared.api import ApiErrorCode
 from shared.control_plane import ApprovalGateService
 from shared.control_plane.models import ApprovalCategory, ApprovalRequest, ApprovalStatus
@@ -636,12 +636,26 @@ async def test_delivery_persistence_failure_prevents_approval_card_and_success_e
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", ["failed", "rejected"])
-async def test_retry_decompose_requeues_legacy_recoverable_records(status):
+@pytest.mark.parametrize(
+    ("subject", "raw_description", "context", "expected_description"),
+    [
+        ("Split feature", "Break it down", {}, "Break it down"),
+        ("Split feature", None, {}, ""),
+        ("Split feature", False, {}, None),
+        ("Split feature", 0, {}, None),
+        ("Split feature", {}, {}, None),
+        ({}, "Break it down", {}, None),
+        ("Split feature", "Valid", {"company_id": "cmp_other"}, None),
+    ],
+)
+async def test_retry_decompose_requeues_legacy_recoverable_records(
+    status, subject, raw_description, context, expected_description
+):
     op_client = MagicMock()
     op_client.get_work_package = AsyncMock(
         return_value={
-            "subject": "Split feature",
-            "description": {"raw": "Break it down"},
+            "subject": subject,
+            "description": {"raw": raw_description},
             "_links": {
                 "type": {"title": "Feature"},
                 "project": {"title": "Cell"},
@@ -666,11 +680,23 @@ async def test_retry_decompose_requeues_legacy_recoverable_records(status):
     orchestrator._mark_pjm_event_failed = AsyncMock()
     repo = MagicMock()
     record = _decomposition_record(status)
+    if context:
+        record.decompose_result["delivery_context"] = context
     repo.get_by_wp_id = AsyncMock(side_effect=[record, record, None])
     repo.delete_by_wp_id = AsyncMock(return_value=True)
     orchestrator._decomposition_store = _decomposition_store(repo)
 
     result = await orchestrator.retry_decompose(123)
+
+    if expected_description is None:
+        assert result["error"]
+        assert result["error_code"]
+        op_client.get_work_package.assert_awaited_once_with(123)
+        repo.delete_by_wp_id.assert_not_awaited()
+        repo.stage_event.assert_not_awaited()
+        repo.commit.assert_not_awaited()
+        event_publisher.publish.assert_not_awaited()
+        return
 
     assert result == {"status": "retrying", "wp_id": 123}
     assert (await orchestrator.retry_decompose(123))["error_code"] == "pm.decomposition_not_found"
@@ -680,7 +706,10 @@ async def test_retry_decompose_requeues_legacy_recoverable_records(status):
     event_publisher.publish.assert_awaited_once()
     published = event_publisher.publish.await_args.args[0]
     assert published.event_type == EventTypes.SYNC_TASK_NEEDS_DECOMPOSE
-    assert published.payload["assignee_id"] == 789
+    payload = DecomposePayload.model_validate(published.payload)
+    assert payload.subject == subject
+    assert payload.description == expected_description
+    assert payload.assignee_id == 789
     orchestrator._mark_pjm_event_published.assert_awaited_once_with(published)
     orchestrator._mark_pjm_event_failed.assert_not_awaited()
 
