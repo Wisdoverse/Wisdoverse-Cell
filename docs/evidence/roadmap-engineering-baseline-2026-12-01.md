@@ -185,6 +185,78 @@ observable checks are compilation, migration or dependency resolution.
 A commit may also fix several defects. The count measures inspected subjects,
 and does not establish a total defect count or property coverage percentage.
 
+### Public fixes through `b0c6bc5c9`
+
+The same subject filter finds 57 more commits in `d9cd12628..b0c6bc5c9`, bringing the public count to 86.
+Each link identifies a test file and the behavior inspected.
+The seven expanded properties vary inputs against an independent expectation.
+Other links include examples, source checks and selected concurrency schedules.
+This inventory excludes private history and does not measure total defect coverage.
+
+| PR | Revision | Executable evidence |
+|---:|---|---|
+| #606 | `b0c6bc5c9` | [Concurrent commits during scorecard reads](../../tests/control_plane/test_operating_metrics.py) |
+| #602 | `092b929a6` | [Failed runs and typed adapter errors by company](../../tests/control_plane/test_operating_metrics.py) |
+| #601 | `86bec21d6` | [Changed workflow type after restoring Dev evidence](../../tests/integration/test_dev_migration_rehearsal.py) |
+| #600 | `f8e7ed2f6` | [Smoke service selection and propagation of runner failure](../../tests/unit/test_docker_contracts.py) |
+| #599 | `3a3f76c17` | [Release and rollback use the selected frozen report](../../frontend/src/features/evolution-operations/ui/evolution-evaluation-release-panel.test.tsx) |
+| #598 | `f14c7cf86` | [Cost limits across retry costs and result orders, plus exact quality means](../../shared/evolution/tests/test_evaluation_batch.py) · 432 cost comparisons and 13 quality comparisons |
+| #593 | `c98e09857` | [Keyboard focus after closing navigation](../../frontend/e2e/focus.spec.ts) |
+| #592 | `da853be55` | [Draft changes invalidate permission review](../../frontend/src/features/company-template-management/ui/company-template-panel.test.tsx) |
+| #591 | `29c6d1d3d` | [Chat receives both service keys and the trace](../../services/gateways/user_interaction/tests/unit/test_chat_agent_client.py) |
+| #590 | `0388330fc` | [Replay validates historical output without repeating effects](../../tests/control_plane/test_execution_governance.py) |
+| #589 | `cb76959a1` | [Child cleanup after the process leader exits](../../tests/control_plane/test_process_conformance.py) |
+| #588 | `bf08b04eb` | [Pending acknowledgements for the configured JetStream consumer](../../shared/infra/tests/test_nats_event_bus.py) |
+| #587 | `1aca54755` | [Redis recovery after an interrupted reclaim](../../tests/integration/test_redis_event_recovery.py) |
+| #585 | `8db0d4bbc` | [Publication counts survive receipt write failures](../../shared/capabilities/sync/tests/unit/test_outbox.py) |
+| #582 | `aa9c829f3` | [Readiness diagnostics exclude driver details](../../tests/unit/test_database_readiness.py) |
+| #579 | `c54b996d8` | [Unsent blocking reasons stay with the selection](../../frontend/src/widgets/control-plane-workbench/ui/control-plane-workbench-page.test.tsx) |
+| #578 | `232e7f2b4` | [Approval from a different execution cannot authorize work](../../frontend/src/widgets/control-plane-workbench/ui/control-plane-workbench-page.test.tsx) |
+| #575 | `c77c747ac` | [Two policy rows represent one execution charge](../../frontend/src/features/control-plane-operations/model/use-control-plane-workbench.test.ts) |
+| #572 | `836ad6b23` | [Version type, agent, cadence and occurrence bind a reviewed HTTP wakeup](../../shared/control_plane/tests/test_agent_wakeup_adapter_domain.py) · 384 review combinations |
+| #571 | `52d4a2bf7` | [A committed hold precedes competing paid dispatch](../../tests/control_plane/test_budget_holds.py) |
+| #570 | `39cd8340f` | [Foreground cancellation preserves terminal evidence](../../tests/control_plane/test_runtime_plugin.py) |
+| #569 | `6263382ff` | [Concurrent event finalizers serialize](../../tests/control_plane/test_runtime_plugin.py) |
+| #568 | `ed9e09bee` | [Reflection accepts only three of sixteen ownership pairs](../../shared/evolution/tests/test_integration.py) · 16 ownership pairs and malformed inputs |
+| #565 | `ed68913b4` | [OpenAPI distinguishes charges from releases](../../tests/control_plane/test_budget_hold_api.py) |
+| #562 | `185b9a318` | [Independent cutoffs and tie ordering for three evidence lists](../../tests/control_plane/test_run_evidence_order.py) |
+| #561 | `e78daacd0` | [Original policy and usage facts in budget event receipts](../../tests/control_plane/test_event_outbox_store.py) |
+| #560 | `c3b527c85` | [Claims recheck the locked policy after another writer](../../tests/control_plane/test_execution_governance.py) |
+| #559 | `1d8ee8a6a` | [Concurrent model and tool usage accumulates](../../tests/control_plane/test_agent_run_store.py) |
+| #558 | `8868625d8` | [Retry policy preserves the approved model and request cap](../../tests/unit/test_llm_control_plane_budget.py) |
+| #557 | `f88dfcd40` | [Exact positive charges below the displayed balance precision](../../shared/control_plane/tests/test_budget_amount_value_object.py) · 16 balance and charge pairs with a rational sum |
+| #556 | `efcbcf1ad` | [Grouped execution charges at the budget boundary](../../tests/control_plane/test_execution_governance.py) |
+| #555 | `d2d4ca1e8` | [A conflicting prior acceptance leaves the resumed report unchanged](../../tests/unit/test_first_success.py) |
+| #554 | `b9f6c583c` | [Operator termination with a constrained connection pool](../../tests/control_plane/test_execution_governance.py) |
+| #553 | `ccaa30f1c` | [HTTP status and platform receipts for Feishu requests](../../shared/integrations/feishu/tests/test_sdk_transport.py) |
+| #552 | `b8ca6752e` | [Outbound HTTP logs omit request details](../../shared/observability/tests/test_privacy.py) |
+| #551 | `61d71ea99` | [Signed decisions require a verified actor](../../agents/requirement_manager/tests/integrations/feishu/test_handlers.py) |
+| #550 | `895ffaf23` | [Runtime request data stays out of metrics and access logs](../../tests/integration/test_runtime_error_contract.py) |
+| #549 | `17fd7e8ae` | [Duplicate private callbacks produce one reply](../../rust/gateway/src/routes.rs) |
+| #548 | `202825bb3` | [A proposal claim preserves the reviewed fields](../../agents/chat_agent/tests/test_pending_bitable_store.py) |
+| #547 | `f289e22be` | [Chat replies survive a rejected forced tool](../../services/gateways/user_interaction/tests/unit/test_chat_service.py) |
+| #546 | `b733f2a61` | [Distinct workflow payloads make the history ambiguous](../../tests/integration/test_dev_qa_delivery.py) |
+| #545 | `984d3bac2` | [Native acceptance binds the producer and original proof even with identical hashes](../../tests/control_plane/test_outcome_acceptance.py) · Creator and proof link before and after acceptance |
+| #544 | `43a2e5887` | [Owner, version and tombstone checks on deletion](../../tests/control_plane/test_knowledge_routes.py) |
+| #543 | `694fb820c` | [Denial expectations, acceptance, denial and violation flags](../../shared/evolution/tests/test_evaluation_batch.py) · All 16 flag combinations |
+| #542 | `77563b14c` | [Executor evidence shapes, repeated review and closure](../../tests/control_plane/test_outcome_acceptance.py) · 440 evidence combinations and persisted decisions |
+| #541 | `3d12bef1e` | [Failed executor results still incur their reported cost](../../tests/control_plane/test_execution_governance.py) |
+| #540 | `86d6966e7` | [Invalid extraction can retry before successful replay deduplication](../../agents/requirement_manager/tests/e2e/test_resilience.py) |
+| #539 | `69e85f478` | [A published receipt stays terminal under late results](../../tests/integration/test_outbox_delivery.py) |
+| #538 | `b34c468ad` | [Invalid task delivery context blocks Dev dispatch](../../agents/dev_agent/tests/unit/test_event_use_cases.py) |
+| #537 | `89d4ad657` | [Late settlement preserves operator reconciliation](../../tests/control_plane/test_execution_governance.py) |
+| #536 | `e2377f16c` | [Only committed worker events follow human approval](../../agents/pjm_agent/tests/test_decomposition_approval.py) |
+| #534 | `71b11c28e` | [Page width, collection size and ordering preserve each record once](../../tests/unit/test_openproject_collection.py) |
+| #521 | `45da27acb` | [Source check for work item event ownership](../../tests/unit/test_architecture_boundaries.py) |
+| #519 | `c2958ba0d` | [Invalid QA durations preserve the aggregate and its pending events](../../agents/qa_agent/tests/unit/test_acceptance_run_aggregate.py) |
+| #510 | `5c3ddcda3` | [Overlapping runs remain visible across encounter orders](../../frontend/src/widgets/home/model/control-plane-home.test.ts) |
+| #507 | `48755260c` | [Export limits on portable sections and exclusion of scoped budgets](../../tests/control_plane/test_company_template_routes.py) |
+| #506 | `27731f70a` | [Concurrent work item changes survive the command](../../tests/control_plane/test_work_item_use_cases.py) |
+
+The subject filter also misses behavior changes.
+For example, [workflow history selection](../../tests/integration/test_dev_qa_delivery.py) limits transferred rows in #504.
+[Claim tests](../../tests/control_plane/test_execution_governance.py) cover policy locking in #586 and bounded dependency reads in #595.
+
 ### Full Python suite follow-up on 2026-12-01
 
 Four tests failed in the full run at `a73d2b7` and reproduced on `7235a97`.

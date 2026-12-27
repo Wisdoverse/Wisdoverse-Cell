@@ -17,6 +17,7 @@ Tests one complete cycle from trace collection to experiment creation:
 
 import json
 from contextlib import asynccontextmanager
+from itertools import product
 from typing import Any, Optional
 from unittest.mock import AsyncMock, patch
 
@@ -424,26 +425,31 @@ def company_scoped_optimization(monkeypatch, db_session):
 @pytest.mark.parametrize(
     "include_owned", [True, False], ids=["mixed-history", "no-eligible-history"]
 )
-async def test_automatic_reflection_uses_only_owned_history(
+async def test_automatic_reflection_uses_only_owned_history_568(
     company_scoped_optimization, include_owned
 ):
     wrapped, repo, gateway = company_scoped_optimization
     owner = settings.control_plane_company_id
-    foreign = "foreign-company"
-    excluded = {
-        "conflict-top": {"payload": {"company_id": foreign, "metadata": {"company_id": owner}}},
-        "conflict-nested": {"payload": {"company_id": owner, "metadata": {"company_id": foreign}}},
-        "malformed-id": {"payload": {"company_id": None, "metadata": {"company_id": owner}}},
+    claims = {
+        "missing": {},
+        "owner": {"company_id": owner},
+        "foreign": {"company_id": "foreign-company"},
+        "invalid": {"company_id": None},
+    }
+    allowed = {("owner", "missing"), ("missing", "owner"), ("owner", "owner")}
+    history = {
         "malformed-payload": {"payload": "invalid"},
-        "foreign-top": {"payload": {"company_id": foreign}},
-        "foreign-nested": {"payload": {"metadata": {"company_id": foreign}}},
-        "unattributed": {"payload": {}},
+        "malformed-metadata": {"payload": {"company_id": owner, "metadata": "invalid"}},
     }
-    owned = {
-        "owned-top": {"payload": {"company_id": owner}},
-        "owned-nested": {"payload": {"metadata": {"company_id": owner}}},
-    }
-    history = excluded | owned if include_owned else excluded
+    expected_labels = set()
+    for top, nested in product(claims, repeat=2):
+        label = f"{top}-{nested}"
+        if (top, nested) in allowed:
+            if not include_owned:
+                continue
+            expected_labels.add(label)
+        history[label] = {"payload": {**claims[top], "metadata": claims[nested]}}
+
     for label, input_event in history.items():
         await repo.save_trace(
             trace_id=f"history-{label}",
@@ -460,7 +466,7 @@ async def test_automatic_reflection_uses_only_owned_history(
         await wrapped.handle_event(Event.create("test.event", "test-caller", {"company_id": owner}))
     await wrapped.shutdown()
 
-    if not include_owned:
+    if not expected_labels:
         gateway.complete.assert_not_awaited()
         return
 
@@ -468,15 +474,16 @@ async def test_automatic_reflection_uses_only_owned_history(
     call = gateway.complete.await_args.kwargs
     assert call["task_type"] == "self_reflect"
     prompt = call["prompt"]
-    for label in owned:
-        assert f"error-{label}" in prompt
-        assert f"correction-{label}" in prompt
-    for label in excluded:
-        assert f"error-{label}" not in prompt
-        assert f"correction-{label}" not in prompt
     tag = "untrusted_evolution_reflection_context_json"
     context = json.loads(prompt.split(f"<{tag}>", 1)[1].split(f"</{tag}>", 1)[0])
-    assert context["execution_statistics"]["total_traces"] == len(owned)
+    assert context["execution_statistics"]["total_traces"] == len(expected_labels)
+    for field, prefix in (("failure_summary", "error"), ("human_corrections", "correction")):
+        for label in history:
+            marker = f"{prefix}-{label}"
+            if label in expected_labels:
+                assert marker in context[field]
+            else:
+                assert marker not in prompt
 
 
 @pytest.mark.asyncio

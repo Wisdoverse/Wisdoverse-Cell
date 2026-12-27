@@ -1,15 +1,18 @@
 """Business outcome review stays bound to intact, latest-run evidence."""
 
 import asyncio
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from itertools import groupby, product
+from typing import Any
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import Row, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.control_plane.domain.execution_policy import ExecutionDenied
+from shared.control_plane.domain.outcome_acceptance import validate_outcome
 from shared.control_plane.execution_models import ExecutionLeaseTable
 from shared.control_plane.execution_store import SqlAlchemyExecutionGovernanceStore
 from shared.control_plane.models import (
@@ -19,6 +22,7 @@ from shared.control_plane.models import (
     Artifact,
     ArtifactType,
     CompanyContext,
+    Goal,
     WorkItem,
     WorkItemStatus,
 )
@@ -106,7 +110,9 @@ async def test_recorded_or_empty_executor_output_cannot_be_accepted(
 
 @pytest.mark.parametrize("payload", [None, [], {"output": "ok"}, {"output": [1]}])
 @pytest.mark.asyncio
-async def test_malformed_stored_result_cannot_be_accepted(db_session: AsyncSession, payload) -> None:
+async def test_malformed_stored_result_cannot_be_accepted(
+    db_session: AsyncSession, payload: object
+) -> None:
     work, run, artifact = await _seed_reviewable(db_session, output={"report": "ready"})
     stored = await db_session.get(AgentRunTable, run.run_id)
     stored.output_events = [{"payload": payload}]
@@ -122,7 +128,93 @@ async def test_malformed_stored_result_cannot_be_accepted(db_session: AsyncSessi
         )
 
 
-def _versioned_output(adapter: str, **fields: object) -> dict:
+@pytest.mark.parametrize("adapter", ["http", "process"])
+@pytest.mark.parametrize("cost_marker", [False, True], ids=["references-only", "cost-flag"])
+def test_executor_acceptance_depends_on_reviewable_evidence_542(
+    adapter: str, cost_marker: bool
+) -> None:
+    work = WorkItem(
+        company_id="cmp_outcome", title="Review a report", status=WorkItemStatus.BLOCKED
+    )
+    run = AgentRun(
+        company_id=work.company_id,
+        agent_id="review-runner",
+        status=AgentRunStatus.SUCCEEDED,
+        work_item_id=work.work_item_id,
+    )
+    artifact = Artifact(
+        company_id=work.company_id,
+        work_item_id=work.work_item_id,
+        run_id=run.run_id,
+        title="Run evidence",
+        uri="artifact://control-plane/report",
+        content_hash="digest",
+    )
+    summaries = [
+        ({}, False),
+        ({"summary": ""}, False),
+        ({"summary": " \t\n"}, False),
+        ({"summary": {"report": "ready"}}, False),
+        ({"summary": "Three inventory items verified."}, True),
+    ]
+    responses = [
+        ({}, False),
+        ({"response": {}}, False),
+        ({"response": ["report"]}, False),
+        ({"response": {"discrepancies": 0}}, True),
+    ]
+    references = [
+        ({"artifact_references": []}, False),
+        ({"artifact_references": ["", " \n"]}, False),
+        ({"artifact_references": "artifact://reports/r-1"}, False),
+        ({"artifact_references": [17, " "]}, False),
+        ({"artifact_references": [17, " ", "artifact://reports/r-1"]}, True),
+    ]
+    markers = {"cost_is_estimate": False} if cost_marker else {}
+    if cost_marker:
+        references.append(({}, False))
+    for (summary, has_summary), (response, has_response), (refs, has_reference) in product(
+        summaries, responses, references
+    ):
+        output = {
+            "status": "ok",
+            "adapter": adapter,
+            "cost_usd": 0.02,
+            **markers,
+            **summary,
+            **response,
+            **refs,
+        }
+        run.output_events = [{"payload": {"output": output}}]
+        expected = any((has_summary, has_response, has_reference))
+        try:
+            validate_outcome(work, run, artifact, reason="Review the report.", verdict="accepted")
+        except ExecutionDenied as error:
+            assert not expected, output
+            assert (error.reason, error.status_code) == ("recorded_run_is_not_business_output", 400)
+        else:
+            assert expected, output
+
+
+async def _outcome_state(session: AsyncSession, work_item_id: str) -> list[Sequence[Row[Any]]]:
+    await session.flush()
+    return [
+        (
+            await session.execute(
+                select(table)
+                .where(table.c.work_item_id == work_item_id)
+                .order_by(*table.primary_key)
+            )
+        ).all()
+        for table in (
+            WorkItemTable.__table__,
+            OutcomeAcceptanceTable.__table__,
+            AuditEventTable.__table__,
+        )
+    ]
+
+
+def _versioned_output(adapter: str, **fields: object) -> dict[str, object]:
     return {
         "status": "ok",
         "adapter": adapter,
@@ -136,7 +228,6 @@ def _versioned_output(adapter: str, **fields: object) -> dict:
 
 
 @pytest.mark.parametrize("adapter", ["http", "process"])
-@pytest.mark.parametrize("close", [False, True], ids=["review", "close"])
 @pytest.mark.parametrize(
     "fields",
     [
@@ -151,60 +242,72 @@ def _versioned_output(adapter: str, **fields: object) -> dict:
     ],
 )
 @pytest.mark.asyncio
-async def test_executor_envelope_without_evidence_cannot_be_accepted_or_closed(
-    db_session: AsyncSession, adapter: str, close: bool, fields: dict
+async def test_empty_executor_evidence_cannot_replay_acceptance_or_close_542(
+    db_session: AsyncSession, adapter: str, fields: dict[str, object]
 ) -> None:
     work, run, artifact = await _seed_reviewable(
         db_session, output=_versioned_output(adapter, **fields)
     )
     stores = ControlPlaneStores(db_session)
     scope = {"company_id": work.company_id, "work_item_id": work.work_item_id}
-    if close:
-        # Seed the acceptance that could exist before this validation rule.
-        previous = OutcomeAcceptanceTable(
-            **scope,
-            acceptance_id="acc_before_evidence_check",
-            artifact_id=artifact.artifact_id,
+    decision = {
+        **scope,
+        "artifact_id": artifact.artifact_id,
+        "actor_id": "reviewer",
+        "verdict": "accepted",
+        "reason": "The executor reported success.",
+    }
+    before = await _outcome_state(db_session, work.work_item_id)
+    with pytest.raises(ExecutionDenied, match="^recorded_run_is_not_business_output$"):
+        await stores.outcomes.review(**decision)
+    assert await _outcome_state(db_session, work.work_item_id) == before
+
+    historical_id = "acc_before_evidence_check"
+    db_session.add(
+        OutcomeAcceptanceTable(
+            **decision,
+            acceptance_id=historical_id,
             artifact_hash=artifact.content_hash,
             run_id=run.run_id,
-            verdict="accepted",
-            actor_id="reviewer",
-            reason="The executor reported success.",
             created_at=datetime.now(UTC),
         )
-        db_session.add(previous)
-        work_row = await db_session.get(WorkItemTable, work.work_item_id)
-        assert work_row is not None
-        work_row.metadata_json = {
-            **work_row.metadata_json,
-            "acceptance_id": previous.acceptance_id,
-            "accepted_artifact_id": artifact.artifact_id,
-        }
-        await db_session.flush()
-        with pytest.raises(ExecutionDenied, match="recorded_run_is_not_business_output"):
+    )
+    work_row = await db_session.get(WorkItemTable, work.work_item_id)
+    assert work_row is not None
+    work_row.metadata_json = {
+        **work_row.metadata_json,
+        "acceptance_id": historical_id,
+        "accepted_artifact_id": artifact.artifact_id,
+    }
+    for status in (WorkItemStatus.BLOCKED, WorkItemStatus.COMPLETED):
+        work_row.status = status
+        before = await _outcome_state(db_session, work.work_item_id)
+        with pytest.raises(ExecutionDenied, match="^recorded_run_is_not_business_output$"):
+            await stores.outcomes.review(**decision)
+        assert await _outcome_state(db_session, work.work_item_id) == before
+        with pytest.raises(ExecutionDenied, match="^recorded_run_is_not_business_output$"):
             await close_work_item(
                 stores.work_items, **scope, status=WorkItemStatus.COMPLETED, actor_id="reviewer"
             )
-        assert work_row.status == WorkItemStatus.BLOCKED
-        await stores.outcomes.review(
-            **scope,
-            artifact_id=artifact.artifact_id,
-            actor_id="reviewer",
-            verdict="rejected",
-            reason="The claimed result contains no deliverable.",
-        )
-        assert "acceptance_id" not in work_row.metadata_json
-        assert "accepted_artifact_id" not in work_row.metadata_json
-    else:
-        with pytest.raises(ExecutionDenied, match="recorded_run_is_not_business_output"):
-            await stores.outcomes.review(
-                **scope,
-                artifact_id=artifact.artifact_id,
-                actor_id="reviewer",
-                verdict="accepted",
-                reason="The executor reported success.",
-            )
-        assert await db_session.scalar(select(OutcomeAcceptanceTable.acceptance_id)) is None
+        assert await _outcome_state(db_session, work.work_item_id) == before
+
+    work_row.status = WorkItemStatus.BLOCKED
+    await db_session.flush()
+    rejection = await stores.outcomes.review(
+        **dict(decision, verdict="rejected", reason="The result contains no deliverable.")
+    )
+    rejection_id = rejection["acceptance"]["acceptance_id"]
+    persisted_work, reviews, audits = await _outcome_state(db_session, work.work_item_id)
+    metadata = persisted_work[0].metadata
+    assert metadata["last_outcome_review_id"] == rejection_id
+    assert {"acceptance_id", "accepted_artifact_id"}.isdisjoint(metadata)
+    assert {(row.acceptance_id, row.verdict) for row in reviews} == {
+        (historical_id, "accepted"),
+        (rejection_id, "rejected"),
+    }
+    assert [(row.action, row.detail["acceptance_id"]) for row in audits] == [
+        ("outcome.rejected", rejection_id)
+    ]
 
 
 @pytest.mark.parametrize(
@@ -234,7 +337,7 @@ async def test_executor_envelope_without_evidence_cannot_be_accepted_or_closed(
 )
 @pytest.mark.asyncio
 async def test_reviewable_executor_output_can_be_accepted_and_closed(
-    db_session: AsyncSession, output: dict
+    db_session: AsyncSession, output: dict[str, object]
 ) -> None:
     work, _, artifact = await _seed_reviewable(db_session, output=output)
     stores = ControlPlaneStores(db_session)
@@ -251,6 +354,84 @@ async def test_reviewable_executor_output_can_be_accepted_and_closed(
         stores.work_items, **scope, status=WorkItemStatus.COMPLETED, actor_id="reviewer"
     )
     assert closed.status == WorkItemStatus.COMPLETED
+
+
+@pytest.mark.asyncio
+async def test_native_acceptance_requires_original_pjm_proof_545(db_session: AsyncSession) -> None:
+    work, run, artifact = await _seed_reviewable(
+        db_session, agent_id="pjm-agent", output={"status": "delivered"}
+    )
+    stores = ControlPlaneStores(db_session)
+    goal = await stores.goals.create_goal(
+        Goal(company_id=work.company_id, title="Deliver a report")
+    )
+    work_row = await db_session.get(WorkItemTable, work.work_item_id)
+    run_row = await db_session.get(AgentRunTable, run.run_id)
+    proof_row = await db_session.get(ArtifactTable, artifact.artifact_id)
+    assert work_row is not None and run_row is not None and proof_row is not None
+    for row in (work_row, run_row, proof_row):
+        row.goal_id = goal.goal_id
+    work_row.metadata_json = {"native_delivery_run_id": run.run_id}
+    evidence = {**artifact.metadata["evidence"], "trigger": "native_parent_delivery"}
+    proof_row.metadata_json = {"evidence": evidence}
+    proof_row.content_hash = hash_evidence(evidence)
+    sibling = await stores.artifacts.create_artifact(
+        artifact.model_copy(
+            update={
+                "artifact_id": "art_other_delivery_proof",
+                "uri": "artifact://control-plane/other-proof",
+                "goal_id": goal.goal_id,
+                "metadata": proof_row.metadata_json,
+                "content_hash": proof_row.content_hash,
+            }
+        )
+    )
+    scope = {
+        "company_id": work.company_id,
+        "work_item_id": work.work_item_id,
+        "actor_id": "reviewer",
+    }
+    proof_key = "native_delivery_evidence_artifact_id"
+
+    async def review() -> dict[str, Any]:
+        return await stores.outcomes.review(
+            **scope,
+            artifact_id=artifact.artifact_id,
+            verdict="accepted",
+            reason="Reviewed delivery.",
+        )
+
+    async def close() -> WorkItem:
+        return await close_work_item(stores.work_items, **scope, status=WorkItemStatus.COMPLETED)
+
+    async def verify_provenance(*operations: Callable[[], Awaitable[object]]) -> None:
+        before = await _outcome_state(db_session, work.work_item_id)
+        for creator, linked_id in product(
+            ("pjm-agent", "dev-agent", None), (artifact.artifact_id, sibling.artifact_id, None)
+        ):
+            if (creator, linked_id) == ("pjm-agent", artifact.artifact_id):
+                continue
+            proof_row.created_by_agent_id = creator
+            run_row.metadata_json = {proof_key: linked_id} if linked_id is not None else {}
+            await db_session.flush()
+            for operation in operations:
+                with pytest.raises(
+                    ExecutionDenied, match="^native_delivery_artifact_required$"
+                ) as denied:
+                    await operation()
+                assert denied.value.status_code == 409
+                assert await _outcome_state(db_session, work.work_item_id) == before
+        proof_row.created_by_agent_id = "pjm-agent"
+        run_row.metadata_json = {proof_key: artifact.artifact_id}
+        await db_session.flush()
+
+    await verify_provenance(review)
+    accepted = await review()
+    accepted_state = await _outcome_state(db_session, work.work_item_id)
+    await verify_provenance(review, close)
+    assert await review() == accepted
+    assert await _outcome_state(db_session, work.work_item_id) == accepted_state
+    assert (await close()).status == WorkItemStatus.COMPLETED
 
 
 @pytest.mark.asyncio
