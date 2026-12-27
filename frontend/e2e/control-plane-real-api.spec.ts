@@ -1,4 +1,6 @@
 import { expect, test, type Locator } from "@playwright/test";
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
 import { loginAsAdmin } from "./helpers/auth";
 
 /**
@@ -495,6 +497,43 @@ test("recovers a failed run and closes work only after a persisted artifact acce
     expect((await deletion.json()).version).toBe(revision.version);
     const hidden = await page.request.get(`${record}?${companyQuery}`);
     expect(hidden.status()).toBe(404);
+  });
+
+  await test.step("review edited template permissions before submitting the import", async () => {
+    const companyPlaybooks: { roles: { local_key: string; permissions: string[] }[] } = JSON.parse(
+      await readFile(resolve(__dirname, "../../docs/examples/company-playbooks-v1.json"), "utf8"),
+    );
+    const draft = page.getByRole("textbox", { name: "Template JSON" });
+    const review = page.getByRole("checkbox", { name: /I reviewed the requested role permissions/ });
+    const importButton = page.getByRole("button", { name: "Import reviewed template" });
+    await draft.fill(JSON.stringify(companyPlaybooks, null, 2));
+    await review.check();
+    await expect(importButton).toBeEnabled();
+
+    const editedTemplate = {
+      ...companyPlaybooks,
+      roles: companyPlaybooks.roles.map((role) =>
+        role.local_key === "reporting" ? { ...role, permissions: ["reports:read"] } : role,
+      ),
+    };
+    expect(editedTemplate.roles).not.toEqual(companyPlaybooks.roles);
+    const editedDraft = JSON.stringify(editedTemplate, null, 2);
+    await draft.fill(editedDraft);
+    await expect(review).not.toBeChecked();
+    await expect(importButton).toBeDisabled();
+    await review.check();
+
+    const path = "/api/operator/control-plane/company-templates/import";
+    const response = page.waitForResponse((result) =>
+      result.request().method() === "POST" && new URL(result.url()).pathname === path,
+    );
+    await importButton.click();
+    const denied = await response;
+    expect(denied.request().postDataJSON()).toEqual({ template: editedTemplate, permissions_reviewed: true });
+    expect(denied.status()).toBe(403);
+    expect((await denied.json()).detail).toBe("operator_scope_denied");
+    await expect(page.getByRole("alert").filter({ hasText: "operator_scope_denied" })).toBeVisible();
+    await expect(draft).toHaveValue(editedDraft);
   });
 
   await test.step("acknowledge the scheduled HTTP wakeup before approval", async () => {

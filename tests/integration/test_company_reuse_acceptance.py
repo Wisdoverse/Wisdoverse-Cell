@@ -8,6 +8,7 @@ import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -18,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from shared.config import settings
 from shared.control_plane.api import create_control_plane_router
+from shared.control_plane.domain.company_template import CompanyTemplate, validate_company_template
 from shared.control_plane.knowledge_models import KnowledgeTombstoneTable
 from shared.control_plane.models import (
     AgentRole,
@@ -368,3 +370,74 @@ async def test_synthetic_company_template_and_knowledge_reuse_acceptance(monkeyp
             "knowledge.revised",
             "knowledge.deleted",
         }
+
+
+def _order_template_records(template: CompanyTemplate) -> CompanyTemplate:
+    return template.model_copy(
+        update={
+            "goals": sorted(template.goals, key=lambda goal: goal.local_key),
+            "roles": sorted(template.roles, key=lambda role: role.local_key),
+            "budgets": sorted(template.budgets, key=lambda budget: budget.local_key),
+        }
+    )
+
+
+async def test_example_playbooks_round_trip_after_permission_review(monkeypatch) -> None:
+    example = Path(__file__).resolve().parents[2] / "docs/examples/company-playbooks-v1.json"
+    payload = json.loads(example.read_text(encoding="utf-8"))
+    template = validate_company_template(payload)
+    assert template.schema_version == "1.0"
+    assert [playbook.key for playbook in template.playbooks] == [
+        "software-delivery-v1",
+        "operating-report-v1",
+    ]
+    assert [[step.role_key for step in playbook.steps] for playbook in template.playbooks] == [
+        ["requirement-manager"] * 2 + ["pjm"] * 3 + ["dev"] * 2 + ["qa"] * 2 + ["pjm"] * 3,
+        ["requirement-manager"] * 2 + ["reporting"] + ["qa"] * 2 + ["reporting"] * 3,
+    ]
+
+    monkeypatch.setattr(settings, "control_plane_operators_json", "")
+    scopes = ["template:import", "company:directory"]
+    header = "X-Control-Plane-Operator-Token"
+    board = {header: _token("example-board", "*", scopes)}
+    scoped = {header: _token("example-scoped", settings.control_plane_company_id, scopes)}
+    body = {"template": payload, "permissions_reviewed": True}
+    endpoint = "/api/v1/control-plane/company-templates/import"
+
+    async with _postgres_session() as session:
+        async with AsyncClient(
+            transport=ASGITransport(app=_app(session)), base_url="http://test"
+        ) as client:
+            denied = await client.post(endpoint, headers=scoped, json=body)
+            assert denied.status_code == 403
+            assert denied.json()["detail"] == "operator_scope_denied"
+            unreviewed = await client.post(
+                endpoint, headers=board, json={**body, "permissions_reviewed": False}
+            )
+            assert unreviewed.status_code == 409
+            assert unreviewed.json()["detail"] == "company_template_permissions_review_required"
+
+            approved = await client.post(endpoint, headers=board, json=body)
+            assert approved.status_code == 201, approved.text
+            company_id = approved.json()["company_id"]
+            duplicate = await client.post(endpoint, headers=board, json=body)
+            assert duplicate.status_code == 409
+            assert duplicate.json()["detail"] == "company_template_name_collision"
+
+            exported = await client.get(
+                f"/api/v1/control-plane/companies/{company_id}/template",
+                headers={header: _token("example-reader", company_id, ["control-plane:read"])},
+            )
+            assert exported.status_code == 200, exported.text
+
+        round_trip = validate_company_template(exported.json())
+        assert _order_template_records(round_trip) == _order_template_records(template)
+
+        stores = ControlPlaneStores(session)
+        roles = await stores.agent_registry.list_agent_roles(company_id=company_id, limit=20)
+        budgets = await stores.budgets.list_budget_policies(company_id=company_id, limit=20)
+        assert len(roles) == len(template.roles)
+        assert all(role.status == "paused" and role.permissions == [] for role in roles)
+        assert len(budgets) == len(template.budgets)
+        assert all(budget.status == "paused" for budget in budgets)
+        assert await stores.agent_runs.list_agent_runs(company_id=company_id, limit=1) == []

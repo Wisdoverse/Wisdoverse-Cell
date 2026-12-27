@@ -518,7 +518,11 @@ Deliver versioned playbooks for the accepted software-delivery and reporting
 flows. Export/import company structure, goal/role policies and skill references
 with collision handling and validation. Exclude credentials, contacts,
 provider account state and environment-specific identifiers. An operator
-reviews imported permissions before execution; import does not start agents.
+reviews imported permissions before execution. Import does not start agents.
+
+The [v1 example](../examples/company-playbooks-v1.json) assigns software delivery and operating reports to five roles.
+The [review procedure](../runbooks/product-governance.md#company-templates-and-knowledge) covers both playbooks.
+The operator console clears the review after any JSON edit.
 
 Give reusable knowledge an owner, provenance, permission scope, version,
 retention and deletion path. Test retrieval under allow/deny cases and keep
@@ -530,7 +534,9 @@ The operator selects a [company reader role](../runbooks/product-governance.md#c
 The lookup preserves manually entered IDs and grants outside the first 500 results.
 The access form enforces the limit of 100 distinct readers without truncating the draft.
 Deletion requires a new read and review after a version conflict.
-The [company tests](../../tests/integration/test_company_reuse_acceptance.py) verify the stored reference and tombstone on PostgreSQL.
+Two [company tests](../../tests/integration/test_company_reuse_acceptance.py) exercise PostgreSQL.
+One verifies the stored knowledge reference and tombstone.
+The other verifies the example round trip, permission checks, paused policies and absence of runs.
 
 ## R0 — Deployment Acceptance and Backend Migration
 

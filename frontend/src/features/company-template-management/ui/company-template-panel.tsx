@@ -32,6 +32,14 @@ export function CompanyTemplatePanel({ companyId }: { companyId: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState<CompanyTemplateImportResult>();
+  const hasDraft = Boolean(json.trim());
+
+  function editJson(value: string) {
+    setJson(value);
+    setPermissionsReviewed(false);
+    setError("");
+    setResult(undefined);
+  }
 
   async function exportTemplate() {
     setBusy(true); setError("");
@@ -70,13 +78,13 @@ export function CompanyTemplatePanel({ companyId }: { companyId: string }) {
       </div>
       <div className="space-y-3 border-t pt-4">
         <label className="text-sm font-medium" htmlFor="company-template-json">{t("importJson")}</label>
-        <Textarea id="company-template-json" className="min-h-56 font-mono text-xs" value={json} onChange={(event) => setJson(event.target.value)} placeholder={t("jsonPlaceholder")} />
+        <Textarea id="company-template-json" className="min-h-56 font-mono text-xs" value={json} disabled={busy} onChange={(event) => editJson(event.target.value)} placeholder={t("jsonPlaceholder")} />
         <label className="flex items-start gap-2 text-sm">
-          <input type="checkbox" checked={permissionsReviewed} onChange={(event) => setPermissionsReviewed(event.target.checked)} />
+          <input type="checkbox" checked={permissionsReviewed} disabled={busy || !hasDraft} onChange={(event) => setPermissionsReviewed(event.target.checked)} />
           <span>{t("permissionsReview")}</span>
         </label>
         <p className="text-xs text-muted-foreground">{t("pausedRolesWarning")}</p>
-        <Button type="button" disabled={busy || !permissionsReviewed || !json.trim()} onClick={() => void importTemplate()}>{t("import")}</Button>
+        <Button type="button" disabled={busy || !permissionsReviewed || !hasDraft} onClick={() => void importTemplate()}>{t("import")}</Button>
       </div>
       {result && <div role="status" className="space-y-1 rounded-lg border p-3 text-sm">
         <p>{t("imported", { companyId: result.company_id })}</p>
