@@ -204,8 +204,8 @@ It returns the persisted record with its undrained aggregate. The application
 use case drains the aggregate and stages audit and outbox records within the
 same transaction. A repeated close yields no new lifecycle audit.
 The [loopback test](../../tests/integration/test_control_plane_command_connections.py)
-allows at most six SQL statements for reassign and eleven for close on its
-accepted workflow fixture. The previous revision used ten and fourteen.
+now allows six SQL statements for reassignment and eight for closure on the accepted workflow fixture.
+Before the event drain change, these operations used ten and fourteen statements.
 A one-connection loopback run after moving the event drain measured exactly
 six statements for reassign and eleven for close.
 
@@ -802,3 +802,38 @@ The confirmation used BAAB, ABBA and BAAB blocks after the local test suites fin
 The prototype's median improved in four confirmation pairs. The other two increased by more than four seconds.
 Median host CPU pressure exceeded 87% for both revisions. Shared load limits causal attribution.
 Both four-client samples had worse pooled median and tail latency, so that revision retained three reads.
+
+## Acceptance and closure after a concurrent change
+
+[Outcome review](../../shared/control_plane/outcome_store.py) takes the company lock before the work item lock.
+A separate statement then reads the artifact, latest scoped run and receipt.
+The latest run depends on start time and run ID, independently of the artifact.
+A closure requires an explicit receipt and a matching artifact ID.
+Historical reviews without a pointer use the newest receipt by creation time and ID.
+
+[Eight regression cases](../../tests/control_plane/test_outcome_acceptance.py) retain an old receipt in the session while updating the underlying row.
+They change the verdict, artifact ID, hash or run ID before closure or replay.
+All eight cases failed on `d5e41669c`. Both commands now refresh the receipt before deciding.
+Four PostgreSQL cases block a command on the company lock while a competing writer inserts a newer run.
+The command honors a committed rerun and ignores a rolled-back rerun.
+The [Lean model](../../proofs/Evidence.lean) assumes preordered rows. SQLite and PostgreSQL exercise the actual queries.
+
+### Isolated measurement
+
+The [loopback driver](../../scripts/measure_control_plane_commands.py) ran with PostgreSQL 18.7, one client, eight connections and no dependencies.
+The baseline used `d5e41669c`. Only the outcome store changed between arms.
+Eight batches followed ABBA BAAB order. Each used a fresh schema, two warmups and six measured workflows.
+Both arms verified 24 outcomes with one process, USD 0.02 in synthetic charges and zero model tokens per outcome.
+
+| Measurement | Baseline | Updated |
+|---|---:|---:|
+| Statements for acceptance / closure | 9 / 11 | 7 / 8 |
+| Workflow to acceptance, p50 / nearest-rank p95 (ms) | 2,387 / 3,722 | 1,810 / 3,081 |
+| Range of batch medians to acceptance (ms) | 1,182–2,995 | 1,162–1,909 |
+| Acceptance request, p50 / p95 (ms) | 215 / 560 | 166 / 514 |
+| Closure request, p50 / p95 (ms) | 277 / 1,303 | 213 / 1,084 |
+| Verified outcomes per hour, including closure | 1,345 | 1,688 |
+
+The acceptance timer excludes closure. The updated arm had a lower median in three of four pairs.
+Host CPU pressure exceeded 90% at each batch start. The timing ranges overlap.
+This successful synthetic workload leaves the mixed browser workload, live costs and 100× target unverified.

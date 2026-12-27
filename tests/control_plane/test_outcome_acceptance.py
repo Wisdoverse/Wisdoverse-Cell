@@ -8,7 +8,7 @@ from itertools import groupby, product
 from typing import Any
 
 import pytest
-from sqlalchemy import Row, select
+from sqlalchemy import Row, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.control_plane.domain.execution_policy import ExecutionDenied
@@ -30,9 +30,18 @@ from shared.control_plane.outcome_models import OutcomeAcceptanceTable
 from shared.control_plane.outcome_store import SqlAlchemyOutcomeStore
 from shared.control_plane.run_evidence import hash_evidence
 from shared.control_plane.store_factory import ControlPlaneStores
-from shared.control_plane.tables import AgentRunTable, ArtifactTable, AuditEventTable, WorkItemTable
+from shared.control_plane.tables import (
+    AgentRunTable,
+    ArtifactTable,
+    AuditEventTable,
+    CompanyContextTable,
+    WorkItemTable,
+)
 from shared.control_plane.work_item_operation_use_cases import close_work_item
-from tests.control_plane.test_execution_governance import _postgres_schema_factory
+from tests.control_plane.test_execution_governance import (
+    _postgres_schema_factory,
+    _wait_for_transaction_lock,
+)
 
 
 async def _seed_reviewable(
@@ -858,3 +867,135 @@ async def test_postgres_concurrent_review_and_close_have_one_effect():
             audits = (await session.scalars(select(AuditEventTable))).all()
             assert [a.action for a in audits].count("outcome.accepted") == 1
             assert len([a for a in audits if a.detail.get("command") == "close"]) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["close", "replay"])
+@pytest.mark.parametrize("field", ["verdict", "artifact_hash", "artifact_id", "run_id"])
+async def test_cached_receipt_cannot_override_persisted_evidence_039beb8(
+    db_session: AsyncSession, operation: str, field: str
+) -> None:
+    work, _, artifact = await _seed_reviewable(db_session, output={"report": "ready"})
+    stores = ControlPlaneStores(db_session)
+    scope = dict(company_id=work.company_id, work_item_id=work.work_item_id, actor_id="reviewer")
+    decision = dict(**scope, artifact_id=artifact.artifact_id, verdict="accepted", reason="Reviewed.")
+    review = await stores.outcomes.review(**decision)
+    if operation == "replay":
+        await close_work_item(stores.work_items, **scope, status=WorkItemStatus.COMPLETED)
+    receipt_id = review["acceptance"]["acceptance_id"]
+    cached = await db_session.get(OutcomeAcceptanceTable, receipt_id)
+    _, other_run, other_artifact = await _seed_reviewable(
+        db_session, output={"report": "other"}, company_id="cmp_other", run_id="run_other"
+    )
+    changes = {
+        "verdict": "rejected",
+        "artifact_hash": other_artifact.content_hash,
+        "artifact_id": other_artifact.artifact_id,
+        "run_id": other_run.run_id,
+    }
+    await db_session.execute(
+        OutcomeAcceptanceTable.__table__.update()
+        .where(OutcomeAcceptanceTable.acceptance_id == receipt_id)
+        .values({field: changes[field]})
+    )
+    assert getattr(cached, field) != changes[field]
+    before = await _outcome_state(db_session, work.work_item_id)
+    if operation == "close":
+        with pytest.raises(ExecutionDenied, match="^accepted_artifact_required$"):
+            await close_work_item(stores.work_items, **scope, status=WorkItemStatus.COMPLETED)
+    else:
+        with pytest.raises(ExecutionDenied, match="^work_item_closed$"):
+            await stores.outcomes.review(**decision)
+    assert await _outcome_state(db_session, work.work_item_id) == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("close", "commit"), product([False, True], repeat=2))
+async def test_postgres_outcome_observes_rerun_after_company_lock(
+    close: bool, commit: bool
+) -> None:
+    async with _postgres_schema_factory("outcome_wait") as factory:
+        async with factory.begin() as setup:
+            work, run, artifact = await _seed_reviewable(setup, output={"report": "ready"})
+            scope = dict(company_id=work.company_id, work_item_id=work.work_item_id, actor_id="reviewer")
+            decision = dict(**scope, artifact_id=artifact.artifact_id, verdict="accepted", reason="OK")
+            if close:
+                await SqlAlchemyOutcomeStore(setup).review(**decision)
+        async with factory() as writer, factory() as reader:
+            await writer.get(CompanyContextTable, work.company_id, with_for_update={"key_share": True})
+            writer_pid = await writer.scalar(text("SELECT pg_backend_pid()"))
+            reader_pid = await reader.scalar(text("SELECT pg_backend_pid()"))
+            before = await _outcome_state(reader, work.work_item_id)
+            stores = ControlPlaneStores(reader)
+            command = (
+                close_work_item(stores.work_items, **scope, status=WorkItemStatus.COMPLETED)
+                if close else stores.outcomes.review(**decision)
+            )
+            pending = asyncio.create_task(command)
+            try:
+                await _wait_for_transaction_lock(writer, writer_pid, reader_pid)
+                await ControlPlaneStores(writer).agent_runs.create_agent_run(
+                    run.model_copy(update={"run_id": "run_new", "started_at": run.started_at + timedelta(seconds=1)})
+                )
+                if commit:
+                    await writer.commit()
+                    code = "accepted_artifact_required" if close else "acceptance_evidence_link_mismatch"
+                    with pytest.raises(ExecutionDenied, match=code):
+                        await pending
+                    assert await _outcome_state(reader, work.work_item_id) == before
+                else:
+                    await writer.rollback()
+                    result = await pending
+                    if close:
+                        assert result.status == WorkItemStatus.COMPLETED
+                    else:
+                        assert result["acceptance"]["run_id"] == run.run_id
+            finally:
+                if not pending.done():
+                    pending.cancel()
+                    await asyncio.gather(pending, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pinned", [None, "acc_a", "acc_z"])
+async def test_rejection_replay_prefers_explicit_receipt_then_latest_id(
+    db_session: AsyncSession, pinned: str | None
+) -> None:
+    work, run, artifact = await _seed_reviewable(db_session, output={"report": "ready"})
+    decision = dict(
+        company_id=work.company_id,
+        work_item_id=work.work_item_id,
+        actor_id="reviewer",
+        artifact_id=artifact.artifact_id,
+        verdict="rejected",
+        reason="Incomplete.",
+    )
+    for key in ("acc_z", "acc_a"):
+        db_session.add(OutcomeAcceptanceTable(
+            **decision, acceptance_id=key, run_id=run.run_id, artifact_hash=artifact.content_hash,
+            created_at=datetime(2026, 1, 1, tzinfo=UTC),
+        ))
+    row = await db_session.get(WorkItemTable, work.work_item_id)
+    row.metadata_json = {"last_outcome_review_id": pinned} if pinned else {}
+    before = await _outcome_state(db_session, work.work_item_id)
+    replay = await SqlAlchemyOutcomeStore(db_session).review(**decision)
+    assert replay["acceptance"]["acceptance_id"] == (pinned or "acc_z")
+    assert await _outcome_state(db_session, work.work_item_id) == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing_artifact", [True, False])
+async def test_review_distinguishes_missing_artifact_from_missing_run(
+    db_session: AsyncSession, missing_artifact: bool
+) -> None:
+    work, run, artifact = await _seed_reviewable(db_session, output={"report": "ready"})
+    stored = await db_session.get(AgentRunTable, run.run_id)
+    stored.work_item_id = None
+    reason, status = ("artifact_not_found", 404) if missing_artifact else ("acceptance_run_required", 400)
+    with pytest.raises(ExecutionDenied, match=reason) as error:
+        await SqlAlchemyOutcomeStore(db_session).review(
+            company_id=work.company_id, work_item_id=work.work_item_id,
+            artifact_id="art_absent" if missing_artifact else artifact.artifact_id,
+            verdict="accepted", reason="Reviewed.", actor_id="reviewer",
+        )
+    assert error.value.status_code == status
