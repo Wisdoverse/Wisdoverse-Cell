@@ -293,6 +293,7 @@ budget limit. If a company exceeds a limit, the export returns HTTP 422 with
 For import, send the [v1 example](../examples/company-playbooks-v1.json) as `template`.
 Set `permissions_reviewed` to `true` only after reviewing the exact draft.
 The operator needs `template:import` and global `company:directory` access.
+Import returns the new `company_id`. Export requires `control-plane:read` for that company.
 HTTP 201 returns the new company, goal and role IDs. Requested permissions remain inactive.
 An unreviewed draft or company name conflict returns HTTP 409.
 Missing scope returns HTTP 403. Blank required fields and blank reference keys return HTTP 422.

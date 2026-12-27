@@ -689,8 +689,10 @@ Import stores the playbooks as company metadata. It grants no permissions and st
 3. Check role keys, reporting lines, goal owners, budget limits and skill references.
 4. Review the permissions in the exact JSON draft.
 5. Import with `template:import` and global `company:directory` access.
-6. Export the new company and compare the portable records by local key.
-7. Verify the step order within each playbook.
+6. Use the returned `company_id` for the export.
+7. Export with `control-plane:read` access to that company.
+8. Compare the portable records by local key.
+9. Verify the step order within each playbook.
 
 Editing the JSON clears the review checkbox. A name conflict requires a new name and another review.
 Imported roles and budgets remain paused. Requested permissions stay in metadata.
