@@ -326,28 +326,34 @@ These finite checks cover one chat turn and two-event publication histories. The
 
 ### Check the public inventory
 
-Run this check from the repository root with an updated local `main`.
-It detects missing revision references. It cannot count defects or measure property coverage.
+The [repair map](historical-fixes.tsv) records 198 behaviors across 138 revisions through #623 at `665f5903d4b4e43c8b924bbd6c9dee994ff6083c`.
+The full history contains 489 non-merge commits. Of those, 93 subjects start with `fix` or `bugfix` followed by `(`, `:` or `!`, ignoring case.
+Every matching commit has a row. The other 45 mapped revisions cover selected changes with different titles.
 
-```python
-import re, subprocess
-from pathlib import Path
+Each row names one source reference, the behavior it checks and a limit.
+Different rows can cite the same test. A reference does not establish that the check ran.
+The map cannot establish how many defects went unreported or whether every implicit invariant holds.
 
-def git(*args):
-    return subprocess.check_output(["git", *args], text=True).strip()
+| Evidence | Rows | Interpretation |
+|---|---:|---|
+| `example` | 113 | Selected inputs, including parameterized examples. |
+| `enumeration` | 42 | Finite combinations, generated histories or comparisons with an independent model. |
+| `schedule` | 33 | Specified interleavings, interruptions or competing writes. |
+| `proof` | 2 | A named Lean theorem within the stated model. |
+| `static` | 7 | A configuration, lockfile, checker or fixture path. |
+| `retired` | 1 | The Go gateway was removed. Its replacement cannot verify the old dependency update. |
 
-if git("rev-parse", "--is-shallow-repository") != "false":
-    raise SystemExit("Use a full clone for the public history inventory.")
-log = git("log", "--no-merges", "--format=%H %s", "main")
-fixes = re.findall(r"^([0-9a-f]{40}) (?:fix|bugfix)[(:!]", log, re.I | re.M)
-doc = Path("docs/evidence/roadmap-engineering-baseline-2026-12-01.md").read_text()
-inventory = doc.split("## Historical change evidence", 1)[1].split("### Check the public inventory", 1)[0]
-refs = tuple(re.findall(r"`([0-9a-f]{7,40})`", inventory))
-missing = [sha for sha in fixes if not sha.startswith(refs)]
-print(len(fixes), "fix subjects,", len(missing), "unmapped")
-if missing:
-    raise SystemExit("\n".join(missing))
+Run these commands at the repository root. The second requires a full clone.
+
+```sh
+python -m pytest -q tests/unit/test_historical_evidence.py
+python tests/unit/test_historical_evidence.py 665f5903d4b4e43c8b924bbd6c9dee994ff6083c
 ```
+
+The [source check](../../tests/unit/test_historical_evidence.py) validates distinct revision and behavior pairs, source paths and selectors.
+It reads Python test definitions, Rust test declarations, frontend title templates and Lean theorem names.
+The full-history command also checks tracked paths and rejects unmapped fix subjects and revisions outside the pin.
+Use `python tests/unit/test_historical_evidence.py "$(git rev-parse main)"` to find missing repairs after updating local `main`.
 
 ### Full Python suite follow-up on 2026-12-01
 
