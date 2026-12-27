@@ -275,6 +275,7 @@ describe("useControlPlaneWorkbench", () => {
     ["a different work item", activityFor(workB)],
     ["a different company", activityFor({ ...workA, company_id: "company_2" })],
     ["a foreign row", { ...activityFor(workB), work_item: workA }],
+    ["more than 100 entries", { ...activityFor(workA), activity: Array(101).fill(activityFor(workA).activity[0]) }],
   ] as const)("hides stale work activity after %s", async (_, replacement) => {
     const response = activityFor(workA);
     readActivity.mockResolvedValueOnce(response);

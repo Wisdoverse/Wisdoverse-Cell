@@ -12,6 +12,7 @@ import type {
   ControlPlaneOperatingMetrics,
   ControlPlaneRunListResponse,
   ControlPlaneTimelineResponse,
+  ControlPlaneWorkItemActivityResponse,
   ControlPlaneWorkItemListResponse,
   BudgetPeriod,
   BudgetPolicyStatus,
@@ -423,4 +424,28 @@ export function getControlPlaneTimeline(filters: {
     "/control-plane/timeline",
     filters,
   );
+}
+
+export const WORK_ACTIVITY_LIMIT = 100;
+
+export async function getControlPlaneWorkItemActivity(
+  workItemId: string,
+  companyId: string,
+): Promise<ControlPlaneWorkItemActivityResponse> {
+  const result = await apiClient.get<ControlPlaneWorkItemActivityResponse>(
+    `/control-plane/work-items/${encodeURIComponent(workItemId)}/activity`,
+    { company_id: companyId, limit: WORK_ACTIVITY_LIMIT },
+  );
+  if (
+    result?.work_item?.company_id !== companyId ||
+    result.work_item.work_item_id !== workItemId ||
+    !Array.isArray(result.activity) ||
+    result.activity.length > WORK_ACTIVITY_LIMIT ||
+    result.activity.some((row) =>
+      row?.data?.company_id !== companyId || row.data.work_item_id !== workItemId,
+    )
+  ) {
+    throw new Error("Work activity response does not match the requested work item");
+  }
+  return result;
 }

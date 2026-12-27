@@ -383,7 +383,7 @@ describe("ControlPlaneWorkbenchPage", () => {
     render(<ControlPlaneWorkbenchPage />, englishMessages);
     await user.click(screen.getByRole("tab", { name: "Work activity" }));
     const panel = screen.getByRole("tabpanel", { name: "Work activity" });
-    expect(panel).toHaveTextContent(englishMessages.controlPlane[message]);
+    expect(panel).toHaveTextContent(englishMessages.controlPlane[message].replace("{limit}", "100"));
     expect(panel).not.toHaveTextContent("private runtime detail");
     if (error) expect(panel).not.toHaveTextContent("run_history_0");
   });

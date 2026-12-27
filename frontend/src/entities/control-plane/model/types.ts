@@ -358,6 +358,12 @@ export interface ControlPlaneTimelineResponse {
   timeline: ControlPlaneTimelineItem[];
 }
 
+export interface ControlPlaneWorkItemActivityResponse {
+  work_item: ControlPlaneWorkItem;
+  activity: ControlPlaneTimelineItem[];
+  total: number;
+}
+
 export interface ControlPlaneWorkbenchSummary {
   goalCount: number;
   openWorkCount: number;
