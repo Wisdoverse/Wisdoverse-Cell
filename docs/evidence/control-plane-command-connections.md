@@ -172,9 +172,13 @@ The tests confirm that the second writer waits for the first transaction.
 Both the returned run and a fresh read must match the applicable row.
 Previously a committed first update could disappear from the totals. The second session could also return the earlier status.
 
-Each update adds three increments to the database row and returns its current values.
+Each usage update adds three increments to the database row and returns its current values.
 PostgreSQL serializes these writes on the run row. At read committed isolation, each waiting update uses the latest committed version.
 The caller still controls commit and rollback.
+
+The run store uses `UPDATE RETURNING` to persist a status change and return the updated run in one statement.
+When a status update omits usage, the store returns the current usage totals.
+The caller controls transition validation and the transaction.
 
 A separate PostgreSQL 18.7 probe blocked one, two or four writers before releasing the run row.
 It used the model and tool accounting paths with synthetic amounts and a local event recorder.
