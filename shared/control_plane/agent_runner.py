@@ -29,10 +29,12 @@ from shared.control_plane.domain.lifecycle.agent_run_lifecycle import (
     start_agent_wakeup_run,
 )
 from shared.control_plane.execution_ports import ExecutionGovernanceStore, ExecutionTicket
+from shared.control_plane.models import AgentRunStatus
 from shared.control_plane.operator_auth import current_operator
 from shared.core.ids import IDPrefix, generate_id
 from shared.core.native_executor import request_digest
 from shared.protocols.executor import ExecutorRequest
+from shared.schemas.event import EventTypes
 from shared.utils.logger import get_logger
 
 logger = get_logger("control_plane.agent_runner")
@@ -51,12 +53,14 @@ class AgentWakeupError(Exception):
         status_code: int = 400,
         error_category: str = "wakeup_error",
         run_id: str | None = None,
+        replay: bool = False,
     ) -> None:
         super().__init__(detail)
         self.detail = detail
         self.status_code = status_code
         self.error_category = error_category
         self.run_id = run_id
+        self.replay = replay
 
 
 class _FailedExecutorResult(AgentWakeupError):
@@ -71,6 +75,7 @@ class AgentWakeupResult:
     run_id: str
     output: dict[str, Any]
     evidence_artifact_id: str | None = None
+    replay: bool = False
 
 
 def _truncate(value: str) -> str:
@@ -145,14 +150,7 @@ class ControlPlaneAgentRunner:
                     run_id=exc.run_id,
                 ) from exc
             if ticket.replay:
-                existing = await self._repo.get_agent_run(ticket.run_id)
-                if existing is None:
-                    raise AgentWakeupError("execution_recovery_required", status_code=409)
-                if existing.status != "succeeded":
-                    raise AgentWakeupError("previous_attempt_failed", status_code=409)
-                events = existing.output_events or []
-                output = events[-1].get("payload", {}).get("output", {}) if events else {}
-                return AgentWakeupResult(run_id=ticket.run_id, output=output)
+                return await self._replay_wakeup(ticket.run_id)
             if ticket.heartbeat_payload is not None:
                 input_payload = ticket.heartbeat_payload
         self._ticket = ticket
@@ -274,6 +272,33 @@ class ControlPlaneAgentRunner:
             run_id=run.run_id,
             output=output,
             evidence_artifact_id=evidence_artifact_id,
+        )
+
+    async def _replay_wakeup(self, run_id: str) -> AgentWakeupResult:
+        existing = await self._repo.get_agent_run(run_id)
+        if existing is None:
+            raise AgentWakeupError("execution_recovery_required", status_code=409, replay=True)
+        if existing.status != AgentRunStatus.SUCCEEDED:
+            raise AgentWakeupError("previous_attempt_failed", status_code=409, replay=True)
+        completion = existing.output_events[-1] if existing.output_events else {}
+        payload = completion.get("payload", {})
+        output = payload.get("output", {}) if isinstance(payload, dict) else None
+        if not isinstance(output, dict):
+            raise AgentWakeupError("execution_recovery_required", status_code=409, replay=True)
+        metadata = completion.get("metadata")
+        evidence_id = None
+        if (
+            completion.get("event_type") == EventTypes.AGENT_WAKEUP_COMPLETED
+            and isinstance(metadata, dict)
+        ):
+            stored_id = metadata.get("evidence_artifact_id")
+            if isinstance(stored_id, str) and stored_id.strip():
+                evidence_id = stored_id
+        return AgentWakeupResult(
+            run_id=run_id,
+            output=output,
+            evidence_artifact_id=evidence_id,
+            replay=True,
         )
 
     async def _execute_adapter(

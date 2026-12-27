@@ -69,7 +69,9 @@ class SqlAlchemyControlPlaneWorkItemStore(ControlPlaneWorkItemStore):
 
     async def _get_work_item_row(self, work_item_id: WorkItemId) -> WorkItemTable | None:
         result = await self._session.execute(
-            select(WorkItemTable).where(WorkItemTable.work_item_id == work_item_id)
+            select(WorkItemTable)
+            .where(WorkItemTable.work_item_id == work_item_id)
+            .execution_options(populate_existing=True)
         )
         return result.scalar_one_or_none()
 

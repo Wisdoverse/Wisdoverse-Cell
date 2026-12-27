@@ -272,6 +272,19 @@ Mounted at `/api/v1/control-plane` when `CONTROL_PLANE_ENABLED=true`.
 | `GET` | `/operating-metrics?company_id=...` | Read company-scoped operating metrics with `control-plane:read` |
 | `GET` | `/operating-metrics/prometheus?company_id=...` | Render company-scoped Prometheus text exposition; omit high-cardinality identifiers as labels |
 
+Use the same `idempotency_key` to check a work item execution after losing a response.
+Keep the actor and execution inputs unchanged.
+For a matching terminal claim, `/run` and `/retry` preserve the current work item and its review history.
+A successful replay returns the original run and output alongside the current work item.
+New successful runs link their proof through `evidence_artifact_id` in completion event metadata.
+Earlier records without this link return a null ID on replay.
+
+| HTTP 409 detail | Meaning |
+|---|---|
+| `previous_attempt_failed` | The original execution failed. The response leaves any later result intact. |
+| `idempotency_key_conflict` | The bound intent changed. A review can change the work metadata included in that intent. |
+| `execution_recovery_required` | Recovery is pending or the recorded result cannot be read safely. |
+
 Template v1 exports contain up to 500 goals, 200 roles, and 500 portable budget
 policies. Work-item-scoped budget policies are excluded before applying the
 budget limit. If a company exceeds a limit, the export returns HTTP 422 with

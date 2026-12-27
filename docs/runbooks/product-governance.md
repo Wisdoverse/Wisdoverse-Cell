@@ -54,6 +54,19 @@ The workbench excludes approvals already used by an execution.
 Before blocking work, check the selected item. Enter a reason for that item.
 Refreshing the same item preserves the draft. Changing the company or work item clears it.
 
+### Check a previous work item execution
+
+Read the work item activity before starting another attempt.
+For a missing response, repeat the same request with the original idempotency key.
+A matching success returns the original output and current work item.
+An earlier failure can coexist with a later successful retry.
+For an older run without a linked proof ID, inspect the artifacts and audit trail for that run.
+Check changed inputs and review metadata after `idempotency_key_conflict`.
+Reconcile `execution_recovery_required` before authorizing another attempt.
+Use a new key only for an intentional new execution.
+
+### Heartbeat review and recovery
+
 For a heartbeat that requires review, open the current scheduler request in Approvals.
 For a [scheduled HTTP wakeup](../guides/api-reference.md#scheduled-http-wakeup-review), verify the approval ID, company, agent, action and trigger.
 Check the UTC start, interval, USD ceiling and expiry.
