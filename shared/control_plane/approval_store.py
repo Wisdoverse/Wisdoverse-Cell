@@ -5,6 +5,8 @@ from datetime import UTC, datetime
 
 from pydantic import ValidationError
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.core.identifiers import ApprovalRequestId, CompanyId
@@ -53,6 +55,21 @@ class SqlAlchemyControlPlaneApprovalStore(ControlPlaneApprovalStore):
         self._session.add(row)
         await self._session.flush()
         return approval_request_record(row)
+
+    async def request_approval_once(self, approval: ApprovalRequest) -> ApprovalRequest | None:
+        insert_approval = sqlite_insert if self._session.get_bind().dialect.name == "sqlite" else insert
+        row = await self._session.scalar(
+            insert_approval(ApprovalRequestTable)
+            .values(**model_values(approval))
+            .on_conflict_do_nothing(index_elements=[ApprovalRequestTable.approval_id])
+            .returning(ApprovalRequestTable)
+            .execution_options(populate_existing=True)
+        )
+        if row is None:
+            row = await self._session.get(
+                ApprovalRequestTable, approval.approval_id, populate_existing=True
+            )
+        return approval_request_record(row) if row is not None else None
 
     async def get_approval(self, approval_id: ApprovalRequestId) -> ApprovalRequest | None:
         row = await self._get_approval_row(approval_id)

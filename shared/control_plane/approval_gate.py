@@ -5,10 +5,8 @@ from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from json import dumps
-from sqlite3 import SQLITE_CONSTRAINT_PRIMARYKEY
 from typing import Any
 
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.config import settings
@@ -200,20 +198,6 @@ class ApprovalGate:
 SessionProvider = Callable[[], AbstractAsyncContextManager[AsyncSession]]
 
 
-def _approval_id_collision(error: IntegrityError) -> bool:
-    original = error.orig
-    if original is None:
-        return False
-    return (
-        getattr(original, "sqlstate", None) == "23505"
-        and getattr(original.__cause__, "constraint_name", None)
-        == "control_plane_approval_requests_pkey"
-    ) or (
-        getattr(original, "sqlite_errorcode", None) == SQLITE_CONSTRAINT_PRIMARYKEY
-        and str(original) == "UNIQUE constraint failed: control_plane_approval_requests.approval_id"
-    )
-
-
 def _utc_expiry(expiry: datetime | None) -> datetime | None:
     if expiry is None:
         return None
@@ -331,26 +315,16 @@ class ApprovalGateService:
         ):
             raise ApprovalRequiredError("approval_request_invalid")
 
-        approval_id = ApprovalRequestId(approval.approval_id)
         approval = approval.model_copy(update={"expires_at": _utc_expiry(approval.expires_at)})
         session_provider = self._resolve_session_provider()
-        try:
-            async with session_provider() as session:
-                store = SqlAlchemyControlPlaneApprovalStore(session)
-                existing = await store.get_approval(approval_id)
-                if existing is None:
-                    return await store.request_approval(approval)
-        except IntegrityError as exc:
-            if not _approval_id_collision(exc):
-                raise
-            async with session_provider() as session:
-                existing = await SqlAlchemyControlPlaneApprovalStore(session).get_approval(approval_id)
-            if existing is None:
-                raise
-
-        if _approval_intent(existing) != _approval_intent(approval):
-            raise ApprovalRequiredError("approval_request_conflict")
-        return existing
+        async with session_provider() as session:
+            store = SqlAlchemyControlPlaneApprovalStore(session)
+            receipt = await store.request_approval_once(approval)
+            if receipt is None:
+                raise ApprovalRequiredError("approval_receipt_missing")
+            if _approval_intent(receipt) != _approval_intent(approval):
+                raise ApprovalRequiredError("approval_request_conflict")
+            return receipt
 
     async def approve_for_sensitive_action(
         self,

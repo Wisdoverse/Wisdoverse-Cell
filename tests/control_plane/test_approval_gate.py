@@ -309,22 +309,16 @@ async def test_request_approval_once_rejects_invalid_initial_state(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("second_value", [True, 1], ids=["same-intent", "conflict"])
-async def test_postgres_concurrent_approval_requests_share_one_receipt(
-    monkeypatch: pytest.MonkeyPatch, second_value: bool | int
-) -> None:
+async def test_postgres_concurrent_approval_requests_share_one_receipt(second_value: bool | int) -> None:
     barrier = asyncio.Barrier(2)
-    get_approval = SqlAlchemyControlPlaneApprovalStore.get_approval
-
-    async def read_together(
-        store: SqlAlchemyControlPlaneApprovalStore, approval_id: ApprovalRequestId
-    ) -> ApprovalRequest | None:
-        receipt = await get_approval(store, approval_id)
-        if receipt is None:
-            await asyncio.wait_for(barrier.wait(), timeout=10)
-        return receipt
-
-    monkeypatch.setattr(SqlAlchemyControlPlaneApprovalStore, "get_approval", read_together)
     async with _postgres_schema_factory("test_approval_race") as factory:
+        @asynccontextmanager
+        async def start_together():
+            async with factory.begin() as session:
+                await session.connection()
+                await barrier.wait()
+                yield session
+
         async with factory.begin() as session:
             company = await SqlAlchemyControlPlaneCompanyStore(session).create_company(
                 CompanyContext(name="Wisdoverse Cell")
@@ -335,7 +329,7 @@ async def test_postgres_concurrent_approval_requests_share_one_receipt(
             for value in (True, second_value)
         ]
         gate = ApprovalGateService(
-            source_agent_id=approval.source_agent_id, session_provider=factory.begin, enabled=True
+            source_agent_id=approval.source_agent_id, session_provider=start_together, enabled=True
         )
         async with asyncio.timeout(20):
             results = await asyncio.gather(
