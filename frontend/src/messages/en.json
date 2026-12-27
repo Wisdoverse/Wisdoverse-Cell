@@ -277,6 +277,8 @@
     "batchRejectMessage": "Enter rejection reason for {count} requirements:",
     "batchConfirmSuccess": "Successfully confirmed {succeeded} of {total} requirements",
     "batchRejectSuccess": "Successfully rejected {succeeded} of {total} requirements",
+    "batchDecisionNone": "The batch applied zero decisions. Check the requirement statuses before retrying.",
+    "batchDecisionUnknown": "The batch outcome is unknown. Check the requirement statuses before retrying.",
     "selectedCount": "{count} selected",
     "selectAll": "Select all requirements",
     "selectRequirement": "Select {title}",

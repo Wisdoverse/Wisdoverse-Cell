@@ -140,7 +140,7 @@ export interface BatchOperationResponse {
   total: number;
   succeeded: number;
   failed: number;
-  results: { requirement_id: string; success: boolean; error?: string }[];
+  results: { requirement_id: string; success: boolean; error?: string | null }[];
 }
 
 export interface SemanticSearchResponse {

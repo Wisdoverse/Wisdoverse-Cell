@@ -277,6 +277,8 @@
     "batchRejectMessage": "{count}件の要件の却下理由を入力してください：",
     "batchConfirmSuccess": "{total}件中{succeeded}件の要件を確認しました",
     "batchRejectSuccess": "{total}件中{succeeded}件の要件を却下しました",
+    "batchDecisionNone": "一括処理を適用できた要件は0件です。再試行する前に要件のステータスを確認してください。",
+    "batchDecisionUnknown": "一括処理の結果は不明です。再試行する前に要件のステータスを確認してください。",
     "selectedCount": "{count}件選択中",
     "selectAll": "すべての要件を選択",
     "selectRequirement": "{title}を選択",

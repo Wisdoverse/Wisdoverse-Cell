@@ -127,12 +127,9 @@ export function RequirementsTable({
     }
   };
 
+  const allVisibleSelected = data.length > 0 && data.every(({ id }) => selectedIds.includes(id));
   const toggleAll = () => {
-    if (selectedIds.length === data.length) {
-      onSelectionChange([]);
-    } else {
-      onSelectionChange(data.map((r) => r.id));
-    }
+    onSelectionChange(allVisibleSelected ? [] : data.map(({ id }) => id));
   };
 
   const columns: ColumnDef<typeof dataTableFeatures, Requirement, unknown>[] = [
@@ -142,7 +139,7 @@ export function RequirementsTable({
         <input
           type="checkbox"
           aria-label={t("selectAll")}
-          checked={data.length > 0 && selectedIds.length === data.length}
+          checked={allVisibleSelected}
           onChange={toggleAll}
           className="h-4 w-4 rounded border-gray-300"
         />
@@ -152,10 +149,8 @@ export function RequirementsTable({
           type="checkbox"
           aria-label={t("selectRequirement", { title: row.original.title })}
           checked={selectedIds.includes(row.original.id)}
-          onChange={(e) => {
-            e.stopPropagation();
-            toggleSelection(row.original.id);
-          }}
+          onClick={(event) => event.stopPropagation()}
+          onChange={() => toggleSelection(row.original.id)}
           className="h-4 w-4 rounded border-gray-300"
         />
       ),

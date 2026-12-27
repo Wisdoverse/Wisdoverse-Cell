@@ -1,20 +1,19 @@
 "use client";
 
-import { startTransition, useMemo, useState } from "react";
+import { startTransition, useMemo, useState, type ComponentProps } from "react";
 import { useTranslations } from "next-intl";
 import { useSearchParams } from "next/navigation";
 import { AlertTriangle, CheckCircle2, HelpCircle } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
 import { RequirementsFilters } from "./requirements-filters";
-import { RequirementsTable } from "@/entities/requirement";
+import { RequirementsTable, useRequirements } from "@/entities/requirement";
 import {
   BatchActions,
   ConfirmDialog,
   RejectSheet,
 } from "@/features/requirement-review";
 import { PageHeader } from "@/shared/ui/page-header";
-import { useRequirements } from "@/entities/requirement";
 import type { RequirementFilters } from "@/lib/api/types";
 import { cn } from "@/lib/utils";
 
@@ -48,9 +47,48 @@ function SummaryTile({
   );
 }
 
+type SelectableRequirementsTableProps = Omit<
+  ComponentProps<typeof RequirementsTable>,
+  "selectedIds" | "onSelectionChange"
+> & {
+  onBatchComplete: () => void;
+};
+
+function SelectableRequirementsTable({
+  data,
+  onBatchComplete,
+  ...tableProps
+}: SelectableRequirementsTableProps) {
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const selected = data.filter(({ id }) => selectedIds.includes(id));
+
+  return (
+    <>
+      {selected.length > 0 && (
+        <BatchActions
+          key={JSON.stringify(selected.map(({ id }) => id))}
+          selected={selected}
+          onComplete={() => {
+            // A completed action can clear only the selection that started it.
+            setSelectedIds((current) => current === selectedIds ? [] : current);
+            onBatchComplete();
+          }}
+        />
+      )}
+      <RequirementsTable
+        {...tableProps}
+        data={data}
+        selectedIds={selectedIds}
+        onSelectionChange={setSelectedIds}
+      />
+    </>
+  );
+}
+
 export function RequirementsPageWidget() {
   const t = useTranslations("requirements");
-  const [requestedStatus, repeatedStatus] = useSearchParams().getAll("status");
+  const urlStatuses = useSearchParams().getAll("status");
+  const [requestedStatus, repeatedStatus] = urlStatuses;
   const status =
     repeatedStatus === undefined &&
     (requestedStatus === "pending" || requestedStatus === "confirmed" || requestedStatus === "rejected")
@@ -62,7 +100,6 @@ export function RequirementsPageWidget() {
   });
   const filters: RequirementFilters = { ...localFilters, status };
   const [searchQuery, setSearchQuery] = useState("");
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const [rejectId, setRejectId] = useState<string | null>(null);
   const { data, isLoading, mutate } = useRequirements(filters);
@@ -82,6 +119,13 @@ export function RequirementsPageWidget() {
         .includes(query),
     );
   }, [requirements, searchQuery]);
+  const selectionScope = JSON.stringify([
+    filters,
+    urlStatuses,
+    searchQuery,
+    isLoading,
+    visibleRequirements.map(({ id, title, status, updated_at }) => [id, title, status, updated_at]),
+  ]);
   const pendingCount = useMemo(
     () => requirements.filter((requirement) => requirement.status === "pending").length,
     [requirements],
@@ -148,26 +192,17 @@ export function RequirementsPageWidget() {
         searchQuery={searchQuery}
         onSearchQueryChange={setSearchQuery}
       />
-      {selectedIds.length > 0 && (
-        <BatchActions
-          selectedIds={selectedIds}
-          onComplete={() => {
-            setSelectedIds([]);
-            mutate();
-          }}
-        />
-      )}
-      <RequirementsTable
+      <SelectableRequirementsTable
+        key={selectionScope}
         data={visibleRequirements}
         isLoading={isLoading}
         page={filters.page || 1}
         pageSize={filters.page_size || 20}
         total={searchQuery.trim() ? visibleRequirements.length : data?.total || 0}
         onPageChange={(page) => setLocalFilters((prev) => ({ ...prev, page }))}
-        selectedIds={selectedIds}
-        onSelectionChange={setSelectedIds}
         onConfirm={setConfirmId}
         onReject={setRejectId}
+        onBatchComplete={mutate}
       />
       <ConfirmDialog
         id={confirmId}
