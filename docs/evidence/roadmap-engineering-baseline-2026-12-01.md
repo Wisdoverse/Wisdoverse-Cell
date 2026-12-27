@@ -1085,3 +1085,12 @@ Eight local checks preloaded the original row and waited for PostgreSQL to confi
 They crossed both review verdicts, commit or rollback and the original or replacement ID.
 Only a current acceptance allowed completion. Every other request preserved the blocked state and recorded no closure.
 The [restart test](../../tests/integration/test_recurring_worker_runtime.py) checks stale requests before and after a successful close.
+
+The lock cannot tell which receipt the operator reviewed.
+In Chromium, a second review committed before the browser received the first response.
+The refreshed list showed the second receipt. The previous workbench submitted it and closed the work with one audit entry.
+
+The [workbench test](../../frontend/e2e/control-plane-workflow.spec.ts) changes the receipt on the same artifact before the click.
+The workbench keeps the original response for that company and work item.
+A different receipt blocks closure until another review or explicit confirmation after reload.
+The confirmation belongs to one acceptance and artifact pair. A change to either ID clears it.
