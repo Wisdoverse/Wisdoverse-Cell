@@ -2016,10 +2016,16 @@ async def test_postgres_company_lock_precedes_execution_settlement(
                     await first.commit()
                     second_pid = await second.scalar(text("SELECT pg_backend_pid()"))
 
+                # Retain the worker's old row while the writer commits a new report revision.
+                stale_run = await second.get(AgentRunTable, run_id)
+                assert stale_run is not None and "report_source_revision" not in stale_run.metadata_json
                 first_pid = await first.scalar(text("SELECT pg_backend_pid()"))
                 # FOR UPDATE also blocks the foreign key check on the old settlement path.
                 company = await first.get(CompanyContextTable, company_id, with_for_update=True)
                 assert company is not None
+                current_run = await first.get(AgentRunTable, run_id)
+                assert current_run is not None
+                current_run.metadata_json = {**current_run.metadata_json, "report_source_revision": "revision-2"}
                 if recover:
                     finishing = asyncio.create_task(
                         worker.executions.recover(
@@ -2060,6 +2066,8 @@ async def test_postgres_company_lock_precedes_execution_settlement(
         assert effects == [run_id]
         async with factory() as reader:
             await _assert_report_settlement(reader, work, policy, execution_id, run_id, recover=recover)
+            run = await reader.get(AgentRunTable, run_id)
+            assert run is not None and run.metadata_json["report_source_revision"] == "revision-2"
 
     assert (available_budget_id, lease_state, reservation_state) == (
         policy.budget_id, "running", "reserved"
