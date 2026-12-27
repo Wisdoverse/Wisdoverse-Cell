@@ -34,7 +34,7 @@ test.describe("Home page", () => {
   });
 
   test("displays pending approvals section", async ({ page }) => {
-    await expect(page.getByRole("heading", { name: "Pending Approvals" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: /^Pending Approvals(?:\s*\(\d+\))?$/ })).toBeVisible();
   });
 
   test("displays recent activity section", async ({ page }) => {
