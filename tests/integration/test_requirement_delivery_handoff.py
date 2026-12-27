@@ -1554,6 +1554,14 @@ def _earlier_sync(handoff):
     )
 
 
+def _retry_scope(pjm):
+    return {
+        "company_id": _PJM_COMPANY,
+        "write_target": pjm._decomposition_orchestrator._op_writer.write_target,
+        "requires_approval": True,
+    }
+
+
 async def _retry_with_competing_sync(sessions, bus, pjm, pm, planner, handoff, before, queue_length):
     retry_url = f"{_PJM_REVIEW_URL}/retry"
     wp_type = handoff.payload["wp_type"]
@@ -1585,7 +1593,7 @@ async def _retry_with_competing_sync(sessions, bus, pjm, pm, planner, handoff, b
         before.id, "rejected", _PJM_REVIEWER, handoff.payload["assignee_id"],
     )
     assert retained.decompose_result == {
-        **before.decompose_result, "retry_event_id": requeued.event_id,
+        **before.decompose_result, "retry_event_id": requeued.event_id, "retry_scope": _retry_scope(pjm),
     }
 
     planner.assert_not_awaited()
@@ -1769,7 +1777,9 @@ async def test_postgres_pjm_manual_retry_preserves_rejection(monkeypatch, provid
                 ))
             with pytest.raises(RetryableEventError):
                 await pjm.handle_event(requeued)
-            expected_result = {**expected_result, "retry_event_id": requeued.event_id}
+            expected_result = {
+                **expected_result, "retry_event_id": requeued.event_id, "retry_scope": _retry_scope(pjm),
+            }
         else:
             with monkeypatch.context() as planning:
                 if outcome == "decompose-error":
@@ -1851,7 +1861,7 @@ async def test_postgres_pjm_manual_retry_preserves_rejection(monkeypatch, provid
         assert fresh["proposal_id"] != proposal["proposal_id"]
         pending = await _assert_no_legacy_dev(sessions, bus)
         assert pending.status == "pending"
-        assert pending.decompose_result.keys().isdisjoint({"retry_event_id", "retry_proposal"})
+        assert pending.decompose_result.keys().isdisjoint({"retry_event_id", "retry_proposal", "retry_scope"})
         approval_id = pending.decompose_result["control_plane_approval_id"]
         assert approval_id != proposal["control_plane_approval_id"]
         assert fresh["control_plane_approval_id"] == approval_id
@@ -1985,7 +1995,9 @@ async def test_postgres_pjm_recovers_published_retry_reservation(monkeypatch, wp
             assert published["event_id"] == original.event_id and published["status"] == "published"
             provider_reads.reset_mock()
             assert (await pm.post(retry_url)).status_code == 400
-            expected_reserved = {**before.decompose_result, "retry_event_id": original.event_id}
+            expected_reserved = {
+                **before.decompose_result, "retry_event_id": original.event_id, "retry_scope": _retry_scope(pjm),
+            }
             if lost_receipt:
                 planner = decompose if wp_type == "Feature" else check_task
                 planner.reset_mock()
@@ -2003,7 +2015,9 @@ async def test_postgres_pjm_recovers_published_retry_reservation(monkeypatch, wp
                 planner.assert_awaited_once()
                 review = await pm.get(_PJM_REVIEW_URL)
                 assert review.status_code == 200 and review.json()["status"] == "rejected", review.text
-                assert review.json()["decompose_result"] == expected_reserved
+                assert review.json()["decompose_result"] == {
+                    **before.decompose_result, "retry_event_id": original.event_id,
+                }
                 draft = (await _assert_no_legacy_dev(sessions, bus)).decompose_result["retry_proposal"]
                 expected_reserved["retry_proposal"] = draft
                 if wp_type == "Feature":
@@ -2020,6 +2034,7 @@ async def test_postgres_pjm_recovers_published_retry_reservation(monkeypatch, wp
             async def recover(expected_event_id, company_id=_PJM_COMPANY):
                 return await requeue_reserved_retry(
                     pjm._decomposition_store, wp_id=wp_id, expected_event_id=expected_event_id, company_id=company_id,
+                    write_target=_retry_scope(pjm)["write_target"], requires_approval=True,
                     validate_retry_payload=InputValidator(
                         max_payload_bytes=settings.max_payload_size_bytes,
                     ).validate,
@@ -2091,10 +2106,10 @@ async def test_postgres_pjm_recovers_published_retry_reservation(monkeypatch, wp
                 planner.assert_awaited_once()
             pending = await _assert_no_legacy_dev(sessions, bus)
             assert pending.decompose_result == fresh
-            assert pending.decompose_result.keys().isdisjoint({"retry_event_id", "retry_proposal"})
+            assert pending.decompose_result.keys().isdisjoint({"retry_event_id", "retry_proposal", "retry_scope"})
             assert await requeue_reserved_retry(
                 restarted._decomposition_store, wp_id=wp_id, expected_event_id=replacement_id,
-                company_id=_PJM_COMPANY,
+                **_retry_scope(restarted),
                 validate_retry_payload=InputValidator(
                     max_payload_bytes=settings.max_payload_size_bytes,
                 ).validate,
@@ -2203,7 +2218,7 @@ async def test_postgres_pre_planning_retry_refuses_drift(monkeypatch, entrypoint
         recovered = await _assert_no_legacy_dev(sessions, bus)
         assert recovered.status == "pending" and recovered.wp_id == failed.wp_id
         assert recovered.assignee_id == failed.assignee_id
-        assert recovered.decompose_result.keys().isdisjoint({"retry_event_id", "retry_proposal"})
+        assert recovered.decompose_result.keys().isdisjoint({"retry_event_id", "retry_proposal", "retry_scope"})
         async with sessions() as session:
             (approval,) = await session.scalars(select(ApprovalRequestTable))
             assert (approval.company_id, approval.status) == (_PJM_COMPANY, "pending")
@@ -3311,6 +3326,7 @@ async def test_postgres_competing_pjm_retries_stage_one_requeue(monkeypatch):
         workflow = DecompositionRecoveryWorkflow(
             decomposition_store=store,
             op_client=Mock(get_work_package=read_work_package),
+            company_id=_PJM_COMPANY, write_target="a" * 64, requires_approval=True,
             approval_workflow=Mock(),
             request_workflow=Mock(),
             validate_retry_payload=InputValidator(
@@ -3351,7 +3367,11 @@ async def test_postgres_competing_pjm_retries_stage_one_requeue(monkeypatch):
             (row,) = await session.scalars(select(PJMEventOutbox))
             (record,) = await session.scalars(select(DecompositionRecord))
             assert (record.id, record.status) == (original_id, FAILED)
-            assert record.decompose_result == {"retry_event_id": row.event_id}
+            assert record.decompose_result == {
+                "retry_event_id": row.event_id,
+                "retry_scope": {"company_id": _PJM_COMPANY, "write_target": "a" * 64, "requires_approval": True},
+            }
+            assert row.payload["company_id"] == _PJM_COMPANY
 
         replies = [first.result(), second.result()]
         (winner,) = [reply for reply in replies if reply.staged_events]
@@ -3434,7 +3454,13 @@ async def test_postgres_retry_replay_after_approval_rejection(monkeypatch, wp_ty
             assert delivery.creates == []
             retained = await _assert_no_legacy_dev(sessions, bus)
             assert (retained.id, retained.status, retained.assignee_id) == (original.id, FAILED, original.assignee_id)
-            assert original.decompose_result.items() <= retained.decompose_result.items()
+            assert retained.decompose_result == {
+                **original.decompose_result,
+                "retry_scope": _retry_scope(restarted),
+                "retry_closed_approval_id": approval.approval_id,
+            }
+            response = await pm.get(_PJM_REVIEW_URL)
+            assert response.status_code == 200 and response.json()["decompose_result"] == original.decompose_result
             async with sessions() as session:
                 (closed,) = await session.scalars(select(ApprovalRequestTable))
             assert (closed.approval_id, closed.status, closed.resolved_by) == (
