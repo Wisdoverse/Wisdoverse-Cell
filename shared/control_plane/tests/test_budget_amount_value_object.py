@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import FrozenInstanceError
 from decimal import Decimal
+from fractions import Fraction
+from sys import float_info
 
 import pytest
 
@@ -51,15 +53,18 @@ def test_budget_amount_adds_canonical_decimal_costs() -> None:
     assert current.plus(estimate) == limit
 
 
-def test_budget_amount_counts_the_smallest_positive_float() -> None:
-    minimum_subnormal = BudgetAmount.non_negative_usd(Decimal("5e-324"))
-    limit = BudgetAmount.positive_usd(1)
-    estimate = BudgetAmount.non_negative_usd(5e-324)
+@pytest.mark.parametrize("balance", [0.1, 1.0, 1e30, float_info.max])
+@pytest.mark.parametrize("cost", [5e-324, float_info.min, 1e-100, 1e-18])
+def test_budget_counts_charges_below_display_precision_557(balance: float, cost: float) -> None:
+    limit = BudgetAmount.positive_usd(balance)
+    estimate = BudgetAmount.non_negative_usd(cost)
     total = limit.plus(estimate)
 
-    assert minimum_subnormal.as_float() == 5e-324
-    assert Decimal(str(minimum_subnormal.as_float())) == minimum_subnormal.usd
-    assert total.as_float() == 1
+    assert BudgetAmount.non_negative_usd(Decimal(str(cost))).as_float() == cost
+    assert Decimal(str(estimate.as_float())) == estimate.usd
+    assert Fraction(total.usd) == Fraction(str(balance)) + Fraction(str(cost))
+    assert total == estimate.plus(limit)
+    assert total.as_float() == balance
     assert total.exceeds(limit)
 
 

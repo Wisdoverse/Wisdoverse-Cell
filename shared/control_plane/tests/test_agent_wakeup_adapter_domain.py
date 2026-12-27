@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import FrozenInstanceError
 from datetime import UTC, datetime, timedelta, timezone
+from itertools import product
 from types import SimpleNamespace
 
 import pytest
@@ -15,6 +16,7 @@ from shared.control_plane.domain.agent_wakeup_adapter import (
     canonical_heartbeat_slot,
     heartbeat_slot,
     legacy_heartbeat_key,
+    scheduled_http_wakeup_review_hash,
 )
 
 
@@ -116,6 +118,31 @@ def test_heartbeat_slot_encodes_exact_boundaries_across_timezones(
         assert heartbeat_slot("ops", interval, before_boundary.astimezone(zone))[0] != expected[0]
         assert heartbeat_slot("ops", interval, next_boundary.astimezone(zone))[0] != expected[0]
     assert canonical_heartbeat_slot("ops", expected[1]) == expected
+
+
+@pytest.mark.parametrize("version", [1, True, 1.0, "1", 2, None])
+def test_http_review_binds_agent_cadence_and_occurrence_572(version: object) -> None:
+    digest = "a" * 64
+    agents = ("ops", "dev")
+    slots = list(product((60, 300), (0, 300)))
+    for agent, owner, (interval, start), reviewed in product(agents, agents, slots, slots):
+        metadata = {
+            "heartbeat_review_version": version,
+            "execution_namespace": "scheduled_heartbeat",
+            "reviewed_adapter_type": "http",
+            "reviewed_action": "wakeup",
+            "execution_intent_hash": digest,
+            "cost_ceiling_usd": "0.010000",
+            "execution_key": f"heartbeat:{owner}:{interval}:{start}",
+            "reviewed_parameters": {
+                "trigger": "heartbeat",
+                "scheduled_at": datetime.fromtimestamp(reviewed[1], UTC).isoformat(),
+                "heartbeat_interval_seconds": reviewed[0],
+            },
+        }
+        same_slot = agent == owner and (interval, start) == reviewed
+        valid = type(version) is int and version == 1 and same_slot
+        assert scheduled_http_wakeup_review_hash(agent, metadata) == (digest if valid else None)
 
 
 def test_legacy_heartbeat_quotient_aliases_different_cadences_and_occurrences() -> None:
