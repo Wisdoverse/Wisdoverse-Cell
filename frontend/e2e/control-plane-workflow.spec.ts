@@ -8,6 +8,8 @@ const goal = {
   tags: [], metadata: {}, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z",
 };
 const acceptanceId = "acc_b513d594527b41cc8d827b2de1bf90ae";
+const concurrentAcceptanceId = "acc_42f501aaf4b24c538ebec52135065d57";
+const renewedAcceptanceId = "acc_33d31dcb076a4ee4aff788ae8780a678";
 
 function workItem(status: string, metadata: Record<string, unknown> = {}, title = "E2E work", ownerAgentId = "dev-agent", approvalRequired = false) {
   return {
@@ -18,9 +20,15 @@ function workItem(status: string, metadata: Record<string, unknown> = {}, title 
   };
 }
 
-async function mockControlPlane(page: Page, options: { denial?: boolean; initialStatus?: string; approval?: boolean; failFirstRun?: boolean } = {}) {
+async function mockControlPlane(page: Page, options: {
+  denial?: boolean;
+  initialStatus?: string;
+  approval?: boolean;
+  failFirstRun?: boolean;
+  supersedeFirstAcceptance?: boolean;
+} = {}) {
   let status = options.initialStatus ?? "ready";
-  let accepted = false;
+  let currentAcceptanceId: string | undefined;
   let runStatus: "failed" | "succeeded" | undefined;
   let title = "E2E work";
   let ownerAgentId = "dev-agent";
@@ -40,7 +48,11 @@ async function mockControlPlane(page: Page, options: { denial?: boolean; initial
   const requests: Array<{ path: string; body: Record<string, unknown> }> = [];
   const currentWorkItem = () => workItem(
     status,
-    accepted ? { accepted_artifact_id: artifactId, acceptance_id: acceptanceId } : {},
+    currentAcceptanceId ? {
+      accepted_artifact_id: artifactId,
+      acceptance_id: currentAcceptanceId,
+      last_outcome_review_id: currentAcceptanceId,
+    } : {},
     title,
     ownerAgentId,
     Boolean(options.approval),
@@ -142,8 +154,24 @@ async function mockControlPlane(page: Page, options: { denial?: boolean; initial
       requests.push({ path, body });
       if (body.company_id !== "company_e2e") return route.fulfill({ status: 403, json: { detail: "operator_scope_denied" } });
       if (body.verdict !== "accepted" || !body.reason?.trim()) return route.fulfill({ status: 422, json: { detail: "review_reason_required" } });
-      accepted = true;
-      return route.fulfill({ json: { work_item: currentWorkItem(), acceptance: { acceptance_id: acceptanceId, verdict: body.verdict } } });
+      const firstAcceptance = currentAcceptanceId === undefined;
+      const reviewedAcceptanceId = firstAcceptance ? acceptanceId : renewedAcceptanceId;
+      currentAcceptanceId = reviewedAcceptanceId;
+      const reviewedWorkItem = currentWorkItem();
+      // Commit the concurrent review before the browser receives the first receipt.
+      if (firstAcceptance && options.supersedeFirstAcceptance) currentAcceptanceId = concurrentAcceptanceId;
+      return route.fulfill({ json: {
+        work_item: reviewedWorkItem,
+        acceptance: {
+          acceptance_id: reviewedAcceptanceId,
+          artifact_id: artifactId,
+          artifact_hash: artifactHash,
+          run_id: runId,
+          verdict: body.verdict,
+          actor_id: body.actor_id,
+          reason: body.reason,
+        },
+      } });
     }
     if (request.method() === "POST" && path.startsWith("/control-plane/approvals/")) {
       const body = request.postDataJSON();
@@ -154,7 +182,10 @@ async function mockControlPlane(page: Page, options: { denial?: boolean; initial
     if (request.method() === "POST" && path === "/control-plane/work-items/work_e2e/close") {
       const body = request.postDataJSON();
       requests.push({ path, body });
-      if (!accepted) return route.fulfill({ status: 409, json: { detail: "accepted_artifact_required" } });
+      if (!currentAcceptanceId) return route.fulfill({ status: 409, json: { detail: "accepted_artifact_required" } });
+      if (body.expected_acceptance_id !== currentAcceptanceId) {
+        return route.fulfill({ status: 409, json: { detail: "acceptance_changed" } });
+      }
       status = "completed";
       return route.fulfill({ json: currentWorkItem() });
     }
@@ -186,6 +217,34 @@ test.describe("Control-plane work lifecycle", () => {
     expect(mock.requests.find((request) => request.path === "/control-plane/work-items/work_e2e/close")?.body).toMatchObject({
       company_id: goal.company_id,
       expected_acceptance_id: acceptanceId,
+    });
+  });
+
+  test("blocks close when an acceptance changes during review", async ({ page }) => {
+    const mock = await mockControlPlane(page, { supersedeFirstAcceptance: true });
+    await loginAsAdmin(page, "/en/workflows");
+    await page.getByRole("button", { name: "Run work" }).click();
+    await page.getByRole("tab", { name: "Artifacts" }).click();
+
+    const reviewerReason = page.getByLabel("Reviewer reason");
+    const acceptButton = page.getByRole("button", { name: "Accept artifact" });
+    const closeButton = page.getByRole("button", { name: "Close accepted work" });
+    await reviewerReason.fill("QA evidence reviewed and accepted");
+    await acceptButton.click();
+    await expect(reviewerReason).toHaveValue("");
+    const warning = page.getByRole("alert").filter({ hasText: /acceptance.*changed/i });
+    await expect.soft(warning).toBeVisible();
+    await expect(closeButton.and(page.locator(":visible:enabled"))).toHaveCount(0);
+    expect(mock.requests.filter((request) => request.path.endsWith("/close"))).toHaveLength(0);
+
+    await reviewerReason.fill("QA evidence reviewed again after the acceptance changed");
+    await acceptButton.click();
+    await expect(warning).toBeHidden();
+    await closeButton.click();
+    await expect(page.getByText("Completed", { exact: true })).toBeVisible();
+    expect(mock.requests.find((request) => request.path.endsWith("/close"))?.body).toMatchObject({
+      company_id: goal.company_id,
+      expected_acceptance_id: renewedAcceptanceId,
     });
   });
 
