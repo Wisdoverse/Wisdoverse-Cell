@@ -277,6 +277,8 @@ The [recovery endpoint](../runbooks/product-governance.md#heartbeat-review-and-r
 Rejected requests preserve the reservation. A confirmed recovery records one audit and one estimated charge in this fixture.
 The [lease query](../../shared/control_plane/api_routes/executions.py) lists the company's unresolved runs without changing their state.
 The worker test also covers a receiver that records an HTTP effect before the reply times out.
+The [workbench](../../frontend/src/features/execution-controls/ui/execution-recovery-panel.tsx) lists unresolved company runs independently of the selected work item.
+The [browser test](../../frontend/e2e/control-plane-workflow.spec.ts) checks explicit confirmation for a standalone HTTP heartbeat using a simulated API.
 
 The [workbench](../../frontend/src/widgets/control-plane-workbench/ui/control-plane-workbench-page.tsx) refreshes pending reviews after a run or retry requires approval.
 The operator submits the approved request explicitly. The workbench skips keys that the server marks as consumed.
