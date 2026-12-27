@@ -254,6 +254,10 @@ approved delivery. Expand each child's QA row to see its checked revision,
 report and manifest. After the last child passes, create the delivery
 artifact and review it in the Artifacts tab. Acceptance and close are separate
 operator actions. Reopening the work item restores the parent delivery.
+The UI never posts start or complete commands automatically. After an ambiguous
+command reply, it reads progress for that parent delivery. The approval and any
+previously assigned run must match. If the outcome stays unclear, use
+**Load delivery progress** before you resubmit the command.
 
 ## Environment and Observability
 

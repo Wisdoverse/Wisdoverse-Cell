@@ -40,6 +40,10 @@ Redis run with synthetic providers. Live business acceptance, observed
 provider cost and Forge commit authorship remain open. See the [joined
 delivery evidence](../evidence/roadmap-engineering-baseline-2026-12-01.md#governed-parent-delivery).
 
+If a parent delivery command loses its reply, the browser checks progress once.
+It checks the approval and any known run before displaying recovered evidence.
+An unresolved result requires an [operator refresh](../../frontend/README.md).
+
 Two independent worker and API processes exercised recurring approvals,
 owner death and restart against PostgreSQL. Two workers from the packaged
 image also delivered two approved reports within the local pilot thresholds.

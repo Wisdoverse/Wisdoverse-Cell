@@ -714,6 +714,7 @@
     "parent": "作業パッケージ {id} の納品",
     "refresh": "納品の進捗を取得",
     "unavailable": "納品情報を取得できません。承認を確認して再試行してください。",
+    "unconfirmed": "結果を確認できませんでした。再試行する前に「納品の進捗を取得」を実行してください。",
     "pending_approval": "WBS の承認待ち",
     "ready_for_release": "WBS 承認済み",
     "writing": "作業パッケージを書き込み中",

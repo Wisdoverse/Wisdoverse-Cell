@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { apiClient } from "@/lib/api/client";
+import { apiClient, ApiClientError } from "@/lib/api/client";
 
 const id = z.string().min(1).max(96);
 const wp = z.number().int().positive();
@@ -53,14 +53,31 @@ export type ParentDelivery = z.infer<typeof delivery>;
 export type ParentDeliveryScope = Pick<ParentDelivery,
   "company_id" | "goal_id" | "work_item_id" | "intake_run_id" | "parent_wp_id">;
 
+export class ParentDeliveryCommandUnconfirmed extends Error {}
+
+function isAmbiguousResponse(error: unknown): boolean {
+  return error instanceof TypeError || (error instanceof ApiClientError && (
+    error.status === 408 || (error.status >= 500 && error.status < 600) ||
+    (error.status >= 200 && error.status < 300)
+  ));
+}
+
 export async function inspectParentDelivery(
   scope: ParentDeliveryScope, command?: "start" | "complete",
 ): Promise<ParentDelivery> {
   const path = `/control-plane/work-items/${encodeURIComponent(scope.work_item_id)}/delivery`;
   const selectors = { company_id: scope.company_id, intake_run_id: scope.intake_run_id, parent_wp_id: scope.parent_wp_id };
-  const response = command
-    ? await apiClient.post<unknown>(`${path}/${command}`, selectors)
-    : await apiClient.get<unknown>(path, selectors);
+  let response: unknown;
+  try {
+    response = command
+      ? await apiClient.post<unknown>(`${path}/${command}`, selectors)
+      : await apiClient.get<unknown>(path, selectors);
+  } catch (error) {
+    if (command && isAmbiguousResponse(error)) {
+      throw new ParentDeliveryCommandUnconfirmed("Parent delivery command result unconfirmed.", { cause: error });
+    }
+    throw error;
+  }
   const view = delivery.parse(response);
   if (view.company_id !== scope.company_id || view.goal_id !== scope.goal_id ||
       view.work_item_id !== scope.work_item_id || view.intake_run_id !== scope.intake_run_id ||

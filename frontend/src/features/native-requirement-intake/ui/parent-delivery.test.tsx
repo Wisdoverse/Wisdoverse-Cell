@@ -105,6 +105,7 @@ describe("ParentDeliveryReview", () => {
 
   it.each([
     { failure: "denial", response: () => Response.json({}, { status: 403 }) },
+    { failure: "denial with a null body", response: () => Response.json(null, { status: 403 }) },
     { failure: "conflict", response: () => Response.json({}, { status: 409 }) },
     { failure: "invalid input", response: () => Response.json({}, { status: 422 }) },
     { failure: "invalid delivery", response: () => Response.json({ ...released, status: "invalid" }) },
@@ -115,7 +116,7 @@ describe("ParentDeliveryReview", () => {
 
     fireEvent.click(await loadCommand("start"));
 
-    expect(await screen.findByRole("alert")).toBeVisible();
+    expect(await screen.findByRole("alert")).toHaveTextContent("unavailable");
     expect(screen.queryByText("released")).not.toBeInTheDocument();
     expectRequests([scope, "read"], [scope, "start"]);
   });
@@ -157,7 +158,23 @@ describe("ParentDeliveryReview", () => {
   });
 
   it.each([
+    { delivery_run_id: "delivery-b" },
+    { wbs_approval_id: "approval-b" },
+  ])("rejects a complete reply for another run or approval (%o)", async (changes) => {
+    fetchMock.mockResolvedValueOnce(Response.json(ready))
+      .mockResolvedValueOnce(Response.json({ ...completed, ...changes }));
+    render(<ParentDeliveryReview scope={scope} onSelectEvidence={vi.fn()} />);
+
+    fireEvent.click(await loadCommand("complete"));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("unconfirmed");
+    expect(screen.queryByRole("button", { name: "openEvidence" })).not.toBeInTheDocument();
+    expectRequests([scope, "read"], [scope, "complete"]);
+  });
+
+  it.each([
     { reason: "different run", changes: { delivery_run_id: "delivery-b" } },
+    { reason: "different approval", changes: { wbs_approval_id: "approval-b" } },
     { reason: "different scope", changes: { company_id: "company-b" } },
     { reason: "unfinished status", changes: { status: "ready_to_complete" } },
     { reason: "missing artifact ID", changes: { evidence_artifact_id: null } },
@@ -170,7 +187,7 @@ describe("ParentDeliveryReview", () => {
 
     fireEvent.click(await loadCommand("complete"));
 
-    await waitFor(() => expect(button("refresh")).toBeEnabled());
+    expect(await screen.findByRole("alert")).toHaveTextContent("unconfirmed");
     expect(screen.queryByRole("button", { name: "openEvidence" })).not.toBeInTheDocument();
     expect(screen.queryByText(artifactId)).not.toBeInTheDocument();
     expect(screen.queryByText(artifactHash)).not.toBeInTheDocument();

@@ -64,6 +64,12 @@ describe("apiClient", () => {
       expect(mockFetch).toHaveBeenCalledTimes(2);
     });
 
+    it("keeps a denial with a null JSON body terminal", async () => {
+      mockResponse(null, 403);
+      await expect(apiClient.get("/denied")).rejects.toMatchObject({ status: 403 });
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
+
     it("does NOT retry on 4xx client errors", async () => {
       mockResponse({ detail: "Not found" }, 404);
 
