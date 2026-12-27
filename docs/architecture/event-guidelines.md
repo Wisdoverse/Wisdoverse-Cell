@@ -81,6 +81,22 @@ Rules:
    (b) `docs/guides/event-catalog.md` (row);
    (c) a producer/consumer contract test under `tests/contract/events/`.
 
+#### Delivery outcomes
+
+Dev, Analysis, Evolution, Coordinator, Channel and Chat share the [delivery loop](../../shared/outbox_delivery.py).
+Each runtime owns its outbox transaction and connects through its own ports.
+A successful staging call accepts the event for Dev, Analysis, Evolution and Coordinator.
+Channel and Chat return broker acceptance. Channel returns false if staging fails. The other five propagate staging errors.
+
+For each completed attempt, the broker either accepts, rejects or raises an exception.
+Exactly one counter advances. A failed receipt write leaves the broker result unchanged.
+By induction, published plus failed equals the number of completed attempts.
+Cancellation stops the loop. A missing receipt permits redelivery, so consumers still need idempotency.
+
+The [delivery tests](../../tests/unit/test_outbox_dispatcher_plugins.py) vary broker results, receipt failures, cancellation and staging errors.
+Rejection records `event_bus_publish_returned_false`. Transport exceptions record `event_bus_publish_failed`.
+Logs identify exception types without copying exception messages.
+
 ### 2.3 Consumer Contract
 
 1. Consumers join one Redis Streams consumer group per consumer purpose

@@ -2535,16 +2535,7 @@ def test_analysis_outbox_delivery_delegates_to_application_use_case() -> None:
     ).read_text()
 
     assert "class AnalysisApplicationFacade" in facade_source
-    assert "class AnalysisOutboxDeliveryUseCase" in use_case_source
-    assert "class AnalysisOutboxEventBusPort(Protocol)" in use_case_source
-    assert "class AnalysisOutboxEventPublisherPort(Protocol)" in use_case_source
-    assert "async def publish_pending_events" in use_case_source
-    assert "async def publish_event_via_outbox" in use_case_source
-    assert "def event_from_outbox" in use_case_source
-    assert "async def publish_staged_event" in use_case_source
-    assert "await self._event_bus.connect()" in use_case_source
-    assert "await self._event_publisher.publish(event)" in use_case_source
-    assert "analysis_outbox_publish_failed" in use_case_source
+    assert "class AnalysisOutboxDeliveryUseCase(OutboxDeliveryUseCase)" in use_case_source
 
     assert "AnalysisOutboxDeliveryUseCase" not in service_source
     assert "def _outbox_delivery_use_case" not in service_source
@@ -2797,16 +2788,7 @@ def test_evolution_outbox_delivery_delegates_to_application_use_case() -> None:
     ).read_text()
 
     assert "class EvolutionApplicationFacade" in facade_source
-    assert "class EvolutionOutboxDeliveryUseCase" in use_case_source
-    assert "class EvolutionOutboxEventBusPort(Protocol)" in use_case_source
-    assert "class EvolutionOutboxEventPublisherPort(Protocol)" in use_case_source
-    assert "async def publish_pending_events" in use_case_source
-    assert "async def publish_event_via_outbox" in use_case_source
-    assert "def event_from_outbox" in use_case_source
-    assert "async def publish_staged_event" in use_case_source
-    assert "await self._event_bus.connect()" in use_case_source
-    assert "await self._event_publisher.publish(event)" in use_case_source
-    assert "evolution_outbox_publish_failed" in use_case_source
+    assert "class EvolutionOutboxDeliveryUseCase(OutboxDeliveryUseCase)" in use_case_source
 
     assert "EvolutionOutboxDeliveryUseCase" not in service_source
     assert "def _outbox_delivery_use_case" not in service_source
@@ -4985,12 +4967,7 @@ def test_dev_result_collection_events_have_durable_outbox_contract() -> None:
     assert "class DevAgentEventOutbox" in model_source
     assert "class DevEventOutboxRepository" in repository_source
     assert "class DevEventOutboxStore" in port_source
-    assert "class DevOutboxDeliveryUseCase" in delivery_source
-    assert "class DevOutboxEventBusPort(Protocol)" in delivery_source
-    assert "class DevOutboxEventPublisherPort(Protocol)" in delivery_source
-    assert "def event_from_outbox" in delivery_source
-    assert "await self._event_publisher.publish(event)" in delivery_source
-    assert "dev_outbox_publish_failed" in delivery_source
+    assert "class DevOutboxDeliveryUseCase(OutboxDeliveryUseCase)" in delivery_source
     assert "SqlAlchemyDevEventOutboxStore" in adapter_source
     assert "SqlAlchemyDevWorkflowLogStore" in workflow_log_adapter_source
     assert "DevWorkflowLogRepository" in workflow_log_adapter_source
@@ -5080,16 +5057,12 @@ def test_channel_gateway_events_have_durable_outbox_contract() -> None:
     assert "class ChannelGatewayEventOutboxStore" in port_source
     assert "SqlAlchemyChannelGatewayEventOutboxStore" in adapter_source
     assert "class ChannelGatewayApplicationFacade" in facade_source
-    assert "class ChannelGatewayOutboxDeliveryUseCase" in use_case_source
+    assert "class ChannelGatewayOutboxDeliveryUseCase(OutboxDeliveryUseCase)" in use_case_source
     assert "publish_pending_channel_events" in service_source
     assert "publish_channel_event_via_outbox" in service_source
     assert "await self.publish_channel_event_via_outbox(e)" in service_source
     assert "return await self._application.publish_pending_channel_events" in service_source
     assert "return await self._application.publish_channel_event_via_outbox" in service_source
-    assert 'record_outbox_pending_age("channel-gateway", rows)' in use_case_source
-    assert "await self._event_publisher.publish(event)" in use_case_source
-    assert "await self._outbox_store.mark_published(event.event_id)" in use_case_source
-    assert "await self._outbox_store.mark_failed(event.event_id, str(error))" in (use_case_source)
     assert "ChannelGatewayEventOutboxRepository" not in service_source
     assert "EventBusEventPublisher(self._event_bus)" in service_source
     assert "await self._event_publisher.publish(event)" not in service_source
@@ -5200,9 +5173,6 @@ def test_analysis_events_have_durable_outbox_contract() -> None:
     port_source = Path("shared/capabilities/analysis/core/outbox_ports.py").read_text()
     service_source = Path("shared/capabilities/analysis/service/agent.py").read_text()
     facade_source = Path("shared/capabilities/analysis/core/application_facade.py").read_text()
-    use_case_source = Path(
-        "shared/capabilities/analysis/core/outbox_delivery_use_cases.py"
-    ).read_text()
     doc_source = Path("docs/guides/backend-boundaries.md").read_text()
     event_catalog_source = Path("docs/guides/event-catalog.md").read_text()
 
@@ -5214,8 +5184,6 @@ def test_analysis_events_have_durable_outbox_contract() -> None:
     assert "SqlAlchemyAnalysisEventOutboxStore" in adapter_source
     assert "publish_pending_analysis_events" in service_source
     assert "publish_event_via_outbox" in service_source
-    assert "await self._event_publisher.publish(event)" in use_case_source
-    assert "publish_staged_event(event)" in use_case_source
     assert "def _outbox_delivery_use_case" in facade_source
     assert "return await self._application.publish_pending_analysis_events" in (service_source)
     assert "return await self._application.publish_event_via_outbox(event)" in (service_source)
@@ -5403,11 +5371,7 @@ def test_coordinator_events_have_durable_outbox_contract() -> None:
     assert "SqlAlchemyCoordinatorEventOutboxStore" in adapter_source
     assert "publish_pending_coordinator_events" in service_source
     assert "publish_event_via_outbox" in service_source
-    assert "class CoordinatorOutboxDeliveryUseCase" in outbox_use_case_source
-    assert 'record_outbox_pending_age("coordinator", rows)' in outbox_use_case_source
-    assert "def event_from_outbox" in outbox_use_case_source
-    assert "await self._event_bus.connect()" in outbox_use_case_source
-    assert "await self._event_publisher.publish(event)" in outbox_use_case_source
+    assert "class CoordinatorOutboxDeliveryUseCase(OutboxDeliveryUseCase)" in outbox_use_case_source
     assert "return await self._application.publish_pending_coordinator_events" in (service_source)
     assert "return await self._application.publish_event_via_outbox(event)" in (service_source)
     assert "CoordinatorEventOutboxRepository" not in service_source
@@ -5434,9 +5398,6 @@ def test_evolution_events_have_durable_outbox_contract() -> None:
     adapter_source = Path("shared/capabilities/evolution/db/outbox_store.py").read_text()
     service_source = Path("shared/capabilities/evolution/service/agent.py").read_text()
     facade_source = Path("shared/capabilities/evolution/core/application_facade.py").read_text()
-    use_case_source = Path(
-        "shared/capabilities/evolution/core/outbox_delivery_use_cases.py"
-    ).read_text()
     doc_source = Path("docs/guides/backend-boundaries.md").read_text()
     event_catalog_source = Path("docs/guides/event-catalog.md").read_text()
 
@@ -5448,13 +5409,11 @@ def test_evolution_events_have_durable_outbox_contract() -> None:
     assert "SqlAlchemyEvolutionEventOutboxStore" in adapter_source
     assert "publish_pending_evolution_events" in service_source
     assert "publish_event_via_outbox" in service_source
-    assert "publish_staged_event(event)" in use_case_source
     assert "def _outbox_delivery_use_case" in facade_source
     assert "return await self._application.publish_pending_evolution_events" in (service_source)
     assert "return await self._application.publish_event_via_outbox(event)" in (service_source)
     assert "EvolutionEventOutboxRepository" not in service_source
     assert "EventBusEventPublisher(self._event_bus)" in service_source
-    assert "await self._event_publisher.publish(event)" in use_case_source
     assert "await self._event_publisher.publish(event)" not in service_source
     assert "await self._event_bus.publish(event)" not in service_source
     assert "`evolution_event_outbox`" in doc_source
@@ -5984,11 +5943,7 @@ def test_user_interaction_sync_trigger_events_have_durable_outbox_contract() -> 
     assert "event_publisher: GatewayEventPublisherPort" in tools_source
     assert "await deps.event_publisher.publish_sync_trigger" in tools_source
     assert "EventTypes.SYNC_TRIGGER" in facade_source
-    assert "class ChatAgentOutboxDeliveryUseCase" in outbox_use_case_source
-    assert 'record_outbox_pending_age("chat-agent", rows)' in outbox_use_case_source
-    assert "def event_from_outbox" in outbox_use_case_source
-    assert "await self._event_bus.connect()" in outbox_use_case_source
-    assert "await self._event_publisher.publish(event)" in outbox_use_case_source
+    assert "class ChatAgentOutboxDeliveryUseCase(OutboxDeliveryUseCase)" in outbox_use_case_source
     assert "publish_pending_chat_agent_events" in service_source
     assert "return await self._application.publish_pending_chat_agent_events" in (service_source)
     assert "publish_pending_user_interaction_events" not in service_source
