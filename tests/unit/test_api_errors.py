@@ -1,5 +1,7 @@
 """Shared API error contract tests."""
 
+from inspect import signature
+
 import pytest
 from fastapi import HTTPException
 
@@ -209,6 +211,8 @@ def test_static_error_contract(helper_name):
     status_code, detail, code, challenge = STATIC_ERROR_CASES[helper_name]
     assert helper_name in api.__all__
     raise_error = getattr(api, helper_name)
+    assert raise_error.__name__ == helper_name
+    assert not signature(raise_error).parameters
     expected_headers = {"X-Error-Code": code}
     if challenge is not None:
         expected_headers["WWW-Authenticate"] = challenge

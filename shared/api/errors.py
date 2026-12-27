@@ -6,6 +6,7 @@ by the backend API guidelines.
 """
 
 import re
+from collections.abc import Callable
 from enum import StrEnum
 from typing import Any, NoReturn
 
@@ -242,32 +243,34 @@ def raise_control_plane_api_error(*, status_code: int, detail: str) -> NoReturn:
     )
 
 
-def raise_requirement_not_found() -> NoReturn:
-    """Raise the canonical Requirement not-found error."""
-    raise_api_error(
-        status_code=404,
-        code=ApiErrorCode.REQUIREMENT_NOT_FOUND,
-        message="Requirement not found",
-    )
+def _fixed_error(
+    status_code: int,
+    code: ApiErrorCode,
+    message: str,
+    *,
+    challenge: str | None = None,
+) -> Callable[[], NoReturn]:
+    def raise_error() -> NoReturn:
+        headers = {"WWW-Authenticate": challenge} if challenge is not None else None
+        raise_api_error(status_code=status_code, code=code, message=message, headers=headers)
+
+    # The public bindings follow the enum member names.
+    raise_error.__name__ = raise_error.__qualname__ = f"raise_{code.name.lower()}"
+    raise_error.__doc__ = f'Raise HTTP {status_code} with the message "{message}".'
+    return raise_error
 
 
-def raise_a2a_not_enabled() -> NoReturn:
-    """Raise the canonical A2A disabled error."""
-    raise_api_error(
-        status_code=501,
-        code=ApiErrorCode.A2A_NOT_ENABLED,
-        message="A2A protocol not enabled for this agent",
-    )
+raise_requirement_not_found = _fixed_error(
+    404, ApiErrorCode.REQUIREMENT_NOT_FOUND, "Requirement not found"
+)
 
+raise_a2a_not_enabled = _fixed_error(
+    501, ApiErrorCode.A2A_NOT_ENABLED, "A2A protocol not enabled for this agent"
+)
 
-def raise_a2a_auth_token_expired() -> NoReturn:
-    """Raise the canonical A2A expired-token error."""
-    raise_api_error(
-        status_code=401,
-        code=ApiErrorCode.A2A_AUTH_TOKEN_EXPIRED,
-        message="Token has expired",
-        headers={"WWW-Authenticate": "Bearer"},
-    )
+raise_a2a_auth_token_expired = _fixed_error(
+    401, ApiErrorCode.A2A_AUTH_TOKEN_EXPIRED, "Token has expired", challenge="Bearer"
+)
 
 
 def raise_a2a_auth_invalid_token(message: str) -> NoReturn:
@@ -280,14 +283,12 @@ def raise_a2a_auth_invalid_token(message: str) -> NoReturn:
     )
 
 
-def raise_a2a_auth_missing_or_invalid() -> NoReturn:
-    """Raise the canonical A2A missing-or-invalid auth error."""
-    raise_api_error(
-        status_code=401,
-        code=ApiErrorCode.A2A_AUTH_MISSING_OR_INVALID,
-        message="Missing or invalid authentication",
-        headers={"WWW-Authenticate": "Bearer"},
-    )
+raise_a2a_auth_missing_or_invalid = _fixed_error(
+    401,
+    ApiErrorCode.A2A_AUTH_MISSING_OR_INVALID,
+    "Missing or invalid authentication",
+    challenge="Bearer",
+)
 
 
 def raise_a2a_missing_required_scope(required_scope: str) -> NoReturn:
@@ -318,67 +319,31 @@ def raise_a2a_task_not_found(task_id: str) -> NoReturn:
     )
 
 
-def raise_question_not_found() -> NoReturn:
-    """Raise the canonical open-question not-found error."""
-    raise_api_error(
-        status_code=404,
-        code=ApiErrorCode.QUESTION_NOT_FOUND,
-        message="Question not found",
-    )
+raise_question_not_found = _fixed_error(404, ApiErrorCode.QUESTION_NOT_FOUND, "Question not found")
 
+raise_session_not_found = _fixed_error(
+    404, ApiErrorCode.SESSION_NOT_FOUND, "Session not found or has no messages"
+)
 
-def raise_session_not_found() -> NoReturn:
-    """Raise the canonical message-session not-found error."""
-    raise_api_error(
-        status_code=404,
-        code=ApiErrorCode.SESSION_NOT_FOUND,
-        message="Session not found or has no messages",
-    )
+raise_analysis_daily_report_failed = _fixed_error(
+    500,
+    ApiErrorCode.ANALYSIS_DAILY_REPORT_FAILED,
+    "Daily report generation failed. Please retry later.",
+)
 
+raise_analysis_weekly_report_failed = _fixed_error(
+    500,
+    ApiErrorCode.ANALYSIS_WEEKLY_REPORT_FAILED,
+    "Weekly report generation failed. Please retry later.",
+)
 
-def raise_analysis_daily_report_failed() -> NoReturn:
-    """Raise the canonical Analysis daily-report failure error."""
-    raise_api_error(
-        status_code=500,
-        code=ApiErrorCode.ANALYSIS_DAILY_REPORT_FAILED,
-        message="Daily report generation failed. Please retry later.",
-    )
+raise_analysis_risk_check_failed = _fixed_error(
+    500, ApiErrorCode.ANALYSIS_RISK_CHECK_FAILED, "Risk check failed. Please retry later."
+)
 
+raise_agent_not_found = _fixed_error(404, ApiErrorCode.AGENT_NOT_FOUND, "agent_not_found")
 
-def raise_analysis_weekly_report_failed() -> NoReturn:
-    """Raise the canonical Analysis weekly-report failure error."""
-    raise_api_error(
-        status_code=500,
-        code=ApiErrorCode.ANALYSIS_WEEKLY_REPORT_FAILED,
-        message="Weekly report generation failed. Please retry later.",
-    )
-
-
-def raise_analysis_risk_check_failed() -> NoReturn:
-    """Raise the canonical Analysis risk-check failure error."""
-    raise_api_error(
-        status_code=500,
-        code=ApiErrorCode.ANALYSIS_RISK_CHECK_FAILED,
-        message="Risk check failed. Please retry later.",
-    )
-
-
-def raise_agent_not_found() -> NoReturn:
-    """Raise the canonical agent not-found error."""
-    raise_api_error(
-        status_code=404,
-        code=ApiErrorCode.AGENT_NOT_FOUND,
-        message="agent_not_found",
-    )
-
-
-def raise_dev_agent_not_ready() -> NoReturn:
-    """Raise the canonical Dev agent runtime-not-ready error."""
-    raise_api_error(
-        status_code=503,
-        code=ApiErrorCode.DEV_AGENT_NOT_READY,
-        message="Agent not ready",
-    )
+raise_dev_agent_not_ready = _fixed_error(503, ApiErrorCode.DEV_AGENT_NOT_READY, "Agent not ready")
 
 
 def raise_dsar_approval_required(message: str) -> NoReturn:
@@ -390,112 +355,51 @@ def raise_dsar_approval_required(message: str) -> NoReturn:
     )
 
 
-def raise_feishu_signature_key_not_configured() -> NoReturn:
-    """Raise the canonical Feishu signature-key configuration error."""
-    raise_api_error(
-        status_code=401,
-        code=ApiErrorCode.FEISHU_SIGNATURE_KEY_NOT_CONFIGURED,
-        message="Signature verification key is not configured",
-    )
+raise_feishu_signature_key_not_configured = _fixed_error(
+    401,
+    ApiErrorCode.FEISHU_SIGNATURE_KEY_NOT_CONFIGURED,
+    "Signature verification key is not configured",
+)
 
+raise_feishu_invalid_signature = _fixed_error(
+    401, ApiErrorCode.FEISHU_INVALID_SIGNATURE, "Invalid signature"
+)
 
-def raise_feishu_invalid_signature() -> NoReturn:
-    """Raise the canonical Feishu invalid-signature error."""
-    raise_api_error(
-        status_code=401,
-        code=ApiErrorCode.FEISHU_INVALID_SIGNATURE,
-        message="Invalid signature",
-    )
+raise_feishu_invalid_json = _fixed_error(400, ApiErrorCode.FEISHU_INVALID_JSON, "Invalid JSON")
 
+raise_internal_auth_not_configured = _fixed_error(
+    503,
+    ApiErrorCode.INTERNAL_AUTH_NOT_CONFIGURED,
+    "Internal service authentication is not configured",
+)
 
-def raise_feishu_invalid_json() -> NoReturn:
-    """Raise the canonical Feishu invalid-JSON error."""
-    raise_api_error(
-        status_code=400,
-        code=ApiErrorCode.FEISHU_INVALID_JSON,
-        message="Invalid JSON",
-    )
+raise_internal_auth_unauthorized = _fixed_error(
+    401, ApiErrorCode.INTERNAL_AUTH_UNAUTHORIZED, "Unauthorized"
+)
 
+raise_mcp_invalid_json = _fixed_error(400, ApiErrorCode.MCP_INVALID_JSON, "Invalid JSON")
 
-def raise_internal_auth_not_configured() -> NoReturn:
-    """Raise the canonical internal-auth configuration error."""
-    raise_api_error(
-        status_code=503,
-        code=ApiErrorCode.INTERNAL_AUTH_NOT_CONFIGURED,
-        message="Internal service authentication is not configured",
-    )
+raise_mcp_tool_name_required = _fixed_error(
+    400, ApiErrorCode.MCP_TOOL_NAME_REQUIRED, "Tool name is required"
+)
 
+raise_mcp_tool_not_found = _fixed_error(404, ApiErrorCode.MCP_TOOL_NOT_FOUND, "Tool not found")
 
-def raise_internal_auth_unauthorized() -> NoReturn:
-    """Raise the canonical internal-auth unauthorized error."""
-    raise_api_error(
-        status_code=401,
-        code=ApiErrorCode.INTERNAL_AUTH_UNAUTHORIZED,
-        message="Unauthorized",
-    )
+raise_mcp_tool_execution_failed = _fixed_error(
+    500, ApiErrorCode.MCP_TOOL_EXECUTION_FAILED, "Tool execution failed"
+)
 
+raise_mcp_resource_not_found = _fixed_error(
+    404, ApiErrorCode.MCP_RESOURCE_NOT_FOUND, "Resource not found"
+)
 
-def raise_mcp_invalid_json() -> NoReturn:
-    """Raise the canonical MCP invalid-JSON error."""
-    raise_api_error(
-        status_code=400,
-        code=ApiErrorCode.MCP_INVALID_JSON,
-        message="Invalid JSON",
-    )
+raise_mcp_prompt_not_found = _fixed_error(
+    404, ApiErrorCode.MCP_PROMPT_NOT_FOUND, "Prompt not found"
+)
 
-
-def raise_mcp_tool_name_required() -> NoReturn:
-    """Raise the canonical MCP missing tool name error."""
-    raise_api_error(
-        status_code=400,
-        code=ApiErrorCode.MCP_TOOL_NAME_REQUIRED,
-        message="Tool name is required",
-    )
-
-
-def raise_mcp_tool_not_found() -> NoReturn:
-    """Raise the canonical MCP tool not-found error."""
-    raise_api_error(
-        status_code=404,
-        code=ApiErrorCode.MCP_TOOL_NOT_FOUND,
-        message="Tool not found",
-    )
-
-
-def raise_mcp_tool_execution_failed() -> NoReturn:
-    """Raise the canonical MCP tool execution failure error."""
-    raise_api_error(
-        status_code=500,
-        code=ApiErrorCode.MCP_TOOL_EXECUTION_FAILED,
-        message="Tool execution failed",
-    )
-
-
-def raise_mcp_resource_not_found() -> NoReturn:
-    """Raise the canonical MCP resource not-found error."""
-    raise_api_error(
-        status_code=404,
-        code=ApiErrorCode.MCP_RESOURCE_NOT_FOUND,
-        message="Resource not found",
-    )
-
-
-def raise_mcp_prompt_not_found() -> NoReturn:
-    """Raise the canonical MCP prompt not-found error."""
-    raise_api_error(
-        status_code=404,
-        code=ApiErrorCode.MCP_PROMPT_NOT_FOUND,
-        message="Prompt not found",
-    )
-
-
-def raise_outbound_adapter_not_found() -> NoReturn:
-    """Raise the canonical outbound adapter not-found error."""
-    raise_api_error(
-        status_code=404,
-        code=ApiErrorCode.OUTBOUND_ADAPTER_NOT_FOUND,
-        message="Adapter not found",
-    )
+raise_outbound_adapter_not_found = _fixed_error(
+    404, ApiErrorCode.OUTBOUND_ADAPTER_NOT_FOUND, "Adapter not found"
+)
 
 
 def raise_wecom_security_not_configured(missing: list[str]) -> NoReturn:
@@ -507,121 +411,55 @@ def raise_wecom_security_not_configured(missing: list[str]) -> NoReturn:
     )
 
 
-def raise_wecom_invalid_encoding_aes_key_length() -> NoReturn:
-    """Raise the canonical WeCom EncodingAESKey length error."""
-    raise_api_error(
-        status_code=503,
-        code=ApiErrorCode.WECOM_INVALID_ENCODING_AES_KEY_LENGTH,
-        message="Invalid WeCom EncodingAESKey length",
-    )
+raise_wecom_invalid_encoding_aes_key_length = _fixed_error(
+    503, ApiErrorCode.WECOM_INVALID_ENCODING_AES_KEY_LENGTH, "Invalid WeCom EncodingAESKey length"
+)
 
+raise_wecom_invalid_encoding_aes_key = _fixed_error(
+    503, ApiErrorCode.WECOM_INVALID_ENCODING_AES_KEY, "Invalid WeCom EncodingAESKey"
+)
 
-def raise_wecom_invalid_encoding_aes_key() -> NoReturn:
-    """Raise the canonical WeCom EncodingAESKey decode error."""
-    raise_api_error(
-        status_code=503,
-        code=ApiErrorCode.WECOM_INVALID_ENCODING_AES_KEY,
-        message="Invalid WeCom EncodingAESKey",
-    )
+raise_wecom_invalid_ciphertext = _fixed_error(
+    403, ApiErrorCode.WECOM_INVALID_CIPHERTEXT, "Invalid WeCom ciphertext"
+)
 
+raise_wecom_invalid_padding = _fixed_error(
+    403, ApiErrorCode.WECOM_INVALID_PADDING, "Invalid WeCom padding"
+)
 
-def raise_wecom_invalid_ciphertext() -> NoReturn:
-    """Raise the canonical WeCom ciphertext error."""
-    raise_api_error(
-        status_code=403,
-        code=ApiErrorCode.WECOM_INVALID_CIPHERTEXT,
-        message="Invalid WeCom ciphertext",
-    )
+raise_wecom_invalid_payload = _fixed_error(
+    403, ApiErrorCode.WECOM_INVALID_PAYLOAD, "Invalid WeCom payload"
+)
 
+raise_wecom_invalid_message_length = _fixed_error(
+    403, ApiErrorCode.WECOM_INVALID_MESSAGE_LENGTH, "Invalid WeCom message length"
+)
 
-def raise_wecom_invalid_padding() -> NoReturn:
-    """Raise the canonical WeCom padding error."""
-    raise_api_error(
-        status_code=403,
-        code=ApiErrorCode.WECOM_INVALID_PADDING,
-        message="Invalid WeCom padding",
-    )
+raise_wecom_corp_id_mismatch = _fixed_error(
+    403, ApiErrorCode.WECOM_CORP_ID_MISMATCH, "WeCom corp_id mismatch"
+)
 
+raise_wecom_invalid_signature = _fixed_error(
+    403, ApiErrorCode.WECOM_INVALID_SIGNATURE, "Invalid WeCom signature"
+)
 
-def raise_wecom_invalid_payload() -> NoReturn:
-    """Raise the canonical WeCom payload shape error."""
-    raise_api_error(
-        status_code=403,
-        code=ApiErrorCode.WECOM_INVALID_PAYLOAD,
-        message="Invalid WeCom payload",
-    )
+raise_wecom_missing_encrypted_payload = _fixed_error(
+    400, ApiErrorCode.WECOM_MISSING_ENCRYPTED_PAYLOAD, "Missing encrypted WeCom payload"
+)
 
+raise_wecom_missing_message_type = _fixed_error(
+    400, ApiErrorCode.WECOM_MISSING_MESSAGE_TYPE, "Missing WeCom message type"
+)
 
-def raise_wecom_invalid_message_length() -> NoReturn:
-    """Raise the canonical WeCom message-length error."""
-    raise_api_error(
-        status_code=403,
-        code=ApiErrorCode.WECOM_INVALID_MESSAGE_LENGTH,
-        message="Invalid WeCom message length",
-    )
+raise_wecom_invalid_xml_payload = _fixed_error(
+    400, ApiErrorCode.WECOM_INVALID_XML_PAYLOAD, "Invalid WeCom XML payload"
+)
 
+raise_qa_run_not_found = _fixed_error(
+    404, ApiErrorCode.QA_RUN_NOT_FOUND, "QA acceptance run not found"
+)
 
-def raise_wecom_corp_id_mismatch() -> NoReturn:
-    """Raise the canonical WeCom corp_id mismatch error."""
-    raise_api_error(
-        status_code=403,
-        code=ApiErrorCode.WECOM_CORP_ID_MISMATCH,
-        message="WeCom corp_id mismatch",
-    )
-
-
-def raise_wecom_invalid_signature() -> NoReturn:
-    """Raise the canonical WeCom invalid-signature error."""
-    raise_api_error(
-        status_code=403,
-        code=ApiErrorCode.WECOM_INVALID_SIGNATURE,
-        message="Invalid WeCom signature",
-    )
-
-
-def raise_wecom_missing_encrypted_payload() -> NoReturn:
-    """Raise the canonical WeCom missing encrypted payload error."""
-    raise_api_error(
-        status_code=400,
-        code=ApiErrorCode.WECOM_MISSING_ENCRYPTED_PAYLOAD,
-        message="Missing encrypted WeCom payload",
-    )
-
-
-def raise_wecom_missing_message_type() -> NoReturn:
-    """Raise the canonical WeCom missing message type error."""
-    raise_api_error(
-        status_code=400,
-        code=ApiErrorCode.WECOM_MISSING_MESSAGE_TYPE,
-        message="Missing WeCom message type",
-    )
-
-
-def raise_wecom_invalid_xml_payload() -> NoReturn:
-    """Raise the canonical WeCom invalid XML payload error."""
-    raise_api_error(
-        status_code=400,
-        code=ApiErrorCode.WECOM_INVALID_XML_PAYLOAD,
-        message="Invalid WeCom XML payload",
-    )
-
-
-def raise_qa_run_not_found() -> NoReturn:
-    """Raise the canonical QA run not-found error."""
-    raise_api_error(
-        status_code=404,
-        code=ApiErrorCode.QA_RUN_NOT_FOUND,
-        message="QA acceptance run not found",
-    )
-
-
-def raise_qa_run_timeout() -> NoReturn:
-    """Raise the canonical QA run timeout error."""
-    raise_api_error(
-        status_code=504,
-        code=ApiErrorCode.QA_RUN_TIMEOUT,
-        message="QA acceptance run timed out",
-    )
+raise_qa_run_timeout = _fixed_error(504, ApiErrorCode.QA_RUN_TIMEOUT, "QA acceptance run timed out")
 
 
 def raise_qa_run_failed(message: str) -> NoReturn:
@@ -633,85 +471,45 @@ def raise_qa_run_failed(message: str) -> NoReturn:
     )
 
 
-def raise_qa_run_list_failed() -> NoReturn:
-    """Raise the canonical QA run list failure error."""
-    raise_api_error(
-        status_code=500,
-        code=ApiErrorCode.QA_RUN_LIST_FAILED,
-        message="Failed to list QA acceptance runs",
-    )
+raise_qa_run_list_failed = _fixed_error(
+    500, ApiErrorCode.QA_RUN_LIST_FAILED, "Failed to list QA acceptance runs"
+)
 
+raise_qa_run_detail_failed = _fixed_error(
+    500, ApiErrorCode.QA_RUN_DETAIL_FAILED, "Failed to get QA acceptance run details"
+)
 
-def raise_qa_run_detail_failed() -> NoReturn:
-    """Raise the canonical QA run detail failure error."""
-    raise_api_error(
-        status_code=500,
-        code=ApiErrorCode.QA_RUN_DETAIL_FAILED,
-        message="Failed to get QA acceptance run details",
-    )
+raise_qa_stats_failed = _fixed_error(
+    500, ApiErrorCode.QA_STATS_FAILED, "Failed to get QA acceptance statistics"
+)
 
+raise_pm_decomposition_not_found = _fixed_error(
+    404, ApiErrorCode.PM_DECOMPOSITION_NOT_FOUND, "Record not found"
+)
 
-def raise_qa_stats_failed() -> NoReturn:
-    """Raise the canonical QA stats failure error."""
-    raise_api_error(
-        status_code=500,
-        code=ApiErrorCode.QA_STATS_FAILED,
-        message="Failed to get QA acceptance statistics",
-    )
+raise_pm_config_failed = _fixed_error(
+    500, ApiErrorCode.PM_CONFIG_FAILED, "Failed to get PM configuration. Please retry later."
+)
 
+raise_pm_config_refresh_failed = _fixed_error(
+    500,
+    ApiErrorCode.PM_CONFIG_REFRESH_FAILED,
+    "Failed to refresh PM configuration. Please retry later.",
+)
 
-def raise_pm_decomposition_not_found() -> NoReturn:
-    """Raise the canonical PM decomposition not-found error."""
-    raise_api_error(
-        status_code=404,
-        code=ApiErrorCode.PM_DECOMPOSITION_NOT_FOUND,
-        message="Record not found",
-    )
+raise_pm_alerts_failed = _fixed_error(
+    500, ApiErrorCode.PM_ALERTS_FAILED, "Failed to get PM alerts. Please retry later."
+)
 
+raise_pm_daily_report_failed = _fixed_error(
+    500, ApiErrorCode.PM_DAILY_REPORT_FAILED, "Failed to generate daily report. Please retry later."
+)
 
-def raise_pm_config_failed() -> NoReturn:
-    """Raise the canonical PM config read failure error."""
-    raise_api_error(
-        status_code=500,
-        code=ApiErrorCode.PM_CONFIG_FAILED,
-        message="Failed to get PM configuration. Please retry later.",
-    )
-
-
-def raise_pm_config_refresh_failed() -> NoReturn:
-    """Raise the canonical PM config refresh failure error."""
-    raise_api_error(
-        status_code=500,
-        code=ApiErrorCode.PM_CONFIG_REFRESH_FAILED,
-        message="Failed to refresh PM configuration. Please retry later.",
-    )
-
-
-def raise_pm_alerts_failed() -> NoReturn:
-    """Raise the canonical PM alert-list failure error."""
-    raise_api_error(
-        status_code=500,
-        code=ApiErrorCode.PM_ALERTS_FAILED,
-        message="Failed to get PM alerts. Please retry later.",
-    )
-
-
-def raise_pm_daily_report_failed() -> NoReturn:
-    """Raise the canonical PM daily-report failure error."""
-    raise_api_error(
-        status_code=500,
-        code=ApiErrorCode.PM_DAILY_REPORT_FAILED,
-        message="Failed to generate daily report. Please retry later.",
-    )
-
-
-def raise_pm_weekly_report_failed() -> NoReturn:
-    """Raise the canonical PM weekly-report failure error."""
-    raise_api_error(
-        status_code=500,
-        code=ApiErrorCode.PM_WEEKLY_REPORT_FAILED,
-        message="Failed to generate weekly report. Please retry later.",
-    )
+raise_pm_weekly_report_failed = _fixed_error(
+    500,
+    ApiErrorCode.PM_WEEKLY_REPORT_FAILED,
+    "Failed to generate weekly report. Please retry later.",
+)
 
 
 def raise_pm_decomposition_retry_failed(

@@ -74,6 +74,10 @@ defines the rules that the API reference must conform to.
 5. Validation failures use 422 with `details` populated.
 6. Rate limits use 429 with a `Retry-After` header.
 
+The [shared helpers](../../shared/api/errors.py) create a fresh exception and headers for each request.
+Fixed errors take no arguments. Keep request-specific details in explicit functions.
+The [contract tests](../../tests/unit/test_api_errors.py) check public names, status, message, error code and authentication challenges.
+
 ---
 
 ## 3. Handlers
