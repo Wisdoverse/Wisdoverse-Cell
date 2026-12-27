@@ -26,6 +26,7 @@ async function mockControlPlane(page: Page, options: {
   approval?: boolean;
   failFirstRun?: boolean;
   supersedeFirstAcceptance?: boolean;
+  unresolvedCount?: () => number;
 } = {}) {
   let status = options.initialStatus ?? "ready";
   let currentAcceptanceId: string | undefined;
@@ -70,7 +71,7 @@ async function mockControlPlane(page: Page, options: {
         queue_delay: { p95_seconds: null, sample_size: 0, sample_limit: 1000, sampled_work_items: 0, excluded_without_run: 0, source: "work item create to first associated run" },
         approvals: { pending: 5, oldest_pending_age_seconds: 120 },
         costs: { accepted_outcome_count: 7, full_cost_usd_total: 0, full_cost_usd_per_accepted_outcome: 0, full_cost_basis: "max of run and budget usage totals", run_reported_cost_usd_total: 0, deduplicated_budget_usage_usd_total: 0, failed_run_reported_cost_usd: 0, failed_run_budget_charges_usd: 0, charged_ceiling_usd_total: 0, charged_ceiling_charge_count: 0, estimated_ceiling_usd_total: 0, estimated_ceiling_usd_per_accepted_outcome: 0, estimated_execution_count: 0, unestimated_execution_count: 25, budget_usage_run_coverage: 0, run_cost_coverage: 0, unmetered_run_count: 25 },
-        unresolved_execution_leases: { count: 0, oldest_age_seconds: null },
+        unresolved_execution_leases: { count: options.unresolvedCount?.() ?? 0, oldest_age_seconds: null },
         pending_outbox: { count: 0, oldest_age_seconds: null },
       } });
     }
@@ -266,6 +267,75 @@ test.describe("Control-plane work lifecycle", () => {
     await loginAsAdmin(page, "/en/workflows");
     await page.getByRole("button", { name: "Run work" }).click();
     await expect(page.getByText("execution_permission_denied", { exact: true })).toBeVisible();
+  });
+
+  test("requires explicit recovery approval for an HTTP heartbeat outside the selected work history", async ({ page }) => {
+    const lease = {
+      run_id: "run_e2e_standalone_http_heartbeat", resource_id: "agent:http-heartbeat-agent",
+      agent_id: "http-heartbeat-agent", state: "running", expired: true,
+      created_at: "2026-09-30T23:00:00Z", expires_at: "2026-09-30T23:30:00Z",
+    };
+    const operatorPath = "/api/operator/control-plane";
+    const listPath = `${operatorPath}/executions/unresolved`;
+    const recoverPath = `${operatorPath}/executions/${lease.run_id}/recover`;
+    const listCompanies: Array<string | null> = [];
+    const writes: Array<{ path: string; body: unknown }> = [];
+    let recovered = false;
+    await mockControlPlane(page, { unresolvedCount: () => (recovered ? 0 : 1) });
+    page.on("request", (request) => {
+      const { pathname, searchParams } = new URL(request.url());
+      if (request.method() === "GET" && pathname === listPath) listCompanies.push(searchParams.get("company_id"));
+      if (request.method() === "POST" && pathname.startsWith(`${operatorPath}/`)) {
+        writes.push({ path: pathname, body: request.postDataJSON() });
+      }
+    });
+    await page.route((url) => url.pathname === listPath, (route) => route.fulfill({
+      json: { items: recovered ? [] : [lease], next_cursor: null },
+    }));
+    await page.route((url) => url.pathname === recoverPath, (route) => {
+      recovered = true;
+      return route.fulfill({ json: { run_id: lease.run_id, state: "failed", handoff: "operator_reviewed_retry" } });
+    });
+
+    await loginAsAdmin(page, "/en/workflows");
+    await page.getByRole("tab", { name: "Runs", exact: true }).click();
+    await expect(page.getByRole("tabpanel").getByText("No runs", { exact: true })).toBeVisible();
+    const metrics = page.getByRole("region", { name: "Operating metrics", exact: true });
+    const leaseCount = metrics.getByText("Unresolved execution leases", { exact: true }).locator("..");
+    const viewRecovery = metrics.getByRole("button", { name: "Review unresolved executions", exact: true });
+    await expect(leaseCount.getByText("1", { exact: true })).toBeVisible();
+    await expect(viewRecovery).toBeVisible();
+    expect(listCompanies).toEqual([]);
+
+    await viewRecovery.click();
+    const run = metrics.getByText(lease.run_id, { exact: true });
+    await expect(run).toBeVisible();
+    expect(listCompanies[0]).toBe(goal.company_id);
+    const recover = metrics.getByRole("button", { name: "Record recovery and hand off", exact: true });
+    await expect(recover).toHaveCount(0);
+    await metrics.getByRole("button", { name: "Review run", exact: true }).click();
+
+    const reason = "Reviewed the heartbeat effects";
+    const reasonInput = metrics.getByLabel("Recovery reason", { exact: true });
+    const effectsReviewed = metrics.getByRole("checkbox", { name: "I reviewed the expired run and reconciled any possible external effects." });
+    await reasonInput.fill(`  ${reason}  `);
+    await expect(recover).toBeDisabled();
+    await reasonInput.fill("   ");
+    await effectsReviewed.check();
+    await expect(recover).toBeDisabled();
+    await reasonInput.fill(`  ${reason}  `);
+    await expect(recover).toBeEnabled();
+    expect(writes).toEqual([]);
+    await expect(page.getByRole("button", { name: /^(Request pause|Retry failed run)$/ })).toHaveCount(0);
+
+    await recover.click();
+    await expect(leaseCount.getByText("0", { exact: true })).toBeVisible();
+    await expect(run).toHaveCount(0);
+    await expect(metrics.getByText(/^Recovery recorded\b/)).toBeVisible();
+    expect(writes).toEqual([{
+      path: recoverPath,
+      body: { company_id: goal.company_id, reason, effects_reconciled: true },
+    }]);
   });
 
   test("creates work under the selected goal and reassigns it from the visible edit form", async ({ page }) => {
