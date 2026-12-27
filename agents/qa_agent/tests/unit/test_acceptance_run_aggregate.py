@@ -256,11 +256,6 @@ def test_failed_event_copy_leaves_qa_completion_retryable_519(field: str) -> Non
     assert len(run.pull_events()) == 1
 
 
-class _UnreadableEvidence(UserDict[str, str]):
-    def __getitem__(self, key: str) -> str:
-        raise ValueError("evidence unavailable")
-
-
 @pytest.mark.parametrize(
     "history", product(("start", "finish", "duration", "verdict", "evidence"), repeat=3)
 )
@@ -276,7 +271,7 @@ def test_run_history_preserves_state_and_events_on_rejection(history: tuple[str,
     errors = {
         "duration": (InvalidAcceptanceRunError, "duration_seconds"),
         "verdict": (InvalidAcceptanceVerdictError, "unknown l0_gate"),
-        "evidence": (ValueError, "evidence unavailable"),
+        "evidence": (EventCopyError, "unreadable event field"),
     }
     expected = requested
     for action in history:
@@ -292,7 +287,7 @@ def test_run_history_preserves_state_and_events_on_rejection(history: tuple[str,
                 run.record_completion(
                     summary={"l0_gate": "unknown"} if action == "verdict" else _summary(),
                     duration_seconds=-1.0 if action == "duration" else 0.125,
-                    source_evidence=_UnreadableEvidence(source="test") if action == "evidence" else None,
+                    source_evidence=UnreadableMapping(source="test") if action == "evidence" else None,
                     report_markdown="report",
                     findings=[],
                 )
