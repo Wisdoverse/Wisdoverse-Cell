@@ -186,6 +186,8 @@ company operations as well as software delivery.
   creates work that requires approval before each run. The first approved subprocess fails.
   The operator reassigns the work and requests a retry. Execution by the new owner requires a separate approval.
   The test links both decisions to their audits, executions and budget charges.
+  The [work activity tab](../runbooks/product-governance.md#inspect-work-across-attempts) shows both attempts after reload.
+  The browser verifies the approved retry, reassignment, replacement review and closure against their recorded IDs.
   It checks the failed run's $0.10 estimated ceiling and the report's $0.02 measured charge.
   The [outcome card](../runbooks/control-plane-metrics.md#read-costs-on-the-outcome-card) shows $0.12 across both attempts and identifies the $0.10 estimate after reload.
   The operator checks the sample period, three amounts,

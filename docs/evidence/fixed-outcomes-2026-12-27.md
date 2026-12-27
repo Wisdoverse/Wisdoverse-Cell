@@ -109,5 +109,6 @@ sha256sum scripts/first_success.py scripts/fixtures/operating_report.json \
 
 The original digest was `086cb0e05d9b5ef089193e92ce3a6a514f85cf9c10f50d3f7962c3bcc681f207`.
 The digest after adding intervention checks was `01e3384d22e9db4f35a73a8d1ecbe02b947a46173a26b668885a922fe0f5f902`.
+The digest after checking [work activity](../runbooks/product-governance.md#inspect-work-across-attempts) after reload was `fd5f3b29bc7ecc9918dbb1be91a6d75dbd954ba9d7ceac25a775d80b8b7d4e97`.
 It identifies these seven inputs only. Each case describes one observed workflow.
 Live provider charges, target recovery and business approval remain open.

@@ -199,6 +199,26 @@ Use operating system isolation for workloads that require stronger containment.
 Check the runtime and external effects before authorizing a retry.
 HTTP execution disables redirects and bounds requests and responses.
 
+## Inspect work across attempts
+
+Select a work item in the workbench. Open **Work activity**.
+The tab reads up to 100 recent entries across attempts. It also works before the first run.
+The view shows runs, approvals, decisions, artifacts and selected audit events.
+It omits raw inputs, outputs, review reasons and unrelated audit details.
+
+1. Match the approval ID to its recorded decision.
+2. Match the run ID on the approval to the execution.
+3. Check owner changes against the recorded reassignment events.
+4. Compare the artifact ID and hash on each review.
+5. Match the review ID on closure to the accepted review.
+
+Earlier closures can lack a review ID. A full page can omit older entries.
+Do not infer missing decisions or the order of simultaneous actions.
+Use **Refresh** after an error. The tab hides activity if a read fails or returns a different work item.
+
+Changing the selected run leaves the work history in scope.
+Use **Timeline** to inspect one run. Use the budget summary to check its costs.
+
 ## Check selected run budget usage
 
 Select a run in the workbench.
