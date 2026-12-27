@@ -336,9 +336,9 @@ The map cannot establish how many defects went unreported or whether every impli
 
 | Evidence | Rows | Interpretation |
 |---|---:|---|
-| `example` | 116 | Selected inputs, including parameterized examples. |
-| `enumeration` | 40 | Finite combinations, generated histories or comparisons with an independent model. |
-| `schedule` | 32 | Specified interleavings, interruptions or competing writes. |
+| `example` | 113 | Selected inputs, including parameterized examples. |
+| `enumeration` | 42 | Finite combinations, generated histories or comparisons with an independent model. |
+| `schedule` | 33 | Specified interleavings, interruptions or competing writes. |
 | `proof` | 2 | A named Lean theorem within the stated model. |
 | `static` | 7 | A configuration, lockfile, checker or fixture path. |
 | `retired` | 1 | The Go gateway was removed. Its replacement cannot verify the old dependency update. |
