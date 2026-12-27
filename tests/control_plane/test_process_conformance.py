@@ -296,7 +296,7 @@ async def test_process_cleanup_waits_for_exit_during_cancellation(
     release_exit = asyncio.Event()
     process = Mock(
         returncode=None,
-        stdin=Mock(drain=AsyncMock()),
+        stdin=Mock(drain=AsyncMock(), is_closing=Mock(return_value=False)),
         stdout=Mock(read=AsyncMock(return_value=b"x" * 1_000_001 if stop == "overflow" else b"")),
         stderr=Mock(read=AsyncMock(return_value=b"")),
     )
