@@ -5,6 +5,7 @@ import {
   getControlPlaneOperatingMetrics,
   listControlPlaneRuns,
   listControlPlaneWorkItems,
+  listUnresolvedExecutions,
   type ControlPlaneGoalFilters,
   type ControlPlaneRunFilters,
   type ControlPlaneWorkItemFilters,
@@ -43,5 +44,13 @@ export function useControlPlaneRuns(filters?: ControlPlaneRunFilters) {
   return useSWR<ControlPlaneRunListResponse>(
     shouldFetch ? ["control-plane-runs", filters] : null,
     () => listControlPlaneRuns(filters),
+  );
+}
+
+export function useUnresolvedExecutions(companyId?: string, cursor?: string) {
+  return useSWR(
+    companyId ? (["control-plane-unresolved-executions", companyId, cursor] as const) : null,
+    ([, company, pageCursor]) => listUnresolvedExecutions(company, pageCursor),
+    { keepPreviousData: false, refreshInterval: 30_000, shouldRetryOnError: false },
   );
 }

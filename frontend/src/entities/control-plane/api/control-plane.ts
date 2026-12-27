@@ -19,6 +19,7 @@ import type {
   EvolutionApprovalState,
   EvolutionRolloutState,
   EvolutionTier,
+  UnresolvedExecutionListResponse,
   WorkItemStatus,
 } from "../model/types";
 
@@ -295,6 +296,16 @@ export function listControlPlaneRuns(
   return apiClient.get<ControlPlaneRunListResponse>(
     "/control-plane/runs",
     filters,
+  );
+}
+
+export function listUnresolvedExecutions(
+  companyId: string,
+  cursor?: string,
+): Promise<UnresolvedExecutionListResponse> {
+  return apiClient.get<UnresolvedExecutionListResponse>(
+    "/control-plane/executions/unresolved",
+    { company_id: companyId, cursor },
   );
 }
 

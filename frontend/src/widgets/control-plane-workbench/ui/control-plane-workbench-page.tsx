@@ -1324,7 +1324,11 @@ function EvidencePanel({ workbench, tab, onTabChange }: { workbench: Workbench; 
       </div>
 
       {workbench.activeRun && (
-        <ExecutionControlsPanel run={workbench.activeRun} onRefresh={workbench.refresh} />
+        <ExecutionControlsPanel
+          key={`${workbench.activeRun.company_id}:${workbench.activeRun.run_id}`}
+          run={workbench.activeRun}
+          onRefresh={workbench.refresh}
+        />
       )}
 
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
@@ -1927,7 +1931,11 @@ export function ControlPlaneWorkbenchPage() {
 
         {workbench.error && <WorkbenchError onRetry={workbench.refresh} />}
 
-        <OperatingMetricsPanel companyId={workbench.selectedWorkItem?.company_id ?? workbench.selectedGoal?.company_id} />
+        <OperatingMetricsPanel
+          companyId={workbench.selectedWorkItem?.company_id ?? workbench.selectedGoal?.company_id}
+          activeRun={workbench.activeRun}
+          onRefresh={workbench.refresh}
+        />
 
         <BudgetPolicyPanel workbench={workbench} />
 

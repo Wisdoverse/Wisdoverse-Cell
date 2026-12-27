@@ -137,6 +137,21 @@ export interface ControlPlaneRunListResponse {
   runs: ControlPlaneAgentRun[];
 }
 
+export interface UnresolvedExecutionLease {
+  run_id: string;
+  resource_id: string;
+  agent_id: string | null;
+  state: "running" | "recovery_required";
+  created_at: string;
+  expires_at: string;
+  expired: boolean;
+}
+
+export interface UnresolvedExecutionListResponse {
+  items: UnresolvedExecutionLease[];
+  next_cursor: string | null;
+}
+
 export interface ControlPlaneOperatingMetrics {
   company_id: string;
   as_of_utc: string;

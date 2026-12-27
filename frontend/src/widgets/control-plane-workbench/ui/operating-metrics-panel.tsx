@@ -2,7 +2,8 @@
 
 import { useLocale, useTranslations } from "next-intl";
 import type { ReactNode } from "react";
-import { useControlPlaneOperatingMetrics } from "@/entities/control-plane";
+import { useControlPlaneOperatingMetrics, type ControlPlaneAgentRun } from "@/entities/control-plane";
+import { ExecutionRecoveryPanel } from "@/features/execution-controls";
 import { Skeleton } from "@/shared/ui/skeleton";
 import { formatCost } from "./format-cost";
 
@@ -40,13 +41,20 @@ function Metric({ label, value, detail }: { label: string; value: string; detail
   );
 }
 
-export function OperatingMetricsPanel({ companyId }: { companyId?: string }) {
+export function OperatingMetricsPanel({ companyId, activeRun, onRefresh }: {
+  companyId?: string;
+  activeRun?: ControlPlaneAgentRun;
+  onRefresh?: () => void;
+}) {
   const t = useTranslations("operatingMetrics");
   const locale = useLocale();
   const query = useControlPlaneOperatingMetrics(companyId);
   const unknown = t("unknown");
   const secondsUnit = t("secondsUnit");
   const workItems = query.data?.work_items;
+  const recoveryMetrics = !query.error && query.data && (!companyId || query.data.company_id === companyId)
+    ? query.data
+    : undefined;
 
   return (
     <section className="rounded-lg border border-white/70 bg-white/80 p-4 shadow-[0_18px_50px_rgba(15,23,42,0.08)] backdrop-blur-xl dark:border-white/10 dark:bg-zinc-950/50 dark:shadow-none" aria-label={t("title")}>
@@ -134,6 +142,17 @@ export function OperatingMetricsPanel({ companyId }: { companyId?: string }) {
           )}
         </div>
       ) : !query.error ? <p className="text-sm text-muted-foreground">{t("unknown")}</p> : null}
+      {recoveryMetrics && (
+        <ExecutionRecoveryPanel
+          companyId={recoveryMetrics.company_id}
+          unresolvedCount={recoveryMetrics.unresolved_execution_leases.count}
+          activeRun={activeRun}
+          onRefresh={() => {
+            void query.mutate();
+            onRefresh?.();
+          }}
+        />
+      )}
     </section>
   );
 }
