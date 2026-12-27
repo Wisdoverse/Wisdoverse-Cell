@@ -107,7 +107,11 @@ function CompanyExecutionRecovery({ companyId, unresolvedCount, activeRun, onRef
         reason,
         effects_reconciled: true,
       });
-      if (receipt.run_id !== runId) return false;
+      if (
+        receipt.run_id !== runId ||
+        receipt.state !== "failed" ||
+        receipt.handoff !== "operator_reviewed_retry"
+      ) return false;
       setCompletion((previous) => ({
         message: t("recoveryCompleted", { state: receipt.state, handoff: receipt.handoff }),
         runIds: new Set(previous?.runIds).add(runId),

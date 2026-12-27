@@ -257,6 +257,8 @@ operator-focused rather than marketing-oriented.
 The [recovery panel](src/features/execution-controls/ui/execution-recovery-panel.tsx) uses the company returned by Operating metrics.
 Operators can find expired HTTP heartbeats even when no work item links to the run.
 The panel uses the existing operator proxy and a separate confirmation for each recovery.
+The panel confirms recovery only when the receipt matches the requested run, the `failed` state and the `operator_reviewed_retry` handoff.
+After reconciliation, the operator must decide whether to retry the failed run.
 Pause, resume and terminate remain available only for running process adapters.
 Follow the [reconciliation procedure](../docs/runbooks/product-governance.md#heartbeat-review-and-recovery) before submitting a decision.
 
