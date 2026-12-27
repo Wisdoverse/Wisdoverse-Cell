@@ -97,6 +97,12 @@ cover malformed extraction, concurrent Feishu retries and delayed publication.
 Use isolated PostgreSQL and Redis instances for these checks.
 
 The [smoke test](tests/e2e/test_smoke.py) uses recorded model responses.
+
+The [agent read tests](tests/unit/test_read_query_use_cases.py) check stored `pending` and `confirmed` rows.
+Queries that own their session detach loaded entities before rollback.
+Callers can read loaded fields and open questions after the query returns.
+When callers supply a session, they keep the same objects and transaction.
+
 The [full lifecycle test](tests/e2e/test_full_e2e.py) checks the confirmed requirement ID, lowercase `confirmed` status and reviewer.
 Set `E2E_FULL=1` only with isolated services and approval for live model costs.
 

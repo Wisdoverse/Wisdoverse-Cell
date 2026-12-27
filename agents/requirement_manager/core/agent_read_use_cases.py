@@ -5,6 +5,7 @@ from typing import Any
 
 from shared.core.identifiers import MeetingId, RequirementId
 
+from .domain.lifecycle.requirement_lifecycle import CONFIRMED, PENDING
 from .meeting_ports import RequirementMeetingStore
 from .question_ports import RequirementQuestionStore
 from .requirement_ports import RequirementStore
@@ -32,7 +33,7 @@ class RequirementAgentReadUseCase:
     ) -> tuple[list[dict[str, Any]], int, int]:
         skip = (page - 1) * page_size
         requirements, total = await self._requirements.list_all(
-            status="PENDING",
+            status=PENDING,
             skip=skip,
             limit=page_size,
         )
@@ -50,7 +51,7 @@ class RequirementAgentReadUseCase:
 
     async def get_confirmed_requirements(self) -> list[dict[str, Any]]:
         requirements, _ = await self._requirements.list_all(
-            status="CONFIRMED",
+            status=CONFIRMED,
             limit=1000,
         )
         return [

@@ -1715,8 +1715,8 @@ def test_requirement_agent_read_facade_delegates_to_application_use_case() -> No
     assert "def get_requirement" in read_model_source
     assert "def get_meeting" in read_model_source
     assert "def list_open_questions" in read_model_source
-    assert 'status="PENDING"' in read_model_source
-    assert 'status="CONFIRMED"' in read_model_source
+    assert "status=PENDING" in read_model_source
+    assert "status=CONFIRMED" in read_model_source
     assert "class RequirementReadQueryUseCase" in query_source
     assert "from shared.core.identifiers import MeetingId, RequirementId" in query_source
     assert "RequirementId(requirement_id)" in query_source
@@ -1758,6 +1758,8 @@ def test_requirement_agent_read_facade_delegates_to_application_use_case() -> No
     assert "self._db_manager.session()" not in agent_source
     assert 'status="PENDING"' not in agent_source
     assert 'status="CONFIRMED"' not in agent_source
+    assert "status=PENDING" not in agent_source
+    assert "status=CONFIRMED" not in agent_source
     assert '"source_quote": r.source_quote' not in agent_source
 
 

@@ -49,7 +49,7 @@ def _requirement(**overrides):
         "priority": "high",
         "category": "Feature",
         "source_quote": "Need offline mode",
-        "status": "CONFIRMED",
+        "status": "confirmed",
     }
     values.update(overrides)
     return SimpleNamespace(**values)
@@ -67,7 +67,7 @@ async def test_list_pending_requirements_uses_uow_store_and_closes_read_context(
     ).list_pending_requirements(page=2, page_size=1)
 
     uow.requirements.list_all.assert_awaited_once_with(
-        status="PENDING",
+        status="pending",
         skip=1,
         limit=1,
     )
@@ -87,7 +87,7 @@ async def test_get_confirmed_requirements_uses_uow_store_projection():
     ).get_confirmed_requirements()
 
     uow.requirements.list_all.assert_awaited_once_with(
-        status="CONFIRMED",
+        status="confirmed",
         limit=1000,
     )
     assert result == [
@@ -98,7 +98,7 @@ async def test_get_confirmed_requirements_uses_uow_store_projection():
             "priority": "high",
             "category": "Feature",
             "source_quote": "Need offline mode",
-            "status": "CONFIRMED",
+            "status": "confirmed",
         }
     ]
     assert uow.rolled_back is True
@@ -136,7 +136,7 @@ async def test_list_open_questions_with_uow_supports_legacy_session_adapter():
 
 
 @pytest_asyncio.fixture
-async def persisted_read_queries():
+async def persisted_read_sessions():
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     try:
@@ -182,9 +182,14 @@ async def persisted_read_queries():
                 ],
             )
 
-        yield RequirementManagerAgent(db=MagicMock(async_session=sessions))
+        yield sessions
     finally:
         await engine.dispose()
+
+
+@pytest.fixture
+def persisted_read_queries(persisted_read_sessions):
+    return RequirementManagerAgent(db=MagicMock(async_session=persisted_read_sessions))
 
 
 @pytest.mark.asyncio
@@ -222,14 +227,16 @@ async def test_get_confirmed_requirements_returns_persisted_confirmed_rows(persi
 async def test_get_requirement_fields_are_available_after_read(persisted_read_queries):
     requirement = await persisted_read_queries.get_requirement("req_1")
 
-    assert requirement is not None
+    assert isinstance(requirement, Requirement)
     assert requirement.id == "req_1"
     assert requirement.title == "Offline mode"
     assert requirement.status == "pending"
     assert requirement.source_quote == "Need offline mode"
     assert requirement.source_meeting_ids == ["mtg_1"]
     assert requirement.context_message_ids == ["msg_1"]
-    assert [question.id for question in requirement.open_questions] == ["qst_1"]
+    assert [(question.id, question.status) for question in requirement.open_questions] == [
+        ("qst_1", "open"),
+    ]
     assert await persisted_read_queries.get_requirement("missing") is None
 
 
@@ -237,7 +244,7 @@ async def test_get_requirement_fields_are_available_after_read(persisted_read_qu
 async def test_get_meeting_fields_are_available_after_read(persisted_read_queries):
     meeting = await persisted_read_queries.get_meeting("mtg_1")
 
-    assert meeting is not None
+    assert isinstance(meeting, Meeting)
     assert (meeting.id, meeting.source, meeting.source_id) == ("mtg_1", "feishu", "notes_1")
     assert meeting.title == "Capture review"
     assert meeting.raw_content == "Need offline mode"
@@ -248,5 +255,22 @@ async def test_get_meeting_fields_are_available_after_read(persisted_read_querie
 async def test_list_open_question_fields_are_available_after_read(persisted_read_queries):
     (question,) = await persisted_read_queries.list_open_questions()
 
+    assert isinstance(question, OpenQuestion)
     assert (question.id, question.requirement_id, question.status) == ("qst_1", "req_1", "open")
     assert question.question == "How long should local notes last?"
+
+
+@pytest.mark.asyncio
+async def test_list_open_questions_preserves_caller_session_identity(
+    persisted_read_queries, persisted_read_sessions
+):
+    async with persisted_read_sessions() as session:
+        question = await session.get(OpenQuestion, "qst_1")
+        transaction = session.get_transaction()
+
+        (result,) = await persisted_read_queries.list_open_questions(session=session, limit=1)
+
+        assert result is question
+        assert result in session
+        assert transaction is not None
+        assert session.get_transaction() is transaction
