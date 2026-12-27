@@ -129,11 +129,24 @@ on the upgraded API. Keep the migrated schema while restoring the previous
 API and worker images. Downgrading the migration drops each role’s review
 pointer, so preserve the approval history for operator reconciliation.
 
-Local process execution uses an isolated temporary working directory, a
-restricted environment, bounded execution time/output, and process-group
-termination on timeout or cancellation. External HTTP execution has redirect
-handling disabled and bounded request/response behavior. These controls reduce
-exposure but do not establish native executor conformance or certify a runtime.
+Local executors use a temporary working directory, a restricted environment, bounded execution time and bounded output.
+The runner starts each process in a dedicated session.
+It reads stdout and stderr while sending the request.
+Each output stream has a separate 1,000,000-byte limit.
+Overflow returns HTTP 502 with `executor_output_limit_exceeded`.
+During communication, a timeout, termination, cancellation or error stops the process group even if its leader already exited.
+If the group disappears during a pause or resume check, the runner preserves the process result.
+Explicit termination still takes precedence.
+
+On interruption, the runner closes the output pipes before waiting for the process to exit.
+The runner waits directly for exit before removing the workspace, even when loop shutdown cancels the original wait task.
+This cleanup uses the asyncio subprocess transport because paused pipes can block that wait.
+Run the pipe and process group checks when changing Python or the event loop.
+
+Run only trusted commands. Descendants can leave the group, close inherited pipes or complete external effects before interruption.
+Use operating system isolation for workloads that require stronger containment.
+Check the runtime and external effects before authorizing a retry.
+HTTP execution disables redirects and bounds requests and responses.
 
 ## Check selected run budget usage
 

@@ -7,6 +7,7 @@ import json
 import os
 import signal
 import tempfile
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any
 
@@ -492,37 +493,40 @@ class ControlPlaneAgentRunner:
         except BaseException:
             workspace.cleanup()
             raise
-        communication: asyncio.Task[tuple[bytes, bytes]] | None = None
+
+        def signal_process_group(signum: signal.Signals) -> None:
+            with suppress(ProcessLookupError):
+                os.killpg(process.pid, signum)
+
+        stdin = process.stdin
+        assert stdin is not None and process.stdout is not None and process.stderr is not None
+
+        async def feed_stdin() -> None:
+            try:
+                stdin.write(stdin_payload)
+                await stdin.drain()
+            except (BrokenPipeError, ConnectionResetError):
+                # An executor can produce its result and exit before reading stdin.
+                pass
+            finally:
+                stdin.close()
+
+        async def read_bounded(stream: asyncio.StreamReader) -> bytes:
+            chunks = bytearray()
+            while chunk := await stream.read(8192):
+                chunks.extend(chunk)
+                if len(chunks) > 1_000_000:
+                    raise AgentWakeupError("executor_output_limit_exceeded", status_code=502)
+            return bytes(chunks)
+
+        tasks = (
+            asyncio.create_task(feed_stdin()),
+            asyncio.create_task(read_bounded(process.stdout)),
+            asyncio.create_task(read_bounded(process.stderr)),
+            asyncio.create_task(process.wait()),
+        )
+        communication = asyncio.gather(*tasks)
         try:
-
-            async def communicate_bounded() -> tuple[bytes, bytes]:
-                assert process.stdin and process.stdout and process.stderr
-                try:
-                    process.stdin.write(stdin_payload)
-                    await process.stdin.drain()
-                except (BrokenPipeError, ConnectionResetError):
-                    # An executor can produce its result and exit before reading stdin.
-                    pass
-                finally:
-                    process.stdin.close()
-
-                async def read_bounded(stream: asyncio.StreamReader) -> bytes:
-                    chunks = bytearray()
-                    while chunk := await stream.read(8192):
-                        chunks.extend(chunk)
-                        if len(chunks) > 1_000_000:
-                            raise AgentWakeupError(
-                                "executor_output_limit_exceeded", status_code=502
-                            )
-                    return bytes(chunks)
-
-                stdout, stderr = await asyncio.gather(
-                    read_bounded(process.stdout), read_bounded(process.stderr)
-                )
-                await process.wait()
-                return stdout, stderr
-
-            communication = asyncio.create_task(communicate_bounded())
             loop = asyncio.get_running_loop()
             deadline = loop.time() + timeout
             paused = False
@@ -535,38 +539,42 @@ class ControlPlaneAgentRunner:
                         raise AgentWakeupError(
                             "execution_terminated", status_code=409, error_category="cancelled"
                         )
+                    if communication.done():
+                        break
                     if action == "pause" and not paused:
-                        os.killpg(process.pid, signal.SIGSTOP)
+                        signal_process_group(signal.SIGSTOP)
                         paused = True
                     elif action == "resume" and paused:
-                        os.killpg(process.pid, signal.SIGCONT)
+                        signal_process_group(signal.SIGCONT)
                         paused = False
                 await asyncio.wait({communication}, timeout=0.25)
-            stdout, stderr = await communication
-        except asyncio.TimeoutError as exc:
-            if process.returncode is None:
-                os.killpg(process.pid, signal.SIGKILL)
+            _, stdout, stderr, _ = await communication
+        except BaseException as exc:
+            # Descendants can hold the output pipes open after the group leader exits.
+            signal_process_group(signal.SIGKILL)
+            # A paused output pipe can block wait() after the leader exits.
+            stdin.close()
+            if stdin.transport.get_write_buffer_size():
+                stdin.transport.abort()
+            for fd in (1, 2):
+                pipe = process._transport.get_pipe_transport(fd)
+                if pipe is not None:
+                    pipe.close()
             await process.wait()
-            raise AgentWakeupError(
-                "local_adapter_timeout",
-                status_code=504,
-                error_category="timeout",
-            ) from exc
-        except asyncio.CancelledError:
-            if process.returncode is None:
-                os.killpg(process.pid, signal.SIGKILL)
-            await process.wait()
-            raise
-        except Exception:
-            if process.returncode is None:
-                os.killpg(process.pid, signal.SIGKILL)
-                await process.wait()
+            if isinstance(exc, asyncio.TimeoutError):
+                raise AgentWakeupError(
+                    "local_adapter_timeout",
+                    status_code=504,
+                    error_category="timeout",
+                ) from exc
             raise
         finally:
-            if communication is not None and not communication.done():
-                communication.cancel()
-                await asyncio.gather(communication, return_exceptions=True)
-            workspace.cleanup()
+            for task in tasks:
+                task.cancel()
+            try:
+                await asyncio.gather(communication, *tasks, return_exceptions=True)
+            finally:
+                workspace.cleanup()
 
         output: dict[str, Any] = {
             "status": "ok" if process.returncode == 0 else "failed",
