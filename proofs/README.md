@@ -1,0 +1,39 @@
+# Lean checks for Cell
+
+Install the repository's Python test dependencies.
+Use Lean 4.37.1 from [lean-toolchain](lean-toolchain).
+Run `make test-lean` from the repository root.
+CI verifies the Linux release archive against its pinned SHA-256 digest.
+
+The [test driver](../tests/lean_conformance.py) runs Python and sends observed results to Lean as equality checks.
+It compiles each model with warnings as errors.
+It checks the dependencies of each public theorem against `propext`, `Classical.choice` and `Quot.sound`.
+Declare public theorems at the start of a line inside the matching `Cell` namespace.
+
+| Model | What Lean checks | What the Python examples exercise |
+|---|---|---|
+| [Review](Review.lean) | Terminal states and event bounds over finite command lists. Evidence requirements and successful replay witnesses. | Every approval, agent run and QA command pair, including failed event preparation. |
+| [Delivery](Delivery.lean) | Receipt stability, reported batch counts and cancellation. A retained native key grants dispatch at most once. Typed roster bounds precede authorization. | All eight three-write publication and failure sequences on SQLite. |
+| [Evidence](Evidence.lean) | Scope, local writes, visibility cutoffs and order preservation for pages of at most 100 preordered rows. | SQLite autoflush, tied timestamps, foreign companies and sibling runs. |
+| [Evaluation](Evaluation.lean) | Rational costs, quality, policy flags and trace ownership after input validation. | Both stamp modes across 16 combinations of top-level and nested ownership claims. |
+| [Heartbeat](Heartbeat.lean) | Integer slot containment and key equality for positive intervals. | Signed UTC offsets around three interval boundaries. |
+| [Transcript](Transcript.lean) | Incremental byte removal agrees with full rescans. Trimming retains a suffix after leading orphan removal. | Eight JSON byte limits with multibyte content and tool messages. |
+
+## Counterexamples and assumptions
+
+- A failed event copy once completed a QA run without emitting its event.
+  [QA now prepares the event first](../agents/qa_agent/core/domain/acceptance_run.py).
+  [Both failing fields](../agents/qa_agent/tests/unit/test_acceptance_run_aggregate.py) leave the run retryable.
+- Two reads can split one external commit. One statement still permits each page to hide older rows.
+  [Database tests](../tests/control_plane/test_run_evidence_order.py) check query count, ordering and concurrent changes.
+- A lost staging reply can leave a pending event. A lost receipt write can allow two positive publisher replies.
+  [Outbox tests](../tests/integration/test_outbox_delivery.py) check persisted transitions.
+  Broker effects and crash recovery require separate observations.
+- Native claims assume validated input, serialized commits, opaque identity values and retained records.
+  A lost claim reply can leave zero dispatches. Envelope validation alone grants no authority.
+- A singleton may exceed its transcript byte limit. The model takes encoded widths and orphan classification as inputs.
+- A rounded cost can hide an overrun. Cost comparisons use a positive common scale and positive accepted counts for ratios.
+- Different intervals can share a legacy slot number. Canonical payload and review metadata checks remain in Python.
+
+The proofs cover these models. Finite comparisons can expose differences between Python and Lean.
+They leave database isolation, interpreter behavior, external services and unmodeled inputs outside the proof.

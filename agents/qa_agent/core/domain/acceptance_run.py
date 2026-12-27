@@ -194,33 +194,32 @@ class AcceptanceRun:
             duration_seconds=duration_seconds,
         )
         completed_time = completed_at or datetime.now(UTC)
+        event = AcceptanceRunCompleted(
+            run_id=self.run_id,
+            agent_name=self.agent_name,
+            commit_sha=self.commit_sha,
+            mr_iid=self.mr_iid,
+            gitlab_project_id=self.gitlab_project_id,
+            trigger=self.trigger,
+            level=self.level,
+            target=self.target,
+            summary=dict(summary),
+            findings=tuple(dict(finding) for finding in findings),
+            verdict=verdict,
+            duration_seconds=duration_seconds,
+            report_markdown=report_markdown,
+            completed_at=completed_time,
+            source_evidence=dict(source_evidence) if source_evidence is not None else None,
+            source_retryable=source_retryable,
+            qa_trigger_event_id=qa_trigger_event_id,
+        )
         self.status = AcceptanceRunStatus.COMPLETED
         self.verdict = verdict
         self.total_checks = total_checks
         self.duration_seconds = duration_seconds
         self.report_markdown = report_markdown
         self.completed_at = completed_time
-        self._events.append(
-            AcceptanceRunCompleted(
-                run_id=self.run_id,
-                agent_name=self.agent_name,
-                commit_sha=self.commit_sha,
-                mr_iid=self.mr_iid,
-                gitlab_project_id=self.gitlab_project_id,
-                trigger=self.trigger,
-                level=self.level,
-                target=self.target,
-                summary=dict(summary),
-                findings=tuple(dict(finding) for finding in findings),
-                verdict=verdict,
-                duration_seconds=self.duration_seconds,
-                report_markdown=self.report_markdown,
-                completed_at=completed_time,
-                source_evidence=dict(source_evidence) if source_evidence is not None else None,
-                source_retryable=source_retryable,
-                qa_trigger_event_id=qa_trigger_event_id,
-            )
-        )
+        self._events.append(event)
 
     @property
     def is_blocking(self) -> bool:

@@ -1,6 +1,6 @@
 # Wisdoverse Cell - Makefile
 
-.PHONY: all proto proto-python setup test test-public test-unit test-unit-full test-integration test-roadmap test-e2e test-python-full install dev openapi-snapshots migration-test typecheck python-dependency-audit split-deploy-dev split-deploy-qa split-deploy-pjm split-deploy-requirement
+.PHONY: all proto proto-python setup test test-public test-unit test-unit-full test-integration test-lean test-roadmap test-e2e test-python-full install dev openapi-snapshots migration-test typecheck python-dependency-audit split-deploy-dev split-deploy-qa split-deploy-pjm split-deploy-requirement
 
 PYTEST ?= python -m pytest
 DEV_MIGRATION_REHEARSAL_REPORT ?= .artifacts/s41-dev-postgresql.json
@@ -48,6 +48,7 @@ PYTEST_PUBLIC_PATHS = \
 	services/gateways/user_interaction/tests/unit/test_chat_service.py \
 	services/gateways/user_interaction/tests/unit/test_deferred_tools_and_denial.py \
 	services/gateways/user_interaction/tests/unit/test_engine_migration.py \
+	agents/qa_agent/tests/unit/test_acceptance_run_aggregate.py \
 	agents/qa_agent/tests/unit/test_acceptance_runner.py \
 	agents/qa_agent/tests/unit/test_acceptance_execution_use_cases.py \
 	agents/pjm_agent/tests/test_decomposition_approval.py \
@@ -188,6 +189,9 @@ grpc-server:
 # === Testing ===
 
 test: test-public
+
+test-lean:
+	python -m tests.lean_conformance
 
 test-public:
 	$(PYTEST) -q $(PYTEST_PUBLIC_PATHS)
