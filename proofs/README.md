@@ -13,7 +13,7 @@ Declare public theorems at the start of a line inside the matching `Cell` namesp
 | Model | What Lean checks | What the Python examples exercise |
 |---|---|---|
 | [Review](Review.lean) | Terminal states and event bounds over finite command lists. Replay rechecks the same evidence as an open review. | Approval, agent run and QA decisions, plus 80 executor review decisions. |
-| [Delivery](Delivery.lean) | Audit and receipt IDs agree on the first valid commit. Receipt stability, reported batch counts and cancellation. A retained native key grants dispatch at most once. Typed roster bounds precede authorization. | SQLite checks eight publication sequences and 16 audit retries across validation, commit and rollback. |
+| [Delivery](Delivery.lean) | Audit and receipt IDs agree on the first valid commit. Receipt stability, reported batch counts and cancellation. A retained native key grants dispatch at most once. Typed roster bounds precede authorization. A Feishu success requires HTTP 2xx and platform code zero. | SQLite checks eight publication sequences and 16 audit retries across validation, commit and rollback. Feishu receipt checks cover 78 SDK response shapes. |
 | [Evidence](Evidence.lean) | Scope, local writes, order and the 100-row limit. A newer visible run displaces earlier runs in preordered input. | SQLite autoflush, foreign companies and sibling runs. Six closure checks vary run timestamps and IDs. |
 | [Evaluation](Evaluation.lean) | Rational costs, quality, policy flags and trace ownership after input validation. Grouped decimal totals and cap preservation over finite reservation histories. Retained attempt IDs admit at most once. | Both stamp modes across 16 combinations of top-level and nested ownership claims. SQLite grouped charges, exact limits, outstanding holds, denials, and repeat attempts. |
 | [Heartbeat](Heartbeat.lean) | Integer slot containment and key equality for positive intervals. | Signed UTC offsets around three interval boundaries. |
@@ -21,6 +21,8 @@ Declare public theorems at the start of a line inside the matching `Cell` namesp
 
 ## Counterexamples and assumptions
 
+- A Feishu response can report code zero with HTTP 500. The model rejects this pair.
+  Missing and non-integer fields map to `none`. Python checks this mapping against the [SDK adapter](../shared/integrations/feishu/client.py).
 - A failed event copy once completed a QA run without emitting its event.
   [QA now prepares the event first](../agents/qa_agent/core/domain/acceptance_run.py).
   [Both failing fields](../agents/qa_agent/tests/unit/test_acceptance_run_aggregate.py) leave the run retryable.
@@ -32,6 +34,9 @@ Declare public theorems at the start of a line inside the matching `Cell` namesp
 - Native claims assume validated input, serialized commits, opaque identity values and retained records.
   A lost claim reply can leave zero dispatches. Envelope validation alone grants no authority.
 - A singleton may exceed its transcript byte limit. The model takes encoded widths and orphan classification as inputs.
+- Two decimal amounts of `1e308` sum above the largest finite binary64 value.
+  [BudgetGuard](../shared/control_plane/budget_guard.py) refuses to convert this total in `check`. The reservation fails with `budget_exceeded` and creates no hold.
+  Lean checks the integer bound. Python exercises the conversion.
 - A rounded cost can hide an overrun. Cost comparisons use a positive common scale and positive accepted counts for ratios.
 - Grouped budget amounts assume exact decimal inputs and correct row counts within the supported arithmetic range.
   The reservation history uses a fixed limit, fixed charges, and visible committed holds.

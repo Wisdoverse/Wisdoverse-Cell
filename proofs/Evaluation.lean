@@ -2,6 +2,12 @@ import Init
 
 namespace Cell.Evaluation
 
+def largestBinary64 : Nat := (2^53 - 1) <<< 971
+
+set_option exponentiation.threshold 308 in
+theorem finiteInputsCanExceedBinary64 :
+    10^308 ≤ largestBinary64 ∧ largestBinary64 < 10^308 + 10^308 := by decide
+
 -- Amounts use a common positive scale after decimal parsing.
 def fixedAmount (scale ticks : Nat) : Rat :=
   (ticks : Rat) / (scale : Rat)

@@ -8,8 +8,9 @@ from collections import Counter
 from datetime import UTC, datetime, timedelta
 from fractions import Fraction
 from itertools import product
-from math import lcm
+from math import isfinite, lcm
 from pathlib import Path
+from types import SimpleNamespace
 
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
@@ -42,6 +43,7 @@ from shared.control_plane.tables import (
 from shared.control_plane.tests import test_agent_run_aggregate as agent
 from shared.control_plane.tests import test_approval_request_aggregate as approval
 from shared.evolution.trace_collector import trace_input_owned_by
+from shared.integrations.feishu.client import _response_succeeded
 from tests.control_plane import test_audit_event_store as audit
 from tests.control_plane import test_outcome_acceptance as outcome
 
@@ -66,6 +68,22 @@ def transitions(model, statuses, build, record, denied):
             assert events == ([] if before == target else [(before, target)])
             result = ".unchanged" if before == target else f".advanced {state(target)} true"
         yield f"example : Cell.Review.{model} {state(before)} {state(target)} = {result} := rfl"
+
+
+def feishu_response_cases():
+    statuses = (199, 200, 201, 299, 300, 500, -200, 200.0, "200", False, None)
+    codes = (0, 1, -1, False, 0.0, "0", None)
+    for status, code in product(statuses, codes):
+        raw = SimpleNamespace() if status is None else SimpleNamespace(status_code=status)
+        response = SimpleNamespace(raw=raw)
+        if code is not None:
+            response.code = code
+        lean_status = f"(some ({status}))" if type(status) is int else "none"
+        lean_code = f"(some ({code}))" if type(code) is int else "none"
+        observed = str(_response_succeeded(response)).lower()
+        yield f"example : Cell.Delivery.feishuResponseSucceeded {lean_status} {lean_code} = {observed} := rfl"
+    observed = str(_response_succeeded(SimpleNamespace(code=0))).lower()
+    yield f"example : Cell.Delivery.feishuResponseSucceeded none (some 0) = {observed} := rfl"
 
 
 def review_cases():
@@ -358,6 +376,7 @@ async def budget_cases():
         ((), 0.3, (("a", 0.2), ("b", 0.2), ("b", 0.1), ("c", 0.0))),
         ((0.3, 1e-17), 0.4, (("a", 0.1), ("a", 0.0))),
         ((1.0, 5e-324), 1.0, (("a", 0.0),)),
+        ((1e308,), 1e308, (("a", 1e308),)),
     ]
     engine = create_async_engine("sqlite+aiosqlite://")
     try:
@@ -402,12 +421,20 @@ async def budget_cases():
                 for attempt, estimate in requests:
                     request = f'("{attempt}", {ticks(estimate)})'
                     history = f"{ledger} [{', '.join(prefix)}]"
-                    decision = await guard.check(**scope, estimated_cost_usd=estimate)
-                    cases.append(
-                        f"example : decide ({charged} + Cell.Evaluation.outstanding ({history}) "
-                        f"+ {ticks(estimate)} ≤ {ticks(cap)}) = "
-                        f"{str(decision.allowed).lower()} := by decide"
-                    )
+                    total = f"{charged} + Cell.Evaluation.outstanding ({history}) + {ticks(estimate)}"
+                    try:
+                        decision = await guard.check(**scope, estimated_cost_usd=estimate)
+                    except ValueError as error:
+                        assert "must fit a finite float" in str(error)
+                        cases.append(
+                            f"example : Cell.Evaluation.largestBinary64 * {scale} < {total} := by decide"
+                        )
+                    else:
+                        assert isfinite(decision.estimated_total_usd)
+                        cases.append(
+                            f"example : decide ({total} ≤ {ticks(cap)}) = "
+                            f"{str(decision.allowed).lower()} := by decide"
+                        )
                     try:
                         hold = await guard.reserve(
                             **scope,
@@ -471,7 +498,7 @@ def check(module, cases):
 if __name__ == "__main__":
     pages, receipts = asyncio.run(ledger_cases())
     check("Evidence", pages)
-    check("Delivery", receipts)
+    check("Delivery", [*receipts, *feishu_response_cases()])
     check("Transcript", list(transcript_cases()))
     check("Evaluation", [*ownership_cases(), *asyncio.run(budget_cases())])
     check("Review", list(review_cases()))

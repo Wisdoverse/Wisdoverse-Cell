@@ -288,6 +288,48 @@ These cases supplement the subject inventory. Private history and total defect c
 The source filter counts 159,005 lines at `62cb079cf`, down 400 from `d5e41669c`.
 The original target of 74,331 lines remains 84,674 lines away.
 
+### Audit retries and provider receipts on 2026-12-27
+
+The public inventory now includes 90 fix subjects.
+The [audit tests](../../tests/control_plane/test_audit_event_store.py) cover #617 at `b6402a7a7`.
+The [transaction measurements](control-plane-command-connections.md#audit-append-and-outbox-staging) report five fewer ORM flushes per workflow.
+Seven of 16 latency pairs improved. The 100× target remains open.
+
+The [delivery proof](../../proofs/Delivery.lean) checks the HTTP and platform decision in #553.
+The [Python driver](../../tests/lean_conformance.py) compares 78 responses, including missing fields, booleans and floating-point values.
+Changing either HTTP boundary changed one decision. Accepting any value equal to zero changed six.
+Dropping the platform check changed 18 decisions. Dropping the status range changed four.
+Lean rejected a mismatched decision from each change. These comparisons exclude live traffic and token refresh.
+
+Sharing the [agent form](../../frontend/src/features/agent-definition/ui/agent-definition-dialog.tsx) removed 486 implementation lines in #618.
+The audit change added six lines. The source count fell from 159,005 to 158,525.
+The gap to 74,331 lines is 84,194.
+
+### Check the public inventory
+
+Run this check from the repository root with an updated local `main`.
+It detects missing revision references. It cannot count defects or measure property coverage.
+
+```python
+import re, subprocess
+from pathlib import Path
+
+def git(*args):
+    return subprocess.check_output(["git", *args], text=True).strip()
+
+if git("rev-parse", "--is-shallow-repository") != "false":
+    raise SystemExit("Use a full clone for the public history inventory.")
+log = git("log", "--no-merges", "--format=%H %s", "main")
+fixes = re.findall(r"^([0-9a-f]{40}) (?:fix|bugfix)[(:!]", log, re.I | re.M)
+doc = Path("docs/evidence/roadmap-engineering-baseline-2026-12-01.md").read_text()
+inventory = doc.split("## Historical change evidence", 1)[1].split("### Check the public inventory", 1)[0]
+refs = tuple(re.findall(r"`([0-9a-f]{7,40})`", inventory))
+missing = [sha for sha in fixes if not sha.startswith(refs)]
+print(len(fixes), "fix subjects,", len(missing), "unmapped")
+if missing:
+    raise SystemExit("\n".join(missing))
+```
+
 ### Full Python suite follow-up on 2026-12-01
 
 Four tests failed in the full run at `a73d2b7` and reproduced on `7235a97`.

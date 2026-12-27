@@ -4,6 +4,19 @@ namespace Cell.Delivery
 
 /- Model outbox commit order, the native executor ledger, and the typed handoff roster. -/
 
+def feishuResponseSucceeded : Option Int → Option Int → Bool
+  | some status, some code => decide (200 ≤ status ∧ status < 300 ∧ code = 0)
+  | _, _ => false
+
+theorem feishuResponseSuccessExact (status code : Option Int) :
+    feishuResponseSucceeded status code = true ↔
+      ∃ value : Int, status = some value ∧ value / 100 = 2 ∧ code = some 0 := by
+  cases status <;> cases code <;> simp [feishuResponseSucceeded]
+  omega
+
+theorem feishuZeroCodeWithHttpFailure :
+    feishuResponseSucceeded (some 500) (some 0) = false := rfl
+
 inductive FailureReason where
   | publisherReturnedFalse
   | publishRaised
