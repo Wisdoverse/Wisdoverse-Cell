@@ -3,29 +3,60 @@
 import { useTranslations } from "next-intl";
 import { useRef, useState } from "react";
 
-import { inspectParentDelivery, type ParentDelivery, type ParentDeliveryScope } from "@/entities/control-plane";
+import { inspectParentDelivery, ParentDeliveryCommandUnconfirmed, type ParentDelivery, type ParentDeliveryScope } from "@/entities/control-plane";
 import { Button } from "@/shared/ui/button";
 
-export function ParentDeliveryReview({ scope, onSelectEvidence }: {
+type Props = {
   scope: ParentDeliveryScope;
   onSelectEvidence: (runId: string) => void;
-}) {
+};
+
+function confirmsCommand(command: "start" | "complete", original: ParentDelivery | undefined, progress: ParentDelivery) {
+  if (!original?.wbs_approval_id || progress.wbs_approval_id !== original.wbs_approval_id) return false;
+  const originalRunId = original.delivery_run_id;
+  if (originalRunId && progress.delivery_run_id !== originalRunId) return false;
+  if (progress.status === "reconciliation_required" || progress.status === "rejected") return true;
+  if (!progress.delivery_run_id) return false;
+  if (command === "complete" && !originalRunId) return false;
+  if (progress.status === "completed") {
+    return Boolean(progress.evidence_artifact_id && progress.evidence_artifact_hash);
+  }
+  return command === "start" && (
+    progress.status === "writing" || progress.status === "released" || progress.status === "ready_to_complete"
+  );
+}
+
+export function ParentDeliveryReview(props: Props) {
+  const { company_id, goal_id, work_item_id, intake_run_id, parent_wp_id } = props.scope;
+  return <ScopedParentDeliveryReview key={JSON.stringify([company_id, goal_id, work_item_id, intake_run_id, parent_wp_id])} {...props} />;
+}
+
+function ScopedParentDeliveryReview({ scope, onSelectEvidence }: Props) {
   const t = useTranslations("parentDelivery");
   const inFlight = useRef(false);
   const [delivery, setDelivery] = useState<ParentDelivery>();
   const [pending, setPending] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failure, setFailure] = useState<"unavailable" | "unconfirmed">();
 
   async function load(command?: "start" | "complete") {
     if (inFlight.current) return;
     inFlight.current = true;
     setPending(true);
-    setFailed(false);
+    setFailure(undefined);
     try {
-      setDelivery(await inspectParentDelivery(scope, command));
+      const progress = await inspectParentDelivery(scope, command).catch((error: unknown) => {
+        if (!command || !(error instanceof ParentDeliveryCommandUnconfirmed)) throw error;
+        return inspectParentDelivery(scope).catch(() => undefined);
+      });
+      if (!progress || (command && !confirmsCommand(command, delivery, progress))) {
+        setFailure("unconfirmed");
+        setDelivery(undefined);
+      } else {
+        setDelivery(progress);
+      }
     } catch {
+      setFailure("unavailable");
       setDelivery(undefined);
-      setFailed(true);
     } finally {
       inFlight.current = false;
       setPending(false);
@@ -36,7 +67,7 @@ export function ParentDeliveryReview({ scope, onSelectEvidence }: {
     <section aria-label={t("title")} aria-busy={pending} className="space-y-2 border-t pt-3">
       <h4 className="text-sm font-semibold">{t("parent", { id: scope.parent_wp_id })}</h4>
       <Button type="button" size="sm" variant="outline" disabled={pending} onClick={() => void load()}>{t("refresh")}</Button>
-      {failed && <p role="alert" className="text-sm text-destructive">{t("unavailable")}</p>}
+      {failure && <p role="alert" className="text-sm text-destructive">{t(failure)}</p>}
       {delivery && (
         <>
           <p role="status" className="text-sm">{t(delivery.status)}</p>

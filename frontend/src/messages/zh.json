@@ -714,6 +714,7 @@
     "parent": "工作包 {id} 的交付",
     "refresh": "加载交付进度",
     "unavailable": "暂时无法读取交付，请检查审批后重试。",
+    "unconfirmed": "无法确认操作结果。重试前请先加载交付进度。",
     "pending_approval": "等待 WBS 人工审批",
     "ready_for_release": "WBS 已批准",
     "writing": "正在写入工作包",

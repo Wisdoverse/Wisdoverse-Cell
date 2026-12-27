@@ -38,7 +38,7 @@ async function request<T>(path: string, options: RequestInit = {}, timeoutMs = 1
 
     if (!res.ok) {
       const body = await res.json().catch(() => ({ detail: res.statusText || `HTTP ${res.status}` }));
-      throw new ApiClientError(res.status, body.detail || res.statusText || `HTTP ${res.status}`);
+      throw new ApiClientError(res.status, body?.detail || res.statusText || `HTTP ${res.status}`);
     }
 
     return res.json().catch(() => {

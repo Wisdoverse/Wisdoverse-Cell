@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page, type Request } from "@playwright/test";
 import type { ParentDelivery } from "../src/entities/control-plane/api/parent-delivery";
 import { loginAsAdmin } from "./helpers/auth";
 import { confirmReviewedIntake } from "./helpers/native-intake";
@@ -88,6 +88,41 @@ test("delivers a native requirement through WBS approval, verified QA, artifact 
   const parent = page.getByRole("region", { name: "Parent delivery" });
   const loadProgress = parent.getByRole("button", { name: "Load delivery progress" });
   const readDelivery = () => page.request.get(deliveryPath, { params: selectors });
+  const browserPosts = { start: 0, complete: 0 };
+
+  async function clickWithLostDeliveryReply(command: keyof typeof browserPosts, button: Locator) {
+    let committed: ParentDelivery | undefined;
+    let droppedRequest: Request | undefined;
+    await page.route((url) => url.pathname === `${deliveryPath}/${command}`, async (route, request) => {
+      if (request.method() === "POST") {
+        browserPosts[command] += 1;
+        if (browserPosts[command] === 1) {
+          expect(request.postDataJSON()).toEqual(selectors);
+          const response = await route.fetch({ maxRetries: 0 });
+          expect(response.ok(), await response.text()).toBe(true);
+          committed = await response.json();
+          droppedRequest = request;
+          await route.abort();
+          return;
+        }
+      }
+      await route.continue();
+    });
+
+    const [recovery] = await Promise.all([
+      page.waitForRequest((request) =>
+        droppedRequest !== undefined && request.method() === "GET" && new URL(request.url()).pathname === deliveryPath,
+      ),
+      page.waitForEvent("requestfailed", (request) => request === droppedRequest),
+      button.click(),
+    ]);
+    expect([...new URL(recovery.url()).searchParams].sort()).toEqual(Object.entries({
+      ...selectors, parent_wp_id: String(selectors.parent_wp_id),
+    }).sort());
+    const response = await recovery.response();
+    expect(response?.ok(), await response?.text()).toBe(true);
+    return { committed: committed!, recovered: await response!.json() as ParentDelivery };
+  }
 
   await expect.poll(async () => {
     const response = await readDelivery();
@@ -176,12 +211,18 @@ test("delivers a native requirement through WBS approval, verified QA, artifact 
   await loadProgress.click();
   await expect(parent.getByRole("status")).toHaveText("WBS approved");
 
-  const started = await clickForMutation(
-    page, parent.getByRole("button", { name: "Start the approved delivery" }), `${deliveryPath}/start`,
+  const { committed: startView, recovered: recoveredStart } = await clickWithLostDeliveryReply(
+    "start", parent.getByRole("button", { name: "Start the approved delivery" }),
   );
-  const startView: ParentDelivery = await started.json();
   expect(startView.delivery_run_id).toBeTruthy();
   expect(startView.delivery_run_id).not.toBe(run.run_id);
+  expect(recoveredStart).toMatchObject({
+    ...selectors, goal_id: goalId, work_item_id: workItemId,
+    delivery_run_id: startView.delivery_run_id, wbs_approval_id: approvalId,
+  });
+  await expect(parent.getByRole("status")).toHaveText(
+    /^(Writing work packages|Development in progress|All released children passed QA)$/,
+  );
 
   await expect.poll(async () => {
     const response = await readDelivery();
@@ -232,20 +273,21 @@ test("delivers a native requirement through WBS approval, verified QA, artifact 
   expect(new Set(ready.children.map((child) => child.qa_receipt?.run_id)).size).toBe(2);
   expect(ready.children.map((child) => child.qa_receipt?.mr_iid).sort()).toEqual([1, 2]);
 
-  const created = await clickForMutation(
-    page, parent.getByRole("button", { name: "Create delivery artifact" }), `${deliveryPath}/complete`,
+  const { committed: terminal, recovered: recoveredCompletion } = await clickWithLostDeliveryReply(
+    "complete", parent.getByRole("button", { name: "Create delivery artifact" }),
   );
-  const terminal: ParentDelivery = await created.json();
   expect(terminal).toMatchObject({
     ...ready, status: "completed", evidence_artifact_id: expect.any(String),
     evidence_artifact_hash: expect.stringMatching(digest),
   });
+  expect(recoveredCompletion).toEqual(terminal);
   await expect(parent.getByRole("status")).toHaveText("Delivery artifact ready for review");
   await expect(parent.getByText(terminal.evidence_artifact_id!, { exact: true })).toBeVisible();
   await expect(parent.getByText(terminal.evidence_artifact_hash!, { exact: true })).toBeVisible();
 
   await parent.getByRole("button", { name: "Review delivery artifact" }).click();
   await expect(page.getByRole("tab", { name: "Artifacts", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByText(terminal.delivery_run_id!, { exact: true }).first()).toBeVisible();
   const artifactsResponse = await page.request.get("/api/operator/control-plane/artifacts", {
     params: { work_item_id: workItemId, run_id: terminal.delivery_run_id!, limit: 20 },
   });
@@ -294,9 +336,12 @@ test("delivers a native requirement through WBS approval, verified QA, artifact 
   const reloaded = await readDelivery();
   expect(reloaded.status(), await reloaded.text()).toBe(200);
   expect(await reloaded.json()).toEqual(terminal);
+  expect(browserPosts).toEqual({ start: 1, complete: 1 });
+  // Replay through the API client to exercise the settled command independently of the browser.
   const replay = await page.request.post(`${deliveryPath}/complete`, { data: selectors, headers: { origin: browserOrigin } });
   expect(replay.status(), await replay.text()).toBe(200);
   expect(await replay.json()).toEqual(terminal);
+  expect(browserPosts).toEqual({ start: 1, complete: 1 });
 
   await testInfo.attach("native-parent-delivery-receipts", {
     contentType: "application/json",

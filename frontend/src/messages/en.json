@@ -714,6 +714,7 @@
     "parent": "Delivery for work package {id}",
     "refresh": "Load delivery progress",
     "unavailable": "Delivery is unavailable. Check the approval and try again.",
+    "unconfirmed": "The outcome could not be confirmed. Load delivery progress before you retry.",
     "pending_approval": "Waiting for WBS approval",
     "ready_for_release": "WBS approved",
     "writing": "Writing work packages",
