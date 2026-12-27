@@ -91,8 +91,8 @@ class DecompositionRequestWorkflow:
         self._card_renderer = card_renderer
         self._workflow_policy = DecompositionWorkflowPolicy()
 
-    async def handle_decompose(self, event: Event) -> list[Event]:
-        """Handle a SYNC_TASK_NEEDS_DECOMPOSE event."""
+    def validate_decompose_event(self, event: Event) -> DecomposePayload:
+        """Validate the event payload and its delivery context."""
         payload = DecomposePayload.model_validate(event.payload)
         if payload.company_id is not None and payload.company_id != self._config.company_id:
             raise ValueError("delivery_handoff_company_mismatch")
@@ -110,6 +110,11 @@ class DecompositionRequestWorkflow:
             )
         ):
             raise ValueError("native_intake_handoff_context_invalid")
+        return payload
+
+    async def handle_decompose(self, event: Event) -> list[Event]:
+        """Handle a SYNC_TASK_NEEDS_DECOMPOSE event."""
+        payload = self.validate_decompose_event(event)
         wp_id = WorkPackageId(payload.wp_id)
         project_id = OpenProjectProjectId(payload.project_id)
         subject = payload.subject

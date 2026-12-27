@@ -100,10 +100,8 @@ class DecompositionRecoveryWorkflow:
                 )
             wp = await self._op.get_work_package(wp_id)
             subject = wp.get("subject", "")
-            description_raw = wp.get("description", {})
-            description = (
-                description_raw.get("raw", "") if isinstance(description_raw, dict) else ""
-            )
+            description_data = wp.get("description")
+            description = description_data.get("raw") if description_data is not None else None
             wp_type = wp.get("_links", {}).get("type", {}).get("title", "Feature")
             project_name = wp.get("_links", {}).get("project", {}).get("title", "")
             assignee_name = wp.get("_links", {}).get("assignee", {}).get("title", "")
@@ -116,26 +114,36 @@ class DecompositionRecoveryWorkflow:
                 )
             )
 
-        event = Event.create(
-            event_type=EventTypes.SYNC_TASK_NEEDS_DECOMPOSE,
-            source_agent="pjm-agent",
-            payload={
-                "wp_id": wp_id,
-                "subject": subject,
-                "description": description,
-                "wp_type": wp_type,
-                "project_id": project_id,
-                "project_name": project_name,
-                "assignee": assignee_name,
-                "assignee_id": assignee_id,
-                **{
-                    key: context[key]
-                    for key in ("company_id", "requirement_id", "requirement_hash", "goal_id", "work_item_id")
-                    if key in context
+        try:
+            event = Event.create(
+                event_type=EventTypes.SYNC_TASK_NEEDS_DECOMPOSE,
+                source_agent="pjm-agent",
+                payload={
+                    "wp_id": wp_id,
+                    "subject": subject,
+                    "description": "" if description is None else description,
+                    "wp_type": wp_type,
+                    "project_id": project_id,
+                    "project_name": project_name,
+                    "assignee": assignee_name,
+                    "assignee_id": assignee_id,
+                    **{
+                        key: context[key]
+                        for key in ("company_id", "requirement_id", "requirement_hash", "goal_id", "work_item_id")
+                        if key in context
+                    },
                 },
-            },
-            trace_id=result.get("proposal_trace_id") or context.get("trace_id"),
-        )
+                trace_id=result.get("proposal_trace_id") or context.get("trace_id"),
+            )
+            self._request_workflow.validate_decompose_event(event)
+        except ValueError:
+            return DecompositionRecoveryResult(
+                request_error(
+                    "Decomposition retry data is invalid.",
+                    "decomposition_retry_payload_invalid",
+                    wp_id=wp_id,
+                )
+            )
         async with self._require_decomposition_store().transaction() as decomposition:
             # Serialize the second decision, delete, and requeue for the same row.
             record = await decomposition.get_by_wp_id(wp_id, for_update=True)
