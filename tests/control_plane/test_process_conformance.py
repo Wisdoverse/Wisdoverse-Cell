@@ -282,14 +282,13 @@ Path({str(child_effect_path)!r}).touch()
 
 
 @pytest.mark.parametrize(
-    ("cancel_twice", "cancel_waiter"),
-    [(False, True), (True, True), (True, False)],
-    ids=["single-cancel", "repeat-cancelled-waiter", "repeat-live-waiter"],
+    ("stop", "cancel_waiter"),
+    [("shutdown", True), ("repeat", True), ("repeat", False), ("overflow", False)],
 )
 @pytest.mark.asyncio
 async def test_process_cleanup_waits_for_exit_during_cancellation(
     monkeypatch: pytest.MonkeyPatch,
-    cancel_twice: bool,
+    stop: str,
     cancel_waiter: bool,
 ) -> None:
     waiter_started = asyncio.get_running_loop().create_future()
@@ -298,7 +297,7 @@ async def test_process_cleanup_waits_for_exit_during_cancellation(
     process = Mock(
         returncode=None,
         stdin=Mock(drain=AsyncMock()),
-        stdout=Mock(read=AsyncMock(return_value=b"")),
+        stdout=Mock(read=AsyncMock(return_value=b"x" * 1_000_001 if stop == "overflow" else b"")),
         stderr=Mock(read=AsyncMock(return_value=b"")),
     )
     spawn = AsyncMock(return_value=process)
@@ -320,12 +319,13 @@ async def test_process_cleanup_waits_for_exit_during_cancellation(
     )
     waiter = await asyncio.wait_for(waiter_started, timeout=4)
     assert waiter is not None and waiter is not execution
-    execution.cancel()
+    if stop != "overflow":
+        execution.cancel()
     if cancel_waiter:
         waiter.cancel()
     try:
         await asyncio.wait_for(killed.wait(), timeout=4)
-        if cancel_twice:
+        if stop != "shutdown":
             assert execution.cancel()
     finally:
         release_exit.set()
