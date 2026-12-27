@@ -1254,3 +1254,27 @@ Each combination ran five times with zero, one or three additional cancellations
 Before the fix, all 40 repeated cancellations started workspace removal before the runner observed exit.
 After the fix, all 60 runs observed exit first, including the 20 single-cancellation controls.
 The [input checks](../../tests/control_plane/test_agent_runner_process.py) also cover valid output, invalid output and nonzero exit with a closed input pipe.
+
+## Agent list projection
+
+The [list query](../../agents/requirement_manager/core/webui_queries.py) groups loaded runs and work items by owner once per request.
+For each agent, its group starts empty. Appending a matching row preserves the order of the matching prefix.
+Every other row leaves that group unchanged. Induction gives the same subsequence as the previous filter for every role.
+Unassigned work cannot match a role. The original role order, status filter and three database reads remain unchanged.
+The [route checks](../../tests/unit/test_webui_compat_api.py) cover interleaved owners, empty roles, active work and errors.
+
+The local trial used 500 roles, 200 runs and 500 work items in one synthetic company.
+The zero-role search still loaded the full history. The other requests limited the number of roles.
+Each comparison alternated both implementations in ABBA and BAAB blocks. The second trial reversed the order.
+Across both trials, each cell had 48 observations per implementation. All 768 measured reads and 64 warmups returned matching rows.
+Times are milliseconds. The projection used loaded records. The API used an in-process ASGI client and PostgreSQL.
+
+| Roles | Projection median before / after | API median before / after | API p95 before / after |
+| ---: | ---: | ---: | ---: |
+| 0 | 0.004 / 0.127 | 39.698 / 38.528 | 201.313 / 198.669 |
+| 1 | 0.047 / 0.105 | 42.238 / 41.499 | 210.584 / 205.780 |
+| 100 | 4.592 / 0.432 | 53.068 / 47.273 | 227.967 / 204.738 |
+| 500 | 23.686 / 2.644 | 114.531 / 84.049 | 279.853 / 281.542 |
+
+Grouping adds storage for at most 700 record references. It costs more for zero or one role.
+The 500-role API p95 increased slightly. The shared-host results establish no production latency guarantee.

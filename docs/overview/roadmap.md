@@ -181,6 +181,7 @@ company operations as well as software delivery.
   The homepage checks distinguish an enabled role from an agent with a running task.
   The [agent list and detail](../guides/api-reference.md#agent-runtime-status) preserve active runs when a newer run finishes.
   Each view uses its own bounded history.
+  The [list measurements](../evidence/roadmap-engineering-baseline-2026-12-01.md#agent-list-projection) separate grouping time from API latency.
 - The [isolated real-browser recovery case](../../frontend/e2e/control-plane-real-api.spec.ts)
   creates work that requires approval before each run. The first approved subprocess fails.
   The operator reassigns the work and requests a retry. Execution by the new owner requires a separate approval.
