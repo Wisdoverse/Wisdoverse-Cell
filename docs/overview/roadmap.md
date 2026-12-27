@@ -579,6 +579,9 @@ The [database probe](../guides/operations.md#5-health-checks) checks connectivit
 Each runtime owns its readiness decision.
 Verify recovery after a database outage in the target environment.
 
+The [Dev restore rehearsal](../architecture/evidence/dev-migration-s41.md#native-delivery-and-value-comparison-on-2026-12-26) checks native dispatch evidence and legacy tasks.
+Production backup verification and operator approval remain open.
+
 R0 records target revision, declared SLOs, observed dates, supported adapters,
 secrets/auth configuration, migration ownership, recovery drills and release
 sign-off. Extracted runtimes require at least 14 days and 1,000 matching

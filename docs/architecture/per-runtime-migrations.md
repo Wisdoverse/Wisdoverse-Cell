@@ -68,13 +68,14 @@ to coexist with the legacy global one during the cutover).
 `agents/dev_agent/migrations/` contains a **rehearsal-only** candidate chain.
 It starts at the frozen `20261001_dev_baseline` and adds
 `20261001_dev_qa_handoff` for the project-scoped QA attempt.
+Revision `20261002_dev_native_delivery` adds the child identity and the provider submission checkpoint.
 It accepts only a supplied connection. The shared migration chain remains
 the production schema owner. The candidate uses frozen DDL to check parity
 with the shared chain.
 
 | Owned table | Legacy source | Candidate owner |
 |-------------|---------------|-----------------|
-| `dev_agent_tasks` | `20260504_runtime_tables`, `20261001_dev_qa_handoff` | Dev Agent |
+| `dev_agent_tasks` | `20260504_runtime_tables`, `20261001_dev_qa_handoff`, `20261002_dev_native_delivery` | Dev Agent |
 | `dev_agent_workflow_logs` | `20260504_runtime_tables` | Dev Agent |
 | `dev_agent_event_outbox` | `20260512_dev_event_outbox` | Dev Agent |
 | `alembic_version_dev_agent` | New candidate tracking | Dev Agent |
@@ -127,6 +128,11 @@ The rehearsal verifies:
 - Source input fingerprint stability during verification.
 - Verified schema cleanup and preservation of the legacy version and
   outside-runtime sentinels.
+
+The [restore checks](./evidence/dev-migration-s41.md#native-delivery-and-value-comparison-on-2026-12-26) include a native task and a legacy task.
+Keep the PostgreSQL server and session output settings consistent throughout the rehearsal.
+The runner compares whole rows in PostgreSQL text format, ordered by primary key.
+It keeps these rows out of the report.
 
 **Inherited-schema rollback uses `stamp base`, never `downgrade base`.**
 The latter drops Dev tables and belongs only to the empty-schema rehearsal.

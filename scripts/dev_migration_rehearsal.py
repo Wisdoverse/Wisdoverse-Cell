@@ -75,10 +75,12 @@ def candidate_config(
 def snapshot(connection: Connection) -> dict[str, Any]:
     """Internal synthetic-only comparison, never included in public evidence."""
     inspector = inspect(connection)
+    # PostgreSQL composite text preserves distinctions that Python decoding loses.
+    projection = "CAST(probe AS TEXT)" if connection.dialect.name == "postgresql" else "*"
     return {
         table: connection.execute(
             text(
-                f"SELECT * FROM {table} ORDER BY "
+                f"SELECT {projection} FROM {table} AS probe ORDER BY "
                 + ", ".join(inspector.get_pk_constraint(table)["constrained_columns"])
             )
         ).all()
@@ -130,15 +132,48 @@ def inherited_fixture(connection: Connection) -> None:
         text("CREATE TABLE other_runtime_records (id INTEGER PRIMARY KEY, state VARCHAR(32))")
     )
     connection.execute(text("INSERT INTO other_runtime_records VALUES (1, 'untouched')"))
+    workflow_id = "rehearsal_fixture"
     connection.execute(
-        text("""INSERT INTO dev_agent_tasks (id, wp_id, status, gitlab_project_id, mr_iid, qa_handoff)
-        VALUES ('task_probe', 1, 'reviewing', 42, 7, '{"workflow_id":"rehearsal_fixture"}')""")
+        text("""INSERT INTO dev_agent_tasks
+        (id, wp_id, status, gitlab_project_id, mr_iid, qa_handoff, workflow_id, retry_count,
+         native_child, native_dispatch)
+        VALUES ('task_probe', 1, 'reviewing', 42, 7, :qa_handoff, :workflow_id, 0,
+                :native_child, :native_dispatch)"""),
+        {
+            "qa_handoff": json.dumps({"workflow_id": workflow_id}),
+            "workflow_id": workflow_id,
+            "native_child": json.dumps({
+                "company_id": "cmp_rehearsal",
+                "requirement_id": "req_rehearsal",
+                "requirement_hash": "a" * 64,
+                "goal_id": "goal_rehearsal",
+                "work_item_id": "work_rehearsal",
+                "handoff_event_id": "evt_" + "0" * 26,
+                "native_intake": {
+                    "control_plane_run_id": "run_rehearsal_intake",
+                    "native_request_hash": "b" * 64,
+                },
+                "project_id": 9,
+                "wbs_approval_id": "apr_rehearsal_wbs",
+                "delivery_run_id": "run_rehearsal_delivery",
+                "dev_handoff_event_id": "evt_" + "1" * 26,
+                "parent_wp_id": 41,
+                "child_wp_id": 1,
+            }),
+            "native_dispatch": json.dumps({
+                "attempt": 0,
+                "plan_hash": "c" * 64,
+                "phase": "started",
+                "workflow_id": workflow_id,
+            }),
+        },
     )
     if connection.scalar(text(
         """SELECT COUNT(*) FROM dev_agent_tasks WHERE id = 'legacy_task'
-        AND gitlab_project_id IS NULL AND qa_handoff IS NULL"""
+        AND gitlab_project_id IS NULL AND qa_handoff IS NULL
+        AND native_child IS NULL AND native_dispatch IS NULL"""
     )) != 1:
-        raise RuntimeError("Shared QA handoff migration changed a legacy task")
+        raise RuntimeError("Shared Dev migrations changed a legacy task")
     connection.execute(
         text(
             "INSERT INTO dev_agent_workflow_logs (id, task_id, workflow_json) VALUES ('log_probe', 'task_probe', '{}')"
