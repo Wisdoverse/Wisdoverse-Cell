@@ -93,8 +93,8 @@ The test column includes fixtures.
 
 | Revision | Implementation | Tests | Documentation | Locks | Generated | Other | All text |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `984d3ba` | 156,062 | 133,210 | 39,243 | 19,133 | 337 | 15,361 | 363,346 |
-| `984d3ba` with the private component removal | 155,103 | 133,210 | 39,243 | 18,982 | 337 | 15,358 | 362,233 |
+| `c98e0985` | 160,808 | 147,429 | 41,291 | 19,134 | 337 | 15,568 | 384,567 |
+| `c98e0985` with the private component removal | 159,849 | 147,429 | 41,291 | 18,983 | 337 | 15,565 | 383,454 |
 
 The frontend had no callers for the command palette, form adapter or switch.
 Removing those modules and unused component exports saved 959 implementation lines.
@@ -102,7 +102,7 @@ The package manifest also dropped `cmdk`, `react-hook-form` and `@hookform/resol
 The lock file preserved every retained package version.
 
 This comparison isolates the deletion from concurrent work.
-It leaves 80,772 implementation lines above the original target.
+It leaves 85,518 implementation lines above the original target.
 The count measures source size only.
 
 ## Invariant seed and current evidence
