@@ -1,6 +1,7 @@
 """SQLAlchemy adapter for control-plane agent run persistence."""
 from __future__ import annotations
 
+from datetime import UTC
 from enum import Enum
 from typing import Any
 
@@ -86,29 +87,39 @@ class SqlAlchemyControlPlaneAgentRunStore(ControlPlaneAgentRunStore):
         input_tokens: int | None = None,
         output_tokens: int | None = None,
     ) -> AgentRun | None:
-        row = await self._get_agent_run_row(run_id)
+        status_value = status.value if isinstance(status, Enum) else status
+        optional_values: dict[str, Any] = {
+            "error_category": error_category,
+            "error_message": error_message,
+            "last_successful_step": last_successful_step,
+            "output_events": output_events,
+            "cost_usd": cost_usd,
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+        }
+        values = {name: value for name, value in optional_values.items() if value is not None}
+        if status_value in {s.value for s in AGENT_RUN_TERMINAL_STATUSES}:
+            values["completed_at"] = now_utc()
+
+        # Preserve pending edits before RETURNING refreshes the identity map.
+        await self._session.flush()
+        row = await self._session.scalar(
+            update(AgentRunTable)
+            .where(AgentRunTable.run_id == run_id)
+            .values(status=status_value, **values)
+            .returning(AgentRunTable)
+            .execution_options(populate_existing=True)
+        )
         if row is None:
             return None
-        status_value = status.value if isinstance(status, Enum) else status
-        row.status = status_value
-        if status_value in {s.value for s in AGENT_RUN_TERMINAL_STATUSES}:
-            row.completed_at = now_utc()
-        if error_category is not None:
-            row.error_category = error_category
-        if error_message is not None:
-            row.error_message = error_message
-        if last_successful_step is not None:
-            row.last_successful_step = last_successful_step
-        if output_events is not None:
-            row.output_events = output_events
-        if cost_usd is not None:
-            row.cost_usd = cost_usd
-        if input_tokens is not None:
-            row.input_tokens = input_tokens
-        if output_tokens is not None:
-            row.output_tokens = output_tokens
-        await self._session.flush()
-        return agent_run_record(row)
+        run = agent_run_record(row)
+        # SQLite returns the new UTC completion timestamp without timezone information.
+        completed_at = run.completed_at
+        if "completed_at" in values and completed_at is not None:
+            run.completed_at = (
+                completed_at.replace(tzinfo=UTC) if completed_at.tzinfo is None else completed_at.astimezone(UTC)
+            )
+        return run
 
     async def add_agent_run_usage(
         self,
