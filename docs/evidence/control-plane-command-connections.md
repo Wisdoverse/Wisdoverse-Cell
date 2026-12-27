@@ -847,6 +847,8 @@ A corrected retry with the same key returned the earlier audit and never staged 
 
 The [audit adapter](../../shared/control_plane/audit_event_store.py) now prepares the receipt before adding the audit.
 Both rows flush together. The caller still owns the transaction.
+The [concurrent command test](../../tests/control_plane/test_work_item_use_cases.py) checks the full expected snapshot at that flush.
+It then forces a database error and checks rollback and retry after the competing writer commits or rolls back.
 [Regression tests](../../tests/control_plane/test_audit_event_store.py) change the target ID, target type or action.
 They commit after rejection, retry twice and check the receipt link.
 A fourth case checks rollback with autoflush disabled.

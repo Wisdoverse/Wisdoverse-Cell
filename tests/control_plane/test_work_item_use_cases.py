@@ -92,7 +92,7 @@ def _assert_append(before, after, work, actor, action, detail, *, expect_event=F
         assert outbox == prior_outbox
 
 
-def _assert_update(before, after, prior, expected, actor, *, audit_only=False, **command):
+def _assert_update(before, after, prior, expected, actor, **command):
     _assert_work_record(after[0], expected)
     detail = {
         "status": expected.status,
@@ -109,9 +109,8 @@ def _assert_update(before, after, prior, expected, actor, *, audit_only=False, *
             from_status=prior.status,
             to_status=expected.status,
         )
-    expect_event = transitioned and not audit_only
     _assert_append(
-        before, after, expected, actor, "work_item.updated", detail, expect_event=expect_event
+        before, after, expected, actor, "work_item.updated", detail, expect_event=transitioned
     )
 
 
@@ -255,7 +254,7 @@ async def _exercise_command(factory, monkeypatch, writer_commits, operation, bod
         command = {"command": operation, "reason": body["reason"]} if "reason" in body else {}
         command_pid = asyncio.get_running_loop().create_future()
 
-        async def assert_update(session, *, audit_only=False):
+        async def assert_update(session):
             snapshot = await _snapshot(session, original)
             _assert_update(
                 baseline,
@@ -263,7 +262,6 @@ async def _exercise_command(factory, monkeypatch, writer_commits, operation, bod
                 prior,
                 expected,
                 "development:board",
-                audit_only=audit_only,
                 **command,
             )
             return snapshot
@@ -289,7 +287,7 @@ async def _exercise_command(factory, monkeypatch, writer_commits, operation, bod
                             )
                             await flush(objects)
                             if appends_audit:
-                                await assert_update(session, audit_only=True)
+                                await assert_update(session)
                                 await session.execute(text("SELECT 1 / 0"))
 
                         inject.setattr(session, "flush", flush_then_fail)
