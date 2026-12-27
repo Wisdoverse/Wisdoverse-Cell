@@ -124,6 +124,26 @@ describe("ExecutionRecoveryPanel", () => {
     expect(screen.getByText(/recoveryCompleted/)).toBeVisible();
   });
 
+  it.each(["denied", "unmatched receipt"])("requires a fresh confirmation after %s", async (failure) => {
+    if (failure === "denied") {
+      api.recoverAbandonedExecution.mockRejectedValueOnce(new ApiClientError(403, "private detail"));
+    } else {
+      api.recoverAbandonedExecution.mockResolvedValueOnce({ run_id: "another-run", state: "failed", handoff: "operator_reviewed_retry" });
+    }
+    render(<ExecutionRecoveryPanel {...props} />);
+    fireEvent.click(button("viewRecovery"));
+    fireEvent.click(button("reviewRun"));
+    fireEvent.change(reason(), { target: { value: "receiver checked" } });
+    fireEvent.click(reviewed());
+    fireEvent.click(button("recover"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("recoveryFailed");
+    expect(screen.queryByText(/private detail|recoveryCompleted/)).not.toBeInTheDocument();
+    expect(reviewed()).not.toBeChecked();
+    expect(button("recover")).toBeDisabled();
+    expect(api.recoverAbandonedExecution).toHaveBeenCalledOnce();
+    expect(props.onRefresh).not.toHaveBeenCalled();
+  });
+
   it("clears the draft on selection changes and when the new selection loses eligibility", () => {
     const second = { ...lease, run_id: "expired-run-2" };
     useUnresolvedExecutions.mockReturnValue({ data: { ...page, items: [lease, second] }, mutate });
