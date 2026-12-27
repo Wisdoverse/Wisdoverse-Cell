@@ -404,6 +404,37 @@ async def test_release_rejects_low_sample_ineligible_and_non_l1_evidence(
         await store.prepare(**kwargs)
 
 
+@pytest.mark.asyncio
+async def test_live_release_does_not_revive_stored_ineligible_report(
+    db_session: AsyncSession,
+    release_client: httpx.AsyncClient,
+    release_gateway: tuple[AsyncMock, AsyncMock],
+) -> None:
+    report_id = await _seed_release(db_session)
+    report = await db_session.get(EvolutionEvaluationReportTable, report_id)
+    assert report is not None and report.comparison_report["eligible"] is True
+    await db_session.execute(
+        update(EvolutionEvaluationReportTable)
+        .where(EvolutionEvaluationReportTable.evaluation_report_id == report_id)
+        .values(comparison_report={**report.comparison_report, "eligible": False})
+    )
+    store = SqlAlchemyEvolutionDeploymentStore(db_session)
+    shadow = await store.prepare(**_release_kwargs(report_id))
+    await store.acknowledge(
+        shadow, {"deployment_id": shadow.deployment_id, "state": "shadow"}, actor_id="operator"
+    )
+    await db_session.commit()
+
+    # Promotion from shadow also checks precedence over transition validation.
+    for action in ("canary", "promote"):
+        response = await release_client.post("release", json=_release_body(report_id, action))
+        assert response.status_code == 403, response.json()
+        assert response.json()["detail"] == "evaluation_release_gates_failed"
+    lookup, apply = release_gateway
+    lookup.assert_not_awaited()
+    apply.assert_not_awaited()
+
+
 @pytest.mark.parametrize("arm", ["baseline", "candidate"])
 @pytest.mark.asyncio
 async def test_live_release_rejects_invalid_legacy_evidence(

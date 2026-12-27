@@ -445,6 +445,7 @@ The endpoint returns HTTP 422 before storage if a batch total cannot fit in a fi
 Canary and promotion require both an eligible stored report and a successful comparison under its original policy.
 The service checks both batches before dispatch, including retries.
 Invalid evidence returns HTTP 403 with `evaluation_release_gates_failed`.
+After the frozen configuration matches, this check precedes deployment state validation.
 Review the [release recovery procedure](../runbooks/product-governance.md#evolution-and-audit-evidence) before replacing a pending command.
 
 ### Governed skill execution
