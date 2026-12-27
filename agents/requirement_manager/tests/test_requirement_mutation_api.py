@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from agents.requirement_manager.api import feedback as feedback_api
 from agents.requirement_manager.api.dependencies import get_requirement_feedback_use_case
@@ -15,7 +16,12 @@ from agents.requirement_manager.api.schemas import (
     DeleteRequirementRequest,
     RequirementUpdateRequest,
 )
-from agents.requirement_manager.core.feedback_use_cases import BatchOperationSummary
+from agents.requirement_manager.core.feedback_use_cases import (
+    BatchOperationSummary,
+    RequirementFeedbackUseCase,
+)
+from agents.requirement_manager.db.unit_of_work import SqlAlchemyRequirementUnitOfWorkFactory
+from agents.requirement_manager.models import Base, OpenQuestion, Requirement
 
 
 def _requirement():
@@ -104,3 +110,57 @@ async def test_batch_confirm_route_forwards_exact_actor_without_logging_it():
         confirmed_by=actor,
     )
     assert actor not in str(logger.mock_calls)
+
+
+@pytest.mark.asyncio
+async def test_list_open_questions_serializes_rows_after_unit_of_work_exit():
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    feedback = RequirementFeedbackUseCase(
+        mutation_workflow=AsyncMock(),
+        side_effects=AsyncMock(),
+        uow_factory=SqlAlchemyRequirementUnitOfWorkFactory(MagicMock(async_session=sessions)),
+    )
+    app = FastAPI()
+    app.include_router(feedback_api.router)
+    app.dependency_overrides[get_requirement_feedback_use_case] = lambda: feedback
+
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            empty = await client.get("/api/v1/questions/open")
+            assert empty.status_code == 200
+            assert empty.json() == []
+
+            async with sessions.begin() as session:
+                session.add(Requirement(id="req_1", title="Export", description="Export data"))
+                for day, status in [(3, "open"), (2, "answered"), (1, "open")]:
+                    session.add(OpenQuestion(
+                        id=f"q_{day}",
+                        requirement_id="req_1",
+                        question=f"Question {day}",
+                        context="Export filters" if day == 1 else None,
+                        status=status,
+                        answer="UTC" if status == "answered" else None,
+                        created_at=datetime(2026, 12, day, tzinfo=UTC),
+                    ))
+
+            response = await client.get("/api/v1/questions/open")
+    finally:
+        await engine.dispose()
+
+    assert response.status_code == 200
+    assert response.json() == [
+        {
+            "id": f"q_{day}",
+            "question": f"Question {day}",
+            "context": "Export filters" if day == 1 else None,
+            "status": "open",
+            "answer": None,
+            "answered_by": None,
+            "created_at": f"2026-12-0{day}T00:00:00",
+        }
+        for day in (1, 3)
+    ]
