@@ -539,6 +539,7 @@ They retain receiver reconciliation and rollback. Live quality and cost measurem
 
 The [operator panel](../../frontend/src/features/evolution-operations/ui/evolution-evaluation-release-panel.tsx) shows earlier reports and both skill versions.
 A frozen release uses its linked evaluation even when a newer report exists.
+The [rollback test](../../tests/integration/test_evolution_loop_acceptance.py) reopens the proposal after promotion and uses its recorded inputs for rollback.
 The panel blocks release commands if that report is missing.
 The [operator procedure](../runbooks/product-governance.md#evolution-and-audit-evidence) covers review and recovery.
 

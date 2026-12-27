@@ -750,6 +750,9 @@ An earlier rejection remains binding even when a new comparison would pass.
 Select an evaluation report in the proposal panel.
 Check the full report ID and both skill versions below the selector.
 The panel selects the linked report when the proposal records a frozen release.
+Each new acknowledgement stores the skill ID, agent ID, both versions and both configuration hashes on the proposal.
+Reload the proposal to restore these inputs from the acknowledged command.
+For older acknowledgements with missing fields, enter the original values from the approved release record.
 Other reports remain available for inspection.
 If the linked report is missing, verify the original proposal and its evidence before proceeding.
 Reconcile an uncertain release on the original proposal before requesting a rollback.
