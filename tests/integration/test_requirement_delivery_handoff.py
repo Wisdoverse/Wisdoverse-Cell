@@ -1731,6 +1731,7 @@ async def test_legacy_handoff_replay_preserves_operator_rejection(monkeypatch, w
     pytest.param("Task", "decompose-error", id="task-decompose-error"),
     pytest.param("Task", "detailed", id="task-already-detailed"),
     pytest.param("Feature", "database-error", id="replacement-database-error"),
+    pytest.param("Task", "database-error", id="task-replacement-database-error"),
 ])
 async def test_postgres_pjm_manual_retry_preserves_rejection(monkeypatch, wp_type, outcome):
     provider = FastAPI()
@@ -1779,21 +1780,37 @@ async def test_postgres_pjm_manual_retry_preserves_rejection(monkeypatch, wp_typ
                 and event.payload.get("status") != "pending"
                 for event in emitted
             )
-        planner.assert_awaited_once()
+            planner.assert_awaited_once()
         retained = await _assert_no_legacy_dev(sessions, bus)
-        assert retained.decompose_result == expected_result
+        retained_result = dict(retained.decompose_result)
+        if outcome == "database-error":
+            retained_result.pop("retry_proposal", None)
+        assert retained_result == expected_result
         for field in DecompositionRecord.__table__.columns.keys():
             if field not in {"decompose_result", "updated_at"}:
                 assert getattr(retained, field) == getattr(before, field), field
         assert delivery.creates == []
 
+        prior_pending_id = None
         if outcome == "database-error":
+            review = await pm.get(_PJM_REVIEW_URL)
+            assert review.status_code == 200 and review.json()["status"] == "rejected", review.text
+            assert {
+                key: value for key, value in review.json()["decompose_result"].items()
+                if key != "retry_event_id"
+            } == before.decompose_result
             async with sessions.begin() as session:
+                pending_ids = await session.scalars(select(ApprovalRequestTable.approval_id).where(
+                    ApprovalRequestTable.status == "pending",
+                ))
+                prior_pending_id = pending_ids.one_or_none()
                 await session.execute(text(
                     "ALTER TABLE pjm_agent_decomposition_records "
                     "DROP CONSTRAINT synthetic_retry_replacement"
                 ))
-            resumed = requeued
+            assert await bus.publish(requeued)
+            resumed = await _next_delivery_event(bus, handoff.event_type, pjm.agent_id)
+            assert resumed == requeued
         else:
             assert await bus.publish(requeued)
             replay = await _next_delivery_event(bus, handoff.event_type, pjm.agent_id)
@@ -1822,13 +1839,32 @@ async def test_postgres_pjm_manual_retry_preserves_rejection(monkeypatch, wp_typ
             resumed = await _next_delivery_event(bus, handoff.event_type, pjm.agent_id)
             assert resumed.event_id not in {handoff.event_id, requeued.event_id}
 
-        await pjm.handle_event(resumed)
-        assert planner.await_count == 2
+        emitted = await pjm.handle_event(resumed)
+        assert all(event.event_type != EventTypes.PM_TASKS_READY_FOR_DEV for event in emitted)
+        if outcome != "database-error":
+            assert planner.await_count == 2
         fresh = await _pjm_proposal(pm, _PJM_REVIEW_URL)
         assert fresh["proposal_id"] != proposal["proposal_id"]
         pending = await _assert_no_legacy_dev(sessions, bus)
         assert pending.status == "pending"
-        assert "retry_event_id" not in pending.decompose_result
+        assert pending.decompose_result.keys().isdisjoint({"retry_event_id", "retry_proposal"})
+        approval_id = pending.decompose_result["control_plane_approval_id"]
+        assert approval_id != proposal["control_plane_approval_id"]
+        assert fresh["control_plane_approval_id"] == approval_id
+        async with sessions() as session:
+            approvals = await session.scalars(select(ApprovalRequestTable))
+            assert {
+                row.approval_id: (row.status, row.resolved_by, row.affected_resources)
+                for row in approvals
+            } == {
+                proposal["control_plane_approval_id"]: (
+                    "rejected", _PJM_REVIEWER, proposal["proposal_resources"],
+                ),
+                approval_id: ("pending", None, pending.decompose_result["proposal_resources"]),
+            }
+        if prior_pending_id is not None:
+            assert approval_id == prior_pending_id
+            planner.assert_awaited_once()
         assert delivery.creates == []
 
 
@@ -1862,6 +1898,8 @@ async def test_postgres_delayed_sync_during_reserved_retry_commit(monkeypatch, w
                 pending = await tx._session.scalar(select(DecompositionRecord).where(
                     DecompositionRecord.wp_id == handoff.payload["wp_id"],
                 ))
+                if pending.status == "rejected" and "retry_proposal" in pending.decompose_result:
+                    return await commit(tx)
                 assert pending.status == "pending"
                 assert pending.decompose_result["proposal_id"] != rejected["proposal_id"]
                 paused.set_result(await tx._session.scalar(text("SELECT pg_backend_pid()")))
