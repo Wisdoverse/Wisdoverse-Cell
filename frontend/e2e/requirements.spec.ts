@@ -65,6 +65,107 @@ test("applies and clears the requirement status from a localized link", async ({
   }
 });
 
+for (const action of ["Confirm", "Reject"] as const) {
+  test(`submits one reviewed batch ${action.toLowerCase()} and refreshes the list`, async ({ page }) => {
+    const listPath = "/api/v1/requirements";
+    const batchPath = `${listPath}/batch/${action.toLowerCase()}`;
+    const outcome = action === "Confirm" ? "Confirmed" : "Rejected";
+    const reason = "Outside the release scope";
+    const requirements = ["Review rollout", "Review alerts", "Review billing"].map((title, index) => ({
+      id: `req_batch_${index + 1}`,
+      title,
+      description: "",
+      source_quote: null,
+      status: "pending",
+      priority: "medium",
+      category: "UI",
+      source_meeting_ids: [],
+      confirmed_by: null,
+      confirmed_at: null,
+      open_questions: [],
+      history: [],
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    }));
+    const selected = requirements.slice(0, 2);
+    const requirementIds = selected.map(({ id }) => id);
+    const writes: { method: string; path: string; body: unknown }[] = [];
+    let decided = false;
+    await page.route(/\/api\/v1\/requirements(?:[/?]|$)/, (route) => {
+      const request = route.request();
+      const path = new URL(request.url()).pathname;
+      const method = request.method();
+      if (method === "GET" && path === listPath) {
+        const items = requirements.map((item) => decided && requirementIds.includes(item.id)
+          ? { ...item, status: outcome.toLowerCase() }
+          : item);
+        return route.fulfill({ json: { items, total: items.length, page: 1, page_size: 20 } });
+      }
+      if (method !== "GET") writes.push({ method, path, body: request.postDataJSON() });
+      if (method !== "POST" || path !== batchPath) return route.abort();
+
+      decided = true;
+      return route.fulfill({ json: {
+        total: requirementIds.length,
+        succeeded: requirementIds.length,
+        failed: 0,
+        results: requirementIds.map((id) => ({ requirement_id: id, success: true, error: null })),
+      } });
+    });
+    const pagePath = "/en/requirements";
+    await loginAsAdmin(page, pagePath);
+
+    const table = page.getByRole("table");
+    const choices = selected.map(({ title }) => table.getByRole("checkbox", { name: `Select ${title}`, exact: true }));
+    for (const choice of choices) {
+      await choice.click();
+      await expect(page).toHaveURL(pagePath);
+      await expect(choice).toBeChecked();
+    }
+
+    const opener = page.getByRole("button", { name: `Batch ${action}`, exact: true });
+    const dialog = page.getByRole("dialog", { name: `Batch ${action}` });
+    const reasonInput = dialog.getByPlaceholder("Enter rejection reason...");
+    await opener.click();
+    await expect(dialog).toBeVisible();
+    expect(writes).toEqual([]);
+
+    if (action === "Reject") {
+      await reasonInput.fill("Discard this draft");
+      await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+      await expect(dialog).toBeHidden();
+
+      const search = page.getByRole("textbox", { name: "Search current view...", exact: true });
+      await search.fill(selected[0].title);
+      await expect(choices[1]).toHaveCount(0);
+      await expect(choices[0]).not.toBeChecked();
+      await expect(opener).toBeHidden();
+      await search.clear();
+      for (const choice of choices) {
+        await expect(choice).not.toBeChecked();
+        await choice.click();
+      }
+      await opener.click();
+      await expect(reasonInput).toHaveValue("");
+      await reasonInput.fill(`  ${reason}  `);
+    }
+
+    expect(writes).toEqual([]);
+    await dialog.getByRole("button", { name: action, exact: true }).click();
+    for (const { title } of selected) {
+      const row = table.getByRole("row").filter({ has: page.getByText(title, { exact: true }) });
+      await expect(row.getByText(outcome, { exact: true })).toBeVisible();
+    }
+    expect(writes).toEqual([{
+      method: "POST",
+      path: batchPath,
+      body: action === "Confirm"
+        ? { requirement_ids: requirementIds, confirmed_by: "user" }
+        : { requirement_ids: requirementIds, rejected_by: "user", reason },
+    }]);
+  });
+}
+
 test("submits a human answer and refreshes the open questions", async ({ page }) => {
   const question = {
     id: "question-1",
