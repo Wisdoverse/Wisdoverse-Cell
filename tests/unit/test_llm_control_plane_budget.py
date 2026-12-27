@@ -3,6 +3,7 @@
 from dataclasses import replace
 from datetime import UTC, datetime
 from functools import partial
+from math import nextafter
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, MagicMock, create_autospec
 
@@ -193,42 +194,53 @@ def retry_request(request, gateway):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("at_cap", [False, True], ids=["above-cap", "at-cap"])
+@pytest.mark.parametrize("at_cap", [False, True], ids=["below-cap", "at-cap"])
 async def test_unbound_create_messages_checks_fallback_model_cost(
     gateway, monkeypatch, retry_provider, retry_metering, metering, at_cap
 ):
     redis, fallback_total = retry_metering
+    reserve, record = metering
     settings = llm_gateway_module.settings
-    messages = [{"role": "user", "content": "hello"}]
     requested_model = "claude-3-haiku-20240307"
-    input_tokens = gateway._estimate_payload_tokens({"system": [], "messages": messages, "tools": []})
-    requested_cost = gateway.estimate_cost(input_tokens, 4096, requested_model)
-    fallback_cost = gateway.estimate_cost(input_tokens, 4096, _FALLBACK_MODEL)
-    assert requested_cost < fallback_cost
-    cap = fallback_cost if at_cap else (requested_cost + fallback_cost) / 2
-    new_cap = requested_cost if at_cap else fallback_cost
+    max_tokens = 512
+    # The serialized hello request estimates 19 input tokens at $1 per million.
+    fallback_cost = 19 / 1_000_000 + (max_tokens / 1_000_000) * 5
+    requested_cost = fallback_cost / 4
+    cap = fallback_cost if at_cap else nextafter(fallback_cost, 0)
     monkeypatch.setattr(settings, "llm_per_request_cost_cap_usd", cap)
     response = _mock_response()
 
+    async def loosen_cap(_key):
+        monkeypatch.setattr(settings, "llm_per_request_cost_cap_usd", fallback_cost)
+        return "0.0"
+
     async def overload_requested_model(*, model, **kwargs):
+        assert reserve.await_count == retry_provider.await_count
+        if at_cap and retry_provider.await_count == 2:
+            monkeypatch.setattr(settings, "llm_per_request_cost_cap_usd", requested_cost)
         if model == requested_model:
-            # The request keeps its cap when the setting changes during retries.
-            monkeypatch.setattr(settings, "llm_per_request_cost_cap_usd", new_cap)
             raise ProviderOverloaded("provider busy")
         return response
 
+    if not at_cap:
+        redis.get.side_effect = loosen_cap
     retry_provider.side_effect = overload_requested_model
-    invoke = partial(gateway.create_messages, agent_id="agent-a", model=requested_model, messages=messages)
-    attempts = [requested_model] * 3
-    reserve, record_usage = metering
+    invoke = partial(
+        gateway.create_messages,
+        agent_id="agent-a",
+        model=requested_model,
+        max_tokens=max_tokens,
+        messages=[{"role": "user", "content": "hello"}],
+    )
+    attempts = [(requested_model, requested_cost)] * 3
     if at_cap:
         assert await invoke() is response
-        attempts.append(_FALLBACK_MODEL)
-        cost = gateway.estimate_cost(120, 40, _FALLBACK_MODEL)
-        record_usage.assert_awaited_once()
-        usage = record_usage.await_args.kwargs
-        assert usage["hold"] is None
-        assert usage["cost_usd"] == cost
+        attempts.append((_FALLBACK_MODEL, fallback_cost))
+        cost = (120 + 40 * 5) / 1_000_000
+        record.assert_awaited_once_with(
+            reserve.await_args.args[0], hold=None, cost_usd=cost, input_tokens=120, output_tokens=40,
+            publish=llm_gateway_module.publish_budget_usage_recorded,
+        )
         redis.incrbyfloat.assert_awaited_once_with(ANY, cost)
         fallback_total.labels.assert_called_once_with(
             from_model=requested_model, to_model=_FALLBACK_MODEL
@@ -237,13 +249,97 @@ async def test_unbound_create_messages_checks_fallback_model_cost(
     else:
         with pytest.raises(ValueError, match=f"estimated_cost_exceeds_cap: .*model={_FALLBACK_MODEL}"):
             await invoke()
-        record_usage.assert_not_awaited()
+        record.assert_not_awaited()
         redis.incrbyfloat.assert_not_awaited()
         fallback_total.labels.assert_not_called()
         assert gateway.get_usage_today("agent-a") == {}
 
-    assert [attempt.kwargs["model"] for attempt in retry_provider.await_args_list] == attempts
-    assert [attempt.kwargs["model"] for attempt in reserve.await_args_list] == attempts
+    assert [call.kwargs["model"] for call in retry_provider.await_args_list] == [
+        model for model, _ in attempts
+    ]
+    assert all(not call.kwargs.get("_budget_bound") for call in retry_provider.await_args_list)
+    assert [
+        (call.kwargs["model"], call.kwargs["estimated_cost_usd"]) for call in reserve.await_args_list
+    ] == attempts
+    assert all(call.kwargs["required_budget_id"] is None for call in reserve.await_args_list)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("overloads", "first_hold", "terminal_error"),
+    [
+        pytest.param(0, 1, None, id="success-after-0"),
+        pytest.param(1, 1, None, id="success-after-1"),
+        pytest.param(2, 1, None, id="success-after-2"),
+        pytest.param(0, 1, BudgetExceededError, id="denied-after-0"),
+        pytest.param(1, 1, BudgetExceededError, id="denied-after-1"),
+        pytest.param(2, 1, BudgetExceededError, id="denied-after-2"),
+        pytest.param(3, 1, ProviderOverloaded, id="exhausted-bound-first"),
+        pytest.param(3, 2, ProviderOverloaded, id="exhausted-bound-on-retry"),
+    ],
+)
+async def test_create_messages_budget_retry_traces_558(
+    gateway, monkeypatch, retry_provider, retry_metering, metering, overloads, first_hold, terminal_error
+):
+    redis, fallback_total = retry_metering
+    reserve, record = metering
+    monkeypatch.setattr(llm_gateway_module.settings, "llm_per_request_cost_cap_usd", 1.0)
+    response = _mock_response()
+    overload = ProviderOverloaded("provider busy")
+    denial = BudgetExceededError("budget_exceeded")
+    retry_provider.side_effect = [overload] * overloads + [response]
+    holds = []
+
+    async def reserve_attempt(owner, **kwargs):
+        attempt = reserve.await_count
+        assert retry_provider.await_count == attempt - 1
+        if terminal_error is BudgetExceededError and attempt > overloads:
+            raise denial
+        if attempt < first_hold:
+            return None
+        hold = _hold(owner, attempt_id=f"attempt-{attempt}", **kwargs)
+        holds.append(hold)
+        return hold
+
+    reserve.side_effect = reserve_attempt
+    invoke = partial(
+        gateway.create_messages,
+        agent_id="agent-a",
+        model=_PRIMARY_MODEL,
+        max_tokens=512,
+        messages=[{"role": "user", "content": "hello"}],
+    )
+    if terminal_error is None:
+        assert await invoke() is response
+        cost = (120 * 3 + 40 * 15) / 1_000_000
+        record.assert_awaited_once_with(
+            reserve.await_args.args[0], hold=holds[-1], cost_usd=pytest.approx(cost),
+            input_tokens=120, output_tokens=40, publish=llm_gateway_module.publish_budget_usage_recorded,
+        )
+        redis.incrbyfloat.assert_awaited_once_with(ANY, pytest.approx(cost))
+    else:
+        with pytest.raises(terminal_error) as error:
+            await invoke()
+        assert error.value is (denial if terminal_error is BudgetExceededError else overload)
+        record.assert_not_awaited()
+        redis.incrbyfloat.assert_not_awaited()
+        assert gateway.get_usage_today("agent-a") == {}
+
+    dispatches = overloads + (terminal_error is None)
+    reservations = dispatches + (terminal_error is BudgetExceededError)
+    assert [call.kwargs["model"] for call in retry_provider.await_args_list] == [_PRIMARY_MODEL] * dispatches
+    assert [bool(call.kwargs.get("_budget_bound")) for call in retry_provider.await_args_list] == [
+        attempt >= first_hold for attempt in range(1, dispatches + 1)
+    ]
+    assert [call.kwargs["model"] for call in reserve.await_args_list] == [_PRIMARY_MODEL] * reservations
+    estimate = (19 * 3 + 512 * 15) / 1_000_000
+    assert [call.kwargs["estimated_cost_usd"] for call in reserve.await_args_list] == pytest.approx(
+        [estimate] * reservations
+    )
+    assert [call.kwargs["required_budget_id"] for call in reserve.await_args_list] == [
+        "bud_test" if attempt > first_hold else None for attempt in range(1, reservations + 1)
+    ]
+    fallback_total.labels.assert_not_called()
 
 
 @pytest.mark.asyncio
