@@ -682,7 +682,15 @@ async def test_retry_decompose_requeues_legacy_recoverable_records(
     record = _decomposition_record(status)
     if context:
         record.decompose_result["delivery_context"] = context
-    repo.get_by_wp_id = AsyncMock(side_effect=[record, record, None])
+    original_result = dict(record.decompose_result)
+    repo.get_by_wp_id = AsyncMock(return_value=record)
+
+    async def update_status(_wp_id, new_status, *, decompose_result=None):
+        record.status = new_status
+        record.decompose_result = decompose_result
+        return True
+
+    repo.update_status = AsyncMock(side_effect=update_status)
     repo.delete_by_wp_id = AsyncMock(return_value=True)
     orchestrator._decomposition_store = _decomposition_store(repo)
 
@@ -692,16 +700,24 @@ async def test_retry_decompose_requeues_legacy_recoverable_records(
         assert result["error"]
         assert result["error_code"]
         op_client.get_work_package.assert_awaited_once_with(123)
+        assert record.status == status
+        assert record.decompose_result == original_result
         repo.delete_by_wp_id.assert_not_awaited()
         repo.stage_event.assert_not_awaited()
+        repo.update_status.assert_not_awaited()
         repo.commit.assert_not_awaited()
         event_publisher.publish.assert_not_awaited()
         return
 
     assert result == {"status": "retrying", "wp_id": 123}
-    assert (await orchestrator.retry_decompose(123))["error_code"] == "pm.decomposition_not_found"
+    duplicate = await orchestrator.retry_decompose(123)
+    assert duplicate["error_code"] == "decomposition_retry_pending"
     op_client.get_work_package.assert_awaited_once_with(123)
-    repo.delete_by_wp_id.assert_awaited_once_with(123)
+    assert record.status == status
+    assert record.decompose_result == original_result | {
+        "retry_event_id": repo.stage_event.await_args.args[0].event_id
+    }
+    repo.delete_by_wp_id.assert_not_awaited()
     repo.stage_event.assert_awaited_once()
     event_publisher.publish.assert_awaited_once()
     published = event_publisher.publish.await_args.args[0]
