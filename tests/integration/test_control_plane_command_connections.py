@@ -1,37 +1,41 @@
 """Regression for control-plane command connection use on PostgreSQL."""
 
+import hashlib
 import json
 import os
 import subprocess
 import sys
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 
 
 @pytest.mark.requires_infra
 @pytest.mark.parametrize(
-    ("pool", "concurrency", "samples", "extra_args", "dependencies"),
+    ("pool", "concurrency", "samples", "extra_args", "dependencies", "pool_timeout"),
     [
-        (1, 1, 1, (), 0),
-        (2, 2, 2, (), 0),
-        (4, 4, 5, ("--align-run-finalization",), 0),
-        pytest.param(1, 1, 1, (), 100, id="100-dependencies"),
+        (1, 1, 1, (), 0, None),
+        (2, 2, 2, (), 0, None),
+        (4, 4, 5, ("--align-run-finalization",), 0, None),
+        pytest.param(1, 1, 1, (), 100, 1.5, id="100-dependencies"),
     ],
 )
 def test_postgres_control_plane_commands_finish_with_one_connection_per_request(
-    pool, concurrency, samples, extra_args, dependencies,
+    pool, concurrency, samples, extra_args, dependencies, pool_timeout,
 ):
     if not os.environ.get("TEST_DATABASE_URL", "").startswith("postgresql+asyncpg://"):
         pytest.skip("Set TEST_DATABASE_URL to an isolated PostgreSQL fixture.")
 
     if dependencies:
         extra_args = (*extra_args, "--dependencies", str(dependencies))
+    expected_pool_timeout = 3 if pool_timeout is None else pool_timeout
+    timeout_args = [] if pool_timeout is None else ["--pool-timeout", str(pool_timeout)]
     measured = subprocess.run(
         [
             sys.executable, "-m", "scripts.measure_control_plane_commands",
             "--pool", str(pool), "--concurrency", str(concurrency),
-            "--samples", str(samples), "--warmups", "1", *extra_args,
+            "--samples", str(samples), "--warmups", "1", *timeout_args, *extra_args,
         ],
         capture_output=True,
         text=True,
@@ -40,6 +44,9 @@ def test_postgres_control_plane_commands_finish_with_one_connection_per_request(
     )
     result = json.loads(measured.stdout)
     assert result["dependencies"] == dependencies
+    assert result["pool_timeout"] == expected_pool_timeout
+    driver_path = Path(__file__).parents[2] / "scripts" / "measure_control_plane_commands.py"
+    assert result["driver_sha256"] == hashlib.sha256(driver_path.read_bytes()).hexdigest()
     assert len(result["attempts"]) == samples
     assert result["warmup_failures"] == []
     assert result["pool_peak"] <= concurrency

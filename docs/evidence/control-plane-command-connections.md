@@ -9,11 +9,16 @@ The baseline needed two simultaneous connections for one reassign request and re
 Use a disposable PostgreSQL database and set `TEST_DATABASE_URL`. Install the project's Python requirements. Run the same measurement driver from each worktree.
 
 ~~~bash
-candidate="$PWD"
-baseline="$(dirname "$PWD")/cell-command-baseline"
-driver="$candidate/scripts/measure_control_plane_commands.py"
+set -eu
+driver="$PWD/scripts/measure_control_plane_commands.py"
 reports="$(mktemp -d)"
+baseline="$reports/baseline"
+candidate="$reports/candidate"
 git worktree add --detach "$baseline" 430bdf8673f5630d43203ca64942362a25304784
+git worktree add --detach "$candidate" "${CANDIDATE_REVISION:-HEAD}"
+git -C "$baseline" rev-parse HEAD > "$reports/revisions"
+git -C "$candidate" rev-parse HEAD >> "$reports/revisions"
+sha256sum "$driver" >> "$reports/revisions"
 
 for concurrency in 1 4; do
   if test "$concurrency" = 1; then samples=28; else samples=16; fi
@@ -22,11 +27,18 @@ for concurrency in 1 4; do
     batch=$((batch + 1))
     (
       cd "$revision"
-      PYTHONPATH="$PWD:$PYTHONPATH" python "$driver" \
+      PYTHONPATH="$PWD:${PYTHONPATH:-}" python "$driver" \
         --pool 8 --concurrency "$concurrency" --samples "$samples" --warmups 2
     ) > "$reports/c${concurrency}-${batch}.json"
   done
+  python -m scripts.compare_control_plane_commands \
+    --baseline "$reports/c${concurrency}-1.json" "$reports/c${concurrency}-4.json" \
+    --candidate "$reports/c${concurrency}-2.json" "$reports/c${concurrency}-3.json" \
+    > "$reports/comparison-$concurrency.json"
 done
+git worktree remove "$baseline"
+git worktree remove "$candidate"
+printf 'Reports saved in %s\n' "$reports"
 ~~~
 
 Repeat with `--pool 1 --pool-timeout 1 --concurrency 1 --samples 1 --warmups 0` for the connection boundary. Repeat with `--pool 8 --concurrency 4 --samples 4 --warmups 0 --align-run-finalization` for the lock diagnostic.
@@ -44,6 +56,45 @@ Each workflow creates and reassigns work, runs it with a unique idempotency key,
 SQLAlchemy cursor events count the six timed requests' statements and exclude evidence readbacks. Separate connection events count transaction begins, commits, and rollbacks. Pool peak counts simultaneous checked-out connections. The report lists each attempt, including the stage and elapsed time of a failure.
 
 The report's `cost` section reads all new budget charges before the fixture drops its schema. It excludes charges that already exist after warmup. A test observer counts launch calls and confirmed starts of the existing local subprocess. Each confirmed start represents $0.02 of nominal fixture work. Totals include failed attempts. Per-outcome amounts use workflows with verified acceptance, close, and linked evidence.
+
+## Comparing saved command reports
+
+The [comparison command](../../scripts/compare_control_plane_commands.py) reads saved JSON without starting a service.
+Use separate files for each batch. Run each comparison at one concurrency level.
+The driver digest, connection pool size and timeout, dependency count, warmups and sample counts must match.
+The command rejects aligned diagnostics. Regenerate older reports that lack the driver digest or pool timeout.
+Record both revisions and the runtime environment alongside the reports. The digest identifies only the driver.
+
+Verification after closure can fail even when both timings exist.
+Only verified outcomes enter the median and nearest-rank p95. The command pools observations across batches.
+All measured attempts contribute time, recorded costs, process starts and tokens. Warmup failures have a separate count.
+With zero verified outcomes, latency and per-outcome ratios are null. Throughput is zero.
+The paired speedup divides baseline latency by candidate latency.
+The `acceptance_100x_met` field checks both acceptance percentiles against that pair alone.
+Review completion rates, costs, approvals and effects separately. Keep the [frozen target](roadmap-engineering-baseline-2026-12-01.md#workflow-latency-and-source-size) unchanged.
+
+### Local command comparison on 2026-12-27
+
+Set `CANDIDATE_REVISION=f168181480d7b786b383b8696735f671d85a5717` before the reproduction above to select the measured application.
+The driver SHA-256 was `764810bbe855c91103456e8e71c0e62338a0f8a6cfd59110750a5861f56ee338`.
+The shared Linux host used Python 3.12.12, SQLAlchemy 2.1.10 and PostgreSQL 18.7.
+Both revisions used a pool of eight with a three-second timeout and no dependencies.
+All 16 warmups succeeded. The two batches per revision give a limited picture of variation.
+
+| Workers | Revision | Verified / attempts | Acceptance median / p95 (ms) | Close median / p95 (ms) | Verified per hour | Recorded / nominal USD per verified outcome |
+|---:|---|---:|---:|---:|---:|---:|
+| 1 | Baseline | 56 / 56 | 2,972.2 / 5,165.9 | 3,523.7 / 5,947.1 | 997.3 | 0.020 / 0.020 |
+| 1 | Candidate | 56 / 56 | 2,280.8 / 4,474.5 | 2,671.8 / 5,273.0 | 1,257.5 | 0.020 / 0.020 |
+| 4 | Baseline | 5 / 32 | 9,465.3 / 11,072.7 | 10,094.3 / 12,266.1 | 212.5 | 0.080 / 0.128 |
+| 4 | Candidate | 32 / 32 | 7,719.3 / 14,727.4 | 8,249.3 / 16,131.6 | 1,439.1 | 0.020 / 0.020 |
+
+With one worker, the paired median and p95 ratios were 1.30× and 1.15×.
+The four batch medians in execution order were 3,806.8, 2,528.2, 2,180.0 and 2,254.1 ms.
+With four workers, 27 baseline attempts failed during the run request.
+All 32 baseline attempts started a process. Recorded charges totaled $0.40 and nominal charges totaled $0.64.
+The candidate recorded $0.64 for 32 starts. No batch recorded model tokens.
+The four-worker p95 increased. The five successful baseline observations make that comparison especially uncertain.
+These synthetic command results do not establish browser latency or live business acceptance.
 
 ## Session and lock changes
 
