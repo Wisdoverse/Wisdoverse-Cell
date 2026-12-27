@@ -28,8 +28,10 @@ from .decomposition_ports import (
 from .domain.decomposition_policy import RETRY_EVENT_ID, RETRY_PROPOSAL, DecompositionWorkflowPolicy
 from .domain.decomposition_proposal import (
     bind_legacy_proposal,
+    has_native_decomposition_evidence,
     legacy_proposal_resources,
     legacy_proposal_scope,
+    legacy_retry_scope_matches,
 )
 from .domain.lifecycle.decomposition_lifecycle import FAILED, PENDING
 from .domain.native_delivery import native_wbs_review, wbs_approval_resources
@@ -159,13 +161,17 @@ class DecompositionRequestWorkflow:
             intake_decision = self._workflow_policy.intake_decision(
                 existing.status if existing else None
             )
-            existing_result = (existing.decompose_result or {}) if existing else {}
+            existing_result = (
+                existing.decompose_result
+                if existing is not None and existing.decompose_result is not None
+                else {}
+            )
             existing_context = (
                 existing_result.get("delivery_context", {}) if isinstance(existing_result, dict) else None
             )
             blocked = (
                 not isinstance(existing_context, dict)
-                or existing_context.get("native_intake")
+                or has_native_decomposition_evidence(existing_result, existing_context)
                 or "openproject_write" in existing_result
             )
             if (
@@ -177,7 +183,11 @@ class DecompositionRequestWorkflow:
             ):
                 retry_snapshot = DecompositionSnapshot.from_record(existing)
             elif (
-                blocked or is_retry or RETRY_EVENT_ID in existing_result or intake_decision.should_skip
+                blocked
+                or is_retry
+                or RETRY_EVENT_ID in existing_result
+                or RETRY_PROPOSAL in existing_result
+                or intake_decision.should_skip
             ):
                 logger.info(
                     "decompose_skip_duplicate",
@@ -193,6 +203,14 @@ class DecompositionRequestWorkflow:
                 await decomposition.delete_by_wp_id(wp_id)
                 await decomposition.commit()
 
+        if retry_snapshot is not None and not legacy_retry_scope_matches(
+            retry_snapshot.decompose_result, company_id=self._config.company_id,
+            project_id=retry_snapshot.project_id, wp_id=retry_snapshot.wp_id,
+            assignee_id=retry_snapshot.assignee_id, event_id=event.event_id,
+            payload=event.payload, trace_id=trace_id,
+        ):
+            raise RetryableEventError("The decomposition retry scope does not match the saved record.")
+
         delivery_context: dict = {}
         if payload.requirement_id is not None:
             delivery_context = {
@@ -207,14 +225,9 @@ class DecompositionRequestWorkflow:
         if payload.native_intake is not None:
             delivery_context["native_intake"] = payload.native_intake.model_dump()
 
-        durable_retry = retry_snapshot is not None and (
-            RETRY_PROPOSAL in retry_snapshot.decompose_result or self._approval_gate.enabled
-        )
-        if durable_retry:
-            assert retry_snapshot is not None
-            self._validate_retry_scope(retry_snapshot, payload, trace_id)
-            if RETRY_PROPOSAL in retry_snapshot.decompose_result:
-                return await self._submit_retry_proposal(retry_snapshot, payload, delivery_context, trace_id)
+        if retry_snapshot is not None and RETRY_PROPOSAL in retry_snapshot.decompose_result:
+            return await self._submit_retry_proposal(retry_snapshot, payload, delivery_context, trace_id)
+        durable_retry = retry_snapshot is not None and self._approval_gate.enabled
 
         approval_id = None
         try:
@@ -429,36 +442,6 @@ class DecompositionRequestWorkflow:
             work_item_id=context.get("work_item_id") or (lineage.work_item_id if lineage else None),
         )
         return trace_id
-
-    def _validate_retry_scope(
-        self, snapshot: DecompositionSnapshot, payload: DecomposePayload, trace_id: str | None,
-    ) -> None:
-        result = snapshot.decompose_result
-        context = result.get("delivery_context", {})
-        scope = result.get("proposal_scope", {})
-        proposal_trace = result.get("proposal_trace_id")
-        context_trace = context.get("trace_id")
-        if (
-            (payload.wp_id, payload.project_id, payload.assignee_id)
-            != (snapshot.wp_id, snapshot.project_id, snapshot.assignee_id)
-            or context.get("company_id") not in (None, self._config.company_id)
-            or not isinstance(scope, dict)
-            or any(
-                key in scope and scope[key] != value
-                for key, value in legacy_proposal_scope(
-                    self._config.company_id, snapshot.project_id, snapshot.wp_id, snapshot.assignee_id,
-                    self._write_target,
-                ).items()
-                if key != "write_target"
-            )
-            or any(
-                getattr(payload, key) != context.get(key)
-                for key in ("company_id", "requirement_id", "requirement_hash", "goal_id", "work_item_id")
-            )
-            or trace_id != (proposal_trace or context_trace)
-            or (proposal_trace is not None and context_trace is not None and proposal_trace != context_trace)
-        ):
-            raise RetryableEventError("The decomposition retry scope does not match the saved record.")
 
     async def _save_retry_proposal(
         self, snapshot: DecompositionSnapshot, result: dict, subject: str, trace_id: str | None,
