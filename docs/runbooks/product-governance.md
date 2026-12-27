@@ -641,7 +641,8 @@ An empty queue cannot establish that the consumer stopped.
 4. Stop new retries and drain the affected PJM publishers and workers.
 5. Reconcile outstanding Control Plane requests against the saved proposal. Preserve the audit history.
 6. Confirm the deployment, company, project, work package and original assignment.
-7. Run the following command once inside the owning PJM deployment.
+7. Use the original OpenProject endpoint, child type IDs and Control Plane approval settings.
+8. Run the following command once inside the owning PJM deployment.
 
 ```sh
 python -m agents.pjm_agent.app.requeue_retry \
@@ -651,6 +652,8 @@ python -m agents.pjm_agent.app.requeue_retry \
 The command checks the stored payload against the current consumer limits.
 If a lower limit excludes that payload, PJM preserves the reservation and refuses recovery.
 Refer the limit change to the project owner. Do not edit the stored event.
+Recovery also refuses a different configuration or a reservation without a saved scope.
+Leave older unbound reservations with the project owner for reconciliation.
 
 On success, the command stages the same payload with a new event ID in the PJM outbox.
 It prints the replacement ID after commit. A competing command with the original ID cannot replace it again.
@@ -661,6 +664,7 @@ Resume one PJM consumer and its dispatcher.
 With Control Plane approvals enabled, PJM reuses any saved retry plan and its approval request.
 Restore the matching company, destination and approval configuration if delivery cannot resume.
 If PJM finds a resolved or expired approval on replay, it preserves the earlier decision and clears the reservation.
+For a previous failure, PJM also records the closed approval ID. Ordinary intake cannot start another review.
 Reconcile that approval before requesting another retry.
 
 Verify the new proposal and linked approval before restoring normal operation.

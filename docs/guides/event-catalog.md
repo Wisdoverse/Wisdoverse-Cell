@@ -405,11 +405,13 @@ The `status` field can be `pending`, `approved`, `rejected`, `failed` or `write_
 A first Feature generation failure emits `failed` with zero counts after PJM saves the failure.
 Only a human decision can produce `rejected`. A Task detail check failure records the error without a completion event.
 PJM stores `writing` internally while it writes approved work to OpenProject.
-Ordinary `sync.task-needs-decompose` delivery can replace only an unreserved pre-write failure.
+Ordinary `sync.task-needs-decompose` delivery can replace only an unreserved pre-write failure without a closed retry approval.
 PJM checks the failure again under lock before removing it.
 A rejection requires an explicit retry. PJM reserves the new event ID and retains the old decision.
 Ordinary deliveries see the reservation until the replacement commits.
 Only the matching PJM delivery can replace that record with a new proposal.
+PJM includes the company in retry events even when the work has no requirement lineage.
+Both delivery and operator recovery check the reserved company, destination, child types and approval requirement.
 With Control Plane approvals enabled, PJM commits a private plan and approval request before submitting that request.
 The Control Plane reuses the saved approval ID only when the original request matches.
 Redelivery after a lost reply uses the same plan, handoff and approval ID.

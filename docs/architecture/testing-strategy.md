@@ -293,6 +293,9 @@ The [PostgreSQL delivery tests](../../tests/integration/test_requirement_deliver
 They check the old decision, new review, outbox records and absence of additional provider writes.
 Two cases lose the approval reply after commit, rotate the delivery ID and restart PJM.
 The replacement uses the same plan and approval without another model call.
+The tests change the company, OpenProject destination and approval requirement between attempts.
+They check that neither a worker nor the recovery command can move a reservation to another scope.
+They also reject an approval after a lost reply. Ordinary intake cannot request another approval for that failure.
 The [approval tests](../../tests/control_plane/test_approval_gate.py) race two PostgreSQL sessions on one approval ID.
 Matching requests share a receipt. A boolean and an integer in the same metadata field represent different requests.
 The [runtime checks](../../tests/unit/test_runtime_timeout.py) separate a retry deadline from shutdown and ordinary dead-letter handling.
