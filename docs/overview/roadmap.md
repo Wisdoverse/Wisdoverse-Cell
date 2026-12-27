@@ -523,6 +523,11 @@ The [comparison tests](../../shared/evolution/tests/test_evaluation_batch.py) co
 The [release checks](../../tests/control_plane/test_evolution_deployments.py) reject contradictory results and recheck historical costs before canary or promotion.
 They retain receiver reconciliation and rollback. Live quality and cost measurements remain open.
 
+The [operator panel](../../frontend/src/features/evolution-operations/ui/evolution-evaluation-release-panel.tsx) shows earlier reports and both skill versions.
+A frozen release uses its linked evaluation even when a newer report exists.
+The panel blocks release commands if that report is missing.
+The [operator procedure](../runbooks/product-governance.md#evolution-and-audit-evidence) covers review and recovery.
+
 Simple work may use a smaller model when it passes the task's quality and
 policy gate; ambiguous, failed or sensitive work escalates through an explicit
 policy. This supports Cell's goal that improved model capability strengthens
