@@ -57,6 +57,49 @@ SQLAlchemy cursor events count the six timed requests' statements and exclude ev
 
 The report's `cost` section reads all new budget charges before the fixture drops its schema. It excludes charges that already exist after warmup. A test observer counts launch calls and confirmed starts of the existing local subprocess. Each confirmed start represents $0.02 of nominal fixture work. Totals include failed attempts. Per-outcome amounts use workflows with verified acceptance, close, and linked evidence.
 
+## Lease visibility after a company lock
+
+The [lease check](../../shared/control_plane/work_item_store.py) runs after the editor acquires the company lock.
+On PostgreSQL at Read Committed, a statement can wait for a lock while retaining its earlier snapshot.
+Reading the lease in that same statement could miss a competing insert.
+
+The [concurrency test](../../tests/control_plane/test_work_item_use_cases.py) waits for PostgreSQL to confirm that the editor is blocked.
+The writer inserts a running lease, settles a running lease, or resolves a recovery lease.
+Each writer commits once and rolls back once in separate cases.
+The editor must use the visible lease state. A denial must preserve the work item, audit and outbox.
+The [store checks](../../tests/control_plane/test_work_item_store.py) cover company scope, other work, stale receipts and invalid transitions.
+
+### Rejected combined lease read
+
+We tested selecting a scoped lease `EXISTS` alongside the locked work item, still after the company lock.
+The usual workflow used 67 statements instead of 70. One additional poll can add a statement to either version.
+Reassignment, execution and close each saved one query. Close occurs after the acceptance measurement.
+
+Repeat the command experiment above with baseline A at `665f5903d4b4e43c8b924bbd6c9dee994ff6083c`.
+For B, apply only the work item store change from the prototype commit in this pull request.
+Its subject is `perf(work): read active execution with the locked work item`.
+The following commit restores the original queries and statement limits.
+Use PostgreSQL 18.7, Python 3.12.12, SQLAlchemy 2.1.10, pool size eight, a three-second pool timeout and zero dependencies.
+The driver SHA-256 was `764810bbe855c91103456e8e71c0e62338a0f8a6cfd59110750a5861f56ee338`.
+Run ABBA and BAAB. Group the four raw reports per arm and concurrency before calculating pooled percentiles.
+
+All 352 measured workflows and 32 warmups passed. Each measured outcome used one local process, zero tokens and $0.02 in fixture charges.
+Times are milliseconds. Each pair shows A → B.
+
+| Clients | Order | Outcomes per arm | Accept median | Accept p95 | Close median | Close p95 | Verified per hour |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 1 | ABBA | 56 | 1530.7 → 1326.0 | 2768.7 → 2066.3 | 1738.2 → 1517.3 | 3223.9 → 2285.3 | 1938.8 → 2269.2 |
+| 1 | BAAB | 56 | 1454.7 → 1543.5 | 3005.6 → 2633.4 | 1769.0 → 1753.0 | 3462.5 → 2961.4 | 1858.9 → 1990.7 |
+| 1 | Both | 112 | 1497.7 → 1460.1 | 2888.3 → 2433.1 | 1769.0 → 1636.5 | 3390.5 → 2749.1 | 1898.0 → 2120.9 |
+| 4 | ABBA | 32 | 5169.3 → 5307.3 | 8543.8 → 7223.2 | 6056.6 → 5799.1 | 9279.5 → 8051.9 | 2242.1 → 2495.4 |
+| 4 | BAAB | 32 | 5243.0 → 5830.8 | 7222.8 → 12866.4 | 5729.2 → 6688.1 | 7840.6 → 13854.2 | 2409.9 → 1953.2 |
+| 4 | Both | 64 | 5217.0 → 5632.6 | 8339.7 → 8884.8 | 5997.1 → 6133.3 | 8898.3 → 12419.5 | 2323.0 → 2191.2 |
+
+Both four-client runs had slower median acceptance. Even the unchanged acceptance operation averaged 958 → 1238 ms.
+Shared host load varied. These measurements cannot isolate the cause.
+We kept the separate reads because the prototype showed no consistent workflow benefit.
+The [100× target](roadmap-engineering-baseline-2026-12-01.md#workflow-latency-and-source-size) remains open.
+
 ## Comparing saved command reports
 
 The [comparison command](../../scripts/compare_control_plane_commands.py) reads saved JSON without starting a service.
