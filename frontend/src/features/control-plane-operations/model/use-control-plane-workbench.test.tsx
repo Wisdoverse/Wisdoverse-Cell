@@ -289,15 +289,20 @@ describe("useControlPlaneWorkbench", () => {
     expect(result.current.isWorkActivityLoading).toBe(false);
   });
 
-  it("refreshes visible work activity after artifact acceptance", async () => {
+  it.each([true, false])("refreshes activity after acceptance with the tab open: %s", async (visible) => {
     const response = activityFor(workA);
     const updated = activityFor(workA, "outcome.accepted");
     readActivity.mockResolvedValueOnce(response).mockResolvedValue(updated);
     vi.mocked(apiClient.post).mockResolvedValue({ work_item: workA, acceptance: { artifact_id: review.artifact_id } });
 
-    const { result } = renderWorkbench(true);
+    const { result, rerender } = renderWorkbench(true);
     await waitFor(() => expect(result.current.workActivity).toEqual(response.activity));
+    if (!visible) rerender(false);
     await act(async () => result.current.acceptWorkItemArtifact(workA.work_item_id, review));
+    if (!visible) {
+      expect(readActivity).toHaveBeenCalledTimes(1);
+      rerender(true);
+    }
     await waitFor(() => expect(result.current.workActivity).toEqual(updated.activity));
   });
 
