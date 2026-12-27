@@ -1413,6 +1413,17 @@ async def _assert_no_legacy_dev(sessions, bus):
     return record
 
 
+def _task_refinement_check():
+    return AsyncMock(return_value=TaskCheckResult(
+        detailed=False,
+        reason="Split this task into bounded changes.",
+        subtasks=[
+            {"subject": "Implement the change", "estimated_hours": 3},
+            {"subject": "Verify the change", "estimated_hours": 1},
+        ],
+    ))
+
+
 @pytest.mark.parametrize("decision", ["approve", "reject", "control-plane-reject"])
 async def test_legacy_pjm_task_refinement_http_approval(monkeypatch, decision):
     provider = FastAPI()
@@ -1424,14 +1435,7 @@ async def test_legacy_pjm_task_refinement_http_approval(monkeypatch, decision):
         await asyncio.wait_for(release_create.wait(), 10)
 
     delivery = _OpenProjectDelivery(provider, _PJM_PARENT, before_create=before_create)
-    check_task = AsyncMock(return_value=TaskCheckResult(
-        detailed=False,
-        reason="Split this task into bounded changes.",
-        subtasks=[
-            {"subject": "Implement the change", "estimated_hours": 3},
-            {"subject": "Verify the change", "estimated_hours": 1},
-        ],
-    ))
+    check_task = _task_refinement_check()
     async with (
         _database(single_connection=True) as (sessions, _),
         _delivery_bus() as bus,
@@ -1522,6 +1526,84 @@ async def test_legacy_pjm_task_refinement_http_approval(monkeypatch, decision):
                 assert (approval.status, approval.resolved_by) == ("rejected", _PJM_REVIEWER)
         decompose.assert_not_awaited()
         check_task.assert_awaited_once()
+
+
+@pytest.mark.parametrize("wp_type", ["Feature", "Task"])
+async def test_legacy_handoff_replay_preserves_operator_rejection(monkeypatch, wp_type):
+    provider = FastAPI()
+    delivery = _OpenProjectDelivery(provider, {
+        **_PJM_PARENT,
+        "_links": {**_PJM_PARENT["_links"], "type": {"title": wp_type}},
+    })
+    check_task = _task_refinement_check()
+    async with (
+        _database(single_connection=True) as (sessions, _),
+        _delivery_bus() as bus,
+        _listen(provider) as endpoint,
+    ):
+        async with (
+            _legacy_pjm(monkeypatch, sessions, bus, endpoint, check_task=check_task) as (pjm, _),
+            _pjm_http(monkeypatch, pjm) as pm,
+        ):
+            handoff = await _legacy_handoff(sessions, bus, pjm, wp_type=wp_type)
+            proposal = await _pjm_proposal(pm, _PJM_REVIEW_URL)
+            rejected = await pm.post(f"{_PJM_REVIEW_URL}/reject", json={
+                "operator": _PJM_REVIEWER, "proposal_id": proposal["proposal_id"],
+            })
+            assert rejected.status_code == 200 and rejected.json()["success"] is True, rejected.text
+            before = await _assert_no_legacy_dev(sessions, bus)
+            assert (before.status, before.approved_by) == ("rejected", _PJM_REVIEWER)
+
+        check_task.reset_mock()
+        redelivery = handoff.model_copy(update={
+            "metadata": handoff.metadata.model_copy(update={
+                "retry_count": handoff.metadata.retry_count + 1,
+            }),
+        })
+        fresh = handoff.model_copy(update={"event_id": "evt_synthetic_pjm_new_handoff"})
+        assert fresh.event_id != handoff.event_id
+        async with (
+            _legacy_pjm(monkeypatch, sessions, bus, endpoint, check_task=check_task) as (pjm, decompose),
+            _pjm_http(monkeypatch, pjm) as pm,
+        ):
+            for replay in (handoff, redelivery, fresh):
+                assert await bus.publish(replay)
+                received = await _next_delivery_event(bus, replay.event_type, pjm.agent_id)
+                assert received == replay
+                emitted = await pjm.handle_event(received)
+                after = await _assert_no_legacy_dev(sessions, bus)
+                assert (after.id, after.status, after.approved_by, after.decompose_result) == (
+                    before.id, before.status, before.approved_by, before.decompose_result,
+                )
+                assert all(event.event_type != EventTypes.PM_TASKS_READY_FOR_DEV for event in emitted)
+                async with sessions() as session:
+                    (approval,) = await session.scalars(select(ApprovalRequestTable))
+                assert approval.approval_id == proposal["control_plane_approval_id"]
+                assert (approval.status, approval.resolved_by) == ("rejected", _PJM_REVIEWER)
+
+            decompose.assert_not_awaited()
+            check_task.assert_not_awaited()
+            assert delivery.creates == []
+
+            queue_length = await bus.get_queue_length(handoff.event_type)
+            retried = await pm.post(f"{_PJM_REVIEW_URL}/retry")
+            assert retried.status_code == 200 and retried.json()["status"] == "retrying", retried.text
+            assert await bus.get_queue_length(handoff.event_type) == queue_length + 1
+            requeued = await _next_delivery_event(bus, handoff.event_type, pjm.agent_id)
+            assert requeued.source_agent == pjm.agent_id
+            assert requeued.event_id not in {handoff.event_id, fresh.event_id}
+            assert requeued.payload["wp_type"] == wp_type
+            await pjm.handle_event(requeued)
+            new_proposal = await _pjm_proposal(pm, _PJM_REVIEW_URL)
+            assert new_proposal["proposal_id"] != proposal["proposal_id"]
+            async with sessions() as session:
+                approvals = await session.scalars(select(ApprovalRequestTable))
+                assert {row.approval_id: row.status for row in approvals} == {
+                    approval.approval_id: "rejected",
+                    new_proposal["control_plane_approval_id"]: "pending",
+                }
+            await _assert_no_legacy_dev(sessions, bus)
+            assert delivery.creates == []
 
 
 @pytest.mark.parametrize("fault", [

@@ -22,10 +22,10 @@ def test_intake_policy_starts_without_existing_record() -> None:
     assert decision.should_replace_existing is False
 
 
-def test_intake_policy_skips_active_or_write_in_progress_records() -> None:
+def test_intake_policy_preserves_active_rejected_and_write_records() -> None:
     policy = DecompositionWorkflowPolicy()
 
-    for status in (PENDING, WRITING, APPROVED, WRITE_FAILED, "unknown"):
+    for status in (PENDING, WRITING, APPROVED, WRITE_FAILED, REJECTED, "unknown"):
         decision = policy.intake_decision(status)
 
         assert decision.action == "skip"
@@ -33,15 +33,14 @@ def test_intake_policy_skips_active_or_write_in_progress_records() -> None:
         assert decision.should_skip is True
 
 
-def test_intake_policy_replaces_pre_write_failures() -> None:
+def test_intake_policy_replaces_failed_records() -> None:
     policy = DecompositionWorkflowPolicy()
 
-    for status in (FAILED, REJECTED):
-        decision = policy.intake_decision(status)
+    decision = policy.intake_decision(FAILED)
 
-        assert decision.action == "replace"
-        assert decision.existing_status == status
-        assert decision.should_replace_existing is True
+    assert decision.action == "replace"
+    assert decision.existing_status == FAILED
+    assert decision.should_replace_existing is True
 
 
 def test_retry_policy_allows_only_recoverable_terminal_statuses() -> None:
