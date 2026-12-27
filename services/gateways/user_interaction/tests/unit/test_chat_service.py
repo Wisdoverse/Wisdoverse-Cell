@@ -6,6 +6,7 @@ stripping, and SEC-003 (no open_id in system prompt).
 """
 import json
 from datetime import datetime
+from itertools import product
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 from zoneinfo import ZoneInfo
@@ -499,26 +500,41 @@ _FAILED_PROPOSAL = '{"error": "fixture delivery error"}'
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("results", "delivered"),
+    ("tools", "results", "delivered"),
     [
-        pytest.param((_FAILED_PROPOSAL,), (False,), id="error"),
-        pytest.param(('{"success": false, "card_sent": false}',), (False,), id="failed"),
-        pytest.param(('{"success": false, "card_sent": true}',), (False,), id="failed-after-card"),
-        pytest.param(('{"success": true}',), (False,), id="missing-card"),
-        pytest.param(('{"success": 1, "card_sent": true}',), (False,), id="numeric-success"),
-        pytest.param(('{"success": true, "card_sent": "true"}',), (False,), id="string-card"),
-        pytest.param(('["success", "card_sent"]',), (False,), id="non-object"),
-        pytest.param(("malformed fixture result",), (False,), id="invalid-json"),
-        pytest.param((_DELIVERED_PROPOSAL,), (True,), id="delivered"),
-        pytest.param((_DELIVERED_PROPOSAL, _FAILED_PROPOSAL), (True, False), id="delivery-first"),
-        pytest.param((_FAILED_PROPOSAL, _DELIVERED_PROPOSAL), (False, True), id="failure-first"),
-        pytest.param((_DELIVERED_PROPOSAL, _DELIVERED_PROPOSAL), (True, True), id="both-deliver"),
+        pytest.param(("update",), (result,), (False,), id=case)
+        for case, result in (
+            ("failed", '{"success": false, "card_sent": false}'),
+            ("failed-after-card", '{"success": false, "card_sent": true}'),
+            ("missing-card", '{"success": true}'),
+            ("numeric-success", '{"success": 1, "card_sent": true}'),
+            ("string-card", '{"success": true, "card_sent": "true"}'),
+            ("non-object", '["success", "card_sent"]'),
+            ("invalid-json", "malformed fixture result"),
+        )
+    ]
+    + [
+        pytest.param(
+            tools,
+            tuple(_DELIVERED_PROPOSAL if sent else _FAILED_PROPOSAL for sent in delivered),
+            delivered,
+            id="-".join(
+                f"{tool}-{'delivered' if sent else 'failed'}"
+                for tool, sent in zip(tools, delivered, strict=True)
+            ),
+        )
+        for length in range(1, 4)
+        for tools in product(("update", "create"), repeat=length)
+        for delivered in product((False, True), repeat=length)
     ],
 )
-async def test_internal_chat_suppresses_reply_only_after_card_delivery(chat_svc, results, delivered):
-    calls = _make_tool_response("propose_bitable_update")
-    if len(results) == 2:
-        calls.content.extend(_make_tool_response("propose_bitable_create", "tu_2").content)
+async def test_internal_chat_suppresses_reply_only_after_card_delivery(
+    chat_svc, tools, results, delivered,
+):
+    tool_names = [f"propose_bitable_{tool}" for tool in tools]
+    calls = _make_tool_response(tool_names[0])
+    for index, tool_name in enumerate(tool_names[1:], start=2):
+        calls.content.extend(_make_tool_response(tool_name, f"tu_{index}").content)
     chat_svc._llm.create_messages.side_effect = [calls, _make_text_response("proposal summary")]
     with (
         patch(
@@ -536,8 +552,8 @@ async def test_internal_chat_suppresses_reply_only_after_card_delivery(chat_svc,
     assert history[-1]["content"] == ("[card_sent]" if all(delivered) else "proposal summary")
     details = [entry.kwargs["detail"] for entry in audit.call_args_list]
     assert details == [
-        {"tool": block.name, "success": sent}
-        for block, sent in zip(calls.content, delivered, strict=True)
+        {"tool": tool_name, "success": sent}
+        for tool_name, sent in zip(tool_names, delivered, strict=True)
     ]
     assert all(isinstance(detail["success"], bool) for detail in details)
 

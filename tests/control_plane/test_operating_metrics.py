@@ -1,5 +1,6 @@
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
+from itertools import product
 from typing import Any
 
 import pytest
@@ -13,6 +14,7 @@ from shared.control_plane.api_routes.operating_metrics import (
     create_operating_metrics_router,
 )
 from shared.control_plane.execution_models import ExecutionLeaseTable, ExecutionReservationTable
+from shared.control_plane.models import AgentRunStatus
 from shared.control_plane.operating_metrics_store import SqlAlchemyOperatingMetricsStore
 from shared.control_plane.operator_auth import OperatorPrincipal, require_operator
 from shared.control_plane.outcome_models import OutcomeAcceptanceTable
@@ -132,39 +134,29 @@ async def test_adapter_errors_count_only_failed_runs_for_the_company(
     await _add_company(cost_session, COMPANY)
     await _add_company(cost_session, OTHER_COMPANY)
     store = SqlAlchemyOperatingMetricsStore(cost_session)
-    cases = (
-        (COMPANY, "failed", "adapter_disabled", 1),
-        (COMPANY, "failed", "adapter_config_error", 1),
-        (COMPANY, "failed", "adapter_not_allowlisted", 1),
-        (OTHER_COMPANY, "failed", "adapter_disabled", 0),
-        (OTHER_COMPANY, "failed", "process_failed", 0),
-        (COMPANY, "pending", "adapter_disabled", 0),
-        (COMPANY, "running", "adapter_config_error", 0),
-        (COMPANY, "cancelled", "process_failed", 0),
-        (COMPANY, "succeeded", "executor_contract", 0),
-        (COMPANY, "timed_out", "timeout", 0),
-        (COMPANY, "failed", "execution_denied", 0),
-        (COMPANY, "failed", "wakeup_error", 0),
-        (COMPANY, "failed", "uncertain_effects", 0),
-        (COMPANY, "failed", "RuntimeError", 0),
-        (COMPANY, "failed", None, 0),
-        (COMPANY, "failed", "process_failed", 1),
-        (COMPANY, "failed", "unsupported_adapter", 1),
-        (COMPANY, "failed", "executor_contract", 1),
-        (COMPANY, "failed", "timeout", 1),
+    included = (
+        "adapter_disabled", "adapter_config_error", "adapter_not_allowlisted", "adapter",
+        "process_failed", "unsupported_adapter", "executor_contract", "timeout",
     )
-    expected_count = 0
-    for index, (company_id, status, category, increment) in enumerate(cases):
-        cost_session.add(
-            _run(
-                company_id, f"run-{index}", started_at, cost=0, status=status,
-                error_category=category,
-            )
-        )
+    excluded = (
+        "execution_denied", "wakeup_error", "uncertain_effects", "RuntimeError", "AdapterError",
+        "ADAPTER_CONFIG_ERROR", "other_adapter_error", "process_failed_extra", None,
+    )
+    # Insert all negative controls first so overcounts cannot hide missing failures.
+    matching = []
+    cases = product((COMPANY, OTHER_COMPANY), AgentRunStatus, included + excluded)
+    for index, (company_id, status, category) in enumerate(cases):
+        run = _run(company_id, f"run-{index}", started_at, cost=0, status=status, error_category=category)
+        if company_id == COMPANY and status == AgentRunStatus.FAILED and category in included:
+            matching.append(run)
+        else:
+            cost_session.add(run)
+
+    for rows, expected in (([], 0), (matching, len(included))):
+        cost_session.add_all(rows)
         await cost_session.flush()
-        expected_count += increment
         metrics = await store.get_metrics(COMPANY, now=now)
-        assert metrics["runs"]["adapter_errors"] == expected_count, (company_id, status, category)
+        assert metrics["runs"]["adapter_errors"] == expected
 
 
 @pytest.mark.asyncio

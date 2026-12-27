@@ -2,6 +2,8 @@
 
 from asyncio import CancelledError
 from datetime import UTC, datetime
+from functools import partial
+from itertools import product
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -186,18 +188,36 @@ async def test_publish_pending_sync_events_marks_failure_and_continues(outbox_lo
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "outcomes", product(("accepted", "rejected", "raised"), repeat=2), ids="-".join
+)
+@pytest.mark.parametrize(
+    "receipts", product(("recorded", "write-failed"), repeat=2), ids="-".join
+)
 async def test_publish_pending_sync_events_preserves_counts_when_receipt_writes_fail(
-    monkeypatch, outbox_logs
+    outcomes, receipts, monkeypatch, outbox_logs
 ):
+    event_ids = ["evt_first", "evt_second"]
+    publish_results = {
+        "accepted": True,
+        "rejected": False,
+        "raised": RuntimeError("provider publish detail"),
+    }
     publisher = MagicMock()
-    publisher.publish = AsyncMock(side_effect=[RuntimeError("provider publish detail"), True])
+    publisher.publish = AsyncMock(side_effect=[publish_results[outcome] for outcome in outcomes])
     outbox_store = FakeSyncEventOutboxStore(
-        rows=[_outbox_row(event_id="evt_failed"), _outbox_row(event_id="evt_accepted")]
+        rows=[_outbox_row(event_id=event_id) for event_id in event_ids]
     )
-    mark_failed = AsyncMock(side_effect=RuntimeError("failed receipt detail"))
-    mark_published = AsyncMock(side_effect=RuntimeError("published receipt detail"))
-    monkeypatch.setattr(outbox_store, "mark_failed", mark_failed)
-    monkeypatch.setattr(outbox_store, "mark_published", mark_published)
+    receipts_by_id = dict(zip(event_ids, receipts, strict=True))
+    receipt_attempts = []
+
+    async def record_receipt(kind, event_id, *reason):
+        receipt_attempts.append((event_id, kind, *reason))
+        if receipts_by_id[event_id] == "write-failed":
+            raise RuntimeError(f"{kind} receipt detail")
+
+    monkeypatch.setattr(outbox_store, "mark_failed", partial(record_receipt, "failed"))
+    monkeypatch.setattr(outbox_store, "mark_published", partial(record_receipt, "published"))
     agent = SyncModule(
         db=AsyncMock(),
         bus=MagicMock(),
@@ -207,14 +227,25 @@ async def test_publish_pending_sync_events_preserves_counts_when_receipt_writes_
 
     result = await agent.publish_pending_sync_events()
 
-    assert publisher.publish.await_count == 2
-    assert result == {"total": 2, "published": 1, "failed": 1}
-    mark_published.assert_awaited_once_with("evt_accepted")
+    assert [attempt.args[0].event_id for attempt in publisher.publish.await_args_list] == event_ids
+    published = outcomes.count("accepted")
+    assert result == {"total": 2, "published": published, "failed": 2 - published}
+    expected_receipt = {
+        "accepted": ("published",),
+        "rejected": ("failed", "event_bus_publish_returned_false"),
+        "raised": ("failed", "sync_event_publish_failed"),
+    }
+    assert receipt_attempts == [
+        (event_id, *expected_receipt[outcome])
+        for event_id, outcome in zip(event_ids, outcomes, strict=True)
+    ]
+    assert [entry["event_id"] for entry in outbox_logs if entry["log_level"] == "warning"] == [
+        event_id for event_id in event_ids if receipts_by_id[event_id] == "write-failed"
+    ]
     logged = repr(outbox_logs)
     assert "provider publish detail" not in logged
     assert "failed receipt detail" not in logged
     assert "published receipt detail" not in logged
-    mark_failed.assert_awaited_once_with("evt_failed", "sync_event_publish_failed")
 
 
 @pytest.mark.asyncio
