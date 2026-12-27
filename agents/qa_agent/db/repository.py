@@ -1,6 +1,5 @@
 """Repository - qa_agent"""
 
-import inspect
 from datetime import UTC, datetime, timedelta
 from typing import Any, Optional
 
@@ -18,8 +17,7 @@ from shared.core.qa_acceptance import (
     QA_L1_PASS,
     QA_L1_WARN,
 )
-from shared.infra.outbox import outbox_event_fields, outbox_failure_update, outbox_publish_update
-from shared.schemas.event import Event
+from shared.infra.outbox import SqlAlchemyOutboxRepository
 from shared.utils.logger import get_logger
 
 from ..models.qa import QAAcceptanceResult, QAAcceptanceRun, QAEventOutbox
@@ -170,39 +168,5 @@ class AcceptanceResultRepository:
         return list(result.scalars().all())
 
 
-class QAEventOutboxRepository:
-    """QA integration-event outbox data access."""
-
-    def __init__(self, session: AsyncSession):
-        self.session = session
-
-    async def add(self, event: Event) -> QAEventOutbox:
-        """Store an integration event in the local transaction outbox."""
-        row = QAEventOutbox(
-            **outbox_event_fields(event),
-            status="pending",
-            attempts=0,
-        )
-        self.session.add(row)
-        result = self.session.flush()
-        if inspect.isawaitable(result):
-            await result
-        return row
-
-    async def list_pending(self, limit: int = 100) -> list[QAEventOutbox]:
-        """List pending events for retry dispatch."""
-        result = await self.session.execute(
-            select(QAEventOutbox)
-            .where(QAEventOutbox.status == "pending")
-            .order_by(QAEventOutbox.created_at, QAEventOutbox.event_id)
-            .limit(limit)
-        )
-        return list(result.scalars().all())
-
-    async def mark_published(self, event_id: str) -> None:
-        """Mark an outbox row as published."""
-        await self.session.execute(outbox_publish_update(QAEventOutbox, event_id))
-
-    async def mark_failed(self, event_id: str, error: str) -> None:
-        """Record a publish failure without removing the pending event."""
-        await self.session.execute(outbox_failure_update(QAEventOutbox, event_id, error))
+class QAEventOutboxRepository(SqlAlchemyOutboxRepository[QAEventOutbox]):
+    model = QAEventOutbox

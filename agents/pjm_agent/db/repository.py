@@ -9,8 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.core.identifiers import OpenProjectProjectId, WorkPackageId
-from shared.infra.outbox import outbox_event_fields, outbox_failure_update, outbox_publish_update
-from shared.schemas.event import Event
+from shared.infra.outbox import SqlAlchemyOutboxRepository
 from shared.utils.logger import get_logger
 
 from ..core.domain.decomposition import (
@@ -163,39 +162,5 @@ class DecompositionRepository:
         return True
 
 
-class PJMEventOutboxRepository:
-    """PJM integration-event outbox data access."""
-
-    def __init__(self, session: AsyncSession):
-        self.session = session
-
-    async def add(self, event: Event) -> PJMEventOutbox:
-        """Store an integration event in the local transaction outbox."""
-        row = PJMEventOutbox(
-            **outbox_event_fields(event),
-            status="pending",
-            attempts=0,
-        )
-        self.session.add(row)
-        result = self.session.flush()
-        if inspect.isawaitable(result):
-            await result
-        return row
-
-    async def list_pending(self, limit: int = 100) -> list[PJMEventOutbox]:
-        """List pending events for retry dispatch."""
-        result = await self.session.execute(
-            select(PJMEventOutbox)
-            .where(PJMEventOutbox.status == "pending")
-            .order_by(PJMEventOutbox.created_at, PJMEventOutbox.event_id)
-            .limit(limit)
-        )
-        return list(result.scalars().all())
-
-    async def mark_published(self, event_id: str) -> None:
-        """Mark an outbox row as published."""
-        await self.session.execute(outbox_publish_update(PJMEventOutbox, event_id))
-
-    async def mark_failed(self, event_id: str, error: str) -> None:
-        """Record a publish failure without removing the pending event."""
-        await self.session.execute(outbox_failure_update(PJMEventOutbox, event_id, error))
+class PJMEventOutboxRepository(SqlAlchemyOutboxRepository[PJMEventOutbox]):
+    model = PJMEventOutbox

@@ -261,6 +261,9 @@ The [PostgreSQL receipt tests](../../tests/integration/test_outbox_delivery.py) 
 They compare each staged row with its original event after reopening the session.
 The cases distinguish retry counts from delivery attempts, trace IDs from correlation IDs and JSON numbers from booleans.
 They compare all stored fields and pending IDs after rollback, retry and publication.
+The cases vary pending timestamps and query limits. Equal timestamps sort by event ID.
+The tests also check staging return values and error lengths around the 1,000-character limit.
+The shared SQLAlchemy repository uses each runtime's model and session.
 Two Channel transactions also compete on one pending event after loading the original attempt count.
 The [HTTP confirmation case](../../tests/integration/test_requirement_delivery_handoff.py) delays a failed publication until a second dispatcher publishes through Redis.
 It checks the response, persisted receipt, Redis stream entry and next dispatch.
