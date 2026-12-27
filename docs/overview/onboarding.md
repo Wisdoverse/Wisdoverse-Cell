@@ -58,6 +58,9 @@ make test
 
 All tests should pass. If any fail, check that infrastructure containers are healthy and `.env` is properly configured.
 
+Run `make docker-test` to check the gateway and Requirement Manager together.
+The [smoke guide](../architecture/testing-strategy.md#27-critical-flow-e2e-tests) describes the isolated Compose project and its seven checks.
+
 ### 1.4 Verify Health Endpoints
 
 ```bash

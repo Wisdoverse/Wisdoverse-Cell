@@ -164,11 +164,25 @@ For each invalid pair, the tests compare saved work, review records and audit id
      a valid response.
   3. Uses real services in a docker-compose test stack.
 
-The [gateway smoke suite](../../tests/integration/test_docker_integration.py)
-expects HTTP 503 for WeCom without verification settings. For a gateway
-with synthetic WeCom verification settings, set
-`INTEGRATION_WECOM_VERIFICATION_MODE=configured` in the test runner.
-The configured check expects HTTP 403 for its invalid signature.
+Run `make docker-test` for the [gateway smoke suite](../../tests/integration/test_docker_integration.py).
+Compose builds the Rust gateway and unified agents image.
+It migrates PostgreSQL and starts Requirement Manager, Redis and an isolated runner.
+The runner mounts only the smoke module. The command fails if the runner fails.
+The default test project is `wisdoverse-cell-smoke`.
+Set a unique `COMPOSE_PROJECT_NAME` for concurrent runs. The Make target adds the `-smoke` suffix.
+Remove only that test project after inspecting its results.
+
+The seven checks cover both health endpoints, a live gRPC health call, two callback checks, a requirement list and statistics.
+Gateway readiness must report a healthy Requirement service with a version.
+The statistics check requires HTTP 200 from `/api/v1/stats` and verifies the counts.
+The unsigned Feishu challenge uses a test gateway with signature verification disabled.
+WeCom expects HTTP 503 without verification settings.
+For a separate gateway with synthetic WeCom settings, set `INTEGRATION_WECOM_VERIFICATION_MODE=configured` in the runner.
+That check expects HTTP 403 for its invalid signature.
+
+The [gateway component tests](../../rust/gateway/src/routes.rs) send signed Feishu and encrypted WeCom confirmations to a recording gRPC service.
+Each duplicate pair produces one command and one recorded reply.
+Live platform delivery requires separate evidence.
 
 ### 2.8 Regression Tests
 

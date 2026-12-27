@@ -1,10 +1,14 @@
 """Static checks for Docker runtime dependency contracts."""
 
 import ast
+import shlex
+import shutil
+import subprocess
 from pathlib import Path
 from runpy import run_path
 
 import pytest
+import yaml
 
 RUNTIME_REQUIREMENTS = {
     Path("agents/requirement_manager"): Path("agents/requirement_manager/requirements.txt"),
@@ -132,6 +136,79 @@ def test_unified_agents_image_dispatches_every_role() -> None:
         assert app_path in entrypoint, (
             f"entrypoint dispatcher does not bind {role} to {app_path}"
         )
+
+
+@pytest.fixture
+def docker_smoke_services() -> dict:
+    compose = Path("docker-compose.test.yml").read_text(encoding="utf-8")
+    return yaml.safe_load(compose)["services"]
+
+
+def test_docker_smoke_uses_final_agents_stage(docker_smoke_services: dict) -> None:
+    build = docker_smoke_services["ai-core"]["build"]
+    dockerfile = Path(build["context"], build["dockerfile"]).read_text(encoding="utf-8")
+    stages = [
+        line.split()
+        for line in dockerfile.splitlines()
+        if line.lstrip().upper().startswith("FROM ")
+    ]
+    final_stage = stages[-1]
+    final_alias = final_stage[-1] if final_stage[-2].upper() == "AS" else None
+    assert build.get("target") in {None, "", final_alias}
+
+
+def test_docker_smoke_launches_requirements(docker_smoke_services: dict, tmp_path: Path) -> None:
+    entrypoint = Path("docker/agents-entrypoint.sh").resolve()
+    (tmp_path / "wisdoverse-agent").symlink_to(entrypoint)
+    (tmp_path / "sh").symlink_to("/bin/sh")
+    for name, script in {"alembic": "exit 0", "gunicorn": 'printf "%s\\n" "$@"'}.items():
+        executable = tmp_path / name
+        executable.write_text(f"#!/bin/sh\n{script}\n")
+        executable.chmod(0o755)
+    service = docker_smoke_services["ai-core"]
+    command = service["command"]
+    args = shlex.split(command) if isinstance(command, str) else command
+    environment = {name: str(value) for name, value in service["environment"].items()}
+    result = subprocess.run(
+        [entrypoint, *args],
+        env={**environment, "PATH": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    assert result.returncode == 0, result.stderr
+    assert PYTHON_RUNTIME_ROLES["ai-core"] in result.stdout.splitlines()
+
+
+def test_docker_smoke_requires_integration_services(docker_smoke_services: dict) -> None:
+    environment = docker_smoke_services["test-runner"]["environment"]
+    if isinstance(environment, list):
+        environment = dict(item.split("=", 1) for item in environment if "=" in item)
+    assert any(
+        str(environment.get(mode)) == "1" for mode in ("INTEGRATION_TEST", "DOCKER_INTEGRATION")
+    ), "The Docker test runner must enable integration mode"
+
+
+def test_docker_smoke_make_propagates_runner_failure(tmp_path: Path) -> None:
+    make = shutil.which("make")
+    assert make
+    docker = tmp_path / "docker"
+    docker.write_text(
+        "#!/bin/sh\n"
+        'case " $* " in\n'
+        '  *" --exit-code-from test-runner "*|*" --exit-code-from=test-runner "*) exit 7 ;;\n'
+        "esac\n"
+    )
+    docker.chmod(0o755)
+
+    result = subprocess.run(
+        [make, "docker-test"],
+        env={"PATH": str(tmp_path), "LC_ALL": "C"},
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    assert result.returncode != 0 and "Error 7" in result.stderr, result.stdout + result.stderr
 
 
 def test_default_compose_exposes_cell_runtime_instead_of_split_agents() -> None:
