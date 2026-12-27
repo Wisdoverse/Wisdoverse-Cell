@@ -1,7 +1,8 @@
-"""Synthetic company reuse acceptance over isolated PostgreSQL and real API routes."""
+"""Synthetic company reuse acceptance through real API routes."""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -14,12 +15,17 @@ from uuid import uuid4
 import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import text
+from sqlalchemy import insert, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from shared.config import settings
 from shared.control_plane.api import create_control_plane_router
-from shared.control_plane.domain.company_template import CompanyTemplate, validate_company_template
+from shared.control_plane.domain.company_template import (
+    MAX_TEMPLATE_GOALS,
+    CompanyTemplate,
+    validate_company_template,
+)
+from shared.control_plane.goal_store import SqlAlchemyControlPlaneGoalStore
 from shared.control_plane.knowledge_models import KnowledgeTombstoneTable
 from shared.control_plane.models import (
     AgentRole,
@@ -31,7 +37,7 @@ from shared.control_plane.models import (
     Goal,
 )
 from shared.control_plane.store_factory import ControlPlaneStores
-from shared.control_plane.tables import control_plane_metadata
+from shared.control_plane.tables import GoalTable, control_plane_metadata
 
 DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "")
 pytestmark = pytest.mark.asyncio
@@ -370,6 +376,94 @@ async def test_synthetic_company_template_and_knowledge_reuse_acceptance(monkeyp
             "knowledge.revised",
             "knowledge.deleted",
         }
+
+
+@asynccontextmanager
+async def _sqlite_wal_session(tmp_path: Path) -> AsyncIterator[AsyncSession]:
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/reuse.db")
+    try:
+        async with engine.begin() as connection:
+            assert (await connection.execute(text("PRAGMA journal_mode=WAL"))).scalar() == "wal"
+            await connection.run_sync(control_plane_metadata.create_all)
+        async with AsyncSession(engine) as session:
+            yield session
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.parametrize("database", ["postgres", "sqlite"])
+@pytest.mark.parametrize("goal_count", [0, MAX_TEMPLATE_GOALS - 1, MAX_TEMPLATE_GOALS])
+async def test_company_template_export_reads_one_committed_snapshot(
+    monkeypatch, tmp_path, database, goal_count
+):
+    source = _postgres_session() if database == "postgres" else _sqlite_wal_session(tmp_path)
+    async with source as session:
+        monkeypatch.setattr(settings, "control_plane_operators_json", "")
+        company_id = "cmp_template_snapshot"
+        await ControlPlaneStores(session).companies.create_company(
+            CompanyContext(company_id=company_id, name="Synthetic Snapshot Cell")
+        )
+        original_titles = [f"Synthetic goal {index}" for index in range(goal_count)]
+        if original_titles:
+            await session.execute(
+                insert(GoalTable),
+                [
+                    {"company_id": company_id, "goal_id": f"goal_{index}", "title": title}
+                    for index, title in enumerate(original_titles)
+                ],
+            )
+        await session.commit()
+
+        list_goals = SqlAlchemyControlPlaneGoalStore.list_goals
+        new_title = "New synthetic goal"
+
+        async def list_goals_then_commit(store, **kwargs):
+            goals = await list_goals(store, **kwargs)
+            async with asyncio.timeout(10), AsyncSession(session.bind) as writer:
+                stores = ControlPlaneStores(writer)
+                await stores.goals.create_goal(Goal(company_id=company_id, title=new_title))
+                await stores.budgets.create_budget_policy(
+                    BudgetPolicy(
+                        company_id=company_id,
+                        scope=BudgetScope.COMPANY,
+                        period=BudgetPeriod.MONTHLY,
+                        limit_usd=42,
+                    )
+                )
+                await writer.commit()
+            return goals
+
+        endpoint = f"/api/v1/control-plane/companies/{company_id}/template"
+        headers = {
+            "X-Control-Plane-Operator-Token": _token(
+                "snapshot-reader", company_id, ["control-plane:read"]
+            )
+        }
+        async with AsyncClient(
+            transport=ASGITransport(app=_app(session)), base_url="http://test", headers=headers
+        ) as client:
+            with monkeypatch.context() as during_export:
+                during_export.setattr(
+                    SqlAlchemyControlPlaneGoalStore, "list_goals", list_goals_then_commit
+                )
+                original = await client.get(endpoint)
+            latest = await client.get(endpoint)
+
+        assert original.status_code == 200, original.text
+        original_template = original.json()
+        assert sorted(goal["title"] for goal in original_template["goals"]) == sorted(original_titles)
+        assert original_template["budgets"] == []
+
+        if goal_count == MAX_TEMPLATE_GOALS:
+            assert latest.status_code == 422, latest.text
+            assert latest.json()["detail"] == "company_template_export_limit_exceeded"
+        else:
+            assert latest.status_code == 200, latest.text
+            template = latest.json()
+            assert sorted(goal["title"] for goal in template["goals"]) == sorted(
+                [*original_titles, new_title]
+            )
+            assert [budget["ceiling_usd"] for budget in template["budgets"]] == [42]
 
 
 def _order_template_records(template: CompanyTemplate) -> CompanyTemplate:
