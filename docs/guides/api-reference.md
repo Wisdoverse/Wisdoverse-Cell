@@ -299,6 +299,10 @@ The work item stays unchanged. The service records no closure.
 Completion still requires valid evidence for the latest run.
 The completion audit records the acceptance ID that authorized closure.
 
+Each template export reads the company, goals, roles, and budgets from one database snapshot.
+A concurrent change appears in full or stays outside that export.
+Later requests can see a newer snapshot.
+
 Template v1 exports contain up to 500 goals, 200 roles, and 500 portable budget
 policies. Work-item-scoped budget policies are excluded before applying the
 budget limit. If a company exceeds a limit, the export returns HTTP 422 with
