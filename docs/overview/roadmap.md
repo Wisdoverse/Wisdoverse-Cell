@@ -307,6 +307,9 @@ The [operator guide](../runbooks/product-governance.md#check-a-previous-work-ite
 The [dependency checks](../evidence/control-plane-command-connections.md#dependency-checks-at-creation-and-claim)
 read the current company’s dependency statuses at creation and again at claim.
 The local 100-dependency workflow used two dependency queries across both steps.
+The [lease checks](../evidence/control-plane-command-connections.md#lease-visibility-after-a-company-lock) cover six competing writer outcomes.
+Combining two reads saved queries but increased median acceptance time in both four-client trials.
+We kept the separate reads.
 
 - Atomically claim the selected work item/due execution; bound leases,
   concurrency, timeout, retry/backoff and abandoned-run reconciliation.
