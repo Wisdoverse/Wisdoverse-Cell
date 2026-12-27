@@ -427,8 +427,23 @@ jobs:
         run: |
           pip install -r ../requirements.txt
           npx playwright install --with-deps chromium
-      - name: Mocked workflow browser contracts
-        run: npm run test:e2e -- e2e/control-plane-workflow.spec.ts e2e/native-requirement-intake.spec.ts --reporter=line
+      - name: Mocked operator browser contracts
+        env:
+          AUTH_SECRET: synthetic-browser-auth-secret
+          NEXTAUTH_URL: http://localhost:3201
+          PLAYWRIGHT_BASE_URL: http://localhost:3201
+          WEBUI_ADMIN_STORE_PATH: ${{ runner.temp }}/mocked-admin.json
+        run: |
+          cp -a .next/static .next/standalone/.next/
+          cp -a public .next/standalone/
+          HOSTNAME=127.0.0.1 PORT=3201 node .next/standalone/server.js > "$RUNNER_TEMP/mocked-next.log" 2>&1 &
+          next_pid=$!
+          trap 'kill -TERM "$next_pid" 2>/dev/null || true; wait "$next_pid" || true' EXIT
+          curl --fail --silent --retry 30 --retry-connrefused --retry-delay 1 --max-time 3 \
+            "$PLAYWRIGHT_BASE_URL/api/auth/bootstrap-admin" > /dev/null
+          npm run test:e2e -- e2e/control-plane-workflow.spec.ts e2e/native-requirement-intake.spec.ts \
+            e2e/home.spec.ts e2e/home-runtime-status.spec.ts e2e/requirements.spec.ts \
+            e2e/approvals.spec.ts e2e/agents.spec.ts e2e/focus.spec.ts --reporter=line
       - name: Real PostgreSQL operator browser acceptance
         env:
           TEST_DATABASE_URL: postgresql+asyncpg://browser_acceptance:synthetic_browser_acceptance@127.0.0.1:5434/browser_acceptance
@@ -438,8 +453,6 @@ jobs:
           PLAYWRIGHT_BASE_URL: http://localhost:3200
           PLAYWRIGHT_SKIP_WEB_SERVER: "1"
         run: |
-          cp -a .next/static .next/standalone/.next/
-          cp -a public .next/standalone/
           run_browser_case() (
             spec="$1"
             api_port="$2"

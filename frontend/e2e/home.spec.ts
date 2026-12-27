@@ -29,12 +29,12 @@ test.describe("Home page", () => {
   });
 
   test("navigates to fleet overview from home", async ({ page }) => {
-    await page.getByRole("link", { name: "Fleet" }).click();
+    await page.locator('[data-sidebar="sidebar"]').getByRole("link", { name: "Fleet" }).click();
     await expect(page).toHaveURL(/\/en\/agents/);
   });
 
   test("displays pending approvals section", async ({ page }) => {
-    await expect(page.getByText("Pending Approvals")).toBeVisible();
+    await expect(page.getByRole("heading", { name: /^Pending Approvals(?:\s*\(\d+\))?$/ })).toBeVisible();
   });
 
   test("displays recent activity section", async ({ page }) => {

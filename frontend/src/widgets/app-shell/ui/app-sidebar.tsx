@@ -29,6 +29,7 @@ import {
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
+  useSidebar,
 } from "@/shared/ui/sidebar";
 
 interface NavItem {
@@ -90,6 +91,7 @@ export function AppSidebar() {
   const t = useTranslations("nav");
   const pathname = usePathname();
   const locale = useLocale();
+  const { setOpenMobile } = useSidebar();
 
   // Strip locale prefix to compare against nav hrefs
   const pathWithoutLocale = pathname.replace(`/${locale}`, "") || "/";
@@ -115,7 +117,10 @@ export function AppSidebar() {
                   return (
                     <SidebarMenuItem key={item.key}>
                       <SidebarMenuButton asChild isActive={isActive} tooltip={t(item.key)}>
-                        <Link href={`/${locale}${item.href}`}>
+                        <Link
+                          href={`/${locale}${item.href}`}
+                          onNavigate={() => setOpenMobile(false)}
+                        >
                           <item.icon />
                           <span>{t(item.key)}</span>
                         </Link>
