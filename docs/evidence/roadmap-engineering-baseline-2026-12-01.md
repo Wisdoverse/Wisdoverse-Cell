@@ -305,6 +305,25 @@ Sharing the [agent form](../../frontend/src/features/agent-definition/ui/agent-d
 The audit change added six lines. The source count fell from 159,005 to 158,525.
 The gap to 74,331 lines is 84,194.
 
+### Publication, reply and error classification properties
+
+The public inventory through `98b2fe992` contains 92 conventional fix subjects.
+The [workbench](../../frontend/e2e/control-plane-workflow.spec.ts) in #620 at `f16818148` keeps the reviewer's receipt when another review arrives.
+The [cost tests](../../tests/control_plane/test_operating_metrics.py) in #621 at `98b2fe992` reverse an acceptance between queries.
+The two ratios must agree with the same committed outcome count.
+
+| Earlier fix | Enumerated inputs | Invariant and scope |
+|---|---|---|
+| [Sync publication](../../shared/capabilities/sync/tests/unit/test_outbox.py) #585 | Two events, three broker outcomes and two receipt outcomes per event. All 36 ordered pairs. | Publication determines the counts. Each event gets one receipt attempt in order, even after an earlier receipt error. |
+| [Proposal cards](../../services/gateways/user_interaction/tests/unit/test_chat_service.py) #547 | Create or update, delivered or failed, for one to three calls. All 84 sequences and seven additional examples. | Only complete delivery suppresses the text summary. The transcript marker and ordered audit flags agree with the reply. |
+| [Adapter failures](../../tests/control_plane/test_operating_metrics.py) #602 | Two companies, six run states and 17 categories. All 204 combinations on SQLite and PostgreSQL. | The 196 negative controls contribute zero. Each of the eight qualifying failures contributes one. |
+
+SQLite previously counted `AdapterError` and `ADAPTER_CONFIG_ERROR` in the negative controls. PostgreSQL counted zero.
+The runner can record an exception class name, so this difference affects real categories.
+Comparing the first seven characters with lowercase `adapter` gives zero on both databases.
+The four named exceptions to the prefix rule remain in the [metrics guide](../runbooks/control-plane-metrics.md#interpret-adapter-errors).
+These finite checks cover one chat turn and two-event publication histories. They do not model broker redelivery.
+
 ### Check the public inventory
 
 Run this check from the repository root with an updated local `main`.

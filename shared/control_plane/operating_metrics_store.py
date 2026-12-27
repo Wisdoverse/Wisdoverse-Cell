@@ -51,8 +51,9 @@ class SqlAlchemyOperatingMetricsStore:
         captured_at = _utc(now or datetime.now(UTC))
 
         # Counts are exact for company history. Only queue sample rows are bounded.
+        adapter_prefix = "adapter"
         adapter_error = or_(
-            AgentRunTable.error_category.like("adapter%"),
+            func.substr(AgentRunTable.error_category, 1, len(adapter_prefix)) == adapter_prefix,
             AgentRunTable.error_category.in_(
                 ("process_failed", "unsupported_adapter", "executor_contract", "timeout")
             ),

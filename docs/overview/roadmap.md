@@ -336,6 +336,8 @@ The local 100-dependency workflow used two dependency queries across both steps.
   advertising those controls. Preserve pending human decisions across restart.
   The [local process check](../evidence/control-plane-command-connections.md#operator-control-between-process-polls)
   verifies that an operator can request termination through a shared one-connection pool.
+- The [historical properties](../evidence/roadmap-engineering-baseline-2026-12-01.md#publication-reply-and-error-classification-properties)
+  cover mixed publication receipts, proposal cards and the case-sensitive adapter error count on both databases.
 - Measure queue delay, run success, approval age, adapter errors, event lag
   and cost; declare alerts, responsible roles, retention/redaction and export
   policy for the selected topology.
