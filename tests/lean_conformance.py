@@ -42,6 +42,7 @@ from shared.control_plane.tables import (
 from shared.control_plane.tests import test_agent_run_aggregate as agent
 from shared.control_plane.tests import test_approval_request_aggregate as approval
 from shared.evolution.trace_collector import trace_input_owned_by
+from tests.control_plane import test_audit_event_store as audit
 from tests.control_plane import test_outcome_acceptance as outcome
 
 PROOFS = Path(__file__).resolve().parents[1] / "proofs"
@@ -255,6 +256,40 @@ async def latest_run_cases(session):
     return cases
 
 
+async def audit_cases(session):
+    stores = outcome.ControlPlaneStores(session)
+    company = await stores.companies.create_company(audit.CompanyContext(name="Usage"))
+    cases = []
+    for attempts in product(product((False, True), repeat=2), repeat=2):
+        savepoint = await session.begin_nested()
+        steps = []
+        for i, (valid, committed) in enumerate(attempts, 1):
+            steps.append(f"⟨{i}, {valid}, {committed}⟩".lower())
+            event = audit._usage_audit(company.company_id)
+            event.audit_event_id = str(i)
+            if not valid:
+                event.target_id = "unrelated"
+            transaction = await session.begin_nested()
+            try:
+                await stores.audit_events.append_audit_event(event)
+            except ValueError as error:
+                assert not valid and str(error) == "budget domain event does not match its audit record"
+            if committed:
+                await transaction.commit()
+            else:
+                await transaction.rollback()
+        rows = await stores.audit_events.list_audit_events(company_id=company.company_id)
+        pending = await SqlAlchemyControlPlaneEventOutboxStore(session).list_pending()
+        ids = [int(row.audit_event_id) for row in rows]
+        links = [int(row.correlation_id) for row in pending]
+        cases.append(
+            f"open Cell.Delivery in example : auditRows false [{', '.join(steps)}] "
+            f"= ({ids}, {links}) := by decide"
+        )
+        await savepoint.rollback()
+    return cases
+
+
 async def ledger_cases():
     engine = create_async_engine("sqlite+aiosqlite://")
     try:
@@ -286,7 +321,7 @@ async def ledger_cases():
             ]
 
             store = SqlAlchemyControlPlaneEventOutboxStore(session)
-            receipts = []
+            receipts = await audit_cases(session)
             for i, sequence in enumerate(product((True, False), repeat=3)):
                 row = ControlPlaneEventOutboxTable(
                     event_id=str(i), event_type="test", source_agent="ops", payload={}

@@ -197,6 +197,33 @@ theorem batchReturnsOnlyIfAllAttemptsReport (attempts : List PublishAttempt) (in
     | none => simp [publishBatch, BatchResult.report, h]
     | some accepted => simpa [publishBatch, h] using ih (initial.record accepted)
 
+-- One initially unused domain audit key, retained across serialized attempts.
+structure AuditAttempt where
+  id : Nat
+  valid : Bool
+  committed : Bool
+
+def auditRows (auditFirst : Bool) : List AuditAttempt → List Nat × List Nat
+  | [] => ([], [])
+  | a :: rest =>
+    if a.committed && (auditFirst || a.valid) then
+      ([a.id], if a.valid then [a.id] else [])
+    else auditRows auditFirst rest
+
+theorem auditAndReceiptShareFirstCommit (attempts : List AuditAttempt) :
+    let ids := ((attempts.find? fun a => a.committed && a.valid).map AuditAttempt.id).toList
+    auditRows false attempts = (ids, ids) := by
+  induction attempts with
+  | nil => rfl
+  | cons a rest ih =>
+    cases hc : a.committed <;> cases hv : a.valid <;>
+      simp [auditRows, List.find?, hc, hv, ih]
+
+theorem earlyAuditCanPreventRetry (first retry : Nat) :
+    let attempts : List AuditAttempt := [⟨first, false, true⟩, ⟨retry, true, true⟩]
+    auditRows true attempts = ([first], []) ∧
+      auditRows false attempts = ([retry], [retry]) := ⟨rfl, rfl⟩
+
 inductive StageOutcome where
   | acknowledged
   | failed (committed : Bool)

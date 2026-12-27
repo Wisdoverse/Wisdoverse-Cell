@@ -3830,7 +3830,7 @@ def test_control_plane_domain_events_have_audit_collection_boundary() -> None:
     assert "def mark_failed(" in outbox_store_source
     assert "audit_event_carries_domain_event(event)" in audit_store_source
     assert "outbox_event_from_audit_event(event)" in audit_store_source
-    assert "SqlAlchemyControlPlaneEventOutboxStore(self._session).add" in (
+    assert "SqlAlchemyControlPlaneEventOutboxStore(self._session).stage" in (
         audit_store_source
     )
     assert "control_plane_event_outbox" in migration_source

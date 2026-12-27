@@ -20,6 +20,11 @@ class SqlAlchemyControlPlaneEventOutboxStore(ControlPlaneEventOutboxStore):
 
     async def add(self, event: Event) -> None:
         """Store an integration event in the local transaction outbox."""
+        self.stage(event)
+        await self._session.flush()
+
+    def stage(self, event: Event) -> None:
+        """Prepare the receipt for the caller's next flush."""
         row = ControlPlaneEventOutboxTable(
             **outbox_event_fields(event),
             status="pending",
@@ -27,7 +32,6 @@ class SqlAlchemyControlPlaneEventOutboxStore(ControlPlaneEventOutboxStore):
             created_at=event.timestamp,
         )
         self._session.add(row)
-        await self._session.flush()
 
     async def list_pending(self, limit: int = 100) -> list[ControlPlaneEventOutboxTable]:
         """List pending events for retry dispatch."""

@@ -47,12 +47,13 @@ class SqlAlchemyControlPlaneAuditEventStore:
                 return compact
 
         row = AuditEventTable(**model_values(event))
-        self._session.add(row)
-        await self._session.flush()
         if audit_event_carries_domain_event(event):
-            await SqlAlchemyControlPlaneEventOutboxStore(self._session).add(
+            # Reject an invalid receipt before its audit can claim the idempotency key.
+            SqlAlchemyControlPlaneEventOutboxStore(self._session).stage(
                 outbox_event_from_audit_event(event),
             )
+        self._session.add(row)
+        await self._session.flush()
         return audit_event_record(row)
 
     async def list_audit_events(

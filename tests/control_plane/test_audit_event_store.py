@@ -1,11 +1,19 @@
 """Tests for the control-plane audit event store."""
 
 import pytest
+from sqlalchemy import event as sql_event
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.control_plane.audit_event_store import SqlAlchemyControlPlaneAuditEventStore
 from shared.control_plane.company_store import SqlAlchemyControlPlaneCompanyStore
+from shared.control_plane.domain.budget_usage import BudgetUsageRecorded
+from shared.control_plane.domain_event_audit import (
+    DomainEventAuditContext,
+    audit_event_from_domain_event,
+)
+from shared.control_plane.event_outbox_store import SqlAlchemyControlPlaneEventOutboxStore
 from shared.control_plane.models import AgentRunStatus, AuditEvent, CompanyContext
+from shared.control_plane.tables import AuditEventTable, ControlPlaneEventOutboxTable
 
 
 @pytest.mark.asyncio
@@ -77,3 +85,63 @@ async def test_audit_event_store_normalizes_through_domain_aggregate(
         "metadata_keys": ["model", "cost"],
         "nested": {"from_status": "running"},
     }
+
+
+def _usage_audit(company_id: str) -> AuditEvent:
+    usage = BudgetUsageRecorded(
+        company_id=company_id, usage_id="usage", budget_id="budget", model="model",
+        cost_usd=0.25, input_tokens=3, output_tokens=5, run_id=None, trace_id=None, metadata_keys=(),
+    )
+    return audit_event_from_domain_event(usage, DomainEventAuditContext()).model_copy(
+        update={"idempotency_key": "usage-recorded"}
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["target_id", "target_type", "action"])
+async def test_invalid_budget_receipt_leaves_the_audit_retryable(
+    db_session: AsyncSession, field: str
+) -> None:
+    company = await SqlAlchemyControlPlaneCompanyStore(db_session).create_company(
+        CompanyContext(name="Usage")
+    )
+    store = SqlAlchemyControlPlaneAuditEventStore(db_session)
+    outbox = SqlAlchemyControlPlaneEventOutboxStore(db_session)
+    audit = _usage_audit(company.company_id)
+    with pytest.raises(ValueError, match="budget domain event does not match"):
+        await store.append_audit_event(audit.model_copy(update={field: "unrelated"}))
+
+    # A caller may catch the validation error and commit unrelated changes.
+    await db_session.commit()
+    assert await store.list_audit_events(company_id=company.company_id) == []
+    assert await outbox.list_pending() == []
+    for _ in range(2):
+        receipt = await store.append_audit_event(audit)
+        assert receipt.target_id == audit.target_id
+    await db_session.commit()
+    pending, = await outbox.list_pending()
+    assert pending.correlation_id == audit.audit_event_id
+    assert pending.payload["usage_id"] == audit.target_id
+
+
+@pytest.mark.asyncio
+async def test_domain_audit_and_receipt_flush_together_then_roll_back(
+    db_session: AsyncSession,
+) -> None:
+    company = await SqlAlchemyControlPlaneCompanyStore(db_session).create_company(
+        CompanyContext(name="Rollback")
+    )
+    await db_session.commit()
+    store = SqlAlchemyControlPlaneAuditEventStore(db_session)
+    flushes = []
+
+    @sql_event.listens_for(db_session.sync_session, "before_flush")
+    def record(session, context, instances):
+        flushes.append({type(row) for row in session.new})
+
+    with db_session.no_autoflush:
+        await store.append_audit_event(_usage_audit(company.company_id))
+    assert flushes == [{AuditEventTable, ControlPlaneEventOutboxTable}]
+    await db_session.rollback()
+    assert await store.list_audit_events(company_id=company.company_id) == []
+    assert await SqlAlchemyControlPlaneEventOutboxStore(db_session).list_pending() == []
