@@ -1780,6 +1780,14 @@ async def test_postgres_pjm_manual_retry_preserves_rejection(monkeypatch, wp_typ
             assert replay == requeued
             assert await pjm.handle_event(replay) == []
             planner.assert_awaited_once()
+            if wp_type == "Feature" and outcome == "decompose-error":
+                pjm._decomposition_orchestrator._push.send_decompose_failure.assert_awaited_once_with(
+                    wp_id=902,
+                    subject="",
+                    error_message=(
+                        "Decomposition could not generate a plan. Check the decomposition service."
+                    ),
+                )
             unchanged = await _assert_no_legacy_dev(sessions, bus)
             for field in DecompositionRecord.__table__.columns.keys():
                 assert getattr(unchanged, field) == getattr(retained, field), field
