@@ -210,6 +210,7 @@ function buildWorkbenchState(): ControlPlaneWorkbenchState {
     retryWorkItem: vi.fn().mockResolvedValue(undefined),
     reassignWorkItem: vi.fn().mockResolvedValue(undefined),
     blockWorkItem: vi.fn().mockResolvedValue(undefined),
+    reviewedAcceptance: undefined,
     closeWorkItem: vi.fn().mockResolvedValue(undefined),
     acceptWorkItemArtifact: vi.fn().mockResolvedValue(undefined),
     workItemAction: undefined,

@@ -66,6 +66,8 @@ const BUDGET_USAGE_LIMIT = 50;
 // Match BudgetAmount's precision across the full range of finite USD charges.
 const BudgetDecimal = Decimal.clone({ precision: 660 });
 
+type ReviewedAcceptance = { acceptanceId: string; artifactId: string };
+
 export function withIdempotencyKey(
   payload: ControlPlaneWorkItemRunRequest,
   approvedExecutionKey?: string,
@@ -139,6 +141,9 @@ export function useControlPlaneWorkbench() {
   const [workItemActions, setWorkItemActions] = useState(
     () => new Map<string, { pending: number; error?: string }>(),
   );
+  const [workItemReviews, setWorkItemReviews] = useState(
+    () => new Map<string, { receipt: ReviewedAcceptance | null }>(),
+  );
 
   const goalsQuery = useControlPlaneGoals({ limit: 100 });
   const goals = useMemo(() => goalsQuery.data?.goals ?? [], [goalsQuery.data]);
@@ -157,6 +162,9 @@ export function useControlPlaneWorkbench() {
   const selectedWorkItem = workItems.find(
     (workItem) => workItem.work_item_id === activeWorkItemId,
   );
+  const reviewedAcceptance = selectedWorkItem
+    ? workItemReviews.get(JSON.stringify([selectedWorkItem.company_id, selectedWorkItem.work_item_id]))?.receipt
+    : undefined;
   const activeWorkItemAction = activeWorkItemId === undefined
     ? undefined
     : workItemActions.get(activeWorkItemId);
@@ -426,8 +434,28 @@ export function useControlPlaneWorkbench() {
     withWorkItemAction(id, () => closeControlPlaneWorkItem(id, payload)), [withWorkItemAction]);
   const acceptWorkItemArtifact = useCallback((id: string, payload: ControlPlaneWorkItemAcceptRequest) =>
     withWorkItemAction(id, async () => {
-      await acceptControlPlaneWorkItemArtifact(id, payload);
-    }), [withWorkItemAction]);
+      const companyId = payload.company_id ?? workItems.find((item) => item.work_item_id === id)?.company_id;
+      const key = JSON.stringify([companyId, id]);
+      const pendingReview = { receipt: null };
+      setWorkItemReviews((reviews) => new Map(reviews).set(key, pendingReview));
+
+      const response = await acceptControlPlaneWorkItemArtifact(id, payload);
+      const work = response?.work_item;
+      const acceptance = response?.acceptance;
+      const acceptanceId = acceptance?.acceptance_id;
+      const artifactId = acceptance?.artifact_id;
+      if (
+        payload.verdict !== "accepted" || acceptance?.verdict !== payload.verdict ||
+        work?.work_item_id !== id || work.company_id !== companyId ||
+        typeof acceptanceId !== "string" || !/^\S{1,48}$/.test(acceptanceId) ||
+        typeof artifactId !== "string" || !artifactId.trim() || artifactId !== payload.artifact_id ||
+        work.metadata?.acceptance_id !== acceptanceId || work.metadata?.accepted_artifact_id !== artifactId
+      ) return;
+
+      setWorkItemReviews((reviews) => reviews.get(key) === pendingReview
+        ? new Map(reviews).set(key, { receipt: { acceptanceId, artifactId } })
+        : reviews);
+    }), [withWorkItemAction, workItems]);
 
   const createBudgetPolicy = useCallback(
     async (payload: ControlPlaneBudgetPolicyCreateRequest) => {
@@ -487,6 +515,7 @@ export function useControlPlaneWorkbench() {
     timeline: timelineQuery.data?.timeline ?? [],
     selectedGoal,
     selectedWorkItem,
+    reviewedAcceptance,
     activeRun,
     activeGoalId,
     activeWorkItemId,

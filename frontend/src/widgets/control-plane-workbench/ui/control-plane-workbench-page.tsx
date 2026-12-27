@@ -1179,17 +1179,56 @@ function WorkQueue({ workbench }: { workbench: Workbench }) {
   );
 }
 
+function CloseWorkItem({ item, workbench }: { item: ControlPlaneWorkItem; workbench: Workbench }) {
+  const t = useTranslations("controlPlane");
+  const [confirmed, setConfirmed] = useState(false);
+  const busy = workbench.workItemAction === item.work_item_id;
+  const { acceptance_id: receipt, accepted_artifact_id: artifact } = item.metadata;
+  const reviewed = workbench.reviewedAcceptance;
+  if (reviewed !== undefined && (reviewed?.acceptanceId !== receipt || reviewed?.artifactId !== artifact)) {
+    return busy ? null : <p role="alert" className="text-sm text-destructive">{t("acceptanceChanged")}</p>;
+  }
+  if (typeof receipt !== "string" || !/^\S{1,48}$/.test(receipt) || typeof artifact !== "string" || !artifact.trim()) {
+    return null;
+  }
+
+  return (
+    <>
+      {reviewed === undefined && (
+        <label className="flex min-w-0 basis-full items-start gap-2 text-sm">
+          <input
+            className="mt-0.5"
+            type="checkbox"
+            checked={confirmed}
+            disabled={busy}
+            onChange={(event) => setConfirmed(event.target.checked)}
+          />
+          <span className="min-w-0 [overflow-wrap:anywhere]">{t("confirmAcceptance", { receipt, artifact })}</span>
+        </label>
+      )}
+      <Button
+        variant="outline"
+        size="sm"
+        disabled={busy || (reviewed === undefined && !confirmed)}
+        onClick={() => void workbench.closeWorkItem(item.work_item_id, {
+          company_id: item.company_id,
+          actor_id: "human:operator",
+          reason: t("acceptedArtifactCloseReason"),
+          expected_acceptance_id: receipt,
+        }).catch(() => undefined)}
+      >
+        <Check className="size-4" />{t("closeWork")}
+      </Button>
+    </>
+  );
+}
+
 function WorkItemActions({ workbench, openDeliveryEvidence }: { workbench: Workbench; openDeliveryEvidence: (runId: string) => void }) {
   const t = useTranslations("controlPlane");
   const [reason, setReason] = useState("");
   const item = workbench.selectedWorkItem;
   if (!item) return null;
   const busy = workbench.workItemAction === item.work_item_id;
-  const acceptedArtifactId = item.metadata.accepted_artifact_id;
-  const acceptanceId = item.metadata.acceptance_id;
-  const canClose = typeof acceptedArtifactId === "string" && acceptedArtifactId.trim().length > 0 &&
-    typeof acceptanceId === "string" && acceptanceId.length > 0 && acceptanceId.length <= 48 &&
-    !/\s/.test(acceptanceId);
   const consumedKeys = new Set<string>();
   const latestReviews = new Map<string, ControlPlaneApproval>();
   let approvedWithoutKey = false;
@@ -1240,20 +1279,12 @@ function WorkItemActions({ workbench, openDeliveryEvidence }: { workbench: Workb
       <div className="flex flex-wrap gap-2">
         {!showIntake && !parentScope && (canRun || canRetry) && <Button size="sm" disabled={busy} onClick={() => void (canRetry ? workbench.retryWorkItem(item.work_item_id, { company_id: item.company_id, actor_id: "human:operator" }) : workbench.runWorkItem(item.work_item_id, { company_id: item.company_id, actor_id: "human:operator" }, approvedExecutionKey)).catch(() => undefined)}>{busy ? <Loader2 className="size-4 animate-spin" /> : <Play className="size-4" />}{canRetry ? t("retryWork") : t("runWork")}</Button>}
         {item.status !== "blocked" && item.status !== "completed" && <Button variant="outline" size="sm" disabled={busy || !reason.trim()} onClick={() => void workbench.blockWorkItem(item.work_item_id, { company_id: item.company_id, reason: reason.trim(), actor_id: "human:operator" }).then(() => setReason("")).catch(() => undefined)}>{t("blockWork")}</Button>}
-        {canClose && item.status !== "completed" && (
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={busy}
-            onClick={() => void workbench.closeWorkItem(item.work_item_id, {
-              company_id: item.company_id,
-              actor_id: "human:operator",
-              reason: t("acceptedArtifactCloseReason"),
-              expected_acceptance_id: acceptanceId,
-            }).catch(() => undefined)}
-          >
-            <Check className="size-4" />{t("closeWork")}
-          </Button>
+        {item.status !== "completed" && (
+          <CloseWorkItem
+            key={JSON.stringify([item.metadata.acceptance_id, item.metadata.accepted_artifact_id])}
+            item={item}
+            workbench={workbench}
+          />
         )}
       </div>
       {item.status !== "blocked" && item.status !== "completed" && <Input aria-label={t("actionReason")} value={reason} onChange={(event) => setReason(event.target.value)} placeholder={t("blockReasonPlaceholder")} />}

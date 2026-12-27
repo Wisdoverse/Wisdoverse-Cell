@@ -841,6 +841,8 @@
     "retryWork": "Retry failed run",
     "blockWork": "Block work",
     "closeWork": "Close accepted work",
+    "acceptanceChanged": "The acceptance changed. Review the artifact again before closing this work.",
+    "confirmAcceptance": "I checked acceptance {receipt} for artifact {artifact}.",
     "actionReason": "Reason for blocking",
     "blockReasonPlaceholder": "Explain why this work is blocked",
     "approvalRequiredState": "This work item is waiting for required human approval.",
