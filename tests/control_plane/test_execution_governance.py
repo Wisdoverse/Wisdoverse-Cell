@@ -1399,7 +1399,7 @@ async def test_postgres_budget_claim_checks_windows_and_denial_order(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "actions", product(("pause", "resume", "terminate"), repeat=2), ids="-".join
+    "actions", tuple(product(("pause", "resume", "terminate"), repeat=2)), ids="-".join
 )
 @pytest.mark.parametrize("commit", [False, True], ids=["rollback", "commit"])
 async def test_claim_checkpoint_survives_crash_and_expiry_requires_recovery(

@@ -868,8 +868,13 @@ class SqlAlchemyExecutionGovernanceStore:
             self._session.add_all(usage_rows)
             await self._session.flush()
         run = await self._session.scalar(
-            select(AgentRunTable).where(AgentRunTable.run_id == ticket.run_id,
-                AgentRunTable.company_id == lease.company_id).with_for_update()
+            select(AgentRunTable)
+            .where(
+                AgentRunTable.run_id == ticket.run_id,
+                AgentRunTable.company_id == lease.company_id,
+            )
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
         if run is None:
             raise ExecutionDenied("execution_run_not_found")

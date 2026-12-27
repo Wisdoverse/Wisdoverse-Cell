@@ -290,6 +290,7 @@ Company tool access still requires a separate authorization decision.
 The [PostgreSQL settlement tests](../evidence/control-plane-command-connections.md#claim-and-settlement-order)
 hold the company row during normal completion and operator recovery.
 Both paths wait for the company before locking the lease and reservation.
+Both preserve a report revision committed while the worker holds an older copy of the run.
 Each test checks one recorded effect, one charge and one terminal audit event.
 Three [late response cases](../evidence/control-plane-command-connections.md#late-responses-after-recovery)
 verify that an operator's recovery survives a late success, failure or uncertain result.
