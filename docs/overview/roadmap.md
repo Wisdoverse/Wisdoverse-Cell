@@ -540,6 +540,8 @@ The two signed callback paths run in Rust with recorded dependencies. Real platf
 ### PJM approval and recovery
 
 The operator reviews a specific plan before PJM can create children.
+Delayed intake cannot reopen a rejected plan. A manual retry keeps the original decision until a replacement proposal commits.
+The [retry procedure](../runbooks/product-governance.md#recover-an-exhausted-pjm-retry) covers exhausted deliveries and requires another human review.
 Both Feishu handlers pass the proposal ID and the reviewer ID to PJM.
 PJM saves one marker before each request and verifies the provider's child IDs.
 An interrupted write resumes the same approval. An uncertain create requires a unique matching receipt.

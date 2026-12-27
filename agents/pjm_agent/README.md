@@ -35,10 +35,10 @@ Cross-link to the company-wide vocabulary:
 ## Consistency Rules
 
 - PJM keeps one meaningful `Decomposition` per `WorkPackageId`.
-- New decomposition intake skips records in `pending`, `writing`, `approved`,
-  or `write_failed` because those states already have an active approval/write
-  outcome.
-- Only a pre-write failure or rejection permits a new decomposition.
+- Ordinary intake can replace only an unreserved pre-write failure.
+- A rejection stands until an operator requests another review.
+- An explicit retry reserves one event ID and retains the old decision until PJM saves the new proposal.
+- Follow [retry recovery](../../docs/runbooks/product-governance.md#recover-an-exhausted-pjm-retry) if the broker exhausts delivery.
 - Each non-native review names one `proposal_id`. The review binds the plan, owner, destination and source context.
 - PJM saves each create marker before it sends the request to OpenProject.
 - Recovery checks the saved receipts and the original approval. It never repeats an uncertain create.

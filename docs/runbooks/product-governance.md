@@ -576,6 +576,12 @@ The marker links a receipt to a plan position. It grants no permissions.
 
 ### Upgrade the approval path
 
+Before upgrading to retry reservations, stop new retry requests.
+Drain old PJM retry events from the outbox and broker with the original consumers.
+Include unacknowledged deliveries and active handlers.
+Resolve any missing or exhausted deliveries before switching versions.
+Do not mix versions. Old consumers ignore reservations, and new consumers discard PJM retries without a matching reservation.
+
 1. Pause all Dev consumers, Coordinator dispatch, approval callbacks, PJM writers and outbox delivery.
 2. Drain requests in flight before changing versions.
 3. Inspect pending `pm.tasks-ready-for-dev` events in both outboxes and the configured broker.
@@ -619,6 +625,34 @@ Changing any of them blocks new writes under that approval.
 Restore the reviewed configuration before recovery.
 If the original configuration was wrong, keep the proposal on hold for the project owner.
 A server replacement at the same URL requires manual verification.
+
+### Recover an exhausted PJM retry
+
+Use this procedure only for a non-native `failed` or `rejected` plan without an OpenProject write.
+The retry reservation survives handler deadlines. JetStream can exhaust its delivery limit while the reservation remains.
+An empty queue cannot establish that the consumer stopped.
+
+1. Read `decompose_result.retry_event_id` from `GET /api/v1/pm/decompose/{wp_id}`.
+2. Verify the PJM publish receipt and confirm delivery exhaustion or expiry with the broker owner.
+3. Use normal dispatch for a pending outbox row. Allow a live delivery to finish.
+4. Stop new retries and drain the affected PJM publishers and workers.
+5. Reconcile outstanding Control Plane requests against the saved proposal. Preserve the audit history.
+6. Confirm the deployment, company, project, work package and original assignment.
+7. Run the following command once inside the owning PJM deployment.
+
+```sh
+python -m agents.pjm_agent.app.requeue_retry \
+  --wp-id "$WP_ID" --expected-event-id "$RETRY_EVENT_ID" --confirm-drained
+```
+
+The command stages the same payload with a new event ID in the PJM outbox.
+It prints the replacement ID after commit. A competing command with the original ID cannot replace it again.
+On refusal or uncertain completion, read the reservation and both outbox receipts before taking further action.
+Leave missing, inconsistent or unverified records with the project owner.
+
+Resume one PJM consumer and its dispatcher.
+Verify the new proposal and linked approval before restoring normal operation.
+Require a new human review. Never release Dev manually from a retry receipt.
 
 ### Inspect an interrupted write
 

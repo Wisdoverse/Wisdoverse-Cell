@@ -688,12 +688,16 @@ Read the saved status after a timeout or an uncertain result.
 
 | State before `POST /api/v1/pm/decompose/{wp_id}/retry` | Result |
 |---|---|
-| `failed` or `rejected` before writing | `retrying` queues a new decomposition. |
+| `failed` or `rejected` before writing | `retrying` reserves a retry and queues a new decomposition in one transaction. |
 | Old `pending` without a proposal ID | With verifiable ownership, PJM issues a fresh proposal for review. No write occurs. |
 | `writing` or `write_failed` with saved progress | PJM rechecks the approval and receipts. Only a complete handoff returns `success=true`. |
 | Old write without progress, current pending review, or completed work | PJM refuses to replace the plan. |
 
-Replay of `sync.task-needs-decompose` preserves pending reviews, outstanding writes and approved records.
+Read `decompose_result.retry_event_id` on the status route to identify a pending retry.
+The status remains `failed` or `rejected` during planning. Another retry returns HTTP 400 on the PM route.
+The event ID grants no approval. A new plan requires a new decision.
+Ordinary `sync.task-needs-decompose` delivery preserves rejections, reservations, pending reviews, outstanding writes and approved records.
+See [exhausted retry recovery](../runbooks/product-governance.md#recover-an-exhausted-pjm-retry) if broker delivery stops.
 Follow the [recovery procedure](../runbooks/product-governance.md#recover-an-approved-pjm-write) before any manual repair.
 
 ## Chat Agent and User Interaction Gateway API
