@@ -2476,12 +2476,18 @@ async def _assert_dependency_claim_denied(
 async def test_postgres_work_item_dependency_errors_preserve_input_order_and_deny_claim() -> None:
     company_id = "cmp_dependency_validation"
     foreign_company = "cmp_dependency_foreign"
-    accepted, missing, foreign, unfinished = (
-        "wrk_dependency_accepted",
-        "wrk_dependency_missing",
-        "wrk_dependency_foreign",
-        "wrk_dependency_unfinished",
-    )
+    local_dependencies = {status: f"wrk_dependency_{status.value}" for status in WorkItemStatus}
+    accepted = local_dependencies[WorkItemStatus.COMPLETED]
+    missing, foreign = "wrk_dependency_missing", "wrk_dependency_foreign"
+    dependency_ids = (*local_dependencies.values(), missing, foreign)
+    vectors = [
+        list(dependencies)
+        for length in range(3)
+        for dependencies in product(dependency_ids, repeat=length)
+    ]
+    vectors.extend([accepted, blocker, accepted] for blocker in dependency_ids if blocker != accepted)
+    vectors.extend(([accepted, missing, foreign, missing], [accepted, foreign, missing, foreign]))
+
     async with _postgres_schema_factory("test_dependency_validation") as factory:
         async with factory.begin() as session:
             agent, _ = await _seed_agent(
@@ -2500,46 +2506,61 @@ async def test_postgres_work_item_dependency_errors_preserve_input_order_and_den
                 CompanyContext(company_id=foreign_company, name="Foreign company")
             )
             session.add_all(
-                WorkItemTable(work_item_id=work_id, company_id=owner, title=work_id, status=status)
-                for work_id, owner, status in (
-                    (accepted, company_id, WorkItemStatus.COMPLETED),
-                    (foreign, foreign_company, WorkItemStatus.COMPLETED),
-                    (unfinished, company_id, WorkItemStatus.READY),
-                )
+                WorkItemTable(work_item_id=work_id, company_id=company_id, title=work_id, status=status)
+                for status, work_id in local_dependencies.items()
             )
-            await session.flush()
-
-            work_items = []
-            for first, last in ((missing, foreign), (foreign, missing)):
-                work = WorkItem(
-                    company_id=company_id,
-                    title="Work with invalid dependencies",
-                    status=WorkItemStatus.READY,
-                    dependencies=[accepted, first, last, first],
-                )
-                with pytest.raises(WorkItemDependencyNotFoundError) as caught:
-                    await create_work_item_with_audit(stores.work_items, work, created_by="operator")
-                assert caught.value.args == (first,)
-                assert await session.get(WorkItemTable, work.work_item_id) is None
-                work.dependencies = [accepted, first]
-                work_items.append(await stores.work_items.create_work_item(work))
-
-            work_items.append(
-                await create_work_item_with_audit(
-                    stores.work_items,
-                    WorkItem(
-                        company_id=company_id,
-                        title="Work with an unfinished dependency",
-                        status=WorkItemStatus.READY,
-                        dependencies=[accepted, unfinished],
-                    ),
-                    created_by="operator",
+            session.add(
+                WorkItemTable(
+                    work_item_id=foreign,
+                    company_id=foreign_company,
+                    title=foreign,
+                    status=WorkItemStatus.COMPLETED,
                 )
             )
 
-        for work in work_items:
-            async with factory() as session:
-                await _assert_dependency_claim_denied(session, agent, work)
+        for dependencies in vectors:
+            work = WorkItem(
+                company_id=company_id,
+                title="Work with dependency cases",
+                status=WorkItemStatus.READY,
+                dependencies=dependencies,
+            )
+            first_invalid = next(
+                (dependency_id for dependency_id in dependencies if dependency_id in (missing, foreign)),
+                None,
+            )
+            try:
+                async with factory.begin() as session:
+                    stores = ControlPlaneStores(session)
+                    if first_invalid is None:
+                        created = await create_work_item_with_audit(
+                            stores.work_items, work, created_by="operator"
+                        )
+                        assert created.dependencies == dependencies
+                    else:
+                        with pytest.raises(WorkItemDependencyNotFoundError) as caught:
+                            await create_work_item_with_audit(stores.work_items, work, created_by="operator")
+                        assert caught.value.args == (first_invalid,)
+                        assert await session.get(WorkItemTable, work.work_item_id) is None
+                        assert await stores.audit_events.list_audit_events(
+                            company_id=company_id, work_item_id=work.work_item_id
+                        ) == []
+                        await stores.work_items.create_work_item(work)
+
+                async with factory() as session:
+                    assert await session.scalar(
+                        select(WorkItemTable.dependencies).where(
+                            WorkItemTable.work_item_id == work.work_item_id
+                        )
+                    ) == dependencies
+                    if all(dependency_id == accepted for dependency_id in dependencies):
+                        ticket = await _claim_dependency_work(session, agent, work)
+                        assert not ticket.replay
+                    else:
+                        await _assert_dependency_claim_denied(session, agent, work)
+            except (Exception, pytest.fail.Exception) as error:
+                error.add_note(f"Dependencies: {dependencies!r}")
+                raise
 
 
 async def test_postgres_work_item_claim_reads_current_dependency_status() -> None:

@@ -718,6 +718,16 @@ The claim checks completion again under the existing company lock.
 Each step reads the requested IDs and statuses in one query. Empty lists require no query.
 The stored list retains its order and duplicates. Creation still reports the first missing or foreign ID.
 
+The [PostgreSQL dependency test](../../tests/control_plane/test_execution_governance.py) checks 122 ordered lists.
+It covers every list of length zero through two over eight local statuses, one missing ID and one foreign ID.
+Nine more lists put a blocker between two completed IDs. Two repeat inaccessible IDs in opposite orders.
+Creation accepted 80 lists. The test inserted the other 42 directly to check how claims handle existing invalid rows.
+Only the empty list and one or two copies of the local completed ID allowed a claim.
+
+Two deliberate changes passed the earlier examples. Both failed these checks.
+Reversing the lookup reported the foreign ID before an earlier missing ID.
+Checking only the last status allowed a claim with a queued dependency followed by a completed one.
+
 A second PostgreSQL session changed a completed dependency to failed while the claimant retained the old object.
 The previous claim issued a ticket. The new scalar query saw the committed failure.
 The claim returned `work_item_dependency_not_accepted` without creating a lease or reservation.
