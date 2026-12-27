@@ -535,8 +535,9 @@ class ControlPlaneAgentRunner:
 
         async def feed_stdin() -> None:
             try:
-                stdin.write(stdin_payload)
-                await stdin.drain()
+                if not stdin.is_closing():
+                    stdin.write(stdin_payload)
+                    await stdin.drain()
             except (BrokenPipeError, ConnectionResetError):
                 # An executor can produce its result and exit before reading stdin.
                 pass

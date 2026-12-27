@@ -461,6 +461,8 @@ version compatibility through the same work-item/run contracts.
 
 The [local process checks](../../tests/control_plane/test_process_conformance.py) exercise descendants that keep output pipes open after the leader exits.
 Timeout, termination and cancellation stopped their delayed writes on Linux.
+A [cleanup ordering check](../evidence/roadmap-engineering-baseline-2026-12-01.md#process-cleanup-during-cancellation) covers repeated cancellation before exit.
+The runner validates output even when a child closes its input pipe before the first write.
 A regression check covers a child that exits between opening and reading its process state.
 A separate check covers clean exit during a pause decision.
 The [pipe checks](../../tests/control_plane/test_agent_runner_process.py) send large requests to executors that write both streams before reading input.
