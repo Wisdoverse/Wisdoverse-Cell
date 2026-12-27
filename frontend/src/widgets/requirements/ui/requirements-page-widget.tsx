@@ -1,7 +1,8 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { startTransition, useMemo, useState } from "react";
 import { useTranslations } from "next-intl";
+import { useSearchParams } from "next/navigation";
 import { AlertTriangle, CheckCircle2, HelpCircle } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
@@ -49,10 +50,17 @@ function SummaryTile({
 
 export function RequirementsPageWidget() {
   const t = useTranslations("requirements");
-  const [filters, setFilters] = useState<RequirementFilters>({
+  const [requestedStatus, repeatedStatus] = useSearchParams().getAll("status");
+  const status =
+    repeatedStatus === undefined &&
+    (requestedStatus === "pending" || requestedStatus === "confirmed" || requestedStatus === "rejected")
+      ? requestedStatus
+      : undefined;
+  const [localFilters, setLocalFilters] = useState<Omit<RequirementFilters, "status">>({
     page: 1,
     page_size: 20,
   });
+  const filters: RequirementFilters = { ...localFilters, status };
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [confirmId, setConfirmId] = useState<string | null>(null);
@@ -93,6 +101,24 @@ export function RequirementsPageWidget() {
     [requirements],
   );
 
+  const handleFiltersChange = ({ status: nextStatus, ...nextLocalFilters }: RequirementFilters) => {
+    if (nextStatus === status) {
+      setLocalFilters(nextLocalFilters);
+      return;
+    }
+
+    const url = new URL(window.location.href);
+    if (nextStatus) {
+      url.searchParams.set("status", nextStatus);
+    } else {
+      url.searchParams.delete("status");
+    }
+    startTransition(() => {
+      window.history.replaceState(null, "", url);
+      setLocalFilters(nextLocalFilters);
+    });
+  };
+
   return (
     <div className="space-y-4">
       <PageHeader title={t("title")} description={t("pageDescription")} />
@@ -118,7 +144,7 @@ export function RequirementsPageWidget() {
       </div>
       <RequirementsFilters
         filters={filters}
-        onFiltersChange={setFilters}
+        onFiltersChange={handleFiltersChange}
         searchQuery={searchQuery}
         onSearchQueryChange={setSearchQuery}
       />
@@ -137,7 +163,7 @@ export function RequirementsPageWidget() {
         page={filters.page || 1}
         pageSize={filters.page_size || 20}
         total={searchQuery.trim() ? visibleRequirements.length : data?.total || 0}
-        onPageChange={(page) => setFilters((prev) => ({ ...prev, page }))}
+        onPageChange={(page) => setLocalFilters((prev) => ({ ...prev, page }))}
         selectedIds={selectedIds}
         onSelectionChange={setSelectedIds}
         onConfirm={setConfirmId}
