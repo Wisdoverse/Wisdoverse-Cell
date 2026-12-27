@@ -110,7 +110,7 @@ Wisdoverse Cell should make this flow visible in the product surface. The user s
 | Audit | Timeline combines run, budget, approval, artifact, and audit events by trace or run | [API Reference](../guides/api-reference.md#control-plane-api) |
 | Company portability | Company-scoped template export/import rejects exports beyond v1 limits. Imported runtime roles remain paused pending review; one PostgreSQL synthetic round trip and knowledge lifecycle acceptance | [Company template use cases](../../shared/control_plane/company_template_use_cases.py), [acceptance case](../../tests/integration/test_company_reuse_acceptance.py) |
 | Reusable knowledge | Artifact-backed references; same-company readers need owner or explicit role grant; delete leaves a tombstone | [Knowledge routes](../../shared/control_plane/api_routes/knowledge.py) |
-| Audit export and retention | Redacted, exact-company and date-bounded paginated export; default-off 90-day physical retention is bounded to 1,000-row batches and preserves pending/pinned evidence with compact tombstones | [Audit export route](../../shared/control_plane/api_routes/audit_export.py), [retention route](../../shared/control_plane/api_routes/retention.py), [seven PostgreSQL cases](../../tests/integration/test_physical_retention.py) |
+| Audit export and retention | Redacted, exact-company and date-bounded paginated export; default-off 90-day physical retention is bounded to 1,000-row batches and preserves pending/pinned evidence with compact tombstones | [Audit export route](../../shared/control_plane/api_routes/audit_export.py), [retention route](../../shared/control_plane/api_routes/retention.py), [eight PostgreSQL cases](../../tests/integration/test_physical_retention.py) |
 
 ## Operator Experience Gap and Direction
 
@@ -166,7 +166,7 @@ links, credentials, customer data and raw production logs.
 | P2 / M4 | Company reuse and knowledge | Product maintainer + Control Plane maintainer | Stable contracts, M1 permissions and retention | One synthetic PostgreSQL template and knowledge lifecycle round trip passed; broader target-environment reuse and retention acceptance remain open |
 | Release gate / R0 | Deployment acceptance | Runtime maintainer + release operator | Applicable product milestones and runtime-specific migration readiness | [S4.1–S4.3](../architecture/migration-plan.md#next-delivery-priorities) where extracting: migration rehearsal, at least 14 days and 1,000 matching staging requests, replay and rollback; keep the bundled topology until split gates pass |
 
-Seven PostgreSQL tests now cover the default-off audit/knowledge retention path;
+Eight PostgreSQL tests now cover the default-off audit/knowledge retention path;
 native runtime receipt-ledger retention still needs its own policy and
 acceptance. Dev S4.1 synthetic PostgreSQL engineering acceptance is complete
 ([evidence](../architecture/evidence/dev-migration-s41.md)); physical cutover

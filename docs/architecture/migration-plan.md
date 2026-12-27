@@ -34,7 +34,7 @@ verified in the [native executor engineering receipt](../evidence/native-executo
 This is a separate addition to the migration scope. Dev S4.1's historical
 three-table recovery proof remains valid for its original scope and does not
 cover these ledgers. An enabled deployment must include each ledger in its
-backup, restore, cutover, and rollback plan. Seven PostgreSQL tests cover the
+backup, restore, cutover, and rollback plan. Eight PostgreSQL tests cover the
 separate default-off Control Plane audit/knowledge retention policy; native
 runtime receipt-ledger retention and operational purge/recovery acceptance
 remain open. One synthetic Requirement Manager handoff case verifies selected

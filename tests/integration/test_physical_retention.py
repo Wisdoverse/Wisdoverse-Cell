@@ -9,6 +9,7 @@ import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from time import perf_counter
 from uuid import uuid4
 
 import pytest
@@ -266,13 +267,14 @@ async def test_pending_and_artifact_pinned_audits_survive_then_published_outbox_
         assert await session.get(ArtifactTable, "artifact_pin") is not None
 
 
-async def test_apply_mixed_batch_uses_bounded_sql():
+async def _measure_mixed_batch(size: int) -> tuple[int, float]:
+    company_id = "cmp_retention_mixed"
+    command = RetentionCommand(company_id=company_id, dry_run=False, batch_size=size)
     async with _postgres_session() as session:
-        company_id = "cmp_retention_mixed"
         now = datetime(2026, 10, 1, 12, tzinfo=UTC)
         cutoff = now - timedelta(days=90)
         old = cutoff - timedelta(days=1)
-        audit_ids = {f"audit_mixed_{index}" for index in range(12)}
+        audit_ids = [f"audit_mixed_{index}" for index in range(size)]
         published = {
             f"{audit_id}-published-{index}": (audit_id, "published")
             for audit_id in audit_ids
@@ -282,7 +284,7 @@ async def test_apply_mixed_batch_uses_bounded_sql():
             "event_mixed_pending": ("audit_mixed_pending", "pending"),
             "event_mixed_published": ("audit_mixed_pending", "published"),
         }
-        expired_ids = {f"knowledge_mixed_{index}" for index in range(12)}
+        expired_ids = [f"knowledge_mixed_{index}" for index in range(size - 1)]
         deleted_id = "knowledge_mixed_deleted"
 
         await _seed_company(session, company_id)
@@ -293,8 +295,12 @@ async def test_apply_mixed_batch_uses_bounded_sql():
         await session.flush()
         session.add_all([
             _audit(event_id=audit_id, company_id=company_id, created_at=old, key=audit_id)
-            for audit_id in audit_ids | {"audit_mixed_pending"}
+            for audit_id in audit_ids
         ])
+        session.add(_audit(
+            event_id="audit_mixed_pending", company_id=company_id,
+            created_at=old - timedelta(days=1), key="audit_mixed_pending",
+        ))
         session.add_all([
             ControlPlaneEventOutboxTable(
                 event_id=event_id, event_type="test.event", source_agent="test",
@@ -303,7 +309,7 @@ async def test_apply_mixed_batch_uses_bounded_sql():
             )
             for event_id, (audit_id, status) in (published | protected).items()
         ])
-        for knowledge_id in expired_ids | {deleted_id}:
+        for knowledge_id in [*expired_ids, deleted_id]:
             pointer = KnowledgeTable(
                 knowledge_id=knowledge_id, company_id=company_id,
                 source_artifact_id="artifact_mixed", source_company_id=company_id,
@@ -327,13 +333,14 @@ async def test_apply_mixed_batch_uses_bounded_sql():
             nonlocal statements
             statements += 1
 
-        command = RetentionCommand(company_id=company_id, dry_run=False, batch_size=20)
         store = SqlAlchemyRetentionStore(session)
         engine = session.get_bind()
         event.listen(engine, "before_cursor_execute", count_statement)
         try:
+            started_at = perf_counter()
             receipt = await store.apply(command, request_id="mixed-request", now=now, cutoff=cutoff)
             await session.flush()
+            elapsed_ms = (perf_counter() - started_at) * 1000
         finally:
             event.remove(engine, "before_cursor_execute", count_statement)
         await session.commit()
@@ -351,7 +358,7 @@ async def test_apply_mixed_batch_uses_bounded_sql():
         outbox_ids = await session.scalars(select(ControlPlaneEventOutboxTable.event_id))
         assert set(outbox_ids) == protected.keys()
         compact_ids = await session.scalars(select(AuditRetentionTombstoneTable.audit_event_id))
-        assert set(compact_ids) == audit_ids
+        assert set(compact_ids) == set(audit_ids)
         assert not (await session.scalars(select(KnowledgeTable.knowledge_id))).all()
         tombstones = await session.scalars(select(KnowledgeTombstoneTable))
         assert {
@@ -361,7 +368,13 @@ async def test_apply_mixed_batch_uses_bounded_sql():
             (knowledge_id, company_id, "retention", 3, now) for knowledge_id in expired_ids
         } | {(deleted_id, company_id, "operator", 3, old)}
         assert list(await session.scalars(select(RetentionRunTable.request_id))) == ["mixed-request"]
-        assert statements <= 12
+        assert statements > 0
+        return statements, elapsed_ms
+
+
+async def test_apply_mixed_batch_uses_bounded_sql():
+    statements, _ = await _measure_mixed_batch(12)
+    assert statements <= 12
 
 
 async def test_compact_tombstone_blocks_duplicate_audit_and_outbox_republication():
