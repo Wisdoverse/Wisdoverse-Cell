@@ -306,6 +306,13 @@ The original store locked the lease and reservation before waiting. With the new
 Each case checks a single effect, charge, artifact and terminal run event.
 Normal settlement records the measured $0.10. Operator recovery records the $0.30 ceiling as an estimate.
 
+Both schedules keep a run in the worker session while the company lock holder changes the report revision.
+Previously, the database returned the locked row but the session reused its older metadata.
+Merging the cost flag then erased the committed revision during both settlement and recovery.
+The [settlement store](../../shared/control_plane/execution_store.py) refreshes the run in the existing locking query.
+A fresh session checks the revision alongside the charge, evidence and terminal event.
+The test covers a committed update made before settlement acquires the company lock.
+
 ### Concurrent command sample
 
 Use the [driver](../../scripts/measure_control_plane_commands.py) from the revised tree in both worktrees.
