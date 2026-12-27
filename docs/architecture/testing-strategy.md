@@ -221,6 +221,8 @@ Live platform delivery requires separate evidence.
 - Scope optional SDK stubs to fixture imports. Restore the original module entries when the import completes.
 - Give each HTTP test its own rate-limit identity and connection. Let Redis expire the test's keys.
 - Use a test-local logger for event assertions. Restore the original logger during teardown.
+  A cached logger can keep its original processors after a test replaces the global configuration.
+  The [outbox checks](../../tests/unit/test_outbox_dispatcher_plugins.py) capture structured fields on each delivery or dispatcher instance.
 
 ---
 

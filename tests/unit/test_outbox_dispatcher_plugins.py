@@ -1,12 +1,15 @@
 """Verify runtime registration, outbox delivery, and the dispatcher lifecycle."""
 
 import asyncio
+from contextlib import contextmanager
 from importlib import import_module
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock, call
+from unittest.mock import AsyncMock, Mock, call, patch
 
 import pytest
-from structlog.testing import capture_logs
+from structlog import wrap_logger
+from structlog.processors import format_exc_info
+from structlog.testing import LogCapture
 
 from agents.chat_agent.core.outbox_delivery_use_cases import ChatAgentOutboxDeliveryUseCase
 from agents.dev_agent.core.outbox_delivery_use_cases import DevOutboxDeliveryUseCase
@@ -33,6 +36,14 @@ from shared.observability.metrics import (
 )
 from shared.schemas.agent import BaseAgent
 from shared.schemas.event import Event, EventMetadata
+
+
+@contextmanager
+def _capture_logs(instance):
+    capture = LogCapture()
+    logger = wrap_logger(None, processors=[format_exc_info, capture])
+    with patch.object(instance, "_logger", logger):
+        yield capture.entries
 
 
 @pytest.mark.parametrize(
@@ -154,7 +165,7 @@ async def test_dispatcher_lifecycle_health_and_metrics_through_runtime(monkeypat
     initial_outcomes = outcomes()
     initial_durations = observed_durations()
     assert await health() == HealthCheckResult("down", "task not created")
-    with capture_logs() as logs:
+    with _capture_logs(plugin) as logs:
         await plugin.startup(runtime)
         try:
             assert await health_after_tick() == HealthCheckResult(
@@ -276,7 +287,7 @@ async def test_outbox_delivery_preserves_broker_result_and_redacts_errors(
     if receipt_fails:
         receipt.side_effect = ValueError(_PRIVATE_ERROR)
 
-    with capture_logs() as logs:
+    with _capture_logs(delivery) as logs:
         accepted = await delivery.publish_event_via_outbox(outbox_event)
 
     assert accepted is (accepts_staging or broker_outcome is True)
@@ -350,7 +361,7 @@ async def test_outbox_connection_failure_records_safe_reason_without_publish(
 ) -> None:
     delivery, ports, _, accepts_staging = outbox_delivery
     ports.bus.connect.side_effect = ConnectionError(_PRIVATE_ERROR)
-    with capture_logs() as logs:
+    with _capture_logs(delivery) as logs:
         assert await delivery.publish_event_via_outbox(outbox_event) is accepts_staging
 
     assert ports.mock_calls == [
@@ -370,7 +381,7 @@ async def test_outbox_staging_failure_never_attempts_delivery(
     delivery, ports, runtime, _ = outbox_delivery
     failure = asyncio.CancelledError() if cancelled else OSError(_PRIVATE_ERROR)
     ports.store.add.side_effect = failure
-    with capture_logs() as logs:
+    with _capture_logs(delivery) as logs:
         if runtime == "channel-gateway" and not cancelled:
             assert await delivery.publish_event_via_outbox(outbox_event) is False
             assert any(entry.get("error_type") == "OSError" for entry in logs)
