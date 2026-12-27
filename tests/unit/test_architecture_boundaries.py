@@ -4321,7 +4321,7 @@ def test_control_plane_agent_operations_delegate_to_use_cases_and_ports() -> Non
     scheduler_source = Path("shared/control_plane/scheduler.py").read_text()
     evidence_source = Path("shared/control_plane/run_evidence.py").read_text()
 
-    assert "class ControlPlaneAgentOperationStore(Protocol)" in port_source
+    assert "class ControlPlaneAgentOperationStore(ControlPlaneRunEvidenceStore, Protocol)" in port_source
     assert "SqlAlchemyControlPlaneAgentOperationStore" in adapter_source
     assert "ControlPlaneRepository" not in adapter_source
     assert "wake_agent_definition" in use_case_source

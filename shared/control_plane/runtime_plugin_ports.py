@@ -5,7 +5,7 @@ from typing import Any, Protocol
 
 from shared.core.identifiers import CompanyId
 
-from .models import AgentRun, AuditEvent, CompanyContext
+from .models import AgentRun, CompanyContext
 from .run_evidence_ports import ControlPlaneRunEvidenceStore
 
 
@@ -31,9 +31,6 @@ class ControlPlaneRuntimePluginStore(ControlPlaneRunEvidenceStore, Protocol):
         **values: Any,
     ) -> AgentRun | None:
         """Update an agent run status."""
-
-    async def append_audit_event(self, event: AuditEvent) -> AuditEvent:
-        """Append an audit event."""
 
     async def ensure_core_organization_role_agents(
         self,
