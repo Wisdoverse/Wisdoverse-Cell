@@ -159,4 +159,112 @@ theorem retained_history_has_explicit_owner (owner : String)
          (top = .supplied owner ∧ nested = .supplied owner)) := by
   rw [List.mem_filter, historical_claims_iff]
 
+def groupedTicks (groups : List (Nat × Nat)) : Nat :=
+  (groups.map fun (ticks, count) => ticks * count).sum
+
+def expandGroups (groups : List (Nat × Nat)) : List Nat :=
+  groups.flatMap fun (ticks, count) => List.replicate count ticks
+
+private theorem replicate_sum (ticks count : Nat) :
+    (List.replicate count ticks).sum = ticks * count := by
+  induction count with
+  | zero => rfl
+  | succ count ih => simp [List.replicate_succ, ih, Nat.mul_succ, Nat.add_comm]
+
+theorem grouped_ticks_exact (groups : List (Nat × Nat)) :
+    groupedTicks groups = (expandGroups groups).sum := by
+  induction groups with
+  | nil => rfl
+  | cons head tail ih =>
+    simp only [groupedTicks, expandGroups, List.map_cons, List.sum_cons, List.flatMap_cons,
+      List.sum_append, replicate_sum] at *
+    rw [ih]
+
+theorem grouped_amount_exact (scale : Nat) (groups : List (Nat × Nat)) :
+    fixedAmount scale (groupedTicks groups) =
+      ((expandGroups groups).map (fixedAmount scale)).sum := by
+  rw [grouped_ticks_exact, fixedAmount_sum]
+
+private theorem fixedAmount_add (scale a b : Nat) :
+    fixedAmount scale (a + b) = fixedAmount scale a + fixedAmount scale b := by
+  simp [fixedAmount, Rat.div_def, Rat.add_mul]
+
+-- The policy and existing charges and holds stay fixed within this admission history.
+abbrev Hold := String × Nat
+
+def outstanding (holds : List Hold) : Nat :=
+  (holds.map Prod.snd).sum
+
+inductive Decision where
+  | conflict
+  | exceeds
+  | admitted
+  deriving DecidableEq
+
+def reserve (cap charged : Nat) (holds : List Hold) (request : Hold) : Decision :=
+  if (holds.map Prod.fst).contains request.1 then .conflict
+  else if cap < charged + outstanding holds + request.2 then .exceeds
+  else .admitted
+
+theorem reserve_admits_iff (scale cap charged : Nat) (holds : List Hold) (request : Hold)
+    (positive : 0 < scale) :
+    reserve cap charged holds request = .admitted ↔
+      request.1 ∉ holds.map Prod.fst ∧
+        ¬ fixedAmount scale cap <
+          fixedAmount scale charged + fixedAmount scale (outstanding holds) + fixedAmount scale request.2 := by
+  rw [← fixedAmount_add, ← fixedAmount_add, budget_exceeded_iff _ _ _ positive]
+  by_cases existing : request.1 ∈ holds.map Prod.fst <;>
+    by_cases exceeds : cap < charged + outstanding holds + request.2 <;>
+    simp [reserve, existing, exceeds]
+
+def committedStep (cap charged : Nat) (holds : List Hold) (request : Hold) : List Hold :=
+  if reserve cap charged holds request = .admitted then request :: holds else holds
+
+def committed (cap charged : Nat) (holds requests : List Hold) : List Hold :=
+  requests.foldl (committedStep cap charged) holds
+
+theorem committed_step_within_cap (cap charged : Nat) (holds : List Hold) (request : Hold)
+    (initial : charged + outstanding holds ≤ cap) :
+    charged + outstanding (committedStep cap charged holds request) ≤ cap := by
+  unfold committedStep
+  split
+  next admitted =>
+    unfold reserve at admitted
+    split at admitted <;> try contradiction
+    split at admitted <;> try contradiction
+    simp [outstanding] at *
+    omega
+  next => exact initial
+
+theorem committed_history_within_cap (cap charged : Nat) (holds requests : List Hold)
+    (initial : charged + outstanding holds ≤ cap) :
+    charged + outstanding (committed cap charged holds requests) ≤ cap := by
+  induction requests generalizing holds with
+  | nil => exact initial
+  | cons request requests ih =>
+    exact ih _ (committed_step_within_cap cap charged holds request initial)
+
+theorem committed_history_unique_attempts (cap charged : Nat) (holds requests : List Hold)
+    (initial : (holds.map Prod.fst).Nodup) :
+    ((committed cap charged holds requests).map Prod.fst).Nodup := by
+  induction requests generalizing holds with
+  | nil => exact initial
+  | cons request requests ih =>
+    apply ih
+    unfold committedStep
+    split
+    next admitted =>
+      have fresh : request.1 ∉ holds.map Prod.fst := by
+        intro mem
+        simp [reserve, mem] at admitted
+      exact List.nodup_cons.mpr ⟨fresh, initial⟩
+    next => exact initial
+
+theorem stale_reads_can_both_admit :
+    reserve 10 0 [] ("first", 6) = .admitted ∧
+    reserve 10 0 [] ("second", 6) = .admitted ∧
+    reserve 10 0 (committed 10 0 [] [("first", 6)]) ("second", 6) = .exceeds := by
+  decide +kernel
+
+
 end Cell.Evaluation

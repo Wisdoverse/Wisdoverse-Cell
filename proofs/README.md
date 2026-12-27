@@ -15,7 +15,7 @@ Declare public theorems at the start of a line inside the matching `Cell` namesp
 | [Review](Review.lean) | Terminal states and event bounds over finite command lists. Replay rechecks the same evidence as an open review. | Approval, agent run and QA decisions, plus 80 executor review decisions. |
 | [Delivery](Delivery.lean) | Receipt stability, reported batch counts and cancellation. A retained native key grants dispatch at most once. Typed roster bounds precede authorization. | All eight three-write publication and failure sequences on SQLite. |
 | [Evidence](Evidence.lean) | Scope, local writes, order and the 100-row limit. A newer visible run displaces earlier runs in preordered input. | SQLite autoflush, foreign companies and sibling runs. Six closure checks vary run timestamps and IDs. |
-| [Evaluation](Evaluation.lean) | Rational costs, quality, policy flags and trace ownership after input validation. | Both stamp modes across 16 combinations of top-level and nested ownership claims. |
+| [Evaluation](Evaluation.lean) | Rational costs, quality, policy flags and trace ownership after input validation. Grouped decimal totals and cap preservation over finite reservation histories. Retained attempt IDs admit at most once. | Both stamp modes across 16 combinations of top-level and nested ownership claims. SQLite grouped charges, exact limits, outstanding holds, denials, and repeat attempts. |
 | [Heartbeat](Heartbeat.lean) | Integer slot containment and key equality for positive intervals. | Signed UTC offsets around three interval boundaries. |
 | [Transcript](Transcript.lean) | Incremental byte removal agrees with full rescans. Trimming retains a suffix after leading orphan removal. | Eight JSON byte limits with multibyte content and tool messages. |
 
@@ -33,6 +33,11 @@ Declare public theorems at the start of a line inside the matching `Cell` namesp
   A lost claim reply can leave zero dispatches. Envelope validation alone grants no authority.
 - A singleton may exceed its transcript byte limit. The model takes encoded widths and orphan classification as inputs.
 - A rounded cost can hide an overrun. Cost comparisons use a positive common scale and positive accepted counts for ratios.
+- Grouped budget amounts assume exact decimal inputs and correct row counts within the supported arithmetic range.
+  The reservation history uses a fixed limit, fixed charges, and visible committed holds.
+  Two decisions from the same stale snapshot can both admit amounts that exceed one limit together.
+  A later provider charge can exceed its estimate.
+  The [PostgreSQL budget tests](../tests/control_plane/test_budget_holds.py) cover lock and commit behavior.
 - Different intervals can share a legacy slot number. Canonical payload and review metadata checks remain in Python.
 
 The proofs cover these models. Finite comparisons can expose differences between Python and Lean.

@@ -4,19 +4,35 @@ import asyncio
 import json
 import re
 import subprocess
+from collections import Counter
 from datetime import UTC, datetime, timedelta
+from fractions import Fraction
 from itertools import product
+from math import lcm
 from pathlib import Path
 
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from agents.chat_agent.core.domain.conversation import ConversationTranscript
 from agents.qa_agent.tests.unit import test_acceptance_run_aggregate as qa
+from shared.control_plane.budget_guard import BudgetExceededError, BudgetGuard, BudgetHoldConflict
+from shared.control_plane.budget_guard_store import SqlAlchemyControlPlaneBudgetGuardStore
+from shared.control_plane.budget_store import SqlAlchemyControlPlaneBudgetStore
 from shared.control_plane.domain.agent_wakeup_adapter import heartbeat_slot
 from shared.control_plane.domain.execution_policy import ExecutionDenied
 from shared.control_plane.domain.outcome_acceptance import validate_outcome
 from shared.control_plane.event_outbox_store import SqlAlchemyControlPlaneEventOutboxStore
-from shared.control_plane.models import AgentRun, AgentRunStatus, Artifact, WorkItem, WorkItemStatus
+from shared.control_plane.models import (
+    AgentRun,
+    AgentRunStatus,
+    Artifact,
+    BudgetPeriod,
+    BudgetPolicy,
+    BudgetScope,
+    CompanyContext,
+    WorkItem,
+    WorkItemStatus,
+)
 from shared.control_plane.run_evidence_store import SqlAlchemyControlPlaneRunEvidenceStore
 from shared.control_plane.tables import (
     BudgetUsageTable,
@@ -301,6 +317,96 @@ async def ledger_cases():
         await engine.dispose()
 
 
+async def budget_cases():
+    scenarios = [
+        ((0.1, 0.1), 0.4, (("a", 0.2), ("a", 0.01), ("b", 0.01))),
+        ((), 0.3, (("a", 0.2), ("b", 0.2), ("b", 0.1), ("c", 0.0))),
+        ((0.3, 1e-17), 0.4, (("a", 0.1), ("a", 0.0))),
+        ((1.0, 5e-324), 1.0, (("a", 0.0),)),
+    ]
+    engine = create_async_engine("sqlite+aiosqlite://")
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(control_plane_metadata.create_all)
+        cases = []
+        async with AsyncSession(engine) as session:
+            store = SqlAlchemyControlPlaneBudgetGuardStore(session)
+            budgets = SqlAlchemyControlPlaneBudgetStore(session)
+            guard = BudgetGuard(store)
+            for charges, cap, requests in scenarios:
+                company = await budgets.create_company(CompanyContext(name="Lean budget"))
+                scope = {
+                    "company_id": company.company_id,
+                    "scope": BudgetScope.COMPANY,
+                    "period": BudgetPeriod.DAILY,
+                }
+                policy = await budgets.create_budget_policy(BudgetPolicy(**scope, limit_usd=cap))
+                for charge in charges:
+                    await guard.record_usage(
+                        company_id=company.company_id,
+                        budget_id=policy.budget_id,
+                        cost_usd=charge,
+                        model="probe",
+                    )
+                await session.commit()
+                inputs = (cap, *charges, *(estimate for _, estimate in requests))
+                scale = lcm(*(Fraction(str(amount)).denominator for amount in inputs))
+
+                def ticks(amount):
+                    value = Fraction(str(amount)) * scale
+                    assert value.denominator == 1
+                    return value.numerator
+
+                groups = ", ".join(
+                    f"({ticks(charge)}, {count})" for charge, count in Counter(charges).items()
+                )
+                charged = ticks((await store.get_budget_usage_amount(policy.budget_id)).usd)
+                cases.append(f"example : Cell.Evaluation.groupedTicks [{groups}] = {charged} := rfl")
+                ledger = f"Cell.Evaluation.committed {ticks(cap)} {charged} []"
+                prefix = []
+                for attempt, estimate in requests:
+                    request = f'("{attempt}", {ticks(estimate)})'
+                    history = f"{ledger} [{', '.join(prefix)}]"
+                    decision = await guard.check(**scope, estimated_cost_usd=estimate)
+                    cases.append(
+                        f"example : decide ({charged} + Cell.Evaluation.outstanding ({history}) "
+                        f"+ {ticks(estimate)} ≤ {ticks(cap)}) = "
+                        f"{str(decision.allowed).lower()} := by decide"
+                    )
+                    try:
+                        hold = await guard.reserve(
+                            **scope,
+                            attempt_id=f"{company.company_id}.{attempt}",
+                            source_agent_id="probe",
+                            model="probe",
+                            estimated_cost_usd=estimate,
+                        )
+                    except BudgetHoldConflict:
+                        observed = ".conflict"
+                        await session.rollback()
+                    except BudgetExceededError as error:
+                        assert str(error) == "budget_exceeded"
+                        observed = ".exceeds"
+                        await session.rollback()
+                    else:
+                        assert hold is not None
+                        observed = ".admitted"
+                        await session.commit()
+                    cases.append(
+                        f"example : Cell.Evaluation.reserve {ticks(cap)} {charged} "
+                        f"({history}) {request} = {observed} := by decide"
+                    )
+                    prefix.append(request)
+                    held = ticks((await store.get_outstanding_budget_amount(policy.budget_id)).usd)
+                    cases.append(
+                        f"example : Cell.Evaluation.outstanding ({ledger} [{', '.join(prefix)}]) "
+                        f"= {held} := by decide"
+                    )
+        return cases
+    finally:
+        await engine.dispose()
+
+
 def check(module, cases):
     source = (PROOFS / f"{module}.lean").read_text()
     names = re.findall(r"^theorem (\w+)", source, re.MULTILINE)
@@ -332,6 +438,6 @@ if __name__ == "__main__":
     check("Evidence", pages)
     check("Delivery", receipts)
     check("Transcript", list(transcript_cases()))
-    check("Evaluation", list(ownership_cases()))
+    check("Evaluation", [*ownership_cases(), *asyncio.run(budget_cases())])
     check("Review", list(review_cases()))
     check("Heartbeat", list(heartbeat_cases()))
