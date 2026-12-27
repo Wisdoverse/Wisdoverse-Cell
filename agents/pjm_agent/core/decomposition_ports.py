@@ -3,6 +3,7 @@
 from contextlib import AbstractAsyncContextManager
 from copy import deepcopy
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Protocol
 
 from shared.core.identifiers import OpenProjectProjectId, WorkPackageId
@@ -36,6 +37,7 @@ class DecompositionSnapshot:
     assignee_id: int | None
     approved_by: str | None
     decompose_result: dict[str, Any]
+    updated_at: datetime | None = None
 
     @classmethod
     def from_record(cls, record: PJMDecompositionRecord) -> "DecompositionSnapshot":
@@ -47,6 +49,7 @@ class DecompositionSnapshot:
             assignee_id=record.assignee_id,
             approved_by=record.approved_by,
             decompose_result=deepcopy(record.decompose_result or {}),
+            updated_at=getattr(record, "updated_at", None),
         )
 
 

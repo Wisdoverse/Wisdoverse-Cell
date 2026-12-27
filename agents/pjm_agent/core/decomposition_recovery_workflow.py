@@ -12,7 +12,11 @@ from shared.schemas.event import Event, EventTypes
 from .decomposition_approval_workflow import DecompositionApprovalWorkflow
 from .decomposition_ports import DecompositionSnapshot, PJMDecompositionStore
 from .decomposition_request_workflow import DecompositionRequestWorkflow
-from .domain.decomposition_policy import DecompositionRetryDecision, DecompositionWorkflowPolicy
+from .domain.decomposition_policy import (
+    RETRY_EVENT_ID,
+    DecompositionRetryDecision,
+    DecompositionWorkflowPolicy,
+)
 from .domain.lifecycle.decomposition_lifecycle import PENDING, WRITE_FAILED, WRITING
 
 
@@ -70,12 +74,11 @@ class DecompositionRecoveryWorkflow:
             return self._retry_blocked_result(self._workflow_policy.retry_decision(None))
         result = snapshot.decompose_result
         context = result.get("delivery_context", {}) if isinstance(result, dict) else None
-        if not isinstance(context, dict):
-            return self._retry_blocked_result(self._retry_decision(snapshot))
-        if context.get("native_intake"):
+        if not isinstance(context, dict) or context.get("native_intake") or RETRY_EVENT_ID in result:
             return self._retry_blocked_result(self._retry_decision(snapshot))
         if snapshot.status in {WRITING, WRITE_FAILED}:
             resumed = await self._approval_workflow.resume_legacy_write(snapshot)
+            assert resumed.response is not None
             return DecompositionRecoveryResult(
                 resumed.response,
                 tuple(StagedRecoveryEvent(event.event, event.wp_id) for event in resumed.staged_events),
@@ -145,13 +148,15 @@ class DecompositionRecoveryWorkflow:
                 )
             )
         async with self._require_decomposition_store().transaction() as decomposition:
-            # Serialize the second decision, delete, and requeue for the same row.
+            # Commit the reservation and requeue together.
             record = await decomposition.get_by_wp_id(wp_id, for_update=True)
             current = DecompositionSnapshot.from_record(record) if record is not None else None
             retry_decision = self._retry_decision(current)
             if not retry_decision.allowed:
                 return self._retry_blocked_result(retry_decision)
-            if current != snapshot or not await decomposition.delete_by_wp_id(wp_id):
+            if current != snapshot or not await decomposition.update_status(
+                wp_id, snapshot.status, decompose_result={**result, RETRY_EVENT_ID: event.event_id},
+            ):
                 return DecompositionRecoveryResult(
                     request_error(
                         "The decomposition changed. Read the current record before retrying.",
@@ -177,7 +182,7 @@ class DecompositionRecoveryWorkflow:
                 return {}
             result = record.decompose_result
             context = result.get("delivery_context", {}) if isinstance(result, dict) else None
-            if isinstance(context, dict) and context.get("native_intake"):
+            if isinstance(result, dict) and isinstance(context, dict) and context.get("native_intake"):
                 result = {
                     key: value
                     for key, value in result.items()
@@ -195,7 +200,9 @@ class DecompositionRecoveryWorkflow:
             }
 
     def _retry_decision(self, record: DecompositionSnapshot | None) -> DecompositionRetryDecision:
-        result = record.decompose_result if record else {}
+        if record is None:
+            return self._workflow_policy.retry_decision(None)
+        result = record.decompose_result
         context = result.get("delivery_context", {}) if isinstance(result, dict) else None
         if not isinstance(context, dict):
             return DecompositionRetryDecision(
@@ -204,21 +211,28 @@ class DecompositionRecoveryWorkflow:
                 error_code="decomposition_proposal_invalid",
                 status=record.status,
             )
-        if record and context.get("native_intake"):
+        if context.get("native_intake"):
             return DecompositionRetryDecision(
                 allowed=False,
                 error_message="Review the native handoff and reconcile OpenProject before changing its WBS.",
                 error_code="native_intake_reconciliation_required",
                 status=record.status,
             )
-        if record and "openproject_write" in record.decompose_result:
+        if "openproject_write" in result:
             return DecompositionRetryDecision(
                 allowed=False,
                 error_message="Review the saved OpenProject write before retrying.",
                 error_code="openproject_reconciliation_required",
                 status=record.status,
             )
-        return self._workflow_policy.retry_decision(record.status if record else None)
+        if RETRY_EVENT_ID in result:
+            return DecompositionRetryDecision(
+                allowed=False,
+                error_message="A decomposition retry is pending.",
+                error_code="decomposition_retry_pending",
+                status=record.status,
+            )
+        return self._workflow_policy.retry_decision(record.status)
 
     def _retry_blocked_result(
         self, retry_decision: DecompositionRetryDecision

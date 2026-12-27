@@ -5,6 +5,7 @@ from typing import Any, Protocol
 
 from shared.core import request_error
 from shared.observability.privacy import hash_identifier
+from shared.schemas.agent import RetryableEventError
 from shared.schemas.event import Event, EventTypes
 from shared.utils.logger import get_logger
 
@@ -211,6 +212,8 @@ class PJMEventUseCase:
     async def _handle_decompose(self, event: Event) -> list[Event]:
         try:
             return await self._decomposition.handle_decompose(event)
+        except RetryableEventError:
+            raise
         except Exception as exc:
             trace_id = _trace_id(event)
             logger.error(

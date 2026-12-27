@@ -11,6 +11,7 @@ from shared.control_plane.models import ApprovalRequest, ApprovalStatus
 from shared.core import FeishuMessengerPort, request_error
 from shared.core.identifiers import OpenProjectProjectId, WorkPackageId
 from shared.observability.privacy import hash_identifier
+from shared.schemas.agent import RetryableEventError
 from shared.schemas.event import Event, EventTypes
 from shared.utils.logger import get_logger
 
@@ -18,8 +19,12 @@ from ..models.schemas import DecomposePayload, TaskCheckResult, WBSResult
 from .card_ports import PJMCardRendererPort
 from .config import PJMCoreConfig
 from .decompose import DecomposeError
-from .decomposition_ports import DecompositionSnapshot, PJMDecompositionStore
-from .domain.decomposition_policy import DecompositionWorkflowPolicy
+from .decomposition_ports import (
+    DecompositionSnapshot,
+    PJMDecompositionStore,
+    PJMDecompositionTransaction,
+)
+from .domain.decomposition_policy import RETRY_EVENT_ID, DecompositionWorkflowPolicy
 from .domain.decomposition_proposal import bind_legacy_proposal
 from .domain.lifecycle.decomposition_lifecycle import FAILED, PENDING
 from .domain.native_delivery import native_wbs_review, wbs_approval_resources
@@ -115,6 +120,17 @@ class DecompositionRequestWorkflow:
     async def handle_decompose(self, event: Event) -> list[Event]:
         """Handle a SYNC_TASK_NEEDS_DECOMPOSE event."""
         payload = self.validate_decompose_event(event)
+        is_retry = event.source_agent == "pjm-agent"
+        try:
+            return await self._process_decompose(event, payload, is_retry=is_retry)
+        except Exception as exc:
+            if not is_retry or isinstance(exc, RetryableEventError):
+                raise
+            raise RetryableEventError("PJM could not complete its decomposition retry.") from exc
+
+    async def _process_decompose(
+        self, event: Event, payload: DecomposePayload, *, is_retry: bool
+    ) -> list[Event]:
         wp_id = WorkPackageId(payload.wp_id)
         project_id = OpenProjectProjectId(payload.project_id)
         subject = payload.subject
@@ -131,6 +147,7 @@ class DecompositionRequestWorkflow:
             trace_id=trace_id,
         )
 
+        retry_snapshot = None
         async with self._decomposition_store.transaction() as decomposition:
             existing = await decomposition.get_by_wp_id(wp_id, for_update=True)
             intake_decision = self._workflow_policy.intake_decision(
@@ -140,11 +157,21 @@ class DecompositionRequestWorkflow:
             existing_context = (
                 existing_result.get("delivery_context", {}) if isinstance(existing_result, dict) else None
             )
-            if (
+            blocked = (
                 not isinstance(existing_context, dict)
                 or existing_context.get("native_intake")
                 or "openproject_write" in existing_result
-                or intake_decision.should_skip
+            )
+            if (
+                is_retry
+                and not blocked
+                and existing is not None
+                and existing_result.get(RETRY_EVENT_ID) == event.event_id
+                and self._workflow_policy.retry_decision(existing.status).allowed
+            ):
+                retry_snapshot = DecompositionSnapshot.from_record(existing)
+            elif (
+                blocked or is_retry or RETRY_EVENT_ID in existing_result or intake_decision.should_skip
             ):
                 logger.info(
                     "decompose_skip_duplicate",
@@ -152,11 +179,11 @@ class DecompositionRequestWorkflow:
                     status=intake_decision.existing_status,
                 )
                 return []
-            if existing and intake_decision.should_replace_existing:
+            elif existing and intake_decision.should_replace_existing:
                 await decomposition.delete_by_wp_id(wp_id)
                 await decomposition.commit()
 
-        delivery_context = {}
+        delivery_context: dict = {}
         if payload.requirement_id is not None:
             delivery_context = {
                 "company_id": payload.company_id,
@@ -181,6 +208,7 @@ class DecompositionRequestWorkflow:
                 assignee_id=assignee_id,
                 trace_id=trace_id,
                 delivery_context=delivery_context,
+                retry_snapshot=retry_snapshot,
             )
 
         try:
@@ -202,8 +230,15 @@ class DecompositionRequestWorkflow:
                 result_dict=result_dict,
                 trace_id=trace_id,
                 assignee_id=assignee_id,
+                retrying=retry_snapshot is not None,
             )
         except DecomposeError as exc:
+            if retry_snapshot is not None:
+                logger.error(
+                    "decompose_failed", wp_id=wp_id, error_type=type(exc).__name__, trace_id=trace_id
+                )
+                await self._clear_retry_reservation(retry_snapshot)
+                return []
             return await self._handle_decompose_failure(
                 wp_id=wp_id,
                 project_id=project_id,
@@ -217,14 +252,14 @@ class DecompositionRequestWorkflow:
         if approval_id:
             result_dict["control_plane_approval_id"] = approval_id
         try:
-            async with self._decomposition_store.transaction() as decomposition:
-                await decomposition.create(
-                    wp_id=wp_id,
-                    project_id=project_id,
-                    decompose_result=result_dict,
-                    assignee_id=assignee_id,
-                )
-                await decomposition.commit()
+            if not await self._save_proposal(
+                wp_id=wp_id,
+                project_id=project_id,
+                result_dict=result_dict,
+                assignee_id=assignee_id,
+                retry_snapshot=retry_snapshot,
+            ):
+                return []
         except Exception as exc:
             logger.error("decompose_save_failed", wp_id=wp_id, error_type=type(exc).__name__)
             raise
@@ -267,6 +302,7 @@ class DecompositionRequestWorkflow:
         trace_id: str | None,
         assignee_id: int | None = None,
         previous_approval: ApprovalRequest | None = None,
+        retrying: bool = False,
     ) -> str | None:
         approval_kwargs = self._native_approval_scope(result_dict)
         requires_approval = self._approval_gate.enforced
@@ -329,7 +365,7 @@ class DecompositionRequestWorkflow:
                 error_type=type(exc).__name__,
                 trace_id=trace_id,
             )
-            if requires_approval:
+            if requires_approval or retrying:
                 raise
             return None
 
@@ -399,7 +435,7 @@ class DecompositionRequestWorkflow:
             wp_id=snapshot.wp_id,
         )
         if old_approval and (
-            await self._read_historical_approval(snapshot, approval_id) != old_approval
+            await self._read_historical_approval(snapshot, old_approval.approval_id) != old_approval
         ):
             return changed
         try:
@@ -495,6 +531,7 @@ class DecompositionRequestWorkflow:
         assignee_id: int | None,
         trace_id: str | None,
         delivery_context: dict,
+        retry_snapshot: DecompositionSnapshot | None = None,
     ) -> list[Event]:
         try:
             check_result = await self._decompose.check_task_detail(
@@ -508,6 +545,9 @@ class DecompositionRequestWorkflow:
             logger.error(
                 "task_check_failed", wp_id=wp_id, error_type=type(exc).__name__, trace_id=trace_id
             )
+            if retry_snapshot is not None:
+                await self._clear_retry_reservation(retry_snapshot)
+                return []
             await self._save_decomposition_failure(
                 wp_id=wp_id,
                 project_id=project_id,
@@ -528,6 +568,9 @@ class DecompositionRequestWorkflow:
                 reason_hash=hash_identifier(check_result.reason),
                 reason_length=len(check_result.reason),
             )
+        if check_result.detailed or (retry_snapshot is not None and not check_result.subtasks):
+            if retry_snapshot is not None:
+                await self._clear_retry_reservation(retry_snapshot)
             return []
 
         return await self._record_task_refinement(
@@ -538,6 +581,7 @@ class DecompositionRequestWorkflow:
             trace_id=trace_id,
             check_result=check_result,
             delivery_context=delivery_context,
+            retry_snapshot=retry_snapshot,
         )
 
     async def _record_task_refinement(
@@ -550,9 +594,10 @@ class DecompositionRequestWorkflow:
         trace_id: str | None,
         check_result: TaskCheckResult,
         delivery_context: dict,
+        retry_snapshot: DecompositionSnapshot | None,
     ) -> list[Event]:
         subtasks = [task.model_dump() for task in check_result.subtasks]
-        result_dict = {
+        result_dict: dict = {
             "type": "task_refinement",
             "summary": subject,
             "reason": check_result.reason,
@@ -567,18 +612,19 @@ class DecompositionRequestWorkflow:
             result_dict=result_dict,
             trace_id=trace_id,
             assignee_id=assignee_id,
+            retrying=retry_snapshot is not None,
         )
         if approval_id:
             result_dict["control_plane_approval_id"] = approval_id
         try:
-            async with self._decomposition_store.transaction() as decomposition:
-                await decomposition.create(
-                    wp_id=wp_id,
-                    project_id=project_id,
-                    decompose_result=result_dict,
-                    assignee_id=assignee_id,
-                )
-                await decomposition.commit()
+            if not await self._save_proposal(
+                wp_id=wp_id,
+                project_id=project_id,
+                result_dict=result_dict,
+                assignee_id=assignee_id,
+                retry_snapshot=retry_snapshot,
+            ):
+                return []
         except Exception as exc:
             logger.error("task_check_save_failed", wp_id=wp_id, error_type=type(exc).__name__)
             raise
@@ -609,6 +655,54 @@ class DecompositionRequestWorkflow:
                 trace_id=trace_id,
             )
         ]
+
+    async def _save_proposal(
+        self,
+        *,
+        wp_id: WorkPackageId,
+        project_id: OpenProjectProjectId,
+        result_dict: dict,
+        assignee_id: int | None,
+        retry_snapshot: DecompositionSnapshot | None,
+    ) -> bool:
+        async with self._decomposition_store.transaction() as decomposition:
+            if retry_snapshot is not None:
+                if not await self._lock_retry_reservation(decomposition, retry_snapshot):
+                    return False
+                if not await decomposition.delete_by_wp_id(wp_id):
+                    raise RetryableEventError("PJM could not replace the reserved decomposition.")
+            await decomposition.create(
+                wp_id=wp_id,
+                project_id=project_id,
+                decompose_result=result_dict,
+                assignee_id=assignee_id,
+            )
+            await decomposition.commit()
+        return True
+
+    async def _clear_retry_reservation(self, snapshot: DecompositionSnapshot) -> None:
+        async with self._decomposition_store.transaction() as decomposition:
+            if not await self._lock_retry_reservation(decomposition, snapshot):
+                return
+            result = dict(snapshot.decompose_result)
+            del result[RETRY_EVENT_ID]
+            if not await decomposition.update_status(
+                snapshot.wp_id, snapshot.status, decompose_result=result,
+            ):
+                raise RetryableEventError("PJM could not clear the decomposition retry reservation.")
+            await decomposition.commit()
+
+    async def _lock_retry_reservation(
+        self, decomposition: PJMDecompositionTransaction, snapshot: DecompositionSnapshot
+    ) -> bool:
+        record = await decomposition.get_by_wp_id(snapshot.wp_id, for_update=True)
+        if record is None or not isinstance(record.decompose_result, dict):
+            return False
+        if record.decompose_result.get(RETRY_EVENT_ID) != snapshot.decompose_result[RETRY_EVENT_ID]:
+            return False
+        if DecompositionSnapshot.from_record(record) != snapshot:
+            raise RetryableEventError("The decomposition changed during its retry.")
+        return True
 
     async def _handle_decompose_failure(
         self,

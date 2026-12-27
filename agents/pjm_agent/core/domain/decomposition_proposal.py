@@ -2,6 +2,7 @@
 
 from uuid import uuid4
 
+from .decomposition_policy import RETRY_EVENT_ID
 from .native_delivery import wbs_approval_resources
 
 
@@ -26,6 +27,7 @@ def legacy_proposal_resources(project_id: int, wp_id: int, result: dict) -> list
             "control_plane_approval_id",
             "openproject_write",
             "proposal_resources",
+            RETRY_EVENT_ID,
         }
     }
     return wbs_approval_resources(project_id, wp_id, {"proposal": evidence})
