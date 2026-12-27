@@ -22,6 +22,12 @@ logger = get_logger("pjm_agent.op_writer")
 _MISSING = object()
 
 
+def openproject_write_target(base_url: str, user_story_type_id: int, task_type_id: int) -> str:
+    """Bind approval to the configured endpoint and child types."""
+    target = [base_url.rstrip("/"), user_story_type_id, task_type_id]
+    return sha256(json.dumps(target, separators=(",", ":")).encode()).hexdigest()
+
+
 class OpenProjectWriterClientPort(
     OpenProjectWorkPackagePort, OpenProjectWorkPackageCollectionPort, Protocol
 ):
@@ -47,9 +53,9 @@ class OPWriterService:
 
     @property
     def write_target(self) -> str:
-        """Bind approval to the configured endpoint and child types."""
-        target = [self._op.base_url.rstrip("/"), self._user_story_type_id, self._task_type_id]
-        return sha256(json.dumps(target, separators=(",", ":")).encode()).hexdigest()
+        return openproject_write_target(
+            self._op.base_url, self._user_story_type_id, self._task_type_id,
+        )
 
     @property
     def uses_default_types(self) -> bool:
@@ -208,17 +214,13 @@ def _package_data(
     type_id: int,
     assignee_id: int | None = None,
 ) -> dict:
-    data = {
-        "subject": subject,
-        "estimatedTime": f"PT{hours}H",
-        "_links": {
-            "parent": {"href": f"/api/v3/work_packages/{parent_wp_id}"},
-            "type": {"href": f"/api/v3/types/{type_id}"},
-        },
+    links = {
+        "parent": {"href": f"/api/v3/work_packages/{parent_wp_id}"},
+        "type": {"href": f"/api/v3/types/{type_id}"},
     }
     if assignee_id:
-        data["_links"]["assignee"] = {"href": f"/api/v3/users/{assignee_id}"}
-    return data
+        links["assignee"] = {"href": f"/api/v3/users/{assignee_id}"}
+    return {"subject": subject, "estimatedTime": f"PT{hours}H", "_links": links}
 
 
 def _value(package: object, *path: str) -> object:
@@ -239,7 +241,7 @@ def _provider_id(package: object) -> WorkPackageId:
     return WorkPackageId(wp_id)
 
 
-def _record_provider_id(wp_id: WorkPackageId, created_ids: set[int]) -> None:
+def _record_provider_id(wp_id: WorkPackageId, created_ids: set[WorkPackageId]) -> None:
     if wp_id in created_ids:
         raise ValueError("openproject_work_package_id_invalid")
     created_ids.add(wp_id)

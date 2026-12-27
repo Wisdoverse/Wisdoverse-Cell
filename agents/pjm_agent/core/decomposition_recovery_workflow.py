@@ -21,14 +21,17 @@ from .decomposition_ports import (
 )
 from .decomposition_request_workflow import DecompositionRequestWorkflow
 from .domain.decomposition_policy import (
+    PRIVATE_RETRY_KEYS,
     RETRY_EVENT_ID,
     RETRY_PROPOSAL,
+    RETRY_SCOPE,
     DecompositionRetryDecision,
     DecompositionWorkflowPolicy,
 )
 from .domain.decomposition_proposal import (
     RETRY_CONTEXT_KEYS,
     has_native_decomposition_evidence,
+    legacy_retry_scope,
     legacy_retry_scope_matches,
 )
 from .domain.lifecycle.decomposition_lifecycle import PENDING, WRITE_FAILED, WRITING
@@ -40,6 +43,8 @@ async def requeue_reserved_retry(
     wp_id: WorkPackageId,
     expected_event_id: str,
     company_id: str,
+    write_target: str,
+    requires_approval: bool,
     validate_retry_payload: Callable[[dict], None],
 ) -> str | None:
     """Replace a published retry after the previous consumer attempt stops."""
@@ -73,7 +78,8 @@ async def requeue_reserved_retry(
             return None
 
         if not legacy_retry_scope_matches(
-            result, company_id=company_id, project_id=record.project_id, wp_id=wp_id,
+            result, company_id=company_id, write_target=write_target,
+            requires_approval=requires_approval, project_id=record.project_id, wp_id=wp_id,
             assignee_id=record.assignee_id, event_id=expected_event_id,
             payload=original.payload, trace_id=original.metadata.trace_id,
         ):
@@ -129,6 +135,8 @@ class DecompositionRecoveryWorkflow:
         approval_workflow: DecompositionApprovalWorkflow,
         request_workflow: DecompositionRequestWorkflow,
         validate_retry_payload: Callable[[dict], None],
+        write_target: str,
+        requires_approval: bool,
         company_id: str = PJMCoreConfig.company_id,
     ) -> None:
         self._decomposition_store = decomposition_store
@@ -137,6 +145,8 @@ class DecompositionRecoveryWorkflow:
         self._request_workflow = request_workflow
         self._validate_retry_payload = validate_retry_payload
         self._company_id = company_id
+        self._write_target = write_target
+        self._requires_approval = requires_approval
         self._workflow_policy = DecompositionWorkflowPolicy()
 
     def _require_decomposition_store(self) -> PJMDecompositionStore:
@@ -216,6 +226,7 @@ class DecompositionRecoveryWorkflow:
                     "project_name": project_name,
                     "assignee": assignee_name,
                     "assignee_id": assignee_id,
+                    "company_id": self._company_id,
                     **{
                         key: context[key]
                         for key in RETRY_CONTEXT_KEYS
@@ -242,7 +253,14 @@ class DecompositionRecoveryWorkflow:
             if not retry_decision.allowed:
                 return self._retry_blocked_result(retry_decision)
             if current != snapshot or not await decomposition.update_status(
-                wp_id, snapshot.status, decompose_result={**result, RETRY_EVENT_ID: event.event_id},
+                wp_id, snapshot.status,
+                decompose_result={
+                    **result,
+                    RETRY_EVENT_ID: event.event_id,
+                    RETRY_SCOPE: legacy_retry_scope(
+                        self._company_id, self._write_target, self._requires_approval,
+                    ),
+                },
             ):
                 return DecompositionRecoveryResult(
                     request_error(
@@ -269,7 +287,7 @@ class DecompositionRecoveryWorkflow:
                 return {}
             result = record.decompose_result
             if isinstance(result, dict):
-                hidden = {RETRY_PROPOSAL}
+                hidden = set(PRIVATE_RETRY_KEYS)
                 context = result.get("delivery_context", {})
                 if isinstance(context, dict) and context.get("native_intake"):
                     hidden.update({"native_delivery_claim", "native_delivery_release"})
@@ -315,7 +333,8 @@ class DecompositionRecoveryWorkflow:
         if isinstance(context, dict) and (
             (not decision.allowed and RETRY_PROPOSAL not in result)
             or legacy_retry_scope_matches(
-                result, company_id=self._company_id, project_id=record.project_id, wp_id=record.wp_id,
+                result, company_id=self._company_id, write_target=self._write_target,
+                requires_approval=self._requires_approval, project_id=record.project_id, wp_id=record.wp_id,
                 assignee_id=record.assignee_id,
             )
         ):

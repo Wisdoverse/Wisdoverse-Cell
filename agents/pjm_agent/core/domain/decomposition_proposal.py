@@ -3,10 +3,16 @@
 from collections.abc import Mapping
 from uuid import uuid4
 
-from .decomposition_policy import RETRY_EVENT_ID, RETRY_PROPOSAL
+from .decomposition_policy import (
+    PRIVATE_RETRY_KEYS,
+    RETRY_CLOSED_APPROVAL_ID,
+    RETRY_EVENT_ID,
+    RETRY_PROPOSAL,
+    RETRY_SCOPE,
+)
 from .native_delivery import wbs_approval_resources
 
-RETRY_CONTEXT_KEYS = ("company_id", "requirement_id", "requirement_hash", "goal_id", "work_item_id")
+RETRY_CONTEXT_KEYS = ("requirement_id", "requirement_hash", "goal_id", "work_item_id")
 _NATIVE_MARKERS = frozenset({
     "native_write_target",
     "native_wbs_review_version",
@@ -20,10 +26,20 @@ def has_native_decomposition_evidence(result: dict, context: dict) -> bool:
     return "native_intake" in context or not _NATIVE_MARKERS.isdisjoint(result)
 
 
+def legacy_retry_scope(company_id: str, write_target: str, requires_approval: bool) -> dict:
+    return {
+        "company_id": company_id,
+        "write_target": write_target,
+        "requires_approval": requires_approval,
+    }
+
+
 def legacy_retry_scope_matches(
     result: dict,
     *,
     company_id: str,
+    write_target: str,
+    requires_approval: bool,
     project_id: int,
     wp_id: int,
     assignee_id: int | None,
@@ -38,6 +54,23 @@ def legacy_retry_scope_matches(
     if not all(isinstance(value, dict) for value in (context, scope, lineage)):
         return False
 
+    if not company_id.strip() or not write_target.strip() or type(requires_approval) is not bool:
+        return False
+    if RETRY_CLOSED_APPROVAL_ID in result:
+        approval_id = result[RETRY_CLOSED_APPROVAL_ID]
+        if not requires_approval or not isinstance(approval_id, str) or not approval_id.strip():
+            return False
+    if event_id is not None or RETRY_CLOSED_APPROVAL_ID in result:
+        saved_scope = result.get(RETRY_SCOPE)
+        if (
+            not isinstance(saved_scope, dict)
+            or saved_scope != legacy_retry_scope(company_id, write_target, requires_approval)
+            or type(saved_scope.get("requires_approval")) is not bool
+        ):
+            return False
+    elif RETRY_SCOPE in result:
+        return False
+
     record_scope = {"wp_id": wp_id, "project_id": project_id, "assignee_id": assignee_id}
     proposal_trace = result.get("proposal_trace_id")
     context_trace = context.get("trace_id")
@@ -47,9 +80,15 @@ def legacy_retry_scope_matches(
         or result.get(RETRY_EVENT_ID) != event_id
         or (event_id is None and (RETRY_EVENT_ID in result or RETRY_PROPOSAL in result))
         or context.get("company_id") not in (None, company_id)
+        or (
+            "proposal_requires_approval" in result
+            and result["proposal_requires_approval"] is not requires_approval
+        )
         or any(
             key in scope and (scope[key] != value or type(scope[key]) is not type(value))
-            for key, value in {**record_scope, "company_id": company_id}.items()
+            for key, value in {
+                **record_scope, "company_id": company_id, "write_target": write_target,
+            }.items()
         )
         # Approval lineage can also come from the run context.
         or any(
@@ -61,6 +100,7 @@ def legacy_retry_scope_matches(
         return False
     return payload is None or (
         payload.get("native_intake") is None
+        and payload.get("company_id") == company_id
         and all(
             payload.get(key) == value and type(payload.get(key)) is type(value)
             for key, value in record_scope.items()
@@ -92,7 +132,7 @@ def legacy_proposal_resources(project_id: int, wp_id: int, result: dict) -> list
             "openproject_write",
             "proposal_resources",
             RETRY_EVENT_ID,
-            RETRY_PROPOSAL,
+            *PRIVATE_RETRY_KEYS,
         }
     }
     return wbs_approval_resources(project_id, wp_id, {"proposal": evidence})

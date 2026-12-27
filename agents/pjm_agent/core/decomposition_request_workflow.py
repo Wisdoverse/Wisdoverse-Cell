@@ -25,7 +25,14 @@ from .decomposition_ports import (
     PJMDecompositionStore,
     PJMDecompositionTransaction,
 )
-from .domain.decomposition_policy import RETRY_EVENT_ID, RETRY_PROPOSAL, DecompositionWorkflowPolicy
+from .domain.decomposition_policy import (
+    PRIVATE_RETRY_KEYS,
+    RETRY_CLOSED_APPROVAL_ID,
+    RETRY_EVENT_ID,
+    RETRY_PROPOSAL,
+    RETRY_SCOPE,
+    DecompositionWorkflowPolicy,
+)
 from .domain.decomposition_proposal import (
     bind_legacy_proposal,
     has_native_decomposition_evidence,
@@ -126,9 +133,9 @@ class DecompositionRequestWorkflow:
 
     async def handle_decompose(self, event: Event) -> list[Event]:
         """Handle a SYNC_TASK_NEEDS_DECOMPOSE event."""
-        payload = self.validate_decompose_event(event)
         is_retry = event.source_agent == "pjm-agent"
         try:
+            payload = self.validate_decompose_event(event)
             return await self._process_decompose(event, payload, is_retry=is_retry)
         except Exception as exc:
             if not is_retry or isinstance(exc, RetryableEventError):
@@ -186,7 +193,7 @@ class DecompositionRequestWorkflow:
                 blocked
                 or is_retry
                 or RETRY_EVENT_ID in existing_result
-                or RETRY_PROPOSAL in existing_result
+                or not PRIVATE_RETRY_KEYS.isdisjoint(existing_result)
                 or intake_decision.should_skip
             ):
                 logger.info(
@@ -203,8 +210,10 @@ class DecompositionRequestWorkflow:
                 await decomposition.delete_by_wp_id(wp_id)
                 await decomposition.commit()
 
+        requires_approval = bool(self._approval_gate.enabled)
         if retry_snapshot is not None and not legacy_retry_scope_matches(
             retry_snapshot.decompose_result, company_id=self._config.company_id,
+            write_target=self._write_target, requires_approval=requires_approval,
             project_id=retry_snapshot.project_id, wp_id=retry_snapshot.wp_id,
             assignee_id=retry_snapshot.assignee_id, event_id=event.event_id,
             payload=event.payload, trace_id=trace_id,
@@ -227,7 +236,7 @@ class DecompositionRequestWorkflow:
 
         if retry_snapshot is not None and RETRY_PROPOSAL in retry_snapshot.decompose_result:
             return await self._submit_retry_proposal(retry_snapshot, payload, delivery_context, trace_id)
-        durable_retry = retry_snapshot is not None and self._approval_gate.enabled
+        durable_retry = retry_snapshot is not None and requires_approval
 
         approval_id = None
         try:
@@ -505,6 +514,7 @@ class DecompositionRequestWorkflow:
             or approval.source_agent_id != "pjm-agent"
             or not approval.approval_id.strip()
             or approval.approval_id == snapshot.decompose_result.get("control_plane_approval_id")
+            or approval.approval_id == snapshot.decompose_result.get(RETRY_CLOSED_APPROVAL_ID)
             or approval.metadata
             or approval.artifact_links
             or plan.get("delivery_context", {}) != expected_context
@@ -528,7 +538,7 @@ class DecompositionRequestWorkflow:
                 for key in ("goal_id", "work_item_id")
             )
             or not {"openproject_write", "control_plane_approval_id", "approval_requested_at",
-                    RETRY_EVENT_ID, RETRY_PROPOSAL}.isdisjoint(plan)
+                    RETRY_EVENT_ID, *PRIVATE_RETRY_KEYS}.isdisjoint(plan)
             or plan.get("proposal_resources") != approval.affected_resources
             or approval.affected_resources != legacy_proposal_resources(snapshot.project_id, snapshot.wp_id, plan)
         ):
@@ -550,7 +560,7 @@ class DecompositionRequestWorkflow:
         if approval.status != ApprovalStatus.PENDING or (
             expiry is not None and expiry.replace(tzinfo=expiry.tzinfo or UTC) <= datetime.now(UTC)
         ):
-            await self._clear_retry_reservation(snapshot)
+            await self._clear_retry_reservation(snapshot, closed_approval_id=approval.approval_id)
             return []
         if approval.resolved_at is not None or approval.resolved_by is not None:
             raise RetryableEventError("The decomposition retry approval has an inconsistent status.")
@@ -598,7 +608,7 @@ class DecompositionRequestWorkflow:
         refreshed = {
             key: value
             for key, value in result.items()
-            if key not in {"control_plane_approval_id", "approval_requested_at", RETRY_PROPOSAL}
+            if key not in {"control_plane_approval_id", "approval_requested_at", *PRIVATE_RETRY_KEYS}
         }
         if old_approval:
             refreshed["previous_approval_id"] = old_approval.approval_id
@@ -797,13 +807,19 @@ class DecompositionRequestWorkflow:
             await decomposition.commit()
         return True
 
-    async def _clear_retry_reservation(self, snapshot: DecompositionSnapshot) -> bool:
+    async def _clear_retry_reservation(
+        self, snapshot: DecompositionSnapshot, *, closed_approval_id: str | None = None,
+    ) -> bool:
         async with self._decomposition_store.transaction() as decomposition:
             if not await self._lock_retry_reservation(decomposition, snapshot):
                 return False
             result = dict(snapshot.decompose_result)
             del result[RETRY_EVENT_ID]
             result.pop(RETRY_PROPOSAL, None)
+            if closed_approval_id is not None and snapshot.status == FAILED:
+                result[RETRY_CLOSED_APPROVAL_ID] = closed_approval_id
+            if RETRY_CLOSED_APPROVAL_ID not in result:
+                result.pop(RETRY_SCOPE, None)
             if not await decomposition.update_status(
                 snapshot.wp_id, snapshot.status, decompose_result=result,
             ):
@@ -819,7 +835,12 @@ class DecompositionRequestWorkflow:
             return False
         if record.decompose_result.get(RETRY_EVENT_ID) != snapshot.decompose_result[RETRY_EVENT_ID]:
             return False
-        if DecompositionSnapshot.from_record(record) != snapshot:
+        if DecompositionSnapshot.from_record(record) != snapshot or not legacy_retry_scope_matches(
+            record.decompose_result, company_id=self._config.company_id,
+            write_target=self._write_target, requires_approval=bool(self._approval_gate.enabled),
+            project_id=record.project_id, wp_id=record.wp_id, assignee_id=record.assignee_id,
+            event_id=snapshot.decompose_result[RETRY_EVENT_ID],
+        ):
             raise RetryableEventError("The decomposition changed during its retry.")
         return True
 

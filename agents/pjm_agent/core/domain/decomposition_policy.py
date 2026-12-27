@@ -14,6 +14,9 @@ from .lifecycle.decomposition_lifecycle import (
 DecompositionIntakeAction = Literal["start", "skip", "replace"]
 RETRY_EVENT_ID = "retry_event_id"
 RETRY_PROPOSAL = "retry_proposal"
+RETRY_SCOPE = "retry_scope"
+RETRY_CLOSED_APPROVAL_ID = "retry_closed_approval_id"
+PRIVATE_RETRY_KEYS = frozenset({RETRY_PROPOSAL, RETRY_SCOPE, RETRY_CLOSED_APPROVAL_ID})
 
 _RECOVERABLE_STATUSES: frozenset[str] = frozenset({FAILED, REJECTED})
 _RECOVERABLE_STATUS_LABEL = "failed/rejected"
@@ -86,8 +89,11 @@ class DecompositionWorkflowPolicy:
 
 
 __all__ = [
+    "PRIVATE_RETRY_KEYS",
+    "RETRY_CLOSED_APPROVAL_ID",
     "RETRY_EVENT_ID",
     "RETRY_PROPOSAL",
+    "RETRY_SCOPE",
     "DecompositionIntakeDecision",
     "DecompositionRetryDecision",
     "DecompositionWorkflowPolicy",

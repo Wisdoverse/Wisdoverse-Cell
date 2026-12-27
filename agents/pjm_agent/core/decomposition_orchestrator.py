@@ -111,6 +111,8 @@ class DecompositionOrchestrator:
             approval_workflow=self._approval_workflow(),
             request_workflow=self._request_workflow(),
             validate_retry_payload=self._validate_retry_payload,
+            write_target=self._op_writer.write_target,
+            requires_approval=bool(self._approval_gate.enabled),
             company_id=self._config.company_id,
         )
 

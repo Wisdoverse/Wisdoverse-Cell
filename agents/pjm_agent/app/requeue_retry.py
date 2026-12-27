@@ -20,6 +20,7 @@ async def _requeue(wp_id: WorkPackageId, expected_event_id: str) -> str | None:
     from shared.infra.input_validator import InputValidator
 
     from ..core.decomposition_recovery_workflow import requeue_reserved_retry
+    from ..core.op_writer import openproject_write_target
     from ..db.database import db_manager
     from ..db.decomposition_store import SqlAlchemyPJMDecompositionStore
 
@@ -29,6 +30,12 @@ async def _requeue(wp_id: WorkPackageId, expected_event_id: str) -> str | None:
             wp_id=wp_id,
             expected_event_id=expected_event_id,
             company_id=settings.control_plane_company_id,
+            write_target=openproject_write_target(
+                settings.openproject_url,
+                settings.openproject_user_story_type_id,
+                settings.openproject_task_type_id,
+            ),
+            requires_approval=settings.control_plane_enabled or settings.control_plane_approval_enforced,
             validate_retry_payload=InputValidator(
                 max_payload_bytes=settings.max_payload_size_bytes,
             ).validate,
