@@ -592,7 +592,16 @@ class ControlPlaneAgentRunner:
                 pipe = process._transport.get_pipe_transport(fd)
                 if pipe is not None:
                     pipe.close()
-            await process.wait()
+            wait_cancellation = None
+            while True:
+                try:
+                    await process.wait()
+                    break
+                except asyncio.CancelledError as cancelled:
+                    # Keep the workspace until the group leader's exit is observed.
+                    wait_cancellation = cancelled
+            if wait_cancellation is not None:
+                raise wait_cancellation
             if isinstance(exc, asyncio.TimeoutError):
                 raise AgentWakeupError(
                     "local_adapter_timeout",
