@@ -65,7 +65,13 @@ class SqlAlchemyOperatingMetricsStore:
             .select_from(AgentRunTable)
             .where(
                 AgentRunTable.company_id == company_id,
-                AgentRunTable.error_category.like("adapter%"),
+                AgentRunTable.status == "failed",
+                or_(
+                    AgentRunTable.error_category.like("adapter%"),
+                    AgentRunTable.error_category.in_(
+                        ("process_failed", "unsupported_adapter", "executor_contract", "timeout")
+                    ),
+                ),
             )
         )
 

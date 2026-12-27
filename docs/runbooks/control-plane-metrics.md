@@ -56,6 +56,23 @@ reachability, mounted file paths, file readability, and the company grant.
 Authentication failures should be handled as credential/configuration issues;
 never copy request headers or secret contents into tickets or logs.
 
+## Interpret adapter errors
+
+`runs.adapter_errors` and `control_plane_adapter_errors_total` count failed runs for the selected company.
+Each run counts once if its error category starts with `adapter` or matches one of these categories.
+
+| Category | Recorded failure |
+|----------|------------------|
+| `process_failed` | A local process exited with a nonzero status. |
+| `timeout` | A local process exceeded its deadline. |
+| `unsupported_adapter` | The runner could not find the configured adapter. |
+| `executor_contract` | The executor reported a cost above the approved ceiling. |
+
+Replaying the same attempt adds no failure. An independent retry can add another failed run.
+Generic `wakeup_error` records include valid executor responses that report a failed task.
+They affect run success but do not identify an adapter failure reliably.
+Inspect unresolved HTTP effects through the execution recovery queue.
+
 ## Validate alert rules
 
 The rules in

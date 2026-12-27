@@ -1979,13 +1979,29 @@ async def test_control_plane_api_terminal_work_item_replay_preserves_current_out
             activity.raise_for_status()
             charges = await client.get("/budgets/usage", params=company)
             charges.raise_for_status()
+            response = await client.get("/operating-metrics", params=company)
+            response.raise_for_status()
+            metrics = response.json()
+            assert metrics["company_id"] == company["company_id"]
+            assert metrics["runs"]["total"] == 2
+            assert metrics["runs"]["by_status"] == {"failed": 1, "succeeded": 1}
+            assert metrics["runs"]["success_rate"] == 0.5
+            assert metrics["runs"]["adapter_errors"] == 1
+            assert metrics["queue_delay"]["sample_size"] == 1
+            assert metrics["costs"]["accepted_outcome_count"] == int(reviewed)
+            assert metrics["costs"]["full_cost_usd_total"] == pytest.approx(0.20)
+            prometheus = await client.get("/operating-metrics/prometheus", params=company)
+            prometheus.raise_for_status()
+            assert "control_plane_adapter_errors_total 1" in prometheus.text.splitlines()
             return activity.json(), charges.json()["usage"], effects.read_text(encoding="utf-8")
 
         before = await snapshot()
         activity, charges, effect_log = before
         assert sorted(
-            entry["data"]["status"] for entry in activity["activity"] if entry["type"] == "agent_run"
-        ) == ["failed", "succeeded"]
+            (entry["data"]["status"], entry["data"]["error_category"])
+            for entry in activity["activity"]
+            if entry["type"] == "agent_run"
+        ) == [("failed", "process_failed"), ("succeeded", None)]
         assert [charge["cost_usd"] for charge in charges] == [0.1, 0.1]
         assert effect_log.splitlines() == ["first", "second"]
         current = activity["work_item"]
