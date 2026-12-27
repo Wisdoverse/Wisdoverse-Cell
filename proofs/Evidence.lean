@@ -71,4 +71,38 @@ theorem aFullPageCanHideAnOlderRow (s : Scope) (t : Nat) (newerRows : List Row)
   unfold page
   rw [List.filter_append, ← full, List.take_left, List.take_length]
 
+-- Each review takes the first visible run in descending (start time, ID) order.
+def latest (s : Scope) (t : Nat) (runs : List Row) :=
+  (runs.filter (visible s t)).head?
+
+theorem latestDominates (s : Scope) (t : Nat) (runs : List Row) (winner : Row)
+    (ordered : runs.Pairwise newer) (picked : latest s t runs = some winner) :
+    winner ∈ runs ∧ visible s t winner = true ∧
+    ∀ r ∈ runs, visible s t r = true → r ≠ winner → newer winner r := by
+  have sorted := ordered.sublist (List.filter_sublist (p := visible s t))
+  unfold latest at picked
+  cases h : runs.filter (visible s t) with
+  | nil => simp [h] at picked
+  | cons first tail =>
+    simp [h] at picked
+    subst first
+    have mem : winner ∈ runs.filter (visible s t) := by simp [h]
+    obtain ⟨present, seen⟩ := List.mem_filter.mp mem
+    refine ⟨present, seen, ?_⟩
+    intro r hr yes different
+    have found : r ∈ runs.filter (visible s t) := List.mem_filter.mpr ⟨hr, yes⟩
+    rw [h] at sorted found
+    exact (List.pairwise_cons.mp sorted).1 r ((List.mem_cons.mp found).resolve_left different)
+
+theorem supersededRunCannotWin (s : Scope) (t : Nat) (runs : List Row) (prior next : Row)
+    (ordered : runs.Pairwise newer) (member : next ∈ runs) (seen : visible s t next = true)
+    (supersedes : newer next prior) : latest s t runs ≠ some prior := by
+  intro picked
+  have distinct : next ≠ prior := by
+    rintro rfl
+    simp [newer] at supersedes
+  have conflict := (latestDominates s t runs prior ordered picked).2.2 next member seen distinct
+  unfold newer at conflict supersedes
+  omega
+
 end Cell.Evidence

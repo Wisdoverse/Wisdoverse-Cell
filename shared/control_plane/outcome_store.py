@@ -23,6 +23,41 @@ class SqlAlchemyOutcomeStore:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
+    async def _review_evidence(
+        self, work: WorkItemTable, artifact_id: str, receipt_id: str | None
+    ) -> tuple[ArtifactTable | None, AgentRunTable | None, OutcomeAcceptanceTable | None]:
+        # Take a fresh statement snapshot after acquiring the company and work locks.
+        latest_run = (
+            select(AgentRunTable.run_id)
+            .where(
+                AgentRunTable.company_id == work.company_id,
+                AgentRunTable.work_item_id == work.work_item_id,
+            )
+            .order_by(AgentRunTable.started_at.desc(), AgentRunTable.run_id.desc())
+            .limit(1)
+            .correlate(None)
+            .scalar_subquery()
+        )
+        receipt = OutcomeAcceptanceTable
+        previous = receipt_id or (
+            select(receipt.acceptance_id)
+            .where(receipt.company_id == work.company_id, receipt.work_item_id == work.work_item_id)
+            .order_by(receipt.created_at.desc(), receipt.acceptance_id.desc())
+            .limit(1)
+            .correlate(None)
+            .scalar_subquery()
+        )
+        result = await self._session.execute(
+            select(ArtifactTable, AgentRunTable, receipt)
+            .select_from(ArtifactTable)
+            .outerjoin(AgentRunTable, AgentRunTable.run_id == latest_run)
+            .outerjoin(receipt, receipt.acceptance_id == previous)
+            .where(ArtifactTable.artifact_id == artifact_id)
+            .execution_options(populate_existing=True)
+        )
+        row = result.one_or_none()
+        return (None, None, None) if row is None else (row[0], row[1], row[2])
+
     async def review(
         self,
         *,
@@ -48,39 +83,14 @@ class SqlAlchemyOutcomeStore:
         )
         if work is None:
             raise ExecutionDenied("work_item_not_found", 404)
-        artifact = await self._session.get(ArtifactTable, artifact_id, populate_existing=True)
+        metadata = dict(work.metadata_json or {})
+        previous_id = metadata.get("last_outcome_review_id") or metadata.get("acceptance_id")
+        artifact, run, previous = await self._review_evidence(work, artifact_id, previous_id)
         if artifact is None or not artifact.run_id:
             raise ExecutionDenied("artifact_not_found", 404)
-        run = await self._session.scalar(
-            select(AgentRunTable)
-            .where(
-                AgentRunTable.company_id == company_id, AgentRunTable.work_item_id == work_item_id
-            )
-            .order_by(AgentRunTable.started_at.desc(), AgentRunTable.run_id.desc())
-            .limit(1)
-            .execution_options(populate_existing=True)
-        )
         if run is None:
             raise ExecutionDenied("acceptance_run_required", 400)
-        metadata = dict(work.metadata_json or {})
         reason = reason.strip()
-        previous_id = metadata.get("last_outcome_review_id") or metadata.get("acceptance_id")
-        previous = (
-            await self._session.get(OutcomeAcceptanceTable, previous_id)
-            if previous_id
-            else await self._session.scalar(
-                select(OutcomeAcceptanceTable)
-                .where(
-                    OutcomeAcceptanceTable.company_id == company_id,
-                    OutcomeAcceptanceTable.work_item_id == work_item_id,
-                )
-                .order_by(
-                    OutcomeAcceptanceTable.created_at.desc(),
-                    OutcomeAcceptanceTable.acceptance_id.desc(),
-                )
-                .limit(1)
-            )
-        )
         replay = (
             previous is not None
             and previous.company_id == company_id
@@ -166,36 +176,23 @@ class SqlAlchemyOutcomeStore:
         }
 
     async def require_accepted(self, work: WorkItemTable) -> None:
-        acceptance = await self._session.get(
-            OutcomeAcceptanceTable, (work.metadata_json or {}).get("acceptance_id", "")
-        )
-        artifact = (
-            await self._session.get(ArtifactTable, acceptance.artifact_id, populate_existing=True)
-            if acceptance
-            else None
-        )
-        latest_run_id = await self._session.scalar(
-            select(AgentRunTable.run_id)
-            .where(
-                AgentRunTable.company_id == work.company_id,
-                AgentRunTable.work_item_id == work.work_item_id,
-            )
-            .order_by(AgentRunTable.started_at.desc(), AgentRunTable.run_id.desc())
-            .limit(1)
-        )
+        metadata = work.metadata_json or {}
+        receipt_id = metadata.get("acceptance_id")
+        artifact_id = metadata.get("accepted_artifact_id")
+        if not isinstance(receipt_id, str) or not receipt_id or not isinstance(artifact_id, str):
+            raise ExecutionDenied("accepted_artifact_required", 409)
+        artifact, run, acceptance = await self._review_evidence(work, artifact_id, receipt_id)
         if (
             acceptance is None
             or acceptance.verdict != "accepted"
             or artifact is None
+            or run is None
             or acceptance.company_id != work.company_id
             or acceptance.work_item_id != work.work_item_id
-            or (work.metadata_json or {}).get("accepted_artifact_id") != artifact.artifact_id
+            or acceptance.artifact_id != artifact.artifact_id
             or acceptance.artifact_hash != artifact.content_hash
-            or acceptance.run_id != latest_run_id
+            or acceptance.run_id != run.run_id
         ):
-            raise ExecutionDenied("accepted_artifact_required", 409)
-        run = await self._session.get(AgentRunTable, acceptance.run_id, populate_existing=True)
-        if run is None:
             raise ExecutionDenied("accepted_artifact_required", 409)
         validate_outcome(
             work_item_record(work),

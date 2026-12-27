@@ -23,6 +23,7 @@ from shared.control_plane.tables import (
 from shared.control_plane.tests import test_agent_run_aggregate as agent
 from shared.control_plane.tests import test_approval_request_aggregate as approval
 from shared.evolution.trace_collector import trace_input_owned_by
+from tests.control_plane import test_outcome_acceptance as outcome
 
 PROOFS = Path(__file__).resolve().parents[1] / "proofs"
 
@@ -149,6 +150,48 @@ def transcript_cases():
             )
 
 
+async def latest_run_cases(session):
+    work, run, artifact = await outcome._seed_reviewable(
+        session, output={"report": "ok"}, run_id="run_2"
+    )
+    stores = outcome.ControlPlaneStores(session)
+    scope = dict(company_id=work.company_id, work_item_id=work.work_item_id, actor_id="reviewer")
+    await stores.outcomes.review(
+        **scope, artifact_id=artifact.artifact_id, verdict="accepted", reason="OK"
+    )
+    cases = []
+    for offset, other_id in product((-1, 0, 1), (1, 3)):
+        savepoint = await session.begin_nested()
+        try:
+            await stores.agent_runs.create_agent_run(
+                run.model_copy(
+                    update={
+                        "run_id": f"run_{other_id}",
+                        "started_at": run.started_at + timedelta(seconds=offset),
+                    }
+                )
+            )
+            try:
+                closed = await outcome.close_work_item(
+                    stores.work_items, **scope, status=outcome.WorkItemStatus.COMPLETED
+                )
+            except outcome.ExecutionDenied as error:
+                assert error.reason == "accepted_artifact_required"
+                accepted = "false"
+            else:
+                assert closed.status == outcome.WorkItemStatus.COMPLETED
+                accepted = "true"
+            ordered = sorted([(1, 2), (1 + offset, other_id)], reverse=True)
+            rows = ", ".join(f"⟨(1, 1), true, 0, {time}, {key}⟩" for time, key in ordered)
+            cases.append(
+                "open Cell.Evidence in example : "
+                f"((latest (1, 1) 0 [{rows}]).map Row.id == some 2) = {accepted} := by decide"
+            )
+        finally:
+            await savepoint.rollback()
+    return cases
+
+
 async def ledger_cases():
     engine = create_async_engine("sqlite+aiosqlite://")
     try:
@@ -205,6 +248,7 @@ async def ledger_cases():
                     "open Cell.Delivery in example : applyReceipts (.pending 0 none) "
                     f"[{', '.join(updates)}] = {expected} := by decide"
                 )
+            pages.extend(await latest_run_cases(session))
             return pages, receipts
     finally:
         await engine.dispose()
