@@ -34,8 +34,8 @@ from agents.pjm_agent.core.domain.lifecycle.decomposition_lifecycle import FAILE
 from agents.pjm_agent.core.op_writer import OPWriterService
 from agents.pjm_agent.db.database import DatabaseManager as PJMDatabase
 from agents.pjm_agent.db.decomposition_store import (
-    _SqlAlchemyPJMDecompositionTransaction,
     SqlAlchemyPJMDecompositionStore,
+    _SqlAlchemyPJMDecompositionTransaction,
 )
 from agents.pjm_agent.db.outbox_store import SqlAlchemyPJMEventOutboxStore
 from agents.pjm_agent.models.base import Base as PJMBase

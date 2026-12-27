@@ -406,7 +406,9 @@ A first Feature generation failure emits `failed` with zero counts after PJM sav
 Only a human decision can produce `rejected`. A Task detail check failure records the error without a completion event.
 PJM stores `writing` internally while it writes approved work to OpenProject.
 Ordinary `sync.task-needs-decompose` delivery can replace only an unreserved pre-write failure.
+PJM checks the failure again under lock before removing it.
 A rejection requires an explicit retry. PJM reserves the new event ID and retains the old decision.
+Ordinary deliveries see the reservation until the replacement commits.
 Only the matching PJM delivery can replace that record with a new proposal.
 A terminal planning failure clears its reservation without a completion event.
 For a failed Feature retry, PJM attempts one sanitized notification after clearing the reservation.

@@ -149,7 +149,8 @@ class DecompositionRequestWorkflow:
 
         retry_snapshot = None
         async with self._decomposition_store.transaction() as decomposition:
-            existing = await decomposition.get_by_wp_id(wp_id, for_update=True)
+            # A locking read can miss a row that a concurrent retry replaces.
+            existing = await decomposition.get_by_wp_id(wp_id, for_update=is_retry)
             intake_decision = self._workflow_policy.intake_decision(
                 existing.status if existing else None
             )
@@ -180,6 +181,10 @@ class DecompositionRequestWorkflow:
                 )
                 return []
             elif existing and intake_decision.should_replace_existing:
+                failed_snapshot = DecompositionSnapshot.from_record(existing)
+                locked = await decomposition.get_by_wp_id(wp_id, for_update=True)
+                if locked is None or DecompositionSnapshot.from_record(locked) != failed_snapshot:
+                    return []
                 await decomposition.delete_by_wp_id(wp_id)
                 await decomposition.commit()
 

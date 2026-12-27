@@ -489,6 +489,34 @@ async def test_handle_decompose_preserves_records_that_block_replay(status, nati
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["removed", "reserved", "replaced"])
+async def test_failed_intake_preserves_a_changed_record(change):
+    record = _decomposition_record("failed")
+    record.wp_id, record.project_id = 321, 654
+
+    async def current(wp_id, *, for_update=False):
+        if for_update:
+            if change == "removed":
+                return None
+            if change == "reserved":
+                record.decompose_result = {"retry_event_id": "evt_new"}
+            else:
+                record.status = "pending"
+        return record
+
+    repo = AsyncMock()
+    repo.get_by_wp_id.side_effect = current
+    repo.delete_by_wp_id.side_effect = AssertionError("Changed proposals must survive intake")
+    service = AsyncMock()
+    workflow, _ = _request_workflow(
+        store=_decomposition_store(repo), decompose_service=service, create_event_fn=_create_event,
+    )
+
+    assert await workflow.handle_decompose(_delivery_event()) == []
+    service.decompose.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("save_outcome", ["committed", "update_failed", "commit_failed"])
 @pytest.mark.parametrize(
     ("wp_type", "error_code", "message"),
