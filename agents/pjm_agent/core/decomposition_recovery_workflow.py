@@ -5,9 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Protocol
 
+from pydantic import ValidationError
+
 from shared.core import request_error
 from shared.core.identifiers import OpenProjectProjectId, WorkPackageId
 from shared.schemas.event import Event, EventTypes
+from shared.schemas.event_payloads import SyncTaskNeedsDecomposePayload
 
 from .decomposition_approval_workflow import DecompositionApprovalWorkflow
 from .decomposition_ports import DecompositionSnapshot, PJMDecompositionStore
@@ -18,6 +21,105 @@ from .domain.decomposition_policy import (
     DecompositionWorkflowPolicy,
 )
 from .domain.lifecycle.decomposition_lifecycle import PENDING, WRITE_FAILED, WRITING
+
+_RETRY_CONTEXT_KEYS = ("company_id", "requirement_id", "requirement_hash", "goal_id", "work_item_id")
+
+
+async def requeue_reserved_retry(
+    store: PJMDecompositionStore,
+    *,
+    wp_id: WorkPackageId,
+    expected_event_id: str,
+    company_id: str,
+) -> str | None:
+    """Replace a published retry after the previous consumer attempt stops."""
+    if not expected_event_id.strip() or not company_id.strip():
+        return None
+    async with store.transaction() as transaction:
+        record = await transaction.get_by_wp_id(wp_id, for_update=True)
+        if record is None or not DecompositionWorkflowPolicy().retry_decision(record.status).allowed:
+            return None
+        result = record.decompose_result
+        if not isinstance(result, dict) or result.get(RETRY_EVENT_ID) != expected_event_id:
+            return None
+        context = result.get("delivery_context", {})
+        scope = result.get("proposal_scope", {})
+        lineage = result.get("proposal_lineage", {})
+        if (
+            not all(isinstance(value, dict) for value in (context, scope, lineage))
+            or "native_intake" in context
+            or any(
+                key in result
+                for key in (
+                    "openproject_write",
+                    "native_write_target",
+                    "native_wbs_review_version",
+                    "native_delivery_claim",
+                    "native_delivery_release",
+                )
+            )
+        ):
+            return None
+
+        original = await transaction.get_published_event(expected_event_id)
+        if (
+            original is None
+            or original.event_id != expected_event_id
+            or original.source_agent != "pjm-agent"
+            or original.event_type != EventTypes.SYNC_TASK_NEEDS_DECOMPOSE
+            or original.schema_version != "1.0"
+        ):
+            return None
+        try:
+            payload = SyncTaskNeedsDecomposePayload.model_validate(original.payload, strict=True)
+        except ValidationError:
+            return None
+
+        scope_values = {
+            "wp_id": record.wp_id,
+            "project_id": record.project_id,
+            "assignee_id": record.assignee_id,
+            "company_id": company_id,
+        }
+        proposal_trace = result.get("proposal_trace_id")
+        context_trace = context.get("trace_id")
+        if (
+            payload.native_intake is not None
+            or payload.company_id not in (None, company_id)
+            or (payload.wp_id, payload.project_id, payload.assignee_id)
+            != (wp_id, record.project_id, record.assignee_id)
+            or any(key in scope and scope[key] != value for key, value in scope_values.items())
+            or any(getattr(payload, key) != context.get(key) for key in _RETRY_CONTEXT_KEYS)
+            # Approval lineage can also come from the run context.
+            or any(
+                key in lineage and context.get(key) is not None and lineage[key] != context[key]
+                for key in ("goal_id", "work_item_id")
+            )
+            or original.metadata.trace_id != (proposal_trace or context_trace)
+            or (
+                proposal_trace is not None
+                and context_trace is not None
+                and proposal_trace != context_trace
+            )
+        ):
+            return None
+
+        replacement = Event(
+            event_type=original.event_type,
+            source_agent=original.source_agent,
+            payload=original.payload,
+            schema_version=original.schema_version,
+            metadata=original.metadata,
+        )
+        if not await transaction.update_status(
+            wp_id,
+            record.status,
+            decompose_result={**result, RETRY_EVENT_ID: replacement.event_id},
+        ):
+            return None
+        await transaction.stage_event(replacement)
+        await transaction.commit()
+        return replacement.event_id
 
 
 class PJMOpenProjectReadPort(Protocol):
@@ -132,7 +234,7 @@ class DecompositionRecoveryWorkflow:
                     "assignee_id": assignee_id,
                     **{
                         key: context[key]
-                        for key in ("company_id", "requirement_id", "requirement_hash", "goal_id", "work_item_id")
+                        for key in _RETRY_CONTEXT_KEYS
                         if key in context
                     },
                 },

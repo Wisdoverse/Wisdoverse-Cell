@@ -5,11 +5,13 @@ import json
 from datetime import UTC, datetime, timedelta
 from typing import Any, Optional
 
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.core.identifiers import OpenProjectProjectId, WorkPackageId
 from shared.infra.outbox import SqlAlchemyOutboxRepository
+from shared.schemas.event import Event, event_from_outbox_row
 from shared.utils.logger import get_logger
 
 from ..core.domain.decomposition import (
@@ -164,3 +166,19 @@ class DecompositionRepository:
 
 class PJMEventOutboxRepository(SqlAlchemyOutboxRepository[PJMEventOutbox]):
     model = PJMEventOutbox
+
+    async def get_published_event(self, event_id: str) -> Event | None:
+        """Return a retained event with a publish receipt."""
+        row = await self.session.scalar(
+            select(PJMEventOutbox).where(
+                PJMEventOutbox.event_id == event_id,
+                PJMEventOutbox.status == "published",
+                PJMEventOutbox.published_at.is_not(None),
+            )
+        )
+        if row is None:
+            return None
+        try:
+            return event_from_outbox_row(row)
+        except ValidationError:
+            return None

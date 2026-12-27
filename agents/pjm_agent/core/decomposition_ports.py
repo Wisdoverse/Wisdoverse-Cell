@@ -85,6 +85,9 @@ class PJMDecompositionTransaction(Protocol):
     async def delete_by_wp_id(self, wp_id: WorkPackageId) -> bool:
         """Delete a decomposition record by OpenProject work-package id."""
 
+    async def get_published_event(self, event_id: str) -> Event | None:
+        """Return a retained event with a publish receipt."""
+
     async def stage_event(self, event: Event) -> None:
         """Stage an integration event in the same local transaction."""
 
