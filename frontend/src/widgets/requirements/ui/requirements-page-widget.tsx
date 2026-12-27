@@ -60,7 +60,7 @@ export function RequirementsPageWidget() {
     page: 1,
     page_size: 20,
   });
-  const filters = { ...localFilters, status };
+  const filters: RequirementFilters = { ...localFilters, status };
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [confirmId, setConfirmId] = useState<string | null>(null);
