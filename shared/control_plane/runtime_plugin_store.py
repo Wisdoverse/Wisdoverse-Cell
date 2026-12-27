@@ -8,31 +8,26 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from shared.core.identifiers import AgentRunId, CompanyId
 
 from .agent_run_store import SqlAlchemyControlPlaneAgentRunStore
-from .approval_store import SqlAlchemyControlPlaneApprovalStore
-from .artifact_store import SqlAlchemyControlPlaneArtifactStore
-from .audit_event_store import SqlAlchemyControlPlaneAuditEventStore
 from .bootstrap import (
     ensure_core_organization_role_agents,
     ensure_core_runtime_agent_roles,
 )
 from .bootstrap_store import SqlAlchemyControlPlaneRoleBootstrapStore
-from .budget_store import SqlAlchemyControlPlaneBudgetStore
 from .company_store import SqlAlchemyControlPlaneCompanyStore
-from .models import AgentRun, ApprovalRequest, Artifact, AuditEvent, BudgetUsage, CompanyContext
+from .models import AgentRun, CompanyContext
+from .run_evidence_store import SqlAlchemyControlPlaneRunEvidenceStore
 from .runtime_plugin_ports import ControlPlaneRuntimePluginStore
 
 
-class SqlAlchemyControlPlaneRuntimePluginStore(ControlPlaneRuntimePluginStore):
+class SqlAlchemyControlPlaneRuntimePluginStore(
+    SqlAlchemyControlPlaneRunEvidenceStore, ControlPlaneRuntimePluginStore
+):
     """Session-scoped runtime plugin store."""
 
     def __init__(self, session: AsyncSession):
-        self._session = session
+        super().__init__(session)
         self._companies = SqlAlchemyControlPlaneCompanyStore(session)
         self._agent_runs = SqlAlchemyControlPlaneAgentRunStore(session)
-        self._approvals = SqlAlchemyControlPlaneApprovalStore(session)
-        self._budgets = SqlAlchemyControlPlaneBudgetStore(session)
-        self._artifacts = SqlAlchemyControlPlaneArtifactStore(session)
-        self._audits = SqlAlchemyControlPlaneAuditEventStore(session)
 
     async def get_company(self, company_id: CompanyId) -> CompanyContext | None:
         return await self._companies.get_company(company_id)
@@ -57,51 +52,6 @@ class SqlAlchemyControlPlaneRuntimePluginStore(ControlPlaneRuntimePluginStore):
             status,
             **values,
         )
-
-    async def list_approvals(
-        self,
-        *,
-        company_id: CompanyId,
-        run_id: str | None = None,
-        limit: int = 50,
-    ) -> list[ApprovalRequest]:
-        return await self._approvals.list_approvals(
-            company_id=company_id,
-            run_id=run_id,
-            limit=limit,
-        )
-
-    async def list_budget_usage(
-        self,
-        *,
-        company_id: CompanyId,
-        run_id: str | None = None,
-        limit: int = 50,
-    ) -> list[BudgetUsage]:
-        return await self._budgets.list_budget_usage(
-            company_id=company_id,
-            run_id=run_id,
-            limit=limit,
-        )
-
-    async def list_audit_events(
-        self,
-        *,
-        company_id: CompanyId,
-        run_id: str | None = None,
-        limit: int = 100,
-    ) -> list[AuditEvent]:
-        return await self._audits.list_audit_events(
-            company_id=company_id,
-            run_id=run_id,
-            limit=limit,
-        )
-
-    async def create_artifact(self, artifact: Artifact) -> Artifact:
-        return await self._artifacts.create_artifact(artifact)
-
-    async def append_audit_event(self, event: AuditEvent) -> AuditEvent:
-        return await self._audits.append_audit_event(event)
 
     async def ensure_core_organization_role_agents(
         self,

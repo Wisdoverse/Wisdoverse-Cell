@@ -714,3 +714,49 @@ Both versions in each pair returned identical results.
 | 100,000 | 2,459.0 | 693.5 | 702.3 | 666.6 | 878.1 | 835.6 |
 
 Compare values within each pair. The datasets and host load differed across comparisons.
+
+## Run evidence reads at settlement
+
+Execution and runtime plugins need three ordered ID lists for the persisted artifact.
+Both adapters use the owning approval, budget and audit stores, in that order, within the caller's transaction.
+Each store filters by company and run, then sorts by descending creation time and primary key before taking 100 rows.
+Unique primary keys give tied timestamps a total order. Each list has its own cutoff.
+The same input snapshot therefore gives the same three lists and the same artifact hash.
+Under PostgreSQL READ COMMITTED, a transaction can commit an approval and its audit event between the two reads.
+The later read can then include the audit event while the earlier list lacks the approval.
+
+The [ordering properties](../../tests/control_plane/test_run_evidence_order.py) compare the persisted evidence with the owning stores and an independent ordering.
+Cases cover shuffled ties, empty lists, foreign companies, unrelated runs, pending writes and independent cutoffs on SQLite and PostgreSQL.
+
+A fixed-input PostgreSQL comparison captured identical SQL text, parameters and statement order before and after the shared adapter change.
+All 300 selected IDs and the recomputed artifact hash matched.
+Four concurrent loopback workflows and one warmup reached closure. The four measured attempts started four children and recorded USD 0.08.
+This conformance check did not establish a workflow speedup. Sharing the adapter removes 83 implementation lines.
+
+### Rejected single-statement projection
+
+A prototype selected the same IDs in one statement using three independently limited branches.
+A separate fixture linked 121 entries per type to one run and added 21 excluded rows per type.
+All 80 measured assemblies and 30 warmups selected the same 100 ordered IDs per type and reproduced the same artifact hash.
+
+| Enriched evidence fixture | Existing reads p50 / p95 (ms) | Prototype p50 / p95 (ms) |
+|---|---:|---:|
+| Evidence statements | 78.6 / 398.7 | 11.1 / 157.5 |
+| Complete evidence assembly | 237.6 / 1,093.4 | 76.6 / 413.0 |
+
+The [command driver](../../scripts/measure_control_plane_commands.py) used PostgreSQL 18.7, an eight-connection pool, real child processes and synthetic charges.
+Each pair compared `86bec21d6` with a frozen prototype on that base.
+Each block had two warmups and eight timed workflows without dependencies.
+
+| Concurrent clients | Pairs | Workflows per revision | Existing acceptance p50 / p95 (ms) | Prototype p50 / p95 (ms) |
+|---:|---:|---:|---:|---:|
+| 1 | 5 | 40 | 2,085 / 6,161 | 1,993 / 4,786 |
+| 4 | 5 | 40 | 4,993 / 11,337 | 7,191 / 12,838 |
+| 4, separate confirmation | 6 | 48 | 6,071 / 14,742 | 7,735 / 20,840 |
+
+All 256 timed workflows and 64 warmups reached acceptance and closure.
+Each timed workflow started one child, recorded USD 0.02 and used zero model tokens.
+The confirmation used BAAB, ABBA and BAAB blocks after the local test suites finished.
+The prototype's median improved in four confirmation pairs. The other two increased by more than four seconds.
+Median host CPU pressure exceeded 87% for both revisions. Shared load limits causal attribution.
+Both four-client samples had worse pooled median and tail latency, so the accepted implementation retains the three reads.

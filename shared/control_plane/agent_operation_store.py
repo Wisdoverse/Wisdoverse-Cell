@@ -13,40 +13,27 @@ from shared.core.identifiers import AgentRoleId, AgentRunId, CompanyId
 from .agent_operation_ports import ControlPlaneAgentOperationStore, HeartbeatCandidate
 from .agent_registry_store import SqlAlchemyControlPlaneAgentRegistryStore
 from .agent_run_store import SqlAlchemyControlPlaneAgentRunStore
-from .approval_store import SqlAlchemyControlPlaneApprovalStore
-from .artifact_store import SqlAlchemyControlPlaneArtifactStore
-from .audit_event_store import SqlAlchemyControlPlaneAuditEventStore
-from .budget_store import SqlAlchemyControlPlaneBudgetStore
 from .company_store import SqlAlchemyControlPlaneCompanyStore
 from .domain_records import agent_role_record
 from .execution_models import ExecutionLeaseTable
-from .models import (
-    AgentRole,
-    AgentRun,
-    ApprovalRequest,
-    Artifact,
-    AuditEvent,
-    BudgetUsage,
-    CompanyContext,
-)
+from .models import AgentRole, AgentRun, CompanyContext
+from .run_evidence_store import SqlAlchemyControlPlaneRunEvidenceStore
 from .tables import AgentRoleTable, AgentRunTable
 
 
-class SqlAlchemyControlPlaneAgentOperationStore(ControlPlaneAgentOperationStore):
+class SqlAlchemyControlPlaneAgentOperationStore(
+    SqlAlchemyControlPlaneRunEvidenceStore, ControlPlaneAgentOperationStore
+):
     """Session-scoped store for wakeup and heartbeat operations."""
 
     def __init__(self, session: AsyncSession):
         from .execution_store import SqlAlchemyExecutionGovernanceStore
 
-        self._session = session
+        super().__init__(session)
         self.execution_governance = SqlAlchemyExecutionGovernanceStore(session)
         self._companies = SqlAlchemyControlPlaneCompanyStore(session)
         self._agents = SqlAlchemyControlPlaneAgentRegistryStore(session)
         self._agent_runs = SqlAlchemyControlPlaneAgentRunStore(session)
-        self._approvals = SqlAlchemyControlPlaneApprovalStore(session)
-        self._budgets = SqlAlchemyControlPlaneBudgetStore(session)
-        self._artifacts = SqlAlchemyControlPlaneArtifactStore(session)
-        self._audits = SqlAlchemyControlPlaneAuditEventStore(session)
 
     async def get_company(self, company_id: CompanyId) -> CompanyContext | None:
         return await self._companies.get_company(company_id)
@@ -182,48 +169,3 @@ class SqlAlchemyControlPlaneAgentOperationStore(ControlPlaneAgentOperationStore)
             status,
             **values,
         )
-
-    async def list_approvals(
-        self,
-        *,
-        company_id: CompanyId,
-        run_id: str | None = None,
-        limit: int = 50,
-    ) -> list[ApprovalRequest]:
-        return await self._approvals.list_approvals(
-            company_id=company_id,
-            run_id=run_id,
-            limit=limit,
-        )
-
-    async def list_budget_usage(
-        self,
-        *,
-        company_id: CompanyId,
-        run_id: str | None = None,
-        limit: int = 50,
-    ) -> list[BudgetUsage]:
-        return await self._budgets.list_budget_usage(
-            company_id=company_id,
-            run_id=run_id,
-            limit=limit,
-        )
-
-    async def list_audit_events(
-        self,
-        *,
-        company_id: CompanyId,
-        run_id: str | None = None,
-        limit: int = 100,
-    ) -> list[AuditEvent]:
-        return await self._audits.list_audit_events(
-            company_id=company_id,
-            run_id=run_id,
-            limit=limit,
-        )
-
-    async def create_artifact(self, artifact: Artifact) -> Artifact:
-        return await self._artifacts.create_artifact(artifact)
-
-    async def append_audit_event(self, event: AuditEvent) -> AuditEvent:
-        return await self._audits.append_audit_event(event)
