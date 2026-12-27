@@ -1614,6 +1614,7 @@ def _legacy_delivery(provider, wp_type, **kwargs):
 
 @pytest.mark.parametrize("wp_type", ["Feature", "Task"])
 async def test_legacy_handoff_replay_preserves_operator_rejection(monkeypatch, wp_type):
+    monkeypatch.setattr(settings, "max_payload_size_bytes", 2048)
     provider = FastAPI()
     delivery = _legacy_delivery(provider, wp_type)
     check_task = _task_refinement_check()
@@ -1661,13 +1662,20 @@ async def test_legacy_handoff_replay_preserves_operator_rejection(monkeypatch, w
 
             retry_url = f"{_PJM_REVIEW_URL}/retry"
             queue_length = await bus.get_queue_length(handoff.event_type)
-            with monkeypatch.context() as malformed:
-                malformed.setitem(delivery.packages[902]["description"], "raw", False)
-                refused = await pm.post(retry_url)
-                assert refused.status_code == 400
+            outbox_ids = select(PJMEventOutbox.event_id)
+            async with sessions() as session:
+                original_outbox_ids = set(await session.scalars(outbox_ids))
+            for description in (False, "Synthetic work package scope. " * 128):
+                with monkeypatch.context() as invalid:
+                    invalid.setitem(delivery.packages[902]["description"], "raw", description)
+                    refused = await pm.post(retry_url)
+                assert refused.status_code == 400, refused.text
                 assert await bus.get_queue_length(handoff.event_type) == queue_length
                 current = await _assert_no_legacy_dev(sessions, bus)
-                assert (current.id, current.status) == (before.id, "rejected")
+                for field in DecompositionRecord.__table__.columns.keys():
+                    assert getattr(current, field) == getattr(before, field), field
+                async with sessions() as session:
+                    assert set(await session.scalars(outbox_ids)) == original_outbox_ids
 
             planner = decompose if wp_type == "Feature" else check_task
             requeued = await _retry_with_competing_sync(
