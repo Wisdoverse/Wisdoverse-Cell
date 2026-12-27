@@ -1,6 +1,6 @@
 # Testing Strategy
 
-Last updated: 2026-05-24
+Last updated: 2026-12-27
 
 Status: Foundation document.
 
@@ -69,6 +69,11 @@ Repeating the current status is a no-op. Both tests check state after each
 attempt and drain the ordered event list after the second attempt. Rejected
 attempts preserve the record and any previously queued events.
 [ApprovalRequest test](../../shared/control_plane/tests/test_approval_request_aggregate.py)
+
+Run `make test-lean` to check the [formal models](../../proofs/README.md) against Python examples.
+The state machine proofs bound events over arbitrary finite traces.
+QA completion prepares its event before updating the run.
+A failed copy leaves the run available for another completion attempt.
 
 ### 2.2 Use-Case Tests
 

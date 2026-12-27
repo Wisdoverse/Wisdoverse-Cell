@@ -1,5 +1,6 @@
 """Tests for the QA AcceptanceRun aggregate."""
 
+from collections import UserDict
 from datetime import UTC, datetime
 
 import pytest
@@ -220,3 +221,32 @@ def test_invalid_duration_keeps_run_and_events_unchanged_until_retry(invalid, va
     assert event.summary == completion["summary"]
     assert event.completed_at == run.completed_at == completion["completed_at"]
     assert run.pull_events() == []
+
+
+class EventCopyError(ValueError):
+    pass
+
+
+class UnreadableMapping(UserDict):
+    def __getitem__(self, key):
+        raise EventCopyError("unreadable event field")
+
+
+@pytest.mark.parametrize("field", ["findings", "source_evidence"])
+def test_failed_event_copy_leaves_qa_completion_retryable_519(field: str) -> None:
+    run = AcceptanceRun.request(
+        run_id=AcceptanceRunId("qarun_copy"), agent_name="qa_agent",
+        commit_sha=None, mr_iid=None, gitlab_project_id=None, trigger="api", level="l0",
+    )
+    run.start()
+    before = vars(run).copy()
+    inputs = dict(summary=_summary(), findings=[], duration_seconds=1.0, report_markdown=None)
+    unreadable = UnreadableMapping(value=1)
+    with pytest.raises(EventCopyError):
+        run.record_completion(**{**inputs, field: [unreadable] if field == "findings" else unreadable})
+    assert vars(run) == before
+    assert run.pull_events() == []
+
+    run.record_completion(**inputs)
+    assert run.status is AcceptanceRunStatus.COMPLETED
+    assert len(run.pull_events()) == 1

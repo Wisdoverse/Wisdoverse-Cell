@@ -257,6 +257,16 @@ The subject filter also misses behavior changes.
 For example, [workflow history selection](../../tests/integration/test_dev_qa_delivery.py) limits transferred rows in #504.
 [Claim tests](../../tests/control_plane/test_execution_governance.py) cover policy locking in #586 and bounded dependency reads in #595.
 
+### Public fixes through `b3d005adf`
+
+Two further subjects bring the public count to 88 at this revision.
+The [one-statement evidence test](../../tests/control_plane/test_run_evidence_order.py) covers #609 at `f9cf6c547`.
+The [release reload test](../../tests/integration/test_evolution_loop_acceptance.py) covers #607 at `b3d005adf`.
+
+The [Lean checks](../../proofs/README.md) cover six models and their assumptions.
+The QA event preparation counterexample has a [retry regression](../../agents/qa_agent/tests/unit/test_acceptance_run_aggregate.py).
+Lean files count as other text under the original source filter.
+
 ### Full Python suite follow-up on 2026-12-01
 
 Four tests failed in the full run at `a73d2b7` and reproduced on `7235a97`.
