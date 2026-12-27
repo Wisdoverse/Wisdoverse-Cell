@@ -65,6 +65,7 @@ PYTEST_PUBLIC_PATHS = \
 	agents/pjm_agent/tests/unit/test_op_writer.py \
 	agents/pjm_agent/tests/unit/test_openproject_write_workflow.py \
 	agents/pjm_agent/tests/unit/test_outbox.py \
+	agents/pjm_agent/tests/unit/test_requeue_retry.py \
 	agents/dev_agent/tests/unit/test_result_collector.py \
 	agents/chat_agent/tests/test_pending_bitable_store.py \
 	services/gateways/user_interaction/tests/unit/test_bitable.py \

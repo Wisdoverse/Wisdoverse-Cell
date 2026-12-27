@@ -1839,6 +1839,7 @@ async def test_postgres_pjm_recovers_published_retry_reservation(monkeypatch, wp
             original = await _next_delivery_event(bus, handoff.event_type, pjm.agent_id)
             assert original.source_agent == pjm.agent_id and original.event_id != handoff.event_id
             queue_length = await bus.get_queue_length(handoff.event_type)
+
             async def retry_rows():
                 query = select(PJMEventOutbox.__table__).where(PJMEventOutbox.event_type == handoff.event_type)
                 async with sessions() as session:
@@ -1857,6 +1858,19 @@ async def test_postgres_pjm_recovers_published_retry_reservation(monkeypatch, wp
             assert await recover(handoff.event_id) is None
             if wp_type == "Feature":
                 assert await recover(original.event_id, "cmp_other") is None
+
+            async with sessions.begin() as session:
+                await session.execute(text(
+                    "ALTER TABLE pjm_agent_event_outbox ADD CONSTRAINT refuse_pending CHECK (status <> 'pending')"
+                ))
+            with pytest.raises(DBAPIError):
+                await recover(original.event_id)
+            async with sessions.begin() as session:
+                await session.execute(text("ALTER TABLE pjm_agent_event_outbox DROP CONSTRAINT refuse_pending"))
+            reserved = await _assert_no_legacy_dev(sessions, bus)
+            assert reserved.decompose_result == {**before.decompose_result, "retry_event_id": original.event_id}
+            assert await retry_rows() == {original.event_id: published}
+
             outcomes = await asyncio.gather(recover(original.event_id), recover(original.event_id))
             assert outcomes.count(None) == 1
             (replacement_id,) = [outcome for outcome in outcomes if outcome is not None]
