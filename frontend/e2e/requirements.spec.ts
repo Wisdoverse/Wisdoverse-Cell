@@ -34,14 +34,14 @@ test("applies and clears the requirement status from a localized link", async ({
   await page.route(listPath, (route) => route.fulfill({
     json: { items: [], total: 0, page: 1, page_size: 20 },
   }));
-  await loginAsAdmin(page, "/en/ingest");
+  await loginAsAdmin(page, "/en/dashboard");
 
   const filters = page.getByRole("main").getByRole("combobox");
   const pending = filters.filter({ hasText: /^Pending$/ });
   const allStatuses = filters.filter({ hasText: /^All Status$/ });
   const [firstRequest] = await Promise.all([
     page.waitForRequest(listPath),
-    page.goto("/en/requirements?status=pending"),
+    page.getByRole("button", { name: "Review Requirements", exact: true }).click(),
   ]);
   expect(new URL(firstRequest.url()).searchParams.get("status"), "First list request status").toBe("pending");
   await expect(pending).toBeVisible();
@@ -54,12 +54,15 @@ test("applies and clears the requirement status from a localized link", async ({
   expect(new URL(clearedRequest.url()).searchParams.has("status"), "Cleared list request status").toBe(false);
   await expect(allStatuses).toBeVisible();
 
-  const [unknownRequest] = await Promise.all([
-    page.waitForRequest(listPath),
-    page.goto("/en/requirements?status=unknown"),
-  ]);
-  expect(new URL(unknownRequest.url()).searchParams.has("status"), "Unknown list request status").toBe(false);
-  await expect(allStatuses).toBeVisible();
+  await expect(page).toHaveURL("/en/requirements");
+  for (const query of ["status=unknown", "status=pending&status=confirmed"]) {
+    const [request] = await Promise.all([
+      page.waitForRequest(listPath),
+      page.goto(`/en/requirements?${query}`),
+    ]);
+    expect(new URL(request.url()).searchParams.has("status"), query).toBe(false);
+    await expect(allStatuses).toBeVisible();
+  }
 });
 
 test("submits a human answer and refreshes the open questions", async ({ page }) => {

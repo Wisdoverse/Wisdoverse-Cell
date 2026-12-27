@@ -165,10 +165,16 @@ Selecting a destination closes the mobile sidebar, including the current destina
 Escape returns focus to the sidebar toggle.
 Canceling the requirement confirmation dialog returns focus to the original action when it remains available.
 
+The [requirement checks](e2e/requirements.spec.ts) verify the dashboard link and the first filtered request.
+The list accepts a single `pending`, `confirmed` or `rejected` status and ignores unknown or repeated values.
+Clearing the filter removes it from the URL.
+Manual replies use the same `user` source label as individual review decisions.
+This label grants no permissions and cannot identify the operator.
+
 Run the navigation and runtime checks locally.
 
 ```bash
-npm run test:e2e -- e2e/focus.spec.ts e2e/agents.spec.ts e2e/home-runtime-status.spec.ts
+npm run test:e2e -- e2e/focus.spec.ts e2e/agents.spec.ts e2e/home-runtime-status.spec.ts e2e/requirements.spec.ts
 ```
 
 CI runs the mocked operator checks on the standalone build.
