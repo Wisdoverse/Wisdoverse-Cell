@@ -2,13 +2,17 @@
 
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+import pytest_asyncio
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from agents.requirement_manager.core.read_query_use_cases import (
     RequirementReadQueryUseCase,
 )
+from agents.requirement_manager.models import Base, Meeting, OpenQuestion, Requirement
+from agents.requirement_manager.service.agent import RequirementManagerAgent
 from shared.core.identifiers import MeetingId, RequirementId
 
 
@@ -129,3 +133,120 @@ async def test_list_open_questions_with_uow_supports_legacy_session_adapter():
     assert result is questions
     uow.questions.list_open.assert_awaited_once_with(limit=10)
     assert uow.rolled_back is False
+
+
+@pytest_asyncio.fixture
+async def persisted_read_queries():
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions.begin() as session:
+            session.add_all(
+                [
+                    Meeting(
+                        id="mtg_1",
+                        source="feishu",
+                        source_id="notes_1",
+                        title="Capture review",
+                        raw_content="Need offline mode",
+                    ),
+                    Requirement(
+                        id="req_1",
+                        title="Offline mode",
+                        description="Support local capture",
+                        priority="high",
+                        category="Feature",
+                        status="pending",
+                        source_quote="Need offline mode",
+                        source_meeting_ids=["mtg_1"],
+                        context_message_ids=["msg_1"],
+                    ),
+                    Requirement(
+                        id="req_2",
+                        title="Search",
+                        description="Find saved notes",
+                        priority="medium",
+                        category="Feature",
+                        status="confirmed",
+                        source_quote="Find my notes",
+                    ),
+                    OpenQuestion(
+                        id="qst_1",
+                        requirement_id="req_1",
+                        question="How long should local notes last?",
+                        status="open",
+                    ),
+                ],
+            )
+
+        yield RequirementManagerAgent(db=MagicMock(async_session=sessions))
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_list_pending_requirements_returns_persisted_pending_page(persisted_read_queries):
+    rows, total, total_pages = await persisted_read_queries.list_pending_requirements()
+
+    assert rows == [
+        {
+            "id": "req_1",
+            "title": "Offline mode",
+            "description": "Support local capture",
+            "priority": "high",
+            "category": "Feature",
+        },
+    ]
+    assert (total, total_pages) == (1, 1)
+
+
+@pytest.mark.asyncio
+async def test_get_confirmed_requirements_returns_persisted_confirmed_rows(persisted_read_queries):
+    assert await persisted_read_queries.get_confirmed_requirements() == [
+        {
+            "id": "req_2",
+            "title": "Search",
+            "description": "Find saved notes",
+            "priority": "medium",
+            "category": "Feature",
+            "source_quote": "Find my notes",
+            "status": "confirmed",
+        },
+    ]
+
+
+@pytest.mark.asyncio
+async def test_get_requirement_fields_are_available_after_read(persisted_read_queries):
+    requirement = await persisted_read_queries.get_requirement("req_1")
+
+    assert requirement is not None
+    assert requirement.id == "req_1"
+    assert requirement.title == "Offline mode"
+    assert requirement.status == "pending"
+    assert requirement.source_quote == "Need offline mode"
+    assert requirement.source_meeting_ids == ["mtg_1"]
+    assert requirement.context_message_ids == ["msg_1"]
+    assert [question.id for question in requirement.open_questions] == ["qst_1"]
+    assert await persisted_read_queries.get_requirement("missing") is None
+
+
+@pytest.mark.asyncio
+async def test_get_meeting_fields_are_available_after_read(persisted_read_queries):
+    meeting = await persisted_read_queries.get_meeting("mtg_1")
+
+    assert meeting is not None
+    assert (meeting.id, meeting.source, meeting.source_id) == ("mtg_1", "feishu", "notes_1")
+    assert meeting.title == "Capture review"
+    assert meeting.raw_content == "Need offline mode"
+    assert await persisted_read_queries.get_meeting("missing") is None
+
+
+@pytest.mark.asyncio
+async def test_list_open_question_fields_are_available_after_read(persisted_read_queries):
+    (question,) = await persisted_read_queries.list_open_questions()
+
+    assert (question.id, question.requirement_id, question.status) == ("qst_1", "req_1", "open")
+    assert question.question == "How long should local notes last?"
