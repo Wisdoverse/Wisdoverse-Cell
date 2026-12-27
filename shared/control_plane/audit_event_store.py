@@ -1,7 +1,7 @@
 """SQLAlchemy adapter for control-plane audit event persistence."""
 from __future__ import annotations
 
-from sqlalchemy import select
+from sqlalchemy import insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .domain.audit_event import AuditEvent as AuditEventAggregate
@@ -46,12 +46,23 @@ class SqlAlchemyControlPlaneAuditEventStore:
             if compact is not None:
                 return compact
 
-        row = AuditEventTable(**model_values(event))
+        values = model_values(event)
+        row = AuditEventTable(**values)
         if audit_event_carries_domain_event(event):
             # Reject an invalid receipt before its audit can claim the idempotency key.
-            SqlAlchemyControlPlaneEventOutboxStore(self._session).stage(
-                outbox_event_from_audit_event(event),
-            )
+            receipt = outbox_event_from_audit_event(event)
+            if self._session.get_bind().dialect.name == "postgresql":
+                receipt_insert = SqlAlchemyControlPlaneEventOutboxStore.receipt_insert(receipt)
+                statement = (
+                    insert(AuditEventTable.__table__)
+                    .values(values)
+                    .add_cte(receipt_insert.cte())
+                )
+                # Flush pending foreign key targets even when autoflush is off.
+                await self._session.flush()
+                await self._session.execute(statement)
+                return audit_event_record(row)
+            SqlAlchemyControlPlaneEventOutboxStore(self._session).stage(receipt)
         self._session.add(row)
         await self._session.flush()
         return audit_event_record(row)
