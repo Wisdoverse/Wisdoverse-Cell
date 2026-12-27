@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
-
-from sqlalchemy import Insert, insert, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.infra.outbox import outbox_event_fields, outbox_failure_update, outbox_publish_update
@@ -12,15 +10,6 @@ from shared.schemas.event import Event
 
 from .event_outbox_ports import ControlPlaneEventOutboxStore
 from .tables import ControlPlaneEventOutboxTable
-
-
-def _receipt_values(event: Event) -> dict[str, Any]:
-    return {
-        **outbox_event_fields(event),
-        "status": "pending",
-        "attempts": 0,
-        "created_at": event.timestamp,
-    }
 
 
 class SqlAlchemyControlPlaneEventOutboxStore(ControlPlaneEventOutboxStore):
@@ -36,12 +25,13 @@ class SqlAlchemyControlPlaneEventOutboxStore(ControlPlaneEventOutboxStore):
 
     def stage(self, event: Event) -> None:
         """Prepare the receipt for the caller's next flush."""
-        self._session.add(ControlPlaneEventOutboxTable(**_receipt_values(event)))
-
-    @staticmethod
-    def receipt_insert(event: Event) -> Insert:
-        """Build a Core insert for a paired PostgreSQL write."""
-        return insert(ControlPlaneEventOutboxTable.__table__).values(_receipt_values(event))
+        row = ControlPlaneEventOutboxTable(
+            **outbox_event_fields(event),
+            status="pending",
+            attempts=0,
+            created_at=event.timestamp,
+        )
+        self._session.add(row)
 
     async def list_pending(self, limit: int = 100) -> list[ControlPlaneEventOutboxTable]:
         """List pending events for retry dispatch."""
