@@ -31,6 +31,7 @@ def create_company_template_router(
         company_id: str,
         uow: ControlPlaneUnitOfWork = Depends(get_uow),
     ) -> dict[str, Any]:
+        await uow.begin_read_snapshot()
         store = _template_store(uow)
         try:
             template = await export_company_template_for_company(
