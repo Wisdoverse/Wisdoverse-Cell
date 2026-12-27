@@ -176,6 +176,13 @@ class PMAgent(BaseAgent):
         await self._db_manager.close()
         logger.info("agent_stopped", agent_id=self.agent_id)
 
+    def retry_event_on_timeout(self, event: Event) -> bool:
+        """Leave timed-out decomposition retries pending for redelivery."""
+        return (
+            event.source_agent == self.agent_id
+            and event.event_type == EventTypes.SYNC_TASK_NEEDS_DECOMPOSE
+        )
+
     async def handle_event(self, event: Event) -> list[Event]:
         return await self._application.handle_event(event)
 

@@ -233,12 +233,6 @@ class DecompositionRequestWorkflow:
                 retrying=retry_snapshot is not None,
             )
         except DecomposeError as exc:
-            if retry_snapshot is not None:
-                logger.error(
-                    "decompose_failed", wp_id=wp_id, error_type=type(exc).__name__, trace_id=trace_id
-                )
-                await self._clear_retry_reservation(retry_snapshot)
-                return []
             return await self._handle_decompose_failure(
                 wp_id=wp_id,
                 project_id=project_id,
@@ -246,6 +240,7 @@ class DecompositionRequestWorkflow:
                 trace_id=trace_id,
                 error=exc,
                 delivery_context=delivery_context,
+                retry_snapshot=retry_snapshot,
             )
         if payload.native_intake is not None and not approval_id:
             raise ApprovalRequiredError("native_intake_requires_control_plane_approval")
@@ -680,10 +675,10 @@ class DecompositionRequestWorkflow:
             await decomposition.commit()
         return True
 
-    async def _clear_retry_reservation(self, snapshot: DecompositionSnapshot) -> None:
+    async def _clear_retry_reservation(self, snapshot: DecompositionSnapshot) -> bool:
         async with self._decomposition_store.transaction() as decomposition:
             if not await self._lock_retry_reservation(decomposition, snapshot):
-                return
+                return False
             result = dict(snapshot.decompose_result)
             del result[RETRY_EVENT_ID]
             if not await decomposition.update_status(
@@ -691,6 +686,7 @@ class DecompositionRequestWorkflow:
             ):
                 raise RetryableEventError("PJM could not clear the decomposition retry reservation.")
             await decomposition.commit()
+        return True
 
     async def _lock_retry_reservation(
         self, decomposition: PJMDecompositionTransaction, snapshot: DecompositionSnapshot
@@ -713,19 +709,25 @@ class DecompositionRequestWorkflow:
         trace_id: str | None,
         error: DecomposeError,
         delivery_context: dict,
+        retry_snapshot: DecompositionSnapshot | None,
     ) -> list[Event]:
         logger.error(
             "decompose_failed", wp_id=wp_id, error_type=type(error).__name__, trace_id=trace_id
         )
         message = "Decomposition could not generate a plan. Check the decomposition service."
-        saved = await self._save_decomposition_failure(
-            wp_id=wp_id,
-            project_id=project_id,
-            assignee_id=assignee_id,
-            trace_id=trace_id,
-            result=request_error(message, "pm.decomposition_failed"),
-            delivery_context=delivery_context,
-        )
+        if retry_snapshot is not None:
+            if not await self._clear_retry_reservation(retry_snapshot):
+                return []
+            saved = False
+        else:
+            saved = await self._save_decomposition_failure(
+                wp_id=wp_id,
+                project_id=project_id,
+                assignee_id=assignee_id,
+                trace_id=trace_id,
+                result=request_error(message, "pm.decomposition_failed"),
+                delivery_context=delivery_context,
+            )
         try:
             await self._push.send_decompose_failure(
                 wp_id=wp_id,
