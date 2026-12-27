@@ -105,4 +105,65 @@ theorem supersededRunCannotWin (s : Scope) (t : Nat) (runs : List Row) (prior ne
   unfold newer at conflict supersedes
   omega
 
+-- Each step records the effect on the receipt pointer for one work item.
+-- A rollback or valid review replay retains the pointer.
+inductive ReceiptStep where
+  | accept (id : Nat)
+  | reject
+  | retain
+  deriving DecidableEq
+
+def receiptAfter : Option Nat → List ReceiptStep → Option Nat
+  | initial, [] => initial
+  | _, .accept id :: rest => receiptAfter (some id) rest
+  | _, .reject :: rest => receiptAfter none rest
+  | initial, .retain :: rest => receiptAfter initial rest
+
+inductive CloseResult where
+  | changed
+  | invalid
+  | ok
+  deriving DecidableEq
+
+-- The model assumes an existing scoped work item, a valid completion transition and no active lease.
+-- Invalid covers accepted_artifact_required. Other evidence errors are outside the model.
+-- The option in the result holds the receipt ID only when completion adds an audit.
+def closeReceipt (current expected : Option Nat) (completed evidenceValid : Bool) :
+    CloseResult × Bool × Option Nat :=
+  if expected ≠ none ∧ expected ≠ current then (.changed, completed, none)
+  else if current = none ∨ evidenceValid = false then (.invalid, completed, none)
+  else (.ok, true, if completed then none else current)
+
+private theorem receiptAfterKeepsIdAbsent (old : Nat) (initial : Option Nat)
+    (suffix : List ReceiptStep) (stale : initial ≠ some old)
+    (noRecommit : ReceiptStep.accept old ∉ suffix) : receiptAfter initial suffix ≠ some old := by
+  induction suffix generalizing initial with
+  | nil => exact stale
+  | cons step rest ih =>
+    have freshRest : ReceiptStep.accept old ∉ rest :=
+      fun member => noRecommit (List.mem_cons_of_mem step member)
+    cases step with
+    | accept id =>
+      have different : id ≠ old := by
+        rintro rfl
+        exact noRecommit List.mem_cons_self
+      exact ih (some id) (by simpa using different) freshRest
+    | reject => exact ih none (by simp) freshRest
+    | retain => exact ih initial stale freshRest
+
+theorem staleCloseAfterReceiptChange (old : Nat) (initial : Option Nat)
+    (suffix : List ReceiptStep) (replacedOrCleared : initial ≠ some old)
+    (noRecommit : ReceiptStep.accept old ∉ suffix) (completed evidenceValid : Bool) :
+    closeReceipt (receiptAfter initial suffix) (some old) completed evidenceValid =
+      (.changed, completed, none) := by
+  have different := receiptAfterKeepsIdAbsent old initial suffix replacedOrCleared noRecommit
+  simp [closeReceipt, Ne.symm different]
+
+-- Two reviews of the same artifact can commit distinct IDs when their reasons differ.
+theorem sameArtifactNeedsReviewedReceipt :
+    let current := receiptAfter none [.accept 1, .accept 2]
+    closeReceipt current (some 1) false true = (.changed, false, none) ∧
+    closeReceipt current none false true = (.ok, true, some 2) ∧
+    closeReceipt current (some 2) false true = (.ok, true, some 2) := by decide
+
 end Cell.Evidence

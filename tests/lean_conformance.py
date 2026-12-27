@@ -274,6 +274,133 @@ async def latest_run_cases(session):
     return cases
 
 
+async def reviewed_closure_cases(session):
+    work, run, artifact = await outcome._seed_reviewable(
+        session,
+        company_id="cmp_reviewed_closure",
+        run_id="run_reviewed_closure",
+        output={"report": "ok"},
+    )
+    stores = outcome.ControlPlaneStores(session)
+    target = dict(company_id=work.company_id, work_item_id=work.work_item_id)
+    scope = dict(**target, actor_id="reviewer")
+    receipt_ids = {}
+    steps = []
+    cases = []
+
+    def receipt(receipt_id):
+        return "none" if receipt_id is None else f"(some {receipt_ids[receipt_id]})"
+
+    async def current_work():
+        current = await stores.work_items.get_work_item(work.work_item_id)
+        assert current is not None
+        return current
+
+    async def review(reason, verdict="accepted"):
+        result = await stores.outcomes.review(
+            **scope, artifact_id=artifact.artifact_id, verdict=verdict, reason=reason
+        )
+        return result["acceptance"]["acceptance_id"]
+
+    async def compare_pointer(step):
+        steps.append(step)
+        current = receipt((await current_work()).metadata.get("acceptance_id"))
+        cases.append(
+            "open Cell.Evidence in example : "
+            f"receiptAfter none [{', '.join(steps)}] = {current} := by decide"
+        )
+
+    async def closure_audits():
+        return {
+            row.audit_event_id: row.detail
+            for row in await stores.audit_events.list_audit_events(**target)
+            if row.detail.get("command") == "close"
+        }
+
+    async def compare_close(expected, evidence_valid):
+        before = await current_work()
+        current = receipt(before.metadata.get("acceptance_id"))
+        completed = before.status == WorkItemStatus.COMPLETED
+        audits = await closure_audits()
+        precondition = {} if expected is None else {"expected_acceptance_id": expected}
+        try:
+            await outcome.close_work_item(
+                stores.work_items, **scope, **precondition, status=WorkItemStatus.COMPLETED
+            )
+        except ExecutionDenied as error:
+            assert error.status_code == 409
+            result = {"acceptance_changed": ".changed", "accepted_artifact_required": ".invalid"}[
+                error.reason
+            ]
+        else:
+            result = ".ok"
+        after = await current_work()
+        assert after.status in (before.status, WorkItemStatus.COMPLETED)
+        assert after.metadata == before.metadata
+        after_audits = await closure_audits()
+        assert all(after_audits.get(key) == detail for key, detail in audits.items())
+        new_audits = after_audits.keys() - audits.keys()
+        audited = "none"
+        if new_audits:
+            (key,) = new_audits
+            audited = receipt(after_audits[key]["acceptance_id"])
+            assert audited != "none"
+        cases.append(
+            "open Cell.Evidence in example : "
+            f"closeReceipt {current} {receipt(expected)} {str(completed).lower()} "
+            f"{str(evidence_valid).lower()} = "
+            f"({result}, {str(after.status == WorkItemStatus.COMPLETED).lower()}, {audited}) "
+            ":= by decide"
+        )
+
+    a = await review("Read the report.")
+    receipt_ids[a] = 1
+    await compare_pointer(".accept 1")
+    assert await review("Read the report.") == a
+    await compare_pointer(".retain")
+    b = await review("Checked the source data.")
+    assert a != b
+    receipt_ids[b] = 2
+    await compare_pointer(".accept 2")
+    savepoint = await session.begin_nested()
+    try:
+        assert await review("Provisional review.") not in receipt_ids
+    finally:
+        await savepoint.rollback()
+    await compare_pointer(".retain")
+
+    async def supersede_run():
+        await stores.agent_runs.create_agent_run(
+            run.model_copy(
+                update={
+                    "run_id": "run_after_reviewed_closure",
+                    "started_at": run.started_at + timedelta(seconds=1),
+                }
+            )
+        )
+
+    for evidence_valid, expected in product((True, False), (a, None, b)):
+        savepoint = await session.begin_nested()
+        try:
+            if not evidence_valid:
+                await supersede_run()
+            await compare_close(expected, evidence_valid)
+            if evidence_valid and expected == b:
+                await compare_close(a, True)
+                await compare_close(b, True)
+                await supersede_run()
+                await compare_close(a, False)
+                await compare_close(b, False)
+        finally:
+            await savepoint.rollback()
+
+    await review("The report needs a second review.", verdict="rejected")
+    await compare_pointer(".reject")
+    await compare_close(b, False)
+    await compare_close(None, False)
+    return cases
+
+
 async def audit_cases(session):
     stores = outcome.ControlPlaneStores(session)
     company = await stores.companies.create_company(audit.CompanyContext(name="Usage"))
@@ -365,6 +492,7 @@ async def ledger_cases():
                     f"[{', '.join(updates)}] = {expected} := by decide"
                 )
             pages.extend(await latest_run_cases(session))
+            pages.extend(await reviewed_closure_cases(session))
             return pages, receipts
     finally:
         await engine.dispose()
