@@ -228,6 +228,9 @@ Minimum test expectations:
 | Cross-agent boundary | Contract test or mocked `AgentClient` |
 | Frontend-visible behavior | Frontend test or browser verification where applicable |
 
+For [structured log checks](../architecture/testing-strategy.md), capture events on the instance under test.
+Restore its logger on exit. Earlier tests may have already bound the global processors.
+
 Recommended commands:
 
 ```bash
