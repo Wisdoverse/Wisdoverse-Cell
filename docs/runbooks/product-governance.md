@@ -98,6 +98,21 @@ When the scheduler finds an expired heartbeat lease, it reports
 `execution_recovery_required` and the run ID. Use that run ID for operator
 reconciliation. Budget stays reserved until settlement.
 
+Use `GET /api/v1/control-plane/executions/unresolved?company_id=...` if you lack the run ID.
+The operator needs `control-plane:read` for the company.
+The list includes leases marked `recovery_required` and expired `running` leases.
+Reading the list leaves leases, reservations and audit records unchanged.
+Rows show the run, resource, agent, state, creation time, expiry and the server's expiry decision.
+Times use UTC. Equal creation times sort by run ID.
+
+The oldest leases appear first. The default `limit` is 50. Valid limits range from 1 to 100.
+Pass `next_cursor` as `cursor` until the response returns null.
+A settled lease remains a valid cursor within its company. An unknown or foreign cursor returns HTTP 400.
+Start from the first page again to catch older leases that expired during the search.
+
+Wait for `expired: true` before recovery. Investigate a missing agent with the service owner before proceeding.
+Check the receiver's records for the exact run ID. A timeout can follow a successful external action.
+
 Before upgrading the [settlement lock order](../evidence/control-plane-command-connections.md#claim-and-settlement-order), pause new runs and recovery commands.
 Drain active requests on every API replica.
 Check failed Run requests against their run IDs, adapter receipts and budget reservations.

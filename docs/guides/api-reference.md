@@ -253,6 +253,7 @@ Mounted at `/api/v1/control-plane` when `CONTROL_PLANE_ENABLED=true`.
 | `GET` | `/budgets/usage` | List budget usage records |
 | `GET` | `/budgets/holds` | List open call holds for a company |
 | `POST` | `/budgets/holds/{attempt_id}/reconcile` | Record a verified charge or release |
+| `GET` | `/executions/unresolved` | List [unresolved execution leases](../runbooks/product-governance.md#heartbeat-review-and-recovery) for one required `company_id`. Requires company-scoped `control-plane:read`. |
 | `POST` | `/executions/{run_id}/recover` | Close an expired execution after [operator reconciliation](../runbooks/product-governance.md#heartbeat-review-and-recovery). Requires company-scoped `execution:recover`, a nonblank reason and JSON `effects_reconciled: true`. |
 | `GET` | `/audit-events` | List append-only audit events |
 | `GET` | `/timeline` | Merge audit, approval, and budget evidence |

@@ -441,16 +441,11 @@ class SqlAlchemyOperatingMetricsStore:
             float(totals.full_run_cost_total) + float(totals.unattributed_usage_total)
         )
 
-        recovery_lease_filter = or_(
-            ExecutionLeaseTable.state == "recovery_required",
-            (ExecutionLeaseTable.state == "running")
-            & (ExecutionLeaseTable.expires_at <= captured_at),
-        )
         lease_count, oldest_lease = (
             await self._session.execute(
                 select(func.count(), func.min(ExecutionLeaseTable.created_at)).where(
                     ExecutionLeaseTable.company_id == company_id,
-                    recovery_lease_filter,
+                    ExecutionLeaseTable.unresolved_at(captured_at),
                 )
             )
         ).one()
