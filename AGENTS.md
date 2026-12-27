@@ -35,9 +35,6 @@ Read the linked rules before work in their scope.
 
 - Use English for repository text, with the [documented exceptions](docs/guides/agent-writing.md#scope).
 - Reply in the user's language.
-- Limit instruction sentences to 20 words. Give one action per instruction sentence.
-- Limit description sentences to 25 words.
-- Use direct commands and consistent terms.
 - Apply the [writing rules](docs/guides/agent-writing.md) to new or changed English text.
 
 ## Read by task
@@ -52,6 +49,4 @@ Read the linked rules before work in their scope.
 | Verification | [Test strategy](docs/architecture/testing-strategy.md), [documentation checks](docs/architecture/migration-plan.md#stage-0--architecture-docs-and-standards) |
 | Review or pull request | [Contribution process](CONTRIBUTING.md#pull-request-process), [review roles](docs/CONTRIBUTING.md#5-ai-agent-collaboration) |
 
-Keep this file within 75 lines and 500 words.
 Put detailed rules in the relevant guide.
-Keep tool-specific instruction files linked to this file.
