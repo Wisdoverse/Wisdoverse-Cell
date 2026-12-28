@@ -750,6 +750,7 @@ async def test_delivery_context_and_trace_survive_persistence_and_approved_dev_h
         pytest.param("\u00a0trace-rm-pjm\u00a0", "trace-rm-pjm", id="nbsp-padded"),
         pytest.param("trace-rm-pjm", "trace-rm-pjm", id="canonical"),
         pytest.param("x" * 64, "x" * 64, id="maximum"),
+        pytest.param("\x1ctrace\x1c", "\x1ctrace\x1c", id="record-separator"),
     ],
 )
 async def test_failed_handoff_retry_preserves_raw_trace_and_approval_receipt(trace_id, receipt_trace):
@@ -962,6 +963,8 @@ async def test_retry_decompose_requeues_legacy_recoverable_records(
             for kind, value in (("noncanonical", f" {canonical} "), ("overlong", canonical.ljust(49, "x")))
         ),
         pytest.param("failed", False, {"delivery_context": {"trace_id": "t" * 65}}, id="overlong-trace"),
+        pytest.param("failed", False, {"proposal_lineage": {"run_id": " run "}}, id="noncanonical-run"),
+        pytest.param("failed", False, {"proposal_lineage": {"run_id": "r" * 49}}, id="overlong-run"),
         pytest.param("failed", False, ["invalid"], id="malformed-result"),
         *(
             pytest.param("failed", False, {key: []}, id=f"malformed-{key}")
