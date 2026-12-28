@@ -1970,7 +1970,12 @@ async def test_postgres_delayed_sync_during_reserved_retry_commit(monkeypatch, w
 
 @pytest.mark.parametrize("wp_type", ["Feature", "Task"])
 @pytest.mark.parametrize("lost_receipt", [False, True], ids=["no-draft", "lost-approval-reply"])
-async def test_postgres_pjm_recovers_published_retry_reservation(monkeypatch, wp_type, lost_receipt):
+@pytest.mark.parametrize(
+    ("subject", "reason"), [(" \t\n ", None), ("  Supply estimate  ", "Supply estimate")], ids=["blank", "padded"]
+)
+async def test_postgres_pjm_recovers_published_retry_reservation(
+    monkeypatch, wp_type, lost_receipt, subject, reason
+):
     from agents.pjm_agent.core.decomposition_recovery_workflow import requeue_reserved_retry
 
     provider = FastAPI()
@@ -1989,9 +1994,11 @@ async def test_postgres_pjm_recovers_published_retry_reservation(monkeypatch, wp
         ):
             handoff, proposal, before = await _reject_legacy_proposal(sessions, bus, pjm, pm, wp_type)
             wp_id = WorkPackageId(handoff.payload["wp_id"])
+            delivery.packages[wp_id]["subject"] = subject
             retried = await pm.post(retry_url)
             assert retried.status_code == 200 and retried.json()["status"] == "retrying", retried.text
             original = await _next_delivery_event(bus, handoff.event_type, pjm.agent_id)
+            assert original.payload["subject"] == subject
             assert original.source_agent == pjm.agent_id and original.event_id != handoff.event_id
             queue_length = await bus.get_queue_length(handoff.event_type)
 
@@ -2124,6 +2131,9 @@ async def test_postgres_pjm_recovers_published_retry_reservation(monkeypatch, wp
                 ).validate,
             ) is None
             async with sessions() as session:
+                pending_row = await session.get(ApprovalRequestTable, fresh["control_plane_approval_id"])
+                assert pending_row is not None
+                assert pending_row.reason == (reason or f"Review the decomposition for OP WP#{wp_id}.")
                 approvals = await session.scalars(select(ApprovalRequestTable))
                 assert {row.approval_id: (row.status, row.resolved_by, row.affected_resources) for row in approvals} == {
                     proposal["control_plane_approval_id"]: ("rejected", _PJM_REVIEWER, proposal["proposal_resources"]),
