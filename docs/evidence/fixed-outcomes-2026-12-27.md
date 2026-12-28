@@ -95,6 +95,7 @@ Their browser inputs changed across #620, #627, #639 and #643.
 | Stage | SHA-256 of the seven checksum lines |
 |---|---|
 | Fixed outcomes | `ed526201747664d3bdf6a2bbe3f390962918c70d254fab7e21d5054e1887c9bf` |
+| Intervention checks | `ce24c439ad5bb56c06a9ae51d8680be713e83d30b03a9d168bf5108d3ea5e9d7` |
 
 Check the fixture and test revision from the repository root with GNU utilities.
 
