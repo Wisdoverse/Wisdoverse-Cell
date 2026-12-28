@@ -142,6 +142,8 @@ PYTEST_ROADMAP_PATHS = \
 	tests/unit/test_native_executor_migration.py \
 	tests/unit/test_delivery_handoff.py \
 	tests/unit/test_delivery_retention_migration.py \
+	tests/unit/test_downgrade_guards.py \
+	tests/integration/test_guarded_downgrades.py \
 	tests/integration/test_company_reuse_acceptance.py \
 	tests/integration/test_evolution_loop_acceptance.py \
 	tests/integration/test_recurring_worker_runtime.py \

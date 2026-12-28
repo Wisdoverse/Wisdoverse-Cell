@@ -625,6 +625,8 @@ Each runtime owns its readiness decision.
 Verify recovery after a database outage in the target environment.
 
 The [Dev restore rehearsal](../architecture/evidence/dev-migration-s41.md#native-delivery-and-value-comparison-on-2026-12-26) checks native dispatch evidence and legacy tasks.
+The [downgrade tests](../../tests/integration/test_guarded_downgrades.py) cover committed and rolled-back writers, stale snapshots and schema selection.
+The [operations guide](../guides/operations.md#91-migration-round-trip-verification) records the isolation requirement and the local counterexamples.
 Production backup verification and operator approval remain open.
 
 R0 records target revision, declared SLOs, observed dates, supported adapters,

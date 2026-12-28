@@ -686,6 +686,33 @@ in production images.
 
 ### 9.1 Migration round-trip verification
 
+Use a disposable database for this check. Downgrading to the base revision removes tables.
+Before a planned rollback, stop writers and verify the backup and restore procedure.
+Keep the complete `migrations/` directory together. Six shared revisions use [the downgrade guard](../../migrations/downgrade.py).
+
+Run guarded PostgreSQL downgrades in a transaction at `READ COMMITTED`.
+Put the target schema first in the search path and set a lock timeout for the maintenance window.
+The guard takes exclusive locks on the protected tables before checking for durable data.
+A transaction at `REPEATABLE READ` or `SERIALIZABLE` can miss a newly committed row even after acquiring the lock.
+The migration refuses those isolation levels. Application transactions keep their configured isolation.
+
+Run the Dev, delivery, retention and native receipt checks online.
+The budget hold and Sync target revisions also include their checks in generated PostgreSQL downgrade SQL.
+Execute the whole script in one transaction. If a check fails, roll back and reconcile the reported data before retrying.
+Keep the ledger until its owner approves a separate retention decision.
+
+On PostgreSQL 18, a local test started a downgrade transaction, read its backend ID and held a concurrent write open.
+The writer committed or rolled back after PostgreSQL reported it blocking the downgrade.
+At `cff5ccb0`, 14 of 36 runs removed committed data or columns.
+All six revisions missed commits at both higher isolation levels.
+The native receipt and delivery retention revisions also read before locking at `READ COMMITTED`.
+
+The same six revisions preserved all committed writes after the correction.
+At `READ COMMITTED`, each downgrade waited, rejected a commit and allowed a rollback.
+At the two higher isolation levels, the guard stopped before acquiring locks.
+The [automated cases](../../tests/integration/test_guarded_downgrades.py) cover the three ledger revisions, including two schema controls.
+The [SQLite checks](../../tests/unit/test_downgrade_guards.py) use a second connection to verify writer exclusion.
+
 Run before tagging a release that touches `migrations/versions/`:
 
 ```bash
