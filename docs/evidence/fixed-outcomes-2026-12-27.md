@@ -57,6 +57,15 @@ This experiment adds no business acceptance and runs outside the two browser cas
 Use the `Real PostgreSQL operator browser acceptance` step in the [CI workflow](../../.github/workflows/ci.yml) for the browser cases.
 Use the same checkpoint for all four report invocations.
 Provide the same review reason on the third and fourth invocations.
+
+The digests below the command identify the original local runs.
+The seven inputs changed when the browser checks from #620 and #627 landed.
+Use the revision for each stage to reproduce the following source checksums.
+
+| Stage | SHA-256 of the seven checksum lines |
+|---|---|
+| Fixed outcomes | `ed526201747664d3bdf6a2bbe3f390962918c70d254fab7e21d5054e1887c9bf` |
+
 Check the fixture and test revision from the repository root with GNU utilities.
 
 ```sh
