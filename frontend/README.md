@@ -252,6 +252,18 @@ For UI changes, verify desktop and mobile layouts, text wrapping, loading
 states, error states, and empty states. Keep route-level experiences dense and
 operator-focused rather than marketing-oriented.
 
+## Execution recovery in Workflow Desk
+
+The [recovery panel](src/features/execution-controls/ui/execution-recovery-panel.tsx) uses the company returned by Operating metrics.
+Operators can find expired HTTP heartbeats even when no work item links to the run.
+The panel uses the existing operator proxy and a separate confirmation for each recovery.
+The panel confirms recovery only when the receipt matches the requested run, the `failed` state and the `operator_reviewed_retry` handoff.
+After reconciliation, the operator must decide whether to retry the failed run.
+Opening another review clears the previous success message. An empty page can still have earlier entries.
+Return to the first page to check for other runs.
+Pause, resume and terminate remain available only for running process adapters.
+Follow the [reconciliation procedure](../docs/runbooks/product-governance.md#heartbeat-review-and-recovery) before submitting a decision.
+
 ## Requirement Intake in Workflow Desk
 
 Use a goal’s work item assigned to `requirement-manager` to submit requirement

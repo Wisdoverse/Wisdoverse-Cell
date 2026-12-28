@@ -1,8 +1,12 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const metricsHook = vi.hoisted(() => vi.fn());
-vi.mock("@/entities/control-plane", () => ({ useControlPlaneOperatingMetrics: metricsHook }));
+const leases = vi.hoisted(() => vi.fn(() => ({ data: { items: [], next_cursor: null } })));
+vi.mock("@/entities/control-plane", () => ({
+  useControlPlaneOperatingMetrics: metricsHook,
+  useUnresolvedExecutions: leases,
+}));
 vi.mock("next-intl", () => ({
   useLocale: () => "en",
   useTranslations: () => (key: string, values?: Record<string, unknown>) =>
@@ -35,6 +39,23 @@ const metrics: ControlPlaneOperatingMetrics = {
 
 describe("OperatingMetricsPanel", () => {
   beforeEach(() => metricsHook.mockReset().mockReturnValue({ data: metrics, isLoading: false }));
+
+  it("uses the resolved metrics company and closes the list when that company changes", () => {
+    const { rerender } = render(<OperatingMetricsPanel />);
+    const open = () => screen.getByRole("button", { name: "viewRecovery" });
+    fireEvent.click(open());
+    expect(leases.mock.lastCall?.at(0)).toBe(metrics.company_id);
+    metricsHook.mockReturnValue({ data: { ...metrics, company_id: "another" } });
+    rerender(<OperatingMetricsPanel companyId="another" />);
+    expect(open()).toBeVisible();
+    expect(screen.queryByText("noExecutionsOnPage")).not.toBeInTheDocument();
+    fireEvent.click(open());
+    expect(leases.mock.lastCall?.at(0)).toBe("another");
+    metricsHook.mockReturnValue({ data: metrics, error: new Error("unavailable") });
+    rerender(<OperatingMetricsPanel companyId="another" />);
+    expect(screen.queryByRole("button", { name: "hideRecovery" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "viewRecovery" })).not.toBeInTheDocument();
+  });
 
   it("shows queue sampling, outcomes, costs, and coverage without leaking IDs", () => {
     render(<OperatingMetricsPanel companyId="company-private" />);

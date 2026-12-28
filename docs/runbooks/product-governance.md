@@ -113,6 +113,22 @@ Start from the first page again to catch older leases that expired during the se
 Wait for `expired: true` before recovery. Investigate a missing agent with the service owner before proceeding.
 Check the receiver's records for the exact run ID. A timeout can follow a successful external action.
 
+In Workflow Desk, open **Review unresolved executions** under **Operating metrics**.
+The list uses the metrics company, including runs outside the current work item.
+The console fetches rows only while the list is open.
+Use **Next page** to continue. Use **First page** to restart the search.
+Find the run ID and resource in the receiver's records.
+Select **Review run** only after you verify the effect and the lease expires.
+Enter a redacted reason. Confirm that you reconciled the external effects.
+Select **Record recovery and hand off** to mark the run failed and record the estimated charge.
+This action never starts a retry.
+
+A company, page or run change clears the confirmation.
+If the request fails, check the records again before another submission.
+Older servers can return HTTP 404 or 405 for the list.
+Only the selected running process in the same company then offers manual review.
+The server still checks permission and expiry. HTTP 403 never enables this fallback.
+
 Before upgrading the [settlement lock order](../evidence/control-plane-command-connections.md#claim-and-settlement-order), pause new runs and recovery commands.
 Drain active requests on every API replica.
 Check failed Run requests against their run IDs, adapter receipts and budget reservations.
