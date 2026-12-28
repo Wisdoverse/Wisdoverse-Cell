@@ -182,7 +182,7 @@ async def _seed(factory, *, budget=True, approval_required=False):
             "trace_id": intake_id,
             "request_hash": _DIGEST,
         }
-        intake_artifact, _ = await complete_agent_wakeup_run(
+        intake_artifact = await complete_agent_wakeup_run(
             stores.agent_operations,
             rm,
             run_id=intake_id,

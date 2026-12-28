@@ -4,8 +4,6 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Protocol
 
-from .models import AgentRun
-
 
 @dataclass(frozen=True, slots=True)
 class ExecutionTicket:
@@ -46,5 +44,4 @@ class ExecutionGovernanceStore(Protocol):
 
     async def settle(
         self, ticket: ExecutionTicket, *, cost_usd: Decimal, failed: bool, estimated: bool = False
-    ) -> AgentRun | None:
-        """Settle the attempt and return its current run if this transaction locks it."""
+    ) -> None: ...

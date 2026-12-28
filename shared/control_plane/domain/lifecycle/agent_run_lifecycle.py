@@ -27,8 +27,6 @@ async def _validate_run_transition_via_aggregate(
     store: ControlPlaneAgentOperationStore,
     run_id: str,
     target_status: AgentRunStatus,
-    *,
-    locked_run: AgentRun | None = None,
 ) -> list[AgentRunStatusChanged]:
     """Load the run, transition via the AgentRun aggregate, return raised events.
 
@@ -44,7 +42,7 @@ async def _validate_run_transition_via_aggregate(
     aggregate-raised events pattern per
     ``architecture-principles.md`` §4.8).
     """
-    current = locked_run if locked_run is not None else await store.get_agent_run(run_id)
+    current = await store.get_agent_run(run_id)
     if current is None:
         # No row yet — the start path constructs the run already at
         # RUNNING, so a missing row here means the caller is mid-init.
@@ -145,8 +143,7 @@ async def complete_agent_wakeup_run(
     goal_id: str | None,
     work_item_id: str | None,
     trigger: str,
-    locked_run: AgentRun | None = None,
-) -> tuple[str, AgentRun | None]:
+) -> str:
     """Mark a wakeup run succeeded and create evidence."""
     completion_event = build_agent_wakeup_completion_event(
         agent=agent,
@@ -162,9 +159,9 @@ async def complete_agent_wakeup_run(
     # Route through the AgentRun aggregate to enforce the FSM before
     # the persistence write (DDD-001 implementation).
     domain_events = await _validate_run_transition_via_aggregate(
-        store, run_id, AgentRunStatus.SUCCEEDED, locked_run=locked_run
+        store, run_id, AgentRunStatus.SUCCEEDED
     )
-    run = await store.update_agent_run_status(
+    await store.update_agent_run_status(
         run_id,
         AgentRunStatus.SUCCEEDED,
         output_events=[completion_event],
@@ -218,7 +215,7 @@ async def complete_agent_wakeup_run(
         output_summary=output.get("summary") or output.get("status"),
         generated_by="control_plane_agent_runner",
     )
-    return artifact.artifact_id, run
+    return artifact.artifact_id
 
 
 async def fail_agent_wakeup_run(
@@ -235,7 +232,6 @@ async def fail_agent_wakeup_run(
     error_category: str,
     error_message: str,
     cancelled: bool = False,
-    locked_run: AgentRun | None = None,
 ) -> None:
     """Mark a wakeup run failed and create evidence."""
     completion_event = build_agent_wakeup_completion_event(
@@ -252,10 +248,7 @@ async def fail_agent_wakeup_run(
     # Route through the AgentRun aggregate to enforce the FSM before
     # the persistence write (DDD-001 implementation).
     domain_events = await _validate_run_transition_via_aggregate(
-        store,
-        run_id,
-        AgentRunStatus.CANCELLED if cancelled else AgentRunStatus.FAILED,
-        locked_run=locked_run,
+        store, run_id, AgentRunStatus.CANCELLED if cancelled else AgentRunStatus.FAILED
     )
     await store.update_agent_run_status(
         run_id,

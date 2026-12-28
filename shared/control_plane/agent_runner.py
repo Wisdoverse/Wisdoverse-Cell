@@ -29,7 +29,7 @@ from shared.control_plane.domain.lifecycle.agent_run_lifecycle import (
     start_agent_wakeup_run,
 )
 from shared.control_plane.execution_ports import ExecutionGovernanceStore, ExecutionTicket
-from shared.control_plane.models import AgentRun, AgentRunStatus
+from shared.control_plane.models import AgentRunStatus
 from shared.control_plane.operator_auth import current_operator
 from shared.core.ids import IDPrefix, generate_id
 from shared.core.native_executor import request_digest
@@ -76,7 +76,6 @@ class AgentWakeupResult:
     output: dict[str, Any]
     evidence_artifact_id: str | None = None
     replay: bool = False
-    persisted_run: AgentRun | None = None
 
 
 def _truncate(value: str) -> str:
@@ -206,7 +205,6 @@ class ControlPlaneAgentRunner:
         except Exception as exc:
             failure = exc
 
-        locked_run: AgentRun | None = None
         if ticket is not None and self._governance is not None:
             if cost is not None and cost > ticket.ceiling_usd:
                 failure = AgentWakeupError(
@@ -222,7 +220,7 @@ class ControlPlaneAgentRunner:
                     await self._governance.mark_uncertain(ticket)
                     raise failure
                 # Unknown costs are charged at the reserved ceiling.
-                locked_run = await self._governance.settle(
+                await self._governance.settle(
                     ticket,
                     cost_usd=ticket.ceiling_usd if cost is None else cost,
                     failed=failure is not None,
@@ -256,7 +254,6 @@ class ControlPlaneAgentRunner:
                 error_category=error_category,
                 error_message=error_message,
                 cancelled=error_category == "cancelled",
-                locked_run=locked_run,
             )
             if scheduled_heartbeat and self._governance is not None:
                 await self._governance.checkpoint()
@@ -268,7 +265,7 @@ class ControlPlaneAgentRunner:
                 error_category=error_category,
             ) from failure
 
-        evidence_artifact_id, completed_run = await complete_agent_wakeup_run(
+        evidence_artifact_id = await complete_agent_wakeup_run(
             self._repo,
             agent,
             run_id=run.run_id,
@@ -279,7 +276,6 @@ class ControlPlaneAgentRunner:
             goal_id=goal_id,
             work_item_id=work_item_id,
             trigger=trigger,
-            locked_run=locked_run,
         )
         if scheduled_heartbeat and self._governance is not None:
             await self._governance.checkpoint()
@@ -287,9 +283,6 @@ class ControlPlaneAgentRunner:
             run_id=run.run_id,
             output=output,
             evidence_artifact_id=evidence_artifact_id,
-            persisted_run=(
-                completed_run if locked_run is not None and not scheduled_heartbeat else None
-            ),
         )
 
     async def _replay_wakeup(self, run_id: str) -> AgentWakeupResult:
