@@ -181,6 +181,9 @@ function buildWorkbenchState(): ControlPlaneWorkbenchState {
         updated_at: "2026-05-01T10:13:00Z",
       },
     ],
+    workActivity: [],
+    workActivityError: false,
+    isWorkActivityLoading: false,
     timeline: [
       {
         type: "agent_run",
@@ -361,6 +364,50 @@ describe("ControlPlaneWorkbenchPage", () => {
     const metric = screen.getByText("Selected run budget usage", { exact: true }).parentElement;
     expect(metric).toHaveTextContent(expected);
     if (costUsd === null) expect(metric).not.toHaveTextContent(/\$\d/);
+  });
+
+  it.each([
+    [0, false, "noWorkActivity"],
+    [100, false, "workActivityLimit"],
+    [1, true, "workActivityError"],
+  ] as const)("distinguishes bounded activity from missing evidence (%s entries, error %s)", async (count, error, message) => {
+    const user = userEvent.setup();
+    const state = buildWorkbenchState();
+    state.workActivityError = error;
+    state.workActivity = Array.from({ length: count }, (_, index) => ({
+      type: "agent_run",
+      at: "2026-05-01T10:12:00Z",
+      data: { run_id: `run_history_${index}`, status: "failed", error: "private runtime detail" },
+    }));
+    useControlPlaneWorkbenchMock.mockReturnValue(state);
+    render(<ControlPlaneWorkbenchPage />, englishMessages);
+    await user.click(screen.getByRole("tab", { name: "Work activity" }));
+    const panel = screen.getByRole("tabpanel", { name: "Work activity" });
+    expect(panel).toHaveTextContent(englishMessages.controlPlane[message].replace("{limit}", "100"));
+    expect(panel).not.toHaveTextContent("private runtime detail");
+    if (error) expect(panel).not.toHaveTextContent("run_history_0");
+  });
+
+  it("shows a newly created work item before the first run without displaying private audit fields", async () => {
+    const user = userEvent.setup();
+    const state = buildWorkbenchState();
+    state.activeRun = undefined;
+    state.runs = [];
+    state.workActivity = [{
+      type: "audit_event",
+      at: "2026-05-01T10:12:00Z",
+      data: {
+        action: "work_item.created", target_type: "work_item", target_id: "work_alpha",
+        detail: { owner_agent_id: "qa-owner", status: "ready", reason: "private handoff" },
+      },
+    }];
+    useControlPlaneWorkbenchMock.mockReturnValue(state);
+    render(<ControlPlaneWorkbenchPage />, englishMessages);
+    await user.click(screen.getByRole("tab", { name: "Work activity" }));
+    const panel = screen.getByRole("tabpanel", { name: "Work activity" });
+    expect(panel).toHaveTextContent("Work created");
+    expect(panel).toHaveTextContent("qa-owner");
+    expect(panel).not.toHaveTextContent("private handoff");
   });
 
   it("exposes durable approval actions from the evidence panel", async () => {

@@ -40,6 +40,7 @@ import {
   type ControlPlaneEvolutionProposal,
   type ControlPlaneGoal,
   type ControlPlaneTimelineItem,
+  WORK_ACTIVITY_LIMIT,
   type ControlPlaneWorkItem,
   type BudgetPeriod,
   type BudgetPolicyStatus,
@@ -53,6 +54,7 @@ import { ExecutionControlsPanel } from "@/features/execution-controls";
 import { NativeRequirementIntake, ParentDeliveryReview } from "@/features/native-requirement-intake";
 import { formatCost } from "./format-cost";
 import { OperatingMetricsPanel } from "./operating-metrics-panel";
+import { getWorkActivityEntry } from "./work-activity";
 import { EmptyState } from "@/shared/ui/empty-state";
 import { Badge } from "@/shared/ui/badge";
 import { Button } from "@/shared/ui/button";
@@ -1334,6 +1336,7 @@ function EvidencePanel({ workbench, tab, onTabChange }: { workbench: Workbench; 
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
         <TabsList className="max-w-full flex-wrap justify-start rounded-lg bg-zinc-100/80 group-data-[orientation=horizontal]/tabs:h-auto dark:bg-white/10">
           <TabsTrigger value="timeline">{t("timeline")}</TabsTrigger>
+          <TabsTrigger value="activity">{t("workActivity")}</TabsTrigger>
           <TabsTrigger value="runs">{t("runs")}</TabsTrigger>
           <TabsTrigger value="approvals">{t("approvals")}</TabsTrigger>
           <TabsTrigger value="decisions">{t("decisions")}</TabsTrigger>
@@ -1346,6 +1349,16 @@ function EvidencePanel({ workbench, tab, onTabChange }: { workbench: Workbench; 
           <ListSkeleton />
         ) : (
           <TimelineList items={workbench.timeline} locale={locale} />
+        )}
+      </TabsContent>
+
+      <TabsContent value="activity" className="mt-4 min-w-0" aria-busy={workbench.isWorkActivityLoading}>
+        {workbench.workActivityError ? (
+          <p role="alert" className="text-sm text-destructive">{t("workActivityError")}</p>
+        ) : workbench.isWorkActivityLoading ? (
+          <ListSkeleton />
+        ) : (
+          <WorkActivityList items={workbench.workActivity} locale={locale} />
         )}
       </TabsContent>
 
@@ -1424,6 +1437,45 @@ function TimelineList({
           </div>
         );
       })}
+    </div>
+  );
+}
+
+function WorkActivityList({ items, locale }: { items: ControlPlaneTimelineItem[]; locale: string }) {
+  const t = useTranslations("controlPlane");
+  const rows = items.flatMap((item) => {
+    const entry = getWorkActivityEntry(item);
+    return entry ? [{ ...entry, at: item.at }] : [];
+  });
+
+  return (
+    <div className="space-y-2">
+      {items.length >= WORK_ACTIVITY_LIMIT && (
+        <p className="text-xs text-muted-foreground">{t("workActivityLimit", { limit: WORK_ACTIVITY_LIMIT })}</p>
+      )}
+      {rows.length === 0 && <EmptyState message={t("noWorkActivity")} />}
+      {rows.map(({ title, status, fields, at }, index) => (
+        <article
+          key={`${title}-${at}-${index}`}
+          className="min-w-0 rounded-lg border border-zinc-200/80 bg-white/75 px-3 py-3 shadow-[0_1px_1px_rgba(15,23,42,0.03)] dark:border-white/10 dark:bg-white/[0.035]"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <h3 className="text-[13px] font-semibold leading-5">{t(title)}</h3>
+            {typeof status === "string" && t.has(`statusLabels.${status}`) && <StatusBadge value={status} />}
+          </div>
+          {Number.isFinite(Date.parse(at)) && (
+            <time dateTime={at} className="mt-1 block text-xs text-muted-foreground">{formatDate(at, locale)}</time>
+          )}
+          <dl className="mt-2 space-y-1 text-xs">
+            {fields.map(([label, value]) => typeof value === "string" && value.trim() && (
+              <div key={label}>
+                <dt className="text-muted-foreground">{t(label)}</dt>
+                <dd className="wrap-anywhere font-mono select-text">{value}</dd>
+              </div>
+            ))}
+          </dl>
+        </article>
+      ))}
     </div>
   );
 }
@@ -1850,7 +1902,7 @@ function WorkbenchError({ onRetry }: { onRetry: () => void }) {
 export function ControlPlaneWorkbenchPage() {
   const [evidenceTab, setEvidenceTab] = useState("timeline");
   const t = useTranslations("controlPlane");
-  const workbench = useControlPlaneWorkbench();
+  const workbench = useControlPlaneWorkbench(evidenceTab === "activity");
 
   const summary = useMemo(
     () => [

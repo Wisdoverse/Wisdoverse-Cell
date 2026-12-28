@@ -463,6 +463,46 @@ test("recovers a failed run and closes work only after a persisted artifact acce
   const closedRunIds = activity.filter(({ type }) => type === "agent_run").map(({ data }) => data.run_id);
   expect(closedRunIds.sort()).toEqual([failedRun.run_id, runId].sort());
 
+  await test.step("read work activity across runs after closure and reload", async () => {
+    await page.reload();
+    await workItemButton.click();
+    const activityTab = page.getByRole("tab", { name: "Work activity", exact: true });
+    const panel = page.getByRole("tabpanel", { name: "Work activity", exact: true });
+    const entry = (title: string) => panel.getByRole("article").filter({
+      has: page.getByRole("heading", { name: title, exact: true }),
+    });
+    const expectBothRuns = async () => {
+      for (const [id, status] of [[failedRun.run_id, "Failed"], [runId, "Succeeded"]]) {
+        const row = entry("Agent run").filter({ has: page.getByText(id, { exact: true }) });
+        await expect(row.getByText(status, { exact: true })).toBeVisible();
+      }
+    };
+
+    await expect(activityTab).toBeVisible();
+    await activityTab.click();
+    await expectBothRuns();
+    for (const { approvalId } of [failedApproval, successfulApproval]) {
+      const approval = entry("Approval granted").filter({ has: page.getByText(approvalId, { exact: true }) });
+      await expect(approval.getByText(approvalId, { exact: true })).toBeVisible();
+      await expect(approval.getByText("browser-operator", { exact: true })).toBeVisible();
+    }
+    await expect(entry("Work reassigned").getByText(ownerAgentId, { exact: true })).toBeVisible();
+    await expect(entry("Artifact rejected").getByText(rejectionId, { exact: true })).toBeVisible();
+    const acceptedEntry = entry("Artifact accepted");
+    for (const value of [acceptanceId, artifact.artifact_id, artifact.content_hash, runId, "browser-operator"]) {
+      await expect(acceptedEntry.getByText(value, { exact: true })).toBeVisible();
+    }
+    await expect(entry("Work closed").getByText(acceptanceId, { exact: true })).toBeVisible();
+    await expect(panel).not.toContainText(rejectionReason);
+    await expect(panel).not.toContainText(reviewerReason);
+
+    await page.getByRole("tab", { name: "Runs", exact: true }).click();
+    await page.getByRole("tabpanel", { name: "Runs", exact: true })
+      .getByRole("cell", { name: failedRun.run_id, exact: true }).click();
+    await activityTab.click();
+    await expectBothRuns();
+  });
+
   await test.step("require a new deletion review after a competing access revision", async () => {
     const operatorPath = "/api/operator/control-plane";
     const path = `${operatorPath}/knowledge`;

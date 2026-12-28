@@ -96,6 +96,7 @@ Their browser inputs changed across #620, #627, #639 and #643.
 |---|---|
 | Fixed outcomes | `ed526201747664d3bdf6a2bbe3f390962918c70d254fab7e21d5054e1887c9bf` |
 | Intervention checks | `ce24c439ad5bb56c06a9ae51d8680be713e83d30b03a9d168bf5108d3ea5e9d7` |
+| Activity after reload | `6bb0c19d9c287e3fe18325b492f698e2a52222f06ffd01958bf13c9380f9e2d8` |
 
 Check the fixture and test revision from the repository root with GNU utilities.
 
@@ -109,5 +110,6 @@ sha256sum scripts/first_success.py scripts/fixtures/operating_report.json \
 
 The original digest was `086cb0e05d9b5ef089193e92ce3a6a514f85cf9c10f50d3f7962c3bcc681f207`.
 The digest after adding intervention checks was `01e3384d22e9db4f35a73a8d1ecbe02b947a46173a26b668885a922fe0f5f902`.
+The digest after checking [work activity](../runbooks/product-governance.md#inspect-work-across-attempts) after reload was `fd5f3b29bc7ecc9918dbb1be91a6d75dbd954ba9d7ceac25a775d80b8b7d4e97`.
 It identifies these seven inputs only. Each case describes one observed workflow.
 Live provider charges, target recovery and business approval remain open.

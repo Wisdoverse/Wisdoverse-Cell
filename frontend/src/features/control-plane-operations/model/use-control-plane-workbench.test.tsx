@@ -11,6 +11,7 @@ import type {
   ControlPlaneBudgetUsageListResponse,
   ControlPlaneGoal,
   ControlPlaneRunFilters,
+  ControlPlaneTimelineItem,
   ControlPlaneWorkItem,
   ControlPlaneWorkItemAcceptRequest,
 } from "@/entities/control-plane";
@@ -141,14 +142,23 @@ const reviewReply = {
   },
 } satisfies ReviewResult;
 
-function renderWorkbench() {
-  return renderHook(useControlPlaneWorkbench, {
+function renderWorkbench(showWorkActivity?: boolean) {
+  return renderHook((showActivity) => useControlPlaneWorkbench(showActivity), {
+    initialProps: showWorkActivity,
     wrapper: ({ children }) => (
       <SWRConfig value={{ provider: () => new Map(), revalidateOnFocus: false, shouldRetryOnError: false }}>
         {children}
       </SWRConfig>
     ),
   });
+}
+
+function activityFor(work: ControlPlaneWorkItem, action = "work_item.created") {
+  const { company_id, work_item_id } = work;
+  const activity: ControlPlaneTimelineItem[] = [
+    { type: "audit_event", at: createdAt, data: { company_id, work_item_id, action } },
+  ];
+  return { work_item: work, activity, total: 1 };
 }
 
 async function startReview() {
@@ -175,9 +185,13 @@ async function startReview() {
 }
 
 describe("useControlPlaneWorkbench", () => {
+  const readActivity = vi.fn<(path: string) => Promise<ReturnType<typeof activityFor>>>();
+
   beforeEach(() => {
+    readActivity.mockReset();
     vi.mocked(apiClient.post).mockReset();
     vi.mocked(apiClient.get).mockReset().mockImplementation(async (path, filters) => {
+      if (path.endsWith("/activity")) return readActivity(path);
       if (path === "/control-plane/work-items") {
         return { work_items: [workA, workB], total: 2 };
       }
@@ -196,6 +210,101 @@ describe("useControlPlaneWorkbench", () => {
       if (!listResponses.has(path)) throw new Error(`Unexpected GET ${path}`);
       return listResponses.get(path);
     });
+  });
+
+  it("loads read-only work activity on demand", async () => {
+    const workItem = { ...workA, work_item_id: "work_a#review" };
+    const path = "/control-plane/work-items/work_a%23review/activity";
+    const response = activityFor(workItem);
+    const pending = Promise.withResolvers<typeof response>();
+    const get = vi.mocked(apiClient.get);
+    const defaultGet = get.getMockImplementation()!;
+    get.mockImplementation(async (requestPath, filters) =>
+      requestPath === "/control-plane/work-items"
+        ? { work_items: [workItem], total: 1 }
+        : defaultGet(requestPath, filters),
+    );
+    readActivity.mockReturnValue(pending.promise);
+
+    const { result, rerender } = renderWorkbench();
+    await waitFor(() => expect(result.current.selectedWorkItem).toEqual(workItem));
+    expect(readActivity).not.toHaveBeenCalled();
+    expect(result.current.workActivity).toEqual([]);
+    expect(result.current.isWorkActivityLoading).toBe(false);
+    expect(result.current.workActivityError).toBeFalsy();
+
+    rerender(true);
+    await waitFor(() => expect(get).toHaveBeenCalledWith(path, { company_id: workItem.company_id, limit: 100 }));
+    expect(result.current.workActivity).toEqual([]);
+    expect(result.current.isWorkActivityLoading).toBe(true);
+
+    await act(async () => pending.resolve(response));
+    expect(result.current.workActivity).toEqual(response.activity);
+    expect(result.current.isWorkActivityLoading).toBe(false);
+    expect(result.current.workActivityError).toBeFalsy();
+
+    rerender(false);
+    expect(result.current.workActivity).toEqual([]);
+    expect(readActivity).toHaveBeenCalledTimes(1);
+    expect(apiClient.post).not.toHaveBeenCalled();
+  });
+
+  it("keeps activity on the selected work across delayed reads and run changes", async () => {
+    const pending = Promise.withResolvers<ReturnType<typeof activityFor>>();
+    const second = activityFor(workB);
+    readActivity.mockReturnValueOnce(pending.promise).mockResolvedValue(second);
+    const { result } = renderWorkbench(true);
+    await waitFor(() => expect(readActivity).toHaveBeenCalledWith("/control-plane/work-items/work_a/activity"));
+
+    act(() => result.current.selectWorkItem(workB.work_item_id));
+    await waitFor(() => expect(result.current.workActivity).toEqual(second.activity));
+    await act(async () => pending.resolve(activityFor(workA)));
+    expect(result.current.workActivity).toEqual(second.activity);
+    await waitFor(() => expect(result.current.activeRunId).toBe(latestRunB.run_id));
+    act(() => result.current.selectRun(runB.run_id));
+    await waitFor(() => expect(result.current.activeRunId).toBe(runB.run_id));
+    expect(result.current.workActivity).toEqual(second.activity);
+
+    act(() => result.current.selectWorkItem("work_missing"));
+    expect(result.current.workActivity).toEqual([]);
+    expect(readActivity).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ["a failed request", null],
+    ["a different work item", activityFor(workB)],
+    ["a different company", activityFor({ ...workA, company_id: "company_2" })],
+    ["a foreign row", { ...activityFor(workB), work_item: workA }],
+    ["more than 100 entries", { ...activityFor(workA), activity: Array(101).fill(activityFor(workA).activity[0]) }],
+  ] as const)("hides stale work activity after %s", async (_, replacement) => {
+    const response = activityFor(workA);
+    readActivity.mockResolvedValueOnce(response);
+    if (replacement) readActivity.mockResolvedValue(replacement);
+    else readActivity.mockRejectedValue(new Error("Work activity read failed"));
+
+    const { result } = renderWorkbench(true);
+    await waitFor(() => expect(result.current.workActivity).toEqual(response.activity));
+    act(() => result.current.refresh());
+    await waitFor(() => expect(result.current.workActivityError).toBeTruthy());
+    expect(result.current.workActivity).toEqual([]);
+    expect(result.current.isWorkActivityLoading).toBe(false);
+  });
+
+  it.each([true, false])("refreshes activity after acceptance with the tab open: %s", async (visible) => {
+    const response = activityFor(workA);
+    const updated = activityFor(workA, "outcome.accepted");
+    readActivity.mockResolvedValueOnce(response).mockResolvedValue(updated);
+    vi.mocked(apiClient.post).mockResolvedValue({ work_item: workA, acceptance: { artifact_id: review.artifact_id } });
+
+    const { result, rerender } = renderWorkbench(true);
+    await waitFor(() => expect(result.current.workActivity).toEqual(response.activity));
+    if (!visible) rerender(false);
+    await act(async () => result.current.acceptWorkItemArtifact(workA.work_item_id, review));
+    if (!visible) {
+      expect(readActivity).toHaveBeenCalledTimes(1);
+      rerender(true);
+    }
+    await waitFor(() => expect(result.current.workActivity).toEqual(updated.activity));
   });
 
   it.each([

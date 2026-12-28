@@ -12,6 +12,7 @@ import {
   createControlPlaneGoal,
   createControlPlaneWorkItem,
   getControlPlaneTimeline,
+  getControlPlaneWorkItemActivity,
   listControlPlaneApprovals,
   listControlPlaneArtifacts,
   listControlPlaneBudgetPolicies,
@@ -130,7 +131,7 @@ export function summarizeControlPlaneWorkbench(input: {
   };
 }
 
-export function useControlPlaneWorkbench() {
+export function useControlPlaneWorkbench(showWorkActivity = false) {
   const [selectedGoalId, setSelectedGoalId] = useState<string>();
   const [selectedWorkItemId, setSelectedWorkItemId] = useState<string>();
   const [selectedRunId, setSelectedRunId] = useState<string>();
@@ -235,6 +236,17 @@ export function useControlPlaneWorkbench() {
     () => getControlPlaneTimeline({ run_id: activeRunId, limit: 100 }),
   );
 
+  const workActivityKey =
+    showWorkActivity && selectedWorkItem?.company_id && selectedWorkItem.work_item_id
+      ? (["control-plane-work-activity", selectedWorkItem.company_id, selectedWorkItem.work_item_id] as const)
+      : null;
+  const workActivityQuery = useSWR(
+    workActivityKey,
+    ([, companyId, workItemId]) => getControlPlaneWorkItemActivity(workItemId, companyId),
+    { keepPreviousData: false, shouldRetryOnError: false },
+  );
+  const refreshWorkActivity = workActivityQuery.mutate;
+
   const evolutionProposalsQuery =
     useSWR<ControlPlaneEvolutionProposalListResponse>(
       ["control-plane-evolution-proposals", { limit: 25 }],
@@ -267,6 +279,7 @@ export function useControlPlaneWorkbench() {
       approvalsQuery.mutate(),
       budgetUsageQuery.mutate(),
       timelineQuery.mutate(),
+      refreshWorkActivity(),
       evolutionProposalsQuery.mutate(),
       budgetPoliciesQuery.mutate(),
     ]);
@@ -278,6 +291,7 @@ export function useControlPlaneWorkbench() {
     decisionsQuery,
     evolutionProposalsQuery,
     goalsQuery,
+    refreshWorkActivity,
     runsQuery,
     timelineQuery,
     workItemsQuery,
@@ -294,7 +308,9 @@ export function useControlPlaneWorkbench() {
       setApprovalActionId(approvalId);
       try {
         await resolveApproval(approvalId, "approve", reviewedIntentHash).catch(async (error: unknown) => {
-          if (reviewedIntentHash !== undefined) await refreshApprovals();
+          if (reviewedIntentHash !== undefined) {
+            await Promise.allSettled([refreshApprovals(), refreshWorkActivity()]);
+          }
           throw error;
         });
         await refreshAll();
@@ -302,7 +318,7 @@ export function useControlPlaneWorkbench() {
         setApprovalActionId(undefined);
       }
     },
-    [refreshAll, refreshApprovals],
+    [refreshAll, refreshApprovals, refreshWorkActivity],
   );
 
   const rejectApproval = useCallback(
@@ -397,7 +413,7 @@ export function useControlPlaneWorkbench() {
         error.status === 403 &&
         error.detail === "execution_approval_required"
       ) {
-        await Promise.allSettled([refreshWorkItems(), refreshApprovals()]);
+        await Promise.allSettled([refreshWorkItems(), refreshApprovals(), refreshWorkActivity()]);
       }
       throw error;
     } finally {
@@ -416,7 +432,7 @@ export function useControlPlaneWorkbench() {
         return next;
       });
     }
-  }, [refreshAll, refreshApprovals, refreshWorkItems]);
+  }, [refreshAll, refreshApprovals, refreshWorkActivity, refreshWorkItems]);
 
   const runWorkItem = useCallback((id: string, payload: ControlPlaneWorkItemRunRequest, approvedExecutionKey?: string) => {
     const request = withIdempotencyKey(payload, approvedExecutionKey);
@@ -513,6 +529,10 @@ export function useControlPlaneWorkbench() {
     approvals: approvalsQuery.data?.approvals ?? [],
     budgetUsage: budgetUsage?.usage ?? [],
     timeline: timelineQuery.data?.timeline ?? [],
+    workActivity:
+      workActivityKey && !workActivityQuery.error ? workActivityQuery.data?.activity ?? [] : [],
+    isWorkActivityLoading: Boolean(workActivityKey && workActivityQuery.isLoading),
+    workActivityError: Boolean(workActivityKey && workActivityQuery.error),
     selectedGoal,
     selectedWorkItem,
     reviewedAcceptance,
