@@ -3,6 +3,8 @@
 import sqlalchemy as sa
 from alembic import op
 
+from migrations.downgrade import prepare_downgrade
+
 revision = "20261001_delivery_retention"
 down_revision = "20261001_native_executor_receipts"
 branch_labels = None
@@ -66,10 +68,16 @@ def downgrade():
         "control_plane_audit_retention_tombstones",
         "control_plane_retention_runs",
     )
+    prepare_downgrade(op, tables, sqlite_write_column="requirement_id")
+    connection = op.get_bind()
     for table in tables:
-        if op.get_bind().scalar(sa.text(f'SELECT COUNT(*) FROM "{table}"')):
+        if connection.scalar(sa.text(f'SELECT COUNT(*) FROM "{table}"')):
             raise RuntimeError("Delivery/retention downgrade requires empty durable receipt tables")
-    if op.get_bind().dialect.name == "postgresql":
-        op.drop_index("ix_control_artifact_audit_pins", table_name="control_plane_artifacts")
+    if connection.dialect.name == "postgresql":
+        op.drop_index(
+            "ix_control_artifact_audit_pins",
+            table_name="control_plane_artifacts",
+            schema=connection.scalar(sa.text("SELECT pg_catalog.current_schema()")),
+        )
     for table in reversed(tables):
         op.drop_table(table)

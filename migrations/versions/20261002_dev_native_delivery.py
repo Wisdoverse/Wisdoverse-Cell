@@ -4,6 +4,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects.postgresql import JSONB
 
+from migrations.downgrade import prepare_downgrade
+
 revision = "20261002_dev_native_delivery"
 down_revision = "20261001_dev_qa_handoff"
 branch_labels = None
@@ -17,9 +19,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    prepare_downgrade(op, ("dev_agent_tasks",), sqlite_write_column="native_child")
     connection = op.get_bind()
-    if connection.dialect.name == "postgresql":
-        connection.execute(sa.text("LOCK TABLE dev_agent_tasks IN ACCESS EXCLUSIVE MODE"))
     if connection.scalar(sa.text(
         "SELECT 1 FROM dev_agent_tasks WHERE native_child IS NOT NULL OR native_dispatch IS NOT NULL LIMIT 1"
     )):

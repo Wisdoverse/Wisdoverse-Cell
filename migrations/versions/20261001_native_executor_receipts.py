@@ -7,6 +7,8 @@ Revises: 20261001_product_governance
 import sqlalchemy as sa
 from alembic import op
 
+from migrations.downgrade import prepare_downgrade
+
 revision = "20261001_native_executor_receipts"
 down_revision = "20261001_product_governance"
 branch_labels = None
@@ -37,6 +39,7 @@ def upgrade() -> None:
 def downgrade() -> None:
     # Intents pin uncertain external effects. Dropping a live ledger would reopen
     # old run IDs; require operator reconciliation and a separately reviewed purge.
+    prepare_downgrade(op, _TABLES, sqlite_write_column="run_id")
     connection = op.get_bind()
     if any(connection.scalar(sa.text(f'SELECT COUNT(*) FROM "{name}"')) for name in _TABLES):
         raise RuntimeError("Native executor ledger downgrade requires empty receipt tables")

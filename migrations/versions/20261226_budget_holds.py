@@ -3,6 +3,8 @@
 import sqlalchemy as sa
 from alembic import op
 
+from migrations.downgrade import prepare_downgrade
+
 revision = "20261226_budget_holds"
 down_revision = "20261226_run_evidence_indexes"
 branch_labels = None
@@ -75,8 +77,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    prepare_downgrade(op, (_TABLE,), sqlite_write_column="state", offline_sql=True)
     if op.get_context().dialect.name == "postgresql":
-        op.execute(f"LOCK TABLE {_TABLE} IN ACCESS EXCLUSIVE MODE")
         op.execute(
             f"""
             DO $$
@@ -89,8 +91,6 @@ def downgrade() -> None:
             """
         )
     else:
-        # Start a SQLite write transaction before checking for rows.
-        op.execute(f"UPDATE {_TABLE} SET state = state WHERE 1 = 0")
         if op.get_bind().scalar(sa.text(f"SELECT 1 FROM {_TABLE} LIMIT 1")) is not None:
             raise RuntimeError("Cannot remove the populated budget hold ledger")
     op.drop_table(_TABLE)

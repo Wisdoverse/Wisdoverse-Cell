@@ -189,3 +189,24 @@ async def test_downgrade_rejects_stale_snapshot(migrated_engine, revision, isola
             await migration.run_sync(_migrate, revision, "downgrade")
     async with migrated_engine.connect() as reader:
         assert await reader.scalar(count) == 1
+
+
+@pytest.mark.parametrize("revision", [_NATIVE_REVISION, _RETENTION_REVISION])
+async def test_downgrade_stays_in_current_schema(migrated_engine, revision):
+    async with migrated_engine.connect() as migration:
+        owner = await migration.scalar(text("SELECT current_schema()"))
+        other = f"other_{uuid4().hex}"
+        await migration.execute(CreateSchema(other))
+        if revision == _NATIVE_REVISION:
+            await migration.exec_driver_sql(f"SET LOCAL search_path TO {other}, {owner}")
+            with pytest.raises(DBAPIError, match="current schema"):
+                await migration.run_sync(_migrate, revision, "downgrade")
+        else:
+            await migration.exec_driver_sql(f"SET LOCAL search_path TO {owner}, {other}")
+            await migration.exec_driver_sql("DROP INDEX ix_control_artifact_audit_pins")
+            await migration.exec_driver_sql(f"CREATE TABLE {other}.artifacts (id int)")
+            await migration.exec_driver_sql(
+                f"CREATE INDEX ix_control_artifact_audit_pins ON {other}.artifacts (id)"
+            )
+            with pytest.raises(DBAPIError, match="does not exist"):
+                await migration.run_sync(_migrate, revision, "downgrade")
