@@ -131,6 +131,12 @@ class ControlPlaneAgentRunner:
             trace_id = run_id
         ticket: ExecutionTicket | None = None
         if self._governance is not None:
+            work_owner = None
+            if trigger == "work_item_run":
+                work_snapshot = (input_payload or {}).get("work_item")
+                if isinstance(work_snapshot, dict):
+                    # Preserve the owner from the server-built snapshot before locking.
+                    work_owner = (work_snapshot["owner_agent_id"], work_snapshot["owner_user_id"])
             try:
                 ticket = await self._governance.claim(
                     agent,
@@ -141,6 +147,7 @@ class ControlPlaneAgentRunner:
                     actor_id=actor_id,
                     idempotency_key=idempotency_key or run_id,
                     scheduled_heartbeat=scheduled_heartbeat,
+                    work_owner=work_owner,
                 )
             except ExecutionDenied as exc:
                 raise AgentWakeupError(

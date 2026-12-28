@@ -53,6 +53,19 @@ def _approval_blocked(company_id: str, captured_at: datetime) -> ScalarSelect[in
     approval_metadata = approval.metadata_json
     # The -> operator distinguishes a missing key from JSON null.
     approval_key = approval_metadata.op("->")
+    owner_path = "execution_work_owner"
+    owner = approval_key(owner_path)
+    owner_key = owner.op("->")
+    owner_matches = and_(
+        owner_key("owner_agent_id").is_not(None),
+        owner_key("owner_user_id").is_not(None),
+        approval_metadata[(owner_path, "owner_agent_id")]
+        .as_string()
+        .is_not_distinct_from(work.owner_agent_id),
+        approval_metadata[(owner_path, "owner_user_id")]
+        .as_string()
+        .is_not_distinct_from(work.owner_user_id),
+    )
     snapshot_path = ("reviewed_parameters", "work_item")
     snapshot = approval_key("reviewed_parameters").op("->")("work_item")
     snapshot_matches = and_(
@@ -62,6 +75,9 @@ def _approval_blocked(company_id: str, captured_at: datetime) -> ScalarSelect[in
         approval_metadata[(*snapshot_path, "owner_agent_id")]
         .as_string()
         .is_not_distinct_from(work.owner_agent_id),
+        approval_metadata[(*snapshot_path, "owner_user_id")]
+        .as_string()
+        .is_not_distinct_from(work.owner_user_id),
     )
     execution_namespace = approval_metadata["execution_namespace"].as_string()
     approval_unexpired = approval.expires_at > captured_at
@@ -97,9 +113,10 @@ def _approval_blocked(company_id: str, captured_at: datetime) -> ScalarSelect[in
                     approval_metadata["execution_intent_hash"].as_string() != "",
                     approval_key(NATIVE_WBS_REVIEW).is_(None),
                     approval_unexpired,
-                    or_(
-                        and_(snapshot.is_(None), work.owner_agent_id == approval.source_agent_id),
-                        snapshot_matches,
+                    case(
+                        (owner.is_not(None), owner_matches),
+                        (snapshot.is_not(None), snapshot_matches),
+                        else_=work.owner_agent_id == approval.source_agent_id,
                     ),
                 ),
                 and_(

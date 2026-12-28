@@ -34,6 +34,7 @@ from shared.control_plane.evolution_proposal_use_cases import (
     apply_approval_resolution_event_to_linked_proposal,
     record_evolution_proposal_with_audit,
 )
+from shared.control_plane.execution_store import SqlAlchemyExecutionGovernanceStore
 from shared.control_plane.models import (
     AgentRole,
     AgentRun,
@@ -52,7 +53,7 @@ from shared.control_plane.models import (
     WorkItem,
 )
 from shared.control_plane.store_factory import ControlPlaneStores
-from shared.control_plane.tables import AgentRunTable, ApprovalRequestTable
+from shared.control_plane.tables import AgentRunTable, ApprovalRequestTable, WorkItemTable
 from shared.middleware import internal_auth as _internal_auth_mod
 from shared.schemas.event import EventTypes, event_from_outbox_row
 
@@ -2274,6 +2275,7 @@ async def _request_heartbeat_review(client: AsyncClient) -> dict:
     listed = await client.get("approvals", params={"status": "pending"})
     assert listed.status_code == 200
     review, = listed.json()["approvals"]
+    assert "execution_work_owner" not in review["metadata"]
     return review
 
 
@@ -2317,72 +2319,103 @@ async def scheduled_http_review(approval_review_client: AsyncClient) -> tuple[As
     return approval_review_client, await _request_heartbeat_review(approval_review_client)
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "owner_agent_id",
-    [
-        pytest.param("other-owner", id="executor-override"),
-        pytest.param(None, id="unassigned"),
-        pytest.param(_HEARTBEAT_REVIEW_AGENT, id="matching-owner"),
-    ],
-)
-@pytest.mark.parametrize("input_size", [1, MAX_DETAIL_ITEMS])
-async def test_approval_blocked_tracks_reviewed_owner(
-    approval_review_client: AsyncClient, owner_agent_id: str | None, input_size: int,
-):
-    client = approval_review_client
-    executor = _HEARTBEAT_REVIEW_AGENT
-    other_owner = "other-owner"
-    for agent_id in (executor, other_owner):
+async def _work_for_approval(
+    client: AsyncClient, owner_agent_id: str | None, owner_user_id: str | None, *, linked: bool = True,
+) -> dict:
+    for agent_id in (_HEARTBEAT_REVIEW_AGENT, "other-owner"):
         created = await client.post("agents", json={
             **_HEARTBEAT_REVIEW_ROLE, "agent_id": agent_id, "escalation_policy": {},
         })
         assert created.status_code == 201
-    goal = await client.post("goals", json={"title": "Review work execution"})
-    assert goal.status_code == 201
-    goal_id = goal.json()["goal_id"]
-    description = "Private work item description."
+    goal_id = None
+    if linked:
+        goal = await client.post("goals", json={"title": "Review work execution"})
+        assert goal.status_code == 201
+        goal_id = goal.json()["goal_id"]
     work = await client.post("work-items", json={
         "title": "Approval required",
-        "description": description,
+        "description": "Private work item description.",
         "goal_id": goal_id,
         "owner_agent_id": owner_agent_id,
+        "owner_user_id": owner_user_id,
         "approval_required": True,
         "status": "ready",
     })
     assert work.status_code == 201
-    work_item_id = work.json()["work_item_id"]
-    uri = f"work-items/{work_item_id}"
+    return work.json()
+
+
+async def _assert_review_after_reassignment(
+    client: AsyncClient, work: dict, reviews: list[dict], change: dict,
+) -> None:
+    before = await client.get("operating-metrics")
+    assert before.status_code == 200
+    reassigned = await client.post(f"work-items/{work['work_item_id']}/reassign", json=change)
+    assert reassigned.status_code == 200
+    assert reassigned.json()["status"] == "awaiting_approval"
+    for field in ("owner_agent_id", "owner_user_id"):
+        assert reassigned.json()[field] == change.get(field, work[field])
+    after = await client.get("operating-metrics")
+    assert after.status_code == 200
+    pending = await client.get("approvals", params={"status": "pending"})
+    assert pending.status_code == 200
+    assert pending.json()["approvals"] == reviews
+    runs = await client.get("runs")
+    assert runs.status_code == 200
+    assert runs.json()["runs"] == []
+    assert (
+        before.json()["work_items"]["approval_blocked"],
+        after.json()["work_items"]["approval_blocked"],
+    ) == (1, 0)
+    for review in reviews:
+        assert review["source_agent_id"] == _HEARTBEAT_REVIEW_AGENT
+        for field in ("company_id", "work_item_id", "goal_id"):
+            assert review[field] == work[field]
+        assert review["metadata"]["execution_work_owner"] == {
+            "owner_agent_id": work["owner_agent_id"], "owner_user_id": work["owner_user_id"],
+        }
+        assert work["description"] not in json.dumps(review["metadata"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owner_agent_id", ["other-owner", None, _HEARTBEAT_REVIEW_AGENT])
+@pytest.mark.parametrize("endpoint,input_size", [
+    ("run", 1), ("run", MAX_DETAIL_ITEMS), ("run", MAX_DETAIL_ITEMS + 1),
+    ("retry", 1), ("retry", MAX_DETAIL_ITEMS),
+])
+async def test_approval_blocked_tracks_reviewed_owner(
+    approval_review_client: AsyncClient, owner_agent_id: str | None, endpoint: str, input_size: int,
+):
+    client = approval_review_client
+    executor = _HEARTBEAT_REVIEW_AGENT
+    work = await _work_for_approval(client, owner_agent_id, None)
+    uri = f"work-items/{work['work_item_id']}/{endpoint}"
     payload = {f"k{i:03d}": i for i in range(input_size)}
     request = {
         "agent_id": None if owner_agent_id == executor else executor,
         "input": {"work_item": {"owner_agent_id": "unreviewed"}, **payload},
     }
-    denied = await client.post(f"{uri}/run", json=request)
+    denied = await client.post(uri, json=request)
     assert denied.status_code == 403
     assert denied.json()["detail"] == "execution_approval_required"
-    waiting = await client.get(uri)
-    assert waiting.status_code == 200
-    assert waiting.json()["status"] == "awaiting_approval"
-    assert waiting.json()["owner_agent_id"] == owner_agent_id
-
     pending = {"status": "pending"}
     listed = await client.get("approvals", params=pending)
     assert listed.status_code == 200
     review, = listed.json()["approvals"]
-    assert (review["company_id"], review["work_item_id"], review["goal_id"]) == (
-        _REVIEW_COMPANY, work_item_id, goal_id,
-    )
-    assert review["source_agent_id"] == executor
     parameters = review["metadata"]["reviewed_parameters"]
     assert len(parameters) <= MAX_DETAIL_ITEMS + 1
-    assert description not in json.dumps(review["metadata"])
+    assert parameters.get("_truncated_items", 0) == max(0, input_size + 1 - MAX_DETAIL_ITEMS)
+    if input_size < MAX_DETAIL_ITEMS:
+        assert parameters["work_item"]["owner_agent_id"] == owner_agent_id
+        assert parameters["work_item"]["work_item_id"] == work["work_item_id"]
+    else:
+        assert "work_item" not in parameters
 
-    if input_size == MAX_DETAIL_ITEMS:
+    if input_size > MAX_DETAIL_ITEMS:
         last_key = max(payload)
         assert last_key not in parameters
         request["input"][last_key] = -1
-        changed = await client.post(f"{uri}/run", json=request)
+        changed = await client.post(uri, json=request)
         assert changed.status_code == 403
         assert changed.json()["detail"] == "execution_approval_required"
         listed = await client.get("approvals", params=pending)
@@ -2391,107 +2424,95 @@ async def test_approval_blocked_tracks_reviewed_owner(
         assert all(r["metadata"]["reviewed_parameters"] == parameters for r in reviews)
         assert len({r["metadata"]["execution_intent_hash"] for r in reviews}) == 2
 
-    before = await client.get("operating-metrics")
-    assert before.status_code == 200
-    new_owner = other_owner if owner_agent_id == executor else executor
-    reassigned = await client.post(f"{uri}/reassign", json={"owner_agent_id": new_owner})
-    assert reassigned.status_code == 200
-    assert reassigned.json()["status"] == "awaiting_approval"
-    assert reassigned.json()["owner_agent_id"] == new_owner
-    after = await client.get("operating-metrics")
-    assert after.status_code == 200
-    pending_after = await client.get("approvals", params=pending)
-    assert pending_after.status_code == 200
-    assert pending_after.json()["approvals"] == listed.json()["approvals"]
-    runs = await client.get("runs")
-    assert runs.status_code == 200
-    assert runs.json()["runs"] == []
-    assert (
-        before.json()["work_items"]["approval_blocked"],
-        after.json()["work_items"]["approval_blocked"],
-    ) == (1, 0)
-    assert parameters["work_item"]["owner_agent_id"] == owner_agent_id
-    assert parameters["work_item"]["work_item_id"] == work_item_id
-    assert parameters.get("_truncated_items", 0) == int(input_size == MAX_DETAIL_ITEMS)
+    new_owner = "other-owner" if owner_agent_id == executor else executor
+    await _assert_review_after_reassignment(client, work, listed.json()["approvals"], {"owner_agent_id": new_owner})
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "owner_user_id", [None, "original-user"], ids=["unassigned-user", "assigned-user"],
-)
-@pytest.mark.parametrize("approval_source", ["work-item-run", "wake-empty", "wake-client-input"])
+@pytest.mark.parametrize("owner_user_id", [None, "original-user"])
+@pytest.mark.parametrize("source", ["run", "wake-empty", "wake-client-input"])
 async def test_approval_blocked_tracks_reviewed_user_owner(
-    approval_review_client: AsyncClient, owner_user_id: str | None, approval_source: str,
+    approval_review_client: AsyncClient, owner_user_id: str | None, source: str,
 ):
     client = approval_review_client
     executor = _HEARTBEAT_REVIEW_AGENT
-    owner_agent_id = "other-owner"
-    new_owner_user_id = "new-user"
-    for agent_id in (executor, owner_agent_id):
-        created = await client.post("agents", json={
-            **_HEARTBEAT_REVIEW_ROLE, "agent_id": agent_id, "escalation_policy": {},
-        })
-        assert created.status_code == 201
-    goal = await client.post("goals", json={"title": "Review work execution"})
-    assert goal.status_code == 201
-    goal_id = goal.json()["goal_id"]
-    work = await client.post("work-items", json={
-        "title": "Approval required",
-        "goal_id": goal_id,
-        "owner_agent_id": owner_agent_id,
-        "owner_user_id": owner_user_id,
-        "approval_required": True,
-        "status": "ready",
-    })
-    assert work.status_code == 201
-    assert work.json()["owner_user_id"] == owner_user_id
-    work_item_id = work.json()["work_item_id"]
-    uri = f"work-items/{work_item_id}"
-
-    if approval_source == "work-item-run":
-        denied = await client.post(f"{uri}/run", json={"agent_id": executor})
+    work = await _work_for_approval(client, "other-owner", owner_user_id, linked=source != "wake-empty")
+    work_item_id = work["work_item_id"]
+    if source == "run":
+        denied = await client.post(f"work-items/{work_item_id}/run", json={"agent_id": executor})
     else:
         wake_input = {}
-        if approval_source == "wake-client-input":
+        if source == "wake-client-input":
             wake_input["work_item"] = {
                 "company_id": _REVIEW_COMPANY,
                 "work_item_id": work_item_id,
                 "owner_agent_id": executor,
-                "owner_user_id": new_owner_user_id,
+                "owner_user_id": "new-user",
             }
         denied = await client.post(f"agents/{executor}/wake", json={
-            "work_item_id": work_item_id, "goal_id": goal_id, "input": wake_input,
+            "work_item_id": work_item_id, "goal_id": work["goal_id"], "input": wake_input,
         })
     assert denied.status_code == 403
     assert denied.json()["detail"] == "execution_approval_required"
-
-    pending = {"status": "pending"}
-    listed = await client.get("approvals", params=pending)
+    listed = await client.get("approvals", params={"status": "pending"})
     assert listed.status_code == 200
     review, = listed.json()["approvals"]
-    assert (review["company_id"], review["work_item_id"], review["goal_id"]) == (
-        _REVIEW_COMPANY, work_item_id, goal_id,
-    )
-    assert review["source_agent_id"] == executor
-    before = await client.get("operating-metrics")
-    assert before.status_code == 200
-    reassigned = await client.post(f"{uri}/reassign", json={"owner_user_id": new_owner_user_id})
-    assert reassigned.status_code == 200
-    assert reassigned.json()["status"] == "awaiting_approval"
-    assert reassigned.json()["owner_agent_id"] == owner_agent_id
-    assert reassigned.json()["owner_user_id"] == new_owner_user_id
-    after = await client.get("operating-metrics")
-    assert after.status_code == 200
-    pending_after = await client.get("approvals", params=pending)
-    assert pending_after.status_code == 200
-    assert pending_after.json()["approvals"] == [review]
-    runs = await client.get("runs")
-    assert runs.status_code == 200
-    assert runs.json()["runs"] == []
-    assert (
-        before.json()["work_items"]["approval_blocked"],
-        after.json()["work_items"]["approval_blocked"],
-    ) == (1, 0)
+    await _assert_review_after_reassignment(client, work, [review], {"owner_user_id": "new-user"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("redacted", [False, True])
+async def test_approval_blocked_excludes_unlinked_manual_review(
+    approval_review_client: AsyncClient, redacted: bool,
+):
+    client = approval_review_client
+    user = "password=synthetic-fixture" if redacted else "current-user"
+    work = await _work_for_approval(client, None, user)
+    denied = await client.post(f"agents/{_HEARTBEAT_REVIEW_AGENT}/wake", json={
+        "work_item_id": work["work_item_id"], "goal_id": work["goal_id"] if redacted else None,
+    })
+    assert denied.status_code == 403
+    assert denied.json()["detail"] == "execution_approval_required"
+    listed = await client.get("approvals", params={"status": "pending"})
+    review, = listed.json()["approvals"]
+    owner = review["metadata"]["execution_work_owner"]
+    assert owner["owner_agent_id"] is None
+    if redacted:
+        assert user not in listed.text
+        assert owner["owner_user_id"] == "[REDACTED]"
+    else:
+        assert owner["owner_user_id"] == user
+        assert review["goal_id"] is None and work["goal_id"] is not None
+    metrics = await client.get("operating-metrics")
+    assert metrics.json()["work_items"]["approval_blocked"] == 0
+
+
+@pytest.mark.asyncio
+async def test_approval_blocked_matches_owner_before_execution_lock(
+    approval_review_client: AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+):
+    client = approval_review_client
+    work = await _work_for_approval(client, _HEARTBEAT_REVIEW_AGENT, None)
+    work_item_id = work["work_item_id"]
+    claim = SqlAlchemyExecutionGovernanceStore.claim
+
+    async def reassign_then_claim(store, *args, **kwargs):
+        await db_session.execute(
+            update(WorkItemTable).where(WorkItemTable.work_item_id == work_item_id).values(owner_user_id="new-user")
+        )
+        return await claim(store, *args, **kwargs)
+
+    monkeypatch.setattr(SqlAlchemyExecutionGovernanceStore, "claim", reassign_then_claim)
+    denied = await client.post(f"work-items/{work_item_id}/run", json={})
+    assert denied.status_code == 403
+    assert denied.json()["detail"] == "execution_approval_required"
+    current = await client.get(f"work-items/{work_item_id}")
+    assert current.json()["owner_user_id"] == "new-user"
+    listed = await client.get("approvals", params={"status": "pending"})
+    review, = listed.json()["approvals"]
+    assert review["metadata"]["execution_work_owner"]["owner_user_id"] is None
+    metrics = await client.get("operating-metrics")
+    assert metrics.json()["work_items"]["approval_blocked"] == 0
 
 
 async def _approval_audits(client: AsyncClient, approval_id: str) -> list[dict]:

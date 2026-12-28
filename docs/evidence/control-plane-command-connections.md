@@ -889,13 +889,19 @@ A distinct work count reduced this to one approval scan. The draft never shipped
 An explicit executor can differ from the owner. Matching only the executor missed two of three pending items in a local API check.
 Matching the reviewed owner snapshot counted all three, including an unassigned item.
 
-The [API tests](../../tests/control_plane/test_api.py) cross three owner assignments with one or 100 input fields.
+The [API tests](../../tests/control_plane/test_api.py) cross three agent assignments with narrow and wide inputs.
 With 100 earlier keys, the stored summary dropped the server-supplied work snapshot.
 Two cases counted zero blockers before reassignment and one afterward on both SQLite and PostgreSQL.
-The summary now reserves a place for `work_item` before applying the existing size and redaction rules.
-The intent still covers every input. Two requests that differ only in a dropped field must produce separate approval requests.
+With 101 keys, changing only a dropped field produced distinct approval requests with identical summaries.
+The intent covers every input.
 
-Two paired trials measured the final query against separate baselines on PostgreSQL 18.7.
+Six additional cases exposed stale counts after a user change or missing counts after manual wake on both databases.
+New pending work approvals store both owner IDs separately from the input summary.
+Run and retry use the server snapshot that supplied the dispatch input.
+An injected reassignment before the claim left that snapshot intact. The old review counted zero against the new owner.
+Manual wake ignores owner data in the request and uses the validated work row.
+
+Two paired trials measured the scorecard query before the owner-pair correction against separate baselines on PostgreSQL 18.7.
 The first baseline was version D. The second was the query at `bf08b04e`, before the cost changes.
 Each four usage rows represented one work item with a run, a pending approval and a lease.
 The fixture included failed work, accepted and rejected outputs, overlapping reservations and work without estimates.

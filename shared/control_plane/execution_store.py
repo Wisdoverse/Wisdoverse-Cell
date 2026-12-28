@@ -153,6 +153,7 @@ class SqlAlchemyExecutionGovernanceStore:
         lease_duration: timedelta = timedelta(seconds=1000),
         namespace: str = "",
         scheduled_heartbeat: bool = False,
+        work_owner: tuple[str | None, str | None] | None = None,
     ) -> ExecutionTicket:
         try:
             return await self._claim(
@@ -166,6 +167,7 @@ class SqlAlchemyExecutionGovernanceStore:
                 lease_duration=lease_duration,
                 namespace=namespace,
                 scheduled_heartbeat=scheduled_heartbeat,
+                work_owner=work_owner,
             )
         except ExecutionDenied as exc:
             if exc.reason in {"execution_approval_owned_by_another_actor", "heartbeat_occurrence_closed"}:
@@ -195,6 +197,7 @@ class SqlAlchemyExecutionGovernanceStore:
         lease_duration: timedelta = timedelta(seconds=1000),
         namespace: str = "",
         scheduled_heartbeat: bool = False,
+        work_owner: tuple[str | None, str | None] | None = None,
     ) -> ExecutionTicket:
         if not await self._lock_company(agent.company_id):
             raise ExecutionDenied("company_not_found", 404)
@@ -371,12 +374,20 @@ class SqlAlchemyExecutionGovernanceStore:
                     metadata: dict[str, Any] = {
                         "execution_intent_hash": digest,
                         "execution_key": idempotency_key,
-                        "reviewed_parameters": audit_detail_for_storage(
-                            payload, priority_key="work_item" if work is not None else None
-                        ),
+                        "reviewed_parameters": audit_detail_for_storage(payload),
                         "reviewed_adapter_type": current.adapter_type,
                         "cost_ceiling_usd": str(ceiling),
                     }
+                    if work is not None:
+                        owner_agent_id, owner_user_id = (
+                            work_owner
+                            if work_owner is not None
+                            else (work.owner_agent_id, work.owner_user_id)
+                        )
+                        metadata["execution_work_owner"] = audit_detail_for_storage({
+                            "owner_agent_id": owner_agent_id,
+                            "owner_user_id": owner_user_id,
+                        })
                     if scheduled_heartbeat:
                         metadata["execution_namespace"] = SCHEDULED_HEARTBEAT
                         if http_wakeup_ceiling is not None:

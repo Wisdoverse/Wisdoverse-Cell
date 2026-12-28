@@ -359,6 +359,41 @@ async def test_approval_blocks_count_distinct_work_before_dispatch(cost_session:
     reviewed = legacy | {"reviewed_parameters": {"work_item": snapshot}}
     second.metadata_json = reviewed
     assert await blocked() == 1
+
+    for agent, user in (("replacement", "user-current"), (None, None)):
+        execution.owner_agent_id = agent
+        execution.owner_user_id = user
+        second.metadata_json = reviewed | {
+            "execution_work_owner": {"owner_agent_id": agent, "owner_user_id": user},
+        }
+        assert await blocked() == 1
+
+    execution.owner_agent_id = second.source_agent_id
+    execution.owner_user_id = None
+    second.metadata_json = reviewed
+    assert await blocked() == 1
+    for dedicated_owner in (
+        None,
+        {"owner_agent_id": second.source_agent_id},
+        {"owner_user_id": None},
+        {"owner_agent_id": "replacement", "owner_user_id": None},
+        {"owner_agent_id": second.source_agent_id, "owner_user_id": "other-user"},
+    ):
+        second.metadata_json = reviewed | {"execution_work_owner": dedicated_owner}
+        assert await blocked() == 0, dedicated_owner
+
+    execution.owner_user_id = "current-user"
+    second.metadata_json = reviewed
+    assert await blocked() == 0
+    second.metadata_json = legacy | {
+        "reviewed_parameters": {"work_item": snapshot | {"owner_user_id": "current-user"}},
+    }
+    assert await blocked() == 1
+    execution.owner_user_id = None
+    assert await blocked() == 0
+
+    second.metadata_json = reviewed
+    assert await blocked() == 1
     for marker in (
         {"consumed_execution_id": "exec-prior"},
         {"execution_namespace": "scheduled_heartbeat"},

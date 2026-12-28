@@ -104,11 +104,16 @@ These counts can overlap. Do not sum them to derive attempts.
 The cost denominator retains current acceptances without a goal.
 
 Work execution can use an agent other than the owner.
-The work item run endpoint supplies the owner snapshot, including an explicit null for unassigned work.
-New work approvals keep the top-level `work_item` within the first 100 fields of the stored summary.
-The same redaction rules apply. Even an input omitted from this summary affects the approval decision.
-For older approvals without a work snapshot, the count compares the current owner with the executor.
-This fallback can miss a blocker or attribute one to a later owner. Check the original approval before intervening.
+New execution approvals for work store both owner IDs under `metadata.execution_work_owner`.
+Unassigned owners have explicit nulls. Both IDs must match the current work item.
+Run and retry use the work item as read for dispatch. Manual wake uses the database record at claim time.
+The count excludes approvals with incomplete owner pairs or a different goal, including an omitted goal on linked work.
+Redaction can prevent a match if an identifier resembles a credential.
+The approval decision still covers every input, including fields omitted from the 100-field summary.
+
+For older approvals, the count checks the stored work snapshot first.
+Without that snapshot, the count compares the current agent owner with the executor.
+Older manual inputs and truncated summaries can misattribute a blocker. Check the original approval before intervening.
 
 ## Read costs on the outcome card
 
