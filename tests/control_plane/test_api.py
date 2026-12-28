@@ -2415,6 +2415,85 @@ async def test_approval_blocked_tracks_reviewed_owner(
     assert parameters.get("_truncated_items", 0) == int(input_size == MAX_DETAIL_ITEMS)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "owner_user_id", [None, "original-user"], ids=["unassigned-user", "assigned-user"],
+)
+@pytest.mark.parametrize("approval_source", ["work-item-run", "wake-empty", "wake-client-input"])
+async def test_approval_blocked_tracks_reviewed_user_owner(
+    approval_review_client: AsyncClient, owner_user_id: str | None, approval_source: str,
+):
+    client = approval_review_client
+    executor = _HEARTBEAT_REVIEW_AGENT
+    owner_agent_id = "other-owner"
+    new_owner_user_id = "new-user"
+    for agent_id in (executor, owner_agent_id):
+        created = await client.post("agents", json={
+            **_HEARTBEAT_REVIEW_ROLE, "agent_id": agent_id, "escalation_policy": {},
+        })
+        assert created.status_code == 201
+    goal = await client.post("goals", json={"title": "Review work execution"})
+    assert goal.status_code == 201
+    goal_id = goal.json()["goal_id"]
+    work = await client.post("work-items", json={
+        "title": "Approval required",
+        "goal_id": goal_id,
+        "owner_agent_id": owner_agent_id,
+        "owner_user_id": owner_user_id,
+        "approval_required": True,
+        "status": "ready",
+    })
+    assert work.status_code == 201
+    assert work.json()["owner_user_id"] == owner_user_id
+    work_item_id = work.json()["work_item_id"]
+    uri = f"work-items/{work_item_id}"
+
+    if approval_source == "work-item-run":
+        denied = await client.post(f"{uri}/run", json={"agent_id": executor})
+    else:
+        wake_input = {}
+        if approval_source == "wake-client-input":
+            wake_input["work_item"] = {
+                "company_id": _REVIEW_COMPANY,
+                "work_item_id": work_item_id,
+                "owner_agent_id": executor,
+                "owner_user_id": new_owner_user_id,
+            }
+        denied = await client.post(f"agents/{executor}/wake", json={
+            "work_item_id": work_item_id, "goal_id": goal_id, "input": wake_input,
+        })
+    assert denied.status_code == 403
+    assert denied.json()["detail"] == "execution_approval_required"
+
+    pending = {"status": "pending"}
+    listed = await client.get("approvals", params=pending)
+    assert listed.status_code == 200
+    review, = listed.json()["approvals"]
+    assert (review["company_id"], review["work_item_id"], review["goal_id"]) == (
+        _REVIEW_COMPANY, work_item_id, goal_id,
+    )
+    assert review["source_agent_id"] == executor
+    before = await client.get("operating-metrics")
+    assert before.status_code == 200
+    reassigned = await client.post(f"{uri}/reassign", json={"owner_user_id": new_owner_user_id})
+    assert reassigned.status_code == 200
+    assert reassigned.json()["status"] == "awaiting_approval"
+    assert reassigned.json()["owner_agent_id"] == owner_agent_id
+    assert reassigned.json()["owner_user_id"] == new_owner_user_id
+    after = await client.get("operating-metrics")
+    assert after.status_code == 200
+    pending_after = await client.get("approvals", params=pending)
+    assert pending_after.status_code == 200
+    assert pending_after.json()["approvals"] == [review]
+    runs = await client.get("runs")
+    assert runs.status_code == 200
+    assert runs.json()["runs"] == []
+    assert (
+        before.json()["work_items"]["approval_blocked"],
+        after.json()["work_items"]["approval_blocked"],
+    ) == (1, 0)
+
+
 async def _approval_audits(client: AsyncClient, approval_id: str) -> list[dict]:
     response = await client.get(
         "audit-events", params={"target_type": "approval", "target_id": approval_id}
