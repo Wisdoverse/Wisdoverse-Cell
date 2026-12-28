@@ -1,12 +1,19 @@
 "use client";
 
 import { useLocale, useTranslations } from "next-intl";
+import type { ReactNode } from "react";
 import { useControlPlaneOperatingMetrics } from "@/entities/control-plane";
 import { Skeleton } from "@/shared/ui/skeleton";
+import { formatCost } from "./format-cost";
 
 function formatNumber(value: number | null | undefined, locale: string, unknown: string, fractionDigits = 1): string {
   if (value == null || !Number.isFinite(value)) return unknown;
   return new Intl.NumberFormat(locale, { maximumFractionDigits: fractionDigits }).format(value);
+}
+
+function formatAmount(value: number | null | undefined, locale: string, unknown: string): string {
+  if (value == null || !Number.isFinite(value)) return unknown;
+  return formatCost(value, locale);
 }
 
 function formatAge(value: number | null, locale: string, unknown: string, secondsUnit: string): string {
@@ -14,7 +21,7 @@ function formatAge(value: number | null, locale: string, unknown: string, second
   return `${formatNumber(value, locale, unknown)} ${secondsUnit}`;
 }
 
-function Metric({ label, value, detail }: { label: string; value: string; detail?: string }) {
+function Metric({ label, value, detail }: { label: string; value: string; detail?: ReactNode }) {
   return (
     <div className="min-w-0 rounded-lg border bg-background/70 p-3">
       <p className="text-xs text-muted-foreground">{label}</p>
@@ -58,7 +65,19 @@ export function OperatingMetricsPanel({ companyId }: { companyId?: string }) {
           <Metric
             label={t("acceptedOutcomes")}
             value={formatNumber(query.data.costs.accepted_outcome_count, locale, unknown, 0)}
-            detail={t("allAttemptCost", { cost: formatNumber(query.data.costs.full_cost_usd_total, locale, unknown, 2) })}
+            detail={(
+              <>
+                <span className="block wrap-anywhere">
+                  {t("allAttemptCost", { cost: formatAmount(query.data.costs.full_cost_usd_total, locale, unknown) })}
+                </span>
+                <span className="mt-1 block wrap-anywhere">
+                  {t("estimatedCharges", {
+                    amount: formatAmount(query.data.costs.charged_ceiling_usd_total, locale, unknown),
+                    count: formatNumber(query.data.costs.charged_ceiling_charge_count, locale, unknown, 0),
+                  })}
+                </span>
+              </>
+            )}
           />
           <Metric
             label={t("unmeteredCoverage")}
