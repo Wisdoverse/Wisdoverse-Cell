@@ -5,12 +5,15 @@ from decimal import Decimal
 
 from sqlalchemy import (
     CheckConstraint,
+    ColumnElement,
     DateTime,
     ForeignKey,
     Index,
     Numeric,
     String,
     UniqueConstraint,
+    and_,
+    or_,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -41,6 +44,13 @@ class ExecutionLeaseTable(ControlPlaneBase):
         ),
         Index("ix_execution_resource_state", "company_id", "resource_id", "state"),
     )
+
+    @classmethod
+    def unresolved_at(cls, captured_at: datetime) -> ColumnElement[bool]:
+        return or_(
+            cls.state == "recovery_required",
+            and_(cls.state == "running", cls.expires_at <= captured_at),
+        )
 
 
 class ExecutionReservationTable(ControlPlaneBase):

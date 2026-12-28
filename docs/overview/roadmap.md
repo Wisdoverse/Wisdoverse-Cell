@@ -275,6 +275,8 @@ covers role policy changes, recovery, rollout and rollback.
 The [owner loss test](../../tests/integration/test_recurring_worker_runtime.py) checks recovery after a receiver records an effect.
 The [recovery endpoint](../runbooks/product-governance.md#heartbeat-review-and-recovery) requires a boolean confirmation and a nonblank reason.
 Rejected requests preserve the reservation. A confirmed recovery records one audit and one estimated charge in this fixture.
+The [lease query](../../shared/control_plane/api_routes/executions.py) lists the company's unresolved runs without changing their state.
+The worker test also covers a receiver that records an HTTP effect before the reply times out.
 
 The [workbench](../../frontend/src/widgets/control-plane-workbench/ui/control-plane-workbench-page.tsx) refreshes pending reviews after a run or retry requires approval.
 The operator submits the approved request explicitly. The workbench skips keys that the server marks as consumed.

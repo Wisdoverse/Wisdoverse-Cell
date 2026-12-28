@@ -8,7 +8,7 @@ from decimal import Decimal, localcontext
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.expression import ScalarSelect
 
@@ -124,6 +124,44 @@ def _heartbeat_run_input(
 class SqlAlchemyExecutionGovernanceStore:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
+
+    async def list_unresolved(
+        self, *, company_id: str, cursor: str | None, limit: int
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        lease = ExecutionLeaseTable
+        run = AgentRunTable
+        captured_at = datetime.now(UTC)
+        query = (
+            select(
+                lease.run_id,
+                lease.resource_id,
+                run.agent_id,
+                lease.state,
+                lease.created_at,
+                lease.expires_at,
+                (lease.expires_at <= captured_at).label("expired"),
+            )
+            .select_from(lease)
+            .outerjoin(run, and_(run.company_id == lease.company_id, run.run_id == lease.run_id))
+            .where(lease.company_id == company_id, lease.unresolved_at(captured_at))
+        )
+        if cursor is not None:
+            created_at = await self._session.scalar(
+                select(lease.created_at).where(lease.company_id == company_id, lease.run_id == cursor)
+            )
+            if created_at is None:
+                raise ExecutionDenied("execution_cursor_invalid", status_code=400)
+            query = query.where(tuple_(lease.created_at, lease.run_id) > (created_at, cursor))
+
+        result = await self._session.execute(
+            query.order_by(lease.created_at, lease.run_id).limit(limit + 1)
+        )
+        rows = result.mappings().all()
+        items: list[dict[str, Any]] = [
+            dict(row, created_at=_utc(row["created_at"]), expires_at=_utc(row["expires_at"]))
+            for row in rows[:limit]
+        ]
+        return items, items[-1]["run_id"] if len(rows) > limit else None
 
     async def checkpoint(self) -> None:
         await self._session.commit()
@@ -660,10 +698,7 @@ class SqlAlchemyExecutionGovernanceStore:
                 AgentRunTable.work_item_id.is_(None),
                 AgentRunTable.goal_id.is_(None),
                 AgentRunTable.input_event["payload"]["trigger"].as_string() == SCHEDULED_HEARTBEAT,
-                or_(
-                    ExecutionLeaseTable.state == "recovery_required",
-                    and_(ExecutionLeaseTable.state == "running", ExecutionLeaseTable.expires_at <= now),
-                ),
+                ExecutionLeaseTable.unresolved_at(now),
             )
             .with_for_update(of=ExecutionLeaseTable)
             .execution_options(populate_existing=True)

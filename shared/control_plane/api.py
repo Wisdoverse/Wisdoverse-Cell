@@ -130,7 +130,7 @@ def create_control_plane_router(
     router.include_router(create_parent_delivery_router(
         get_uow=get_uow, resolve_company=resolve_company,
     ))
-    router.include_router(create_execution_router(get_uow=get_uow))
+    router.include_router(create_execution_router(get_stores=get_stores, get_uow=get_uow))
     router.include_router(create_evolution_release_router(get_uow=get_uow))
     router.include_router(create_knowledge_router(
         get_stores=get_stores, get_uow=get_uow, resolve_company=resolve_company))
