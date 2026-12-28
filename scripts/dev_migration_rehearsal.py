@@ -366,6 +366,7 @@ def source_identity() -> dict[str, Any]:
         "Makefile",
         "pyproject.toml",
         ".github/workflows/ci.yml",
+        "migrations/downgrade.py",
         "migrations/versions/20260504_runtime_tables.py",
         "migrations/versions/20260512_dev_event_outbox.py",
         "migrations/versions/20261001_dev_qa_handoff.py",

@@ -295,7 +295,16 @@ jobs:
           POSTGRES_PASSWORD: wisdoverse_cell
           POSTGRES_DB: wisdoverse_cell_migration_test
           CONTROL_PLANE_ENABLED: "true"
-        run: make migration-test
+        run: |
+          make migration-test
+          python -m pytest -q tests/integration/test_guarded_downgrades.py --junitxml=/tmp/downgrades.xml
+          python - <<'PYTEST_GATE'
+          import xml.etree.ElementTree as ET
+
+          cases = ET.parse('/tmp/downgrades.xml').findall('.//testcase')
+          if len(cases) != 10 or any(case.find('skipped') is not None for case in cases):
+              raise SystemExit('PostgreSQL downgrade tests were skipped or not collected')
+          PYTEST_GATE
       - name: Owner fixtures and QA defaults on the migrated database
         env:
           POSTGRES_HOST: 127.0.0.1

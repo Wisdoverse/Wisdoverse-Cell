@@ -3,6 +3,8 @@
 import sqlalchemy as sa
 from alembic import op
 
+from migrations.downgrade import prepare_downgrade
+
 revision = "20261225_sync_projection_target"
 down_revision = "20261225_sync_partial_failure"
 branch_labels = None
@@ -14,7 +16,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.execute("LOCK TABLE sync_agent_mappings IN ACCESS EXCLUSIVE MODE")
+    prepare_downgrade(op, ("sync_agent_mappings",), offline_sql=True)
     op.execute("""
         DO $$
         BEGIN
