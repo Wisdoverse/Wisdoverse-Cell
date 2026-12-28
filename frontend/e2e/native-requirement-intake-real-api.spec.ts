@@ -316,13 +316,17 @@ test("delivers a native requirement through WBS approval, verified QA, artifact 
   const accepted = await clickForMutation(
     page, artifactPanel.getByRole("button", { name: "Accept artifact" }), `${workPath}/accept`,
   );
-  expect((await accepted.json()).acceptance).toMatchObject({
+  const { acceptance } = await accepted.json();
+  expect(acceptance).toMatchObject({
+    acceptance_id: expect.stringMatching(/^acc_/), actor_id: "synthetic-delivery-reviewer",
     artifact_id: terminal.evidence_artifact_id, artifact_hash: terminal.evidence_artifact_hash,
     run_id: terminal.delivery_run_id, verdict: "accepted", reason: reviewerReason,
   });
   const close = await clickForMutation(page, page.getByRole("button", { name: "Close accepted work" }), `${workPath}/close`);
+  expect(close.request().postDataJSON()).toMatchObject({ expected_acceptance_id: acceptance.acceptance_id });
   expect(await close.json()).toMatchObject({
-    work_item_id: workItemId, status: "completed", metadata: { accepted_artifact_id: terminal.evidence_artifact_id },
+    work_item_id: workItemId, status: "completed",
+    metadata: { acceptance_id: acceptance.acceptance_id, accepted_artifact_id: terminal.evidence_artifact_id },
   });
 
   await page.reload();

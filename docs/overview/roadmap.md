@@ -260,10 +260,9 @@ company operations as well as software delivery.
   Inspect actual artifact and QA evidence: `recorded`, a queued
   acknowledgment or a successful process exit alone is not acceptance.
 
-Publish sanitized results for fixed software-delivery, operating-report and
-failure-recovery cases. Record expected outputs, attempts, model/config
-revision and reviewer verdicts; these cases establish a baseline rather than
-a statistical performance claim. Maps to backend **S5.4**.
+The [fixed operator outcomes](../evidence/fixed-outcomes-2026-12-27.md) record three local cases for backend **S5.4**.
+They compare expected outputs with observed software delivery, operating reports and failure recovery.
+Each case records its configuration, attempts and reviewer decisions. Target acceptance remains open.
 
 ## M1 — Governed, Reliable Recurring Work
 

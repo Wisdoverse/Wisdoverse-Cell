@@ -333,6 +333,7 @@ test("recovers a failed run and closes work only after a persisted artifact acce
     type: "audit_event",
     data: expect.objectContaining({
       action: `outcome.${verdict}`,
+      actor_id: "browser-operator",
       target_id: artifact.artifact_id,
       run_id: runId,
       detail: expect.objectContaining({
@@ -351,14 +352,17 @@ test("recovers a failed run and closes work only after a persisted artifact acce
   expect(await prematureClose.text()).toContain("accepted_artifact_required");
 
   await page.getByLabel("Reviewer reason").fill(reviewerReason);
-  await page.getByRole("button", { name: "Accept artifact" }).click();
+  const acceptedReview = await clickAndWaitForPost(page.getByRole("button", { name: "Accept artifact" }), `${workPath}/accept`);
+  expect(acceptedReview.status(), await acceptedReview.text()).toBe(200);
+  const { acceptance } = await acceptedReview.json();
+  expect(acceptance).toMatchObject({ acceptance_id: expect.stringMatching(/^acc_/), actor_id: "browser-operator" });
+  const acceptanceId = acceptance.acceptance_id;
   await expect(closeButton).toBeVisible();
   await page.reload();
   await workItemButton.click();
   await expect(closeButton).toBeDisabled();
   const accepted = await readActivity();
-  const acceptanceId = accepted.work_item.metadata.acceptance_id;
-  expect(acceptanceId).toMatch(/^acc_/);
+  expect(accepted.work_item.metadata.acceptance_id).toBe(acceptanceId);
   expect(acceptanceId).not.toBe(rejectionId);
   expect(accepted.work_item.metadata.accepted_artifact_id).toBe(artifact.artifact_id);
   expect(accepted.activity).toContainEqual(reviewEvent("accepted", reviewerReason, acceptanceId));
