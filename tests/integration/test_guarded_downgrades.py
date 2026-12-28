@@ -133,7 +133,10 @@ async def test_downgrade_waits_for_pending_writer(
 ):
     async with migrated_engine.connect() as migration, migrated_engine.connect() as writer:
         migration_pid = await migration.scalar(text("SELECT pg_backend_pid()"))
-        await writer.exec_driver_sql(insert)
+        if revision == _RETENTION_REVISION:
+            await writer.exec_driver_sql(f"SELECT request_id FROM {table}")
+        else:
+            await writer.exec_driver_sql(insert)
         drops = []
 
         @event.listens_for(migration.sync_connection, "before_cursor_execute")
@@ -158,6 +161,13 @@ async def test_downgrade_waits_for_pending_writer(
                 text("SELECT pg_backend_pid() = ANY(pg_blocking_pids(:pid))"), {"pid": migration_pid}
             ):
                 assert not task.done(), "Downgrade finished while the writer was pending."
+            if revision == _RETENTION_REVISION:
+                # Retention reads the run before writing tombstones in the same transaction.
+                await writer.exec_driver_sql(
+                    "INSERT INTO control_plane_audit_retention_tombstones "
+                    "(audit_event_id, company_id, receipt, purged_at) VALUES ('event', 'company', '{}', now())"
+                )
+                await writer.exec_driver_sql(insert)
             if writer_commits:
                 await writer.commit()
             else:
@@ -173,6 +183,8 @@ async def test_downgrade_waits_for_pending_writer(
             assert exists is writer_commits, relation
         if writer_commits:
             assert await reader.scalar(text(f"SELECT COUNT(*) FROM {table}")) == 1
+            if revision == _RETENTION_REVISION:
+                assert await reader.scalar(text("SELECT COUNT(*) FROM control_plane_audit_retention_tombstones")) == 1
 
 
 @pytest.mark.parametrize("revision", [_BUDGET_REVISION], ids=["budget-holds"])
