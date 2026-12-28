@@ -7242,6 +7242,7 @@ def test_qa_acceptance_verdict_owns_gate_vocabulary() -> None:
     vocabulary_source = (domain_dir / "acceptance_vocabulary.py").read_text()
     use_case_source = Path("agents/qa_agent/core/acceptance_execution_use_cases.py").read_text()
     notifier_source = Path("agents/qa_agent/core/notifier.py").read_text()
+    dev_event_source = Path("agents/dev_agent/core/event_use_cases.py").read_text()
     dev_result_collector_source = Path("agents/dev_agent/core/result_collector.py").read_text()
     api_use_case_source = Path("agents/qa_agent/core/api_use_cases.py").read_text()
     repository_source = Path("agents/qa_agent/db/repository.py").read_text()
@@ -7287,15 +7288,17 @@ def test_qa_acceptance_verdict_owns_gate_vocabulary() -> None:
     assert "AcceptanceRunId(run_id)" in api_use_case_source
     assert "async def get_run(self, run_id: AcceptanceRunId)" in service_source
     assert "AcceptanceVerdict.from_summary" in notifier_source
-    assert "is_qa_acceptance_passed(summary)" in dev_result_collector_source
+    for source in (dev_event_source, dev_result_collector_source):
+        assert "from shared.core.qa_acceptance import" in source
+        assert "classify_qa_acceptance(" in source
+        assert "agents.qa_agent" not in source
+        assert 'summary.get("l0_gate")' not in source
     assert "qa_api_status_from_l0_gate(result.summary.l0_gate)" in api_use_case_source
     assert "QA_GATE_PASS" in repository_source
     assert "QA_FINDING_LEVEL_L0" in repository_source
-    assert "agents.qa_agent" not in dev_result_collector_source
     assert 'summary.get("l0_gate") == "FAIL"' not in use_case_source
     assert 'summary.get("l0_gate") == "FAIL"' not in notifier_source
     assert 'run.l0_status != "FAIL"' not in use_case_source
-    assert 'summary.get("l0_gate") == "PASS"' not in dev_result_collector_source
     assert '"PASS": "passed"' not in api_use_case_source
     assert 'QAAcceptanceRun.l0_status == "PASS"' not in repository_source
     assert 'QAAcceptanceResult.level == "L0"' not in repository_source

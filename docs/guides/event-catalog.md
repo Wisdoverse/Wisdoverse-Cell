@@ -745,7 +745,16 @@ The task stores the workflow, work package, project, IID, QA trigger ID,
 expected runtime package, and head. The GitLab head identifies the QA input.
 Dev records Forge source provenance as unverified.
 
-For `qa.acceptance-completed`, Dev locks the task by project and IID.
+Dev checks the verdict in `qa.acceptance-completed` before locking the task.
+A supplied `l0_failures` must be a nonnegative integer. Omission retains the v1 default of zero.
+A `PASS` requires zero failures. Supplied findings must have recognized levels and statuses.
+An L0 failure or an explicit blocking flag contradicts a pass. Ordinary L1 warnings remain compatible.
+Dev ignores contradictory passes without recording an outcome or consuming a retry.
+A corrected event with a new event ID can still address the current trigger.
+If QA already stored a contradictory run, supersede the waiting trigger through the existing operator workflow.
+Historical completions require separate review.
+
+For a usable verdict, Dev locks the task by project and IID.
 It applies an L0 `PASS` or `FAIL` from `qa-agent` only in `reviewing`. Dev checks
 the QA-owned run ID and the source evidence against the current attempt.
 It requires scope `runtime-python-l0`, a positive checked-file count, and

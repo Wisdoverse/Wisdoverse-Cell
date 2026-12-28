@@ -60,6 +60,39 @@ QA_API_STATUS_WARN = "warn"
 QA_API_STATUS_ERROR = "error"
 
 
+def classify_qa_acceptance(payload: Mapping[str, Any]) -> str | None:
+    """Return the QA gate if the event payload supports it."""
+    summary = payload.get("summary")
+    if not isinstance(summary, Mapping):
+        return None
+
+    gate = summary.get("l0_gate")
+    failures = summary.get("l0_failures", 0)
+    if not isinstance(gate, str) or gate not in QA_GATE_VALUES:
+        return None
+    if type(failures) is not int or failures < 0:
+        return None
+    if gate != QA_GATE_PASS:
+        return gate
+
+    findings = payload.get("findings", [])
+    if failures or not isinstance(findings, list):
+        return None
+    for finding in findings:
+        if not isinstance(finding, Mapping):
+            return None
+        level = finding.get("level", "")
+        status = finding.get("status", "")
+        if (
+            level not in QA_FINDING_LEVELS
+            or status not in QA_FINDING_STATUS_VALUES
+            or finding.get("is_blocking", False) is not False
+            or is_qa_blocking_finding(level=level, status=status)
+        ):
+            return None
+    return QA_GATE_PASS
+
+
 def qa_l0_gate_from_summary(summary: Mapping[str, Any]) -> str:
     """Extract the L0 gate value from a QA acceptance event summary."""
     return str(summary.get("l0_gate", QA_GATE_ERROR))
@@ -77,12 +110,12 @@ def is_qa_gate_failing(l0_gate: str) -> bool:
 
 def is_qa_acceptance_passed(summary: Mapping[str, Any]) -> bool:
     """Return whether a QA acceptance summary is a passed gate."""
-    return is_qa_gate_passing(qa_l0_gate_from_summary(summary))
+    return classify_qa_acceptance({"summary": summary}) == QA_GATE_PASS
 
 
 def is_qa_acceptance_failed(summary: Mapping[str, Any]) -> bool:
     """Return whether a QA acceptance summary is a failed gate."""
-    return is_qa_gate_failing(qa_l0_gate_from_summary(summary))
+    return classify_qa_acceptance({"summary": summary}) == QA_GATE_FAIL
 
 
 def qa_api_status_from_l0_gate(l0_gate: str) -> str:
@@ -134,6 +167,7 @@ __all__ = [
     "QA_L1_WARN",
     "QA_L2_INFO",
     "QA_L2_STATUS_VALUES",
+    "classify_qa_acceptance",
     "is_qa_acceptance_failed",
     "is_qa_acceptance_passed",
     "is_qa_blocking_finding",

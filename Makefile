@@ -91,6 +91,7 @@ PYTEST_PUBLIC_PATHS = \
 	shared/integrations/feishu/tests \
 	shared/integrations/wecom/tests \
 	shared/tests/integration/test_conversation_engine_integration.py::TestFullConversationLifecycle::test_microcompact_then_tool_calls \
+	shared/core/tests/test_qa_acceptance.py \
 	shared/schemas/tests/test_event_schema_version.py \
 	shared/tests/test_event_payloads.py \
 	shared/tests/test_agent_client.py \

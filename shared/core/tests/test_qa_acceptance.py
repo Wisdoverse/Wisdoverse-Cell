@@ -27,6 +27,12 @@ def test_qa_gate_helpers_classify_published_summary() -> None:
     assert qa_l0_gate_from_summary({"l0_gate": QA_GATE_PASS}) == QA_GATE_PASS
     assert qa_l0_gate_from_summary({}) == QA_GATE_ERROR
     assert is_qa_acceptance_passed({"l0_gate": QA_GATE_PASS})
+    contradictory = {"l0_gate": QA_GATE_PASS, "l0_failures": 1}
+    assert qa_l0_gate_from_summary(contradictory) == QA_GATE_PASS
+    assert not is_qa_acceptance_passed(contradictory)
+    assert not is_qa_acceptance_failed(contradictory)
+    assert not is_qa_acceptance_passed({"l0_gate": QA_GATE_PASS, "l0_failures": "0"})
+    assert is_qa_acceptance_passed({"l0_gate": QA_GATE_PASS, "l0_failures": 0, "l1_warnings": 2})
     assert not is_qa_acceptance_passed({"l0_gate": QA_GATE_FAIL})
     assert is_qa_acceptance_failed({"l0_gate": QA_GATE_FAIL})
     assert not is_qa_acceptance_failed({"l0_gate": QA_GATE_ERROR})

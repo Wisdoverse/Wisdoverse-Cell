@@ -238,15 +238,33 @@ async def test_result_collector_uses_shared_qa_gate_contract_for_retry():
 
 
 
-@pytest.mark.parametrize("summary", [{"l0_gate": "ERROR"}, {}, None])
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"summary": {"l0_gate": "ERROR"}},
+        {"summary": {}},
+        {"summary": None},
+        *[{"summary": {"l0_gate": "PASS", "l0_failures": value}} for value in (1, None, False, 0.0, "0", -1)],
+        *[
+            {"summary": {"l0_gate": "PASS"}, "findings": findings}
+            for findings in (
+                None, {}, [None], [{}],
+                [{"level": "L0", "status": "FAIL"}],
+                [{"level": "L1", "status": "WARN", "is_blocking": True}],
+            )
+        ],
+    ],
+)
 @pytest.mark.asyncio
-async def test_unavailable_qa_verdict_leaves_dev_in_review_without_rework(summary):
-    task = SimpleNamespace(id="dev-1", wp_id=123, retry_count=0)
+async def test_unavailable_qa_verdict_leaves_dev_in_review_without_rework(payload):
+    task = SimpleNamespace(id="dev-1", wp_id=123, retry_count=0, created_at=None, mr_url=None)
     repo = AsyncMock()
     notifier = AsyncMock()
-    collector = ResultCollector(repo=repo, log_repo=AsyncMock(), gitlab=AsyncMock(), notifier=notifier)
+    log_repo = AsyncMock()
+    log_repo.get_trace_id.return_value = "trace"
+    collector = ResultCollector(repo=repo, log_repo=log_repo, gitlab=AsyncMock(), notifier=notifier)
 
-    events = await collector.handle_qa_result(task, {"summary": summary})
+    events = await collector.handle_qa_result(task, payload)
 
     assert events == []
     repo.update_status.assert_not_awaited()

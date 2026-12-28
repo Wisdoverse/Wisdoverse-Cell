@@ -5,13 +5,10 @@ from __future__ import annotations
 from pydantic import ValidationError
 
 from shared.control_plane.agent_catalog import LEGACY_RUNTIME_MODULE_ID_ALIASES, get_runtime_module
-from shared.core import (
-    GitLabMergeRequestPort,
-    is_qa_acceptance_failed,
-    is_qa_acceptance_passed,
-)
+from shared.core import GitLabMergeRequestPort
 from shared.core.identifiers import DevTaskId, WorkPackageId
 from shared.core.integration_ports import GitLabMergeRequestUnavailable
+from shared.core.qa_acceptance import QA_GATE_FAIL, QA_GATE_PASS, classify_qa_acceptance
 from shared.schemas.event import Event, EventTypes
 from shared.utils.logger import get_logger
 
@@ -285,18 +282,15 @@ class ResultCollector:
     ) -> list[Event]:
         """Process QA acceptance result."""
         events: list[Event] = []
-        summary = qa_payload.get("summary", {})
+        verdict = classify_qa_acceptance(qa_payload)
         task_id = DevTaskId(str(task.id))
-        if not isinstance(summary, dict):
-            summary = {}
-        passed = is_qa_acceptance_passed(summary)
-        if not passed and not is_qa_acceptance_failed(summary):
+        if verdict not in (QA_GATE_PASS, QA_GATE_FAIL):
             logger.info("qa_verdict_unavailable", task_id=task_id)
             return events
 
         trace_id = await self._workflow_trace_id(task_id)
 
-        if passed:
+        if verdict == QA_GATE_PASS:
             await self._repo.update_status(task_id, COMPLETED)
             duration_s = 0
             if task.created_at:
