@@ -32,9 +32,16 @@ The scripted reviewer then accepted the artifact and closed the work in two writ
 The final resume made nine reads and no writes.
 PostgreSQL retained one run, one zero-cost usage record, one matching review and one completed work item.
 
-Local company and work setup took 0.799 seconds. Output and usage retrieval took 0.596 seconds.
-Execution start through acceptance took 1.393 seconds, including the scripted restart and decision.
-These intervals overlap. They exclude installation and do not estimate human review time.
+The report ran again on December 28 with the same sample and a fresh company.
+The values, review, read counts and persisted outcome matched. Timings varied on the shared host.
+
+| Local run | Company and work setup | Output and usage retrieval | Execution start through acceptance |
+|---|---:|---:|---:|
+| December 27 | 0.799 s | 0.596 s | 1.393 s |
+| December 28 | 2.782 s | 3.644 s | 8.259 s |
+
+These intervals overlap. The last includes the scripted restart and decision.
+They exclude installation and do not estimate human review time.
 
 ## Failure recovery
 
@@ -58,9 +65,10 @@ Use the `Real PostgreSQL operator browser acceptance` step in the [CI workflow](
 Use the same checkpoint for all four report invocations.
 Provide the same review reason on the third and fourth invocations.
 
-The digests below the command identify the original local runs.
-The seven inputs changed when the browser checks from #620 and #627 landed.
-Use the revision for each stage to reproduce the following source checksums.
+The table identifies the seven committed inputs. Use the commit that added this page for the fixed outcomes row.
+Find it with `git log -1 --diff-filter=A --format=%H -- docs/evidence/fixed-outcomes-2026-12-27.md`.
+The checksums below the command describe earlier local runs outside the published history.
+Their browser inputs changed across #620, #627, #639 and #643.
 
 | Stage | SHA-256 of the seven checksum lines |
 |---|---|
