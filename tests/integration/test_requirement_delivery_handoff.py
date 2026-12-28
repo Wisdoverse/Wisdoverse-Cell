@@ -1379,7 +1379,7 @@ async def _legacy_pjm(
         await database.close()
 
 
-async def _legacy_handoff(sessions, bus, pjm, *, wp_type="Feature"):
+async def _legacy_handoff(sessions, bus, pjm, *, wp_type="Feature", trace_id="tr_synthetic_pjm_delivery"):
     payload = {
         "wp_id": 902,
         "project_id": 71,
@@ -1414,7 +1414,7 @@ async def _legacy_handoff(sessions, bus, pjm, *, wp_type="Feature"):
         event_type=EventTypes.SYNC_TASK_NEEDS_DECOMPOSE,
         source_agent=source,
         payload=payload,
-        trace_id="tr_synthetic_pjm_delivery",
+        trace_id=trace_id,
     )
     await bus.publish(sent)
     received = await _next_delivery_event(bus, sent.event_type, pjm.agent_id)
@@ -1623,8 +1623,8 @@ async def _retry_with_competing_sync(sessions, bus, pjm, pm, planner, handoff, b
     return requeued
 
 
-async def _reject_legacy_proposal(sessions, bus, pjm, pm, wp_type):
-    handoff = await _legacy_handoff(sessions, bus, pjm, wp_type=wp_type)
+async def _reject_legacy_proposal(sessions, bus, pjm, pm, wp_type, *, trace_id="tr_synthetic_pjm_delivery"):
+    handoff = await _legacy_handoff(sessions, bus, pjm, wp_type=wp_type, trace_id=trace_id)
     proposal = await _pjm_proposal(pm, _PJM_REVIEW_URL)
     rejected = await pm.post(f"{_PJM_REVIEW_URL}/reject", json={
         "operator": _PJM_REVIEWER, "proposal_id": proposal["proposal_id"],
@@ -1971,10 +1971,12 @@ async def test_postgres_delayed_sync_during_reserved_retry_commit(monkeypatch, w
 @pytest.mark.parametrize("wp_type", ["Feature", "Task"])
 @pytest.mark.parametrize("lost_receipt", [False, True], ids=["no-draft", "lost-approval-reply"])
 @pytest.mark.parametrize(
-    ("subject", "reason"), [(" \t\n ", None), ("  Supply estimate  ", "Supply estimate")], ids=["blank", "padded"]
+    ("subject", "reason", "trace_id"),
+    [(" \t\n ", None, "trace"), ("  Supply estimate  ", "Supply estimate", "trace \u00a0")],
+    ids=["blank", "padded"],
 )
 async def test_postgres_pjm_recovers_published_retry_reservation(
-    monkeypatch, wp_type, lost_receipt, subject, reason
+    monkeypatch, wp_type, lost_receipt, subject, reason, trace_id
 ):
     from agents.pjm_agent.core.decomposition_recovery_workflow import requeue_reserved_retry
 
@@ -1992,13 +1994,14 @@ async def test_postgres_pjm_recovers_published_retry_reservation(
             _legacy_pjm(monkeypatch, sessions, bus, endpoint, check_task=check_task) as (pjm, decompose),
             _pjm_http(monkeypatch, pjm) as pm,
         ):
-            handoff, proposal, before = await _reject_legacy_proposal(sessions, bus, pjm, pm, wp_type)
+            handoff, proposal, before = await _reject_legacy_proposal(sessions, bus, pjm, pm, wp_type, trace_id=trace_id)
             wp_id = WorkPackageId(handoff.payload["wp_id"])
             delivery.packages[wp_id]["subject"] = subject
             retried = await pm.post(retry_url)
             assert retried.status_code == 200 and retried.json()["status"] == "retrying", retried.text
             original = await _next_delivery_event(bus, handoff.event_type, pjm.agent_id)
             assert original.payload["subject"] == subject
+            assert original.metadata.trace_id == handoff.metadata.trace_id == trace_id
             assert original.source_agent == pjm.agent_id and original.event_id != handoff.event_id
             queue_length = await bus.get_queue_length(handoff.event_type)
 
@@ -2134,6 +2137,7 @@ async def test_postgres_pjm_recovers_published_retry_reservation(
                 pending_row = await session.get(ApprovalRequestTable, fresh["control_plane_approval_id"])
                 assert pending_row is not None
                 assert pending_row.reason == (reason or f"Review the decomposition for OP WP#{wp_id}.")
+                assert pending_row.trace_id == "trace"
                 approvals = await session.scalars(select(ApprovalRequestTable))
                 assert {row.approval_id: (row.status, row.resolved_by, row.affected_resources) for row in approvals} == {
                     proposal["control_plane_approval_id"]: ("rejected", _PJM_REVIEWER, proposal["proposal_resources"]),
@@ -2143,6 +2147,11 @@ async def test_postgres_pjm_recovers_published_retry_reservation(
             assert set(rows) == {original.event_id, replacement_id}
             assert rows[original.event_id] == published
             assert rows[replacement_id]["status"] == "published"
+            rejected = await pm.post(f"{_PJM_REVIEW_URL}/reject", json={
+                "operator": _PJM_REVIEWER, "proposal_id": fresh["proposal_id"],
+            })
+            assert rejected.status_code == 200 and rejected.json()["success"] is True, rejected.text
+            assert (await _assert_no_legacy_dev(sessions, bus)).status == "rejected"
             provider_reads.assert_not_awaited()
             assert delivery.creates == []
 
