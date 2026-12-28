@@ -576,6 +576,15 @@ The marker links a receipt to a plan position. It grants no permissions.
 
 ### Upgrade the approval path
 
+Before upgrading to retry reservations, stop new retry requests.
+Drain old PJM retry events from the outbox and broker with the original consumers.
+Include unacknowledged deliveries and active handlers.
+Resolve any missing or exhausted deliveries before switching versions.
+Do not mix versions. Old consumers ignore reservations, and new consumers discard PJM retries without a matching reservation.
+Check for outstanding approvals before upgrading or rolling back PJM.
+Older consumers can leave a draft without a reservation or a separate approval without a matching plan.
+Refer these records to the project owner. Do not copy approval IDs between plans.
+
 1. Pause all Dev consumers, Coordinator dispatch, approval callbacks, PJM writers and outbox delivery.
 2. Drain requests in flight before changing versions.
 3. Inspect pending `pm.tasks-ready-for-dev` events in both outboxes and the configured broker.
@@ -619,6 +628,48 @@ Changing any of them blocks new writes under that approval.
 Restore the reviewed configuration before recovery.
 If the original configuration was wrong, keep the proposal on hold for the project owner.
 A server replacement at the same URL requires manual verification.
+
+### Recover an exhausted PJM retry
+
+Use this procedure only for a non-native `failed` or `rejected` plan without an OpenProject write.
+The retry reservation survives handler deadlines. JetStream can exhaust its delivery limit while the reservation remains.
+An empty queue cannot establish that the consumer stopped.
+
+1. Read `decompose_result.retry_event_id` from `GET /api/v1/pm/decompose/{wp_id}`.
+2. Verify the PJM publish receipt and confirm delivery exhaustion or expiry with the broker owner.
+3. Use normal dispatch for a pending outbox row. Allow a live delivery to finish.
+4. Stop new retries and drain the affected PJM publishers and workers.
+5. Reconcile outstanding Control Plane requests against the saved proposal. Preserve the audit history.
+6. Confirm the deployment, company, project, work package and original assignment.
+7. Use the original OpenProject endpoint, child type IDs and Control Plane approval settings.
+8. Run the following command once inside the owning PJM deployment.
+
+```sh
+python -m agents.pjm_agent.app.requeue_retry \
+  --wp-id "$WP_ID" --expected-event-id "$RETRY_EVENT_ID" --confirm-drained
+```
+
+The command checks the stored payload against the current consumer limits.
+If a lower limit excludes that payload, PJM preserves the reservation and refuses recovery.
+Refer the limit change to the project owner. Do not edit the stored event.
+Recovery also refuses a different configuration or a reservation without a saved scope.
+Leave older unbound reservations with the project owner for reconciliation.
+
+On success, the command stages the same payload with a new event ID in the PJM outbox.
+It prints the replacement ID after commit. A competing command with the original ID cannot replace it again.
+Read the reservation and available receipts after any refusal or uncertain result.
+Leave missing, inconsistent or unverified records with the project owner.
+
+Resume one PJM consumer and its dispatcher.
+With Control Plane approvals enabled, PJM reuses any saved retry plan and its approval request.
+Restore the matching company, destination and approval configuration if delivery cannot resume.
+If PJM finds a resolved or expired approval on replay, it preserves the earlier decision and clears the reservation.
+For a previous failure, PJM also records the closed approval ID. Ordinary intake cannot start another review.
+Reconcile that approval before requesting another retry.
+
+Verify the new proposal and linked approval before restoring normal operation.
+Check the status route even if no notification arrives. PJM can commit the proposal before sending the card.
+Require a new human review. Never release Dev manually from a retry receipt.
 
 ### Inspect an interrupted write
 

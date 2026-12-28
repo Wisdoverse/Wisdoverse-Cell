@@ -28,7 +28,11 @@ from .decomposition_ports import (
     PJMDecompositionStore,
     PJMDecompositionTransaction,
 )
-from .domain.decomposition_proposal import legacy_proposal_resources, legacy_proposal_scope
+from .domain.decomposition_proposal import (
+    legacy_delivery_trace,
+    legacy_proposal_resources,
+    legacy_proposal_scope,
+)
 from .domain.decomposition_values import DecompositionRejectionReason
 from .domain.lifecycle.decomposition_lifecycle import (
     APPROVED,
@@ -46,7 +50,7 @@ from .domain.native_delivery import (
     wbs_approval_resources,
 )
 from .domain.openproject_write import OpenProjectWritePlan
-from .legacy_decomposition_approval import legacy_approval_matches
+from .legacy_decomposition_approval import legacy_approval_matches, legacy_approval_trace_matches
 
 if TYPE_CHECKING:
     from .openproject_write_workflow import OpenProjectWriteWorkflow
@@ -361,7 +365,7 @@ class DecompositionApprovalWorkflow:
                             "user_story_count": 0,
                             "task_count": 0,
                         },
-                        trace_id=plan.get("proposal_trace_id"),
+                        trace_id=legacy_delivery_trace(plan),
                     )
                     await self._stage_event(decomposition, event)
                     events = (StagedPJMEvent(event, wp_id=wp_id),)
@@ -413,7 +417,7 @@ class DecompositionApprovalWorkflow:
         ):
             return None
         if (
-            approval.trace_id != plan.get("proposal_trace_id")
+            not legacy_approval_trace_matches(approval.trace_id, plan.get("proposal_trace_id"))
             or plan.get("proposal_lineage") != {
                 "run_id": approval.run_id,
                 "goal_id": approval.goal_id,

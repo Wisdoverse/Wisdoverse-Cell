@@ -402,11 +402,22 @@ The [upgrade procedure](../runbooks/product-governance.md#upgrade-the-approval-p
 
 `pm.decompose-completed` reports the current state of a decomposition.
 The `status` field can be `pending`, `approved`, `rejected`, `failed` or `write_failed`.
-A Feature generation failure emits `failed` with zero counts after PJM saves the failure.
+A first Feature generation failure emits `failed` with zero counts after PJM saves the failure.
 Only a human decision can produce `rejected`. A Task detail check failure records the error without a completion event.
 PJM stores `writing` internally while it writes approved work to OpenProject.
-Replay of `sync.task-needs-decompose` preserves `pending`, `writing`, `approved` and `write_failed` records.
-Only a pre-write failure or rejection permits a new decomposition request.
+Ordinary `sync.task-needs-decompose` delivery can replace only an unreserved pre-write failure without a closed retry approval.
+PJM checks the failure again under lock before removing it.
+A rejection requires an explicit retry. PJM reserves the new event ID and retains the old decision.
+Ordinary deliveries see the reservation until the replacement commits.
+Only the matching PJM delivery can replace that record with a new proposal.
+PJM includes the company in retry events even when the work has no requirement lineage.
+Both delivery and operator recovery check the reserved company, destination, child types and approval requirement.
+With Control Plane approvals enabled, PJM commits a private plan and approval request before submitting that request.
+The Control Plane reuses the saved approval ID only when the original request matches.
+Redelivery after a lost reply uses the same plan, handoff and approval ID.
+Operator requeue changes the broker event ID. The saved plan retains its original handoff ID.
+A terminal planning failure clears its reservation without a completion event.
+For a failed Feature retry, PJM attempts one sanitized notification after clearing the reservation.
 The [PJM retry API](api-reference.md#review-a-pjm-proposal) resumes a saved non-native write without another decomposition request.
 
 The native Requirement Manager handoff adds an optional `native_intake`
@@ -645,7 +656,7 @@ Per-event domain idempotency keys (target contract):
 | `requirement.rejected` | `requirement_id` | Same as above |
 | `requirement.updated` | `requirement_id` + `change_set_hash` | Skip if hash already recorded |
 | `sync.completed` | `sync_run_id` | Skip if a sync row exists with that id |
-| `sync.task-needs-decompose` | `wp_id` | PJM skips already-active decomposition records; RM handoff additionally persists one immutable mapping per requirement and company/project/wp |
+| `sync.task-needs-decompose` | `wp_id` and reserved PJM `event_id` for retries | PJM preserves active decisions. Requirement Manager keeps one mapping per requirement and company/project/wp. |
 | `pm.decompose-completed` | `wp_id` | Aggregate `Decomposition.transition_to(...)` rejects illegal moves |
 | `pm.decomposition-failed` | `wp_id` | Same |
 | `pm.tasks-ready-for-dev` | Child OpenProject ID (`tasks[].id`) | Dev creates one task per child. A native replay must also match the stored binding and input. |

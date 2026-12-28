@@ -447,7 +447,9 @@ class AgentRuntime:
                     async for event in events:
                         result_events = None
                         try:
-                            async with asyncio.timeout(settings.event_handler_timeout_seconds):
+                            async with asyncio.timeout(
+                                settings.event_handler_timeout_seconds
+                            ) as deadline:
                                 result_events = await self._agent.handle_event(event)
                         except TimeoutError:
                             EVENT_PROCESSING_ERRORS.labels(
@@ -461,6 +463,8 @@ class AgentRuntime:
                                 event_id=event.event_id,
                                 timeout_seconds=settings.event_handler_timeout_seconds,
                             )
+                            if deadline.expired() and self._raw_agent.retry_event_on_timeout(event):
+                                raise
                             if not await self._publish_to_dlq(
                                 event, "TimeoutError: handler exceeded deadline"
                             ):

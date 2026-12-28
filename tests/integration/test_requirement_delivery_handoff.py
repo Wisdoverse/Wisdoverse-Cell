@@ -10,6 +10,7 @@ import re
 import socket
 from collections.abc import AsyncIterator
 from contextlib import aclosing, asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from importlib import import_module
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
@@ -26,13 +27,18 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from agents.pjm_agent.api import pm as pjm_api
+from agents.pjm_agent.core import decomposition_request_workflow
 from agents.pjm_agent.core.config import PJMCoreConfig
+from agents.pjm_agent.core.decompose import DecomposeError
 from agents.pjm_agent.core.decomposition_orchestrator import DecompositionOrchestrator
 from agents.pjm_agent.core.decomposition_recovery_workflow import DecompositionRecoveryWorkflow
 from agents.pjm_agent.core.domain.lifecycle.decomposition_lifecycle import FAILED, WRITE_FAILED
 from agents.pjm_agent.core.op_writer import OPWriterService
 from agents.pjm_agent.db.database import DatabaseManager as PJMDatabase
-from agents.pjm_agent.db.decomposition_store import SqlAlchemyPJMDecompositionStore
+from agents.pjm_agent.db.decomposition_store import (
+    SqlAlchemyPJMDecompositionStore,
+    _SqlAlchemyPJMDecompositionTransaction,
+)
 from agents.pjm_agent.db.outbox_store import SqlAlchemyPJMEventOutboxStore
 from agents.pjm_agent.models.base import Base as PJMBase
 from agents.pjm_agent.models.pm import DecompositionRecord, PJMEventOutbox
@@ -79,18 +85,27 @@ from shared.capabilities.sync.service.agent import SyncModule
 from shared.config import settings
 from shared.control_plane.api import create_control_plane_router
 from shared.control_plane.approval_gate import ApprovalGateService
-from shared.control_plane.models import AgentRole, CompanyContext, Goal, WorkItem, WorkItemStatus
+from shared.control_plane.models import (
+    AgentRole,
+    ApprovalRequest,
+    CompanyContext,
+    Goal,
+    WorkItem,
+    WorkItemStatus,
+)
 from shared.control_plane.store_factory import ControlPlaneStores
 from shared.control_plane.tables import ApprovalRequestTable, control_plane_metadata
 from shared.core.identifiers import OpenProjectProjectId, WorkPackageId
 from shared.infra.agent_client import PMAgentClient
 from shared.infra.event_bus import EventBus
+from shared.infra.input_validator import InputValidator
 from shared.infra.native_executor_store import SqlAlchemyNativeExecutorLedger
 from shared.integrations.feishu import bitable as feishu_bitable
 from shared.integrations.feishu.client import FeishuClient
 from shared.integrations.openproject.client import OpenProjectClient
 from shared.middleware import RateLimitMiddleware
 from shared.middleware.internal_auth import verify_internal_key
+from shared.schemas.agent import RetryableEventError
 from shared.schemas.event import Event, EventTypes, event_from_outbox_row
 from shared.schemas.event_payloads import PMTasksReadyForDevPayload
 
@@ -1153,6 +1168,9 @@ def _pjm_orchestrator(pjm, op, decompose, bus, company_id, *, check_task=None):
             enforced=True,
         ),
         config=PJMCoreConfig(company_id=company_id),
+        validate_retry_payload=InputValidator(
+            max_payload_bytes=settings.max_payload_size_bytes,
+        ).validate,
     )
 
 
@@ -1329,11 +1347,13 @@ _PJM_PARENT = {
 
 
 @asynccontextmanager
-async def _legacy_pjm(monkeypatch, sessions, bus, provider_url, *, check_task=None):
+async def _legacy_pjm(
+    monkeypatch, sessions, bus, provider_url, *, check_task=None, company_id=_PJM_COMPANY,
+):
     monkeypatch.setattr(settings, "app_env", "test")
     monkeypatch.setattr(settings, "internal_service_key", "synthetic-pjm-internal-key")
     monkeypatch.setattr(settings, "pm_api_key", "synthetic-pjm-key")
-    monkeypatch.setattr(settings, "control_plane_company_id", _PJM_COMPANY)
+    monkeypatch.setattr(settings, "control_plane_company_id", company_id)
     database = PJMDatabase(DATABASE_URL)
     monkeypatch.setattr(database, "async_session", sessions)
     pjm = PMAgent(db=database, bus=bus)
@@ -1350,7 +1370,7 @@ async def _legacy_pjm(monkeypatch, sessions, bus, provider_url, *, check_task=No
         }],
     }))
     pjm._decomposition_orchestrator = _pjm_orchestrator(
-        pjm, op, decompose, bus, _PJM_COMPANY, check_task=check_task,
+        pjm, op, decompose, bus, company_id, check_task=check_task,
     )
     try:
         yield pjm, decompose
@@ -1359,7 +1379,7 @@ async def _legacy_pjm(monkeypatch, sessions, bus, provider_url, *, check_task=No
         await database.close()
 
 
-async def _legacy_handoff(sessions, bus, pjm, *, wp_type="Feature"):
+async def _legacy_handoff(sessions, bus, pjm, *, wp_type="Feature", trace_id="tr_synthetic_pjm_delivery"):
     payload = {
         "wp_id": 902,
         "project_id": 71,
@@ -1394,7 +1414,7 @@ async def _legacy_handoff(sessions, bus, pjm, *, wp_type="Feature"):
         event_type=EventTypes.SYNC_TASK_NEEDS_DECOMPOSE,
         source_agent=source,
         payload=payload,
-        trace_id="tr_synthetic_pjm_delivery",
+        trace_id=trace_id,
     )
     await bus.publish(sent)
     received = await _next_delivery_event(bus, sent.event_type, pjm.agent_id)
@@ -1413,6 +1433,17 @@ async def _assert_no_legacy_dev(sessions, bus):
     return record
 
 
+def _task_refinement_check():
+    return AsyncMock(return_value=TaskCheckResult(
+        detailed=False,
+        reason="Split this task into bounded changes.",
+        subtasks=[
+            {"subject": "Implement the change", "estimated_hours": 3},
+            {"subject": "Verify the change", "estimated_hours": 1},
+        ],
+    ))
+
+
 @pytest.mark.parametrize("decision", ["approve", "reject", "control-plane-reject"])
 async def test_legacy_pjm_task_refinement_http_approval(monkeypatch, decision):
     provider = FastAPI()
@@ -1424,14 +1455,7 @@ async def test_legacy_pjm_task_refinement_http_approval(monkeypatch, decision):
         await asyncio.wait_for(release_create.wait(), 10)
 
     delivery = _OpenProjectDelivery(provider, _PJM_PARENT, before_create=before_create)
-    check_task = AsyncMock(return_value=TaskCheckResult(
-        detailed=False,
-        reason="Split this task into bounded changes.",
-        subtasks=[
-            {"subject": "Implement the change", "estimated_hours": 3},
-            {"subject": "Verify the change", "estimated_hours": 1},
-        ],
-    ))
+    check_task = _task_refinement_check()
     async with (
         _database(single_connection=True) as (sessions, _),
         _delivery_bus() as bus,
@@ -1522,6 +1546,711 @@ async def test_legacy_pjm_task_refinement_http_approval(monkeypatch, decision):
                 assert (approval.status, approval.resolved_by) == ("rejected", _PJM_REVIEWER)
         decompose.assert_not_awaited()
         check_task.assert_awaited_once()
+
+
+def _earlier_sync(handoff):
+    return Event.create(
+        event_type=handoff.event_type,
+        source_agent="sync-module",
+        payload={
+            "wp_id": handoff.payload["wp_id"],
+            "project_id": handoff.payload["project_id"],
+            "subject": "Earlier Sync snapshot",
+            "wp_type": handoff.payload["wp_type"],
+            "assignee_id": 67,
+        },
+        trace_id="tr_earlier_sync",
+    )
+
+
+def _retry_scope(pjm):
+    return {
+        "company_id": _PJM_COMPANY,
+        "write_target": pjm._decomposition_orchestrator._op_writer.write_target,
+        "requires_approval": True,
+    }
+
+
+async def _retry_with_competing_sync(sessions, bus, pjm, pm, planner, handoff, before, queue_length):
+    retry_url = f"{_PJM_REVIEW_URL}/retry"
+    wp_type = handoff.payload["wp_type"]
+    delayed = _earlier_sync(handoff)
+    retried = await pm.post(retry_url)
+    assert retried.status_code == 200 and retried.json()["status"] == "retrying", retried.text
+    assert await bus.get_queue_length(handoff.event_type) == queue_length + 1
+    requeued = await _next_delivery_event(bus, handoff.event_type, pjm.agent_id)
+    assert requeued.source_agent == pjm.agent_id
+    assert requeued.event_id != handoff.event_id
+    assert requeued.payload["wp_type"] == wp_type
+    assert requeued.payload["description"] == ""
+
+    repeated = await pm.post(retry_url)
+    assert repeated.status_code == 400, repeated.text
+    assert await bus.get_queue_length(handoff.event_type) == queue_length + 1
+    async with sessions() as session:
+        (staged_retry,) = await session.scalars(select(PJMEventOutbox).where(
+            PJMEventOutbox.event_type == handoff.event_type,
+        ))
+    assert staged_retry.event_id == requeued.event_id
+
+    assert await bus.publish(delayed)
+    received = await _next_delivery_event(bus, delayed.event_type, pjm.agent_id)
+    assert received == delayed
+    assert await pjm.handle_event(received) == []
+    retained = await _assert_no_legacy_dev(sessions, bus)
+    assert (retained.id, retained.status, retained.approved_by, retained.assignee_id) == (
+        before.id, "rejected", _PJM_REVIEWER, handoff.payload["assignee_id"],
+    )
+    assert retained.decompose_result == {
+        **before.decompose_result, "retry_event_id": requeued.event_id, "retry_scope": _retry_scope(pjm),
+    }
+
+    planner.assert_not_awaited()
+
+    async def generate_plan(**_):
+        assert planner.await_count == 1
+        competing = delayed.model_copy(update={"event_id": "evt_synthetic_pjm_competing_sync"})
+        assert await pjm.handle_event(competing) == []
+        during = await _assert_no_legacy_dev(sessions, bus)
+        assert (during.id, during.status, during.assignee_id) == (
+            before.id, "rejected", before.assignee_id,
+        )
+        assert during.decompose_result["retry_event_id"] == requeued.event_id
+        return planner.return_value
+
+    planner.side_effect = generate_plan
+    await pjm.handle_event(requeued)
+    return requeued
+
+
+async def _reject_legacy_proposal(sessions, bus, pjm, pm, wp_type, *, trace_id="tr_synthetic_pjm_delivery"):
+    handoff = await _legacy_handoff(sessions, bus, pjm, wp_type=wp_type, trace_id=trace_id)
+    proposal = await _pjm_proposal(pm, _PJM_REVIEW_URL)
+    rejected = await pm.post(f"{_PJM_REVIEW_URL}/reject", json={
+        "operator": _PJM_REVIEWER, "proposal_id": proposal["proposal_id"],
+    })
+    assert rejected.status_code == 200 and rejected.json()["success"] is True, rejected.text
+    before = await _assert_no_legacy_dev(sessions, bus)
+    assert (before.status, before.approved_by) == ("rejected", _PJM_REVIEWER)
+    return handoff, proposal, before
+
+
+def _legacy_delivery(provider, wp_type, **kwargs):
+    return _OpenProjectDelivery(provider, {
+        **_PJM_PARENT,
+        "_links": {**_PJM_PARENT["_links"], "type": {"title": wp_type}},
+    }, **kwargs)
+
+
+@pytest.mark.parametrize("wp_type", ["Feature", "Task"])
+async def test_legacy_handoff_replay_preserves_operator_rejection(monkeypatch, wp_type):
+    monkeypatch.setattr(settings, "max_payload_size_bytes", 2048)
+    provider = FastAPI()
+    delivery = _legacy_delivery(provider, wp_type)
+    check_task = _task_refinement_check()
+    async with (
+        _database(single_connection=True) as (sessions, _),
+        _delivery_bus() as bus,
+        _listen(provider) as endpoint,
+    ):
+        async with (
+            _legacy_pjm(monkeypatch, sessions, bus, endpoint, check_task=check_task) as (pjm, _),
+            _pjm_http(monkeypatch, pjm) as pm,
+        ):
+            handoff, proposal, before = await _reject_legacy_proposal(sessions, bus, pjm, pm, wp_type)
+
+        check_task.reset_mock()
+        redelivery = handoff.model_copy(update={
+            "metadata": handoff.metadata.model_copy(update={
+                "retry_count": handoff.metadata.retry_count + 1,
+            }),
+        })
+        fresh = handoff.model_copy(update={"event_id": "evt_synthetic_pjm_new_handoff"})
+        assert fresh.event_id != handoff.event_id
+        async with (
+            _legacy_pjm(monkeypatch, sessions, bus, endpoint, check_task=check_task) as (pjm, decompose),
+            _pjm_http(monkeypatch, pjm) as pm,
+        ):
+            for replay in (handoff, redelivery, fresh):
+                assert await bus.publish(replay)
+                received = await _next_delivery_event(bus, replay.event_type, pjm.agent_id)
+                assert received == replay
+                emitted = await pjm.handle_event(received)
+                after = await _assert_no_legacy_dev(sessions, bus)
+                assert (after.id, after.status, after.approved_by, after.decompose_result) == (
+                    before.id, before.status, before.approved_by, before.decompose_result,
+                )
+                assert all(event.event_type != EventTypes.PM_TASKS_READY_FOR_DEV for event in emitted)
+                async with sessions() as session:
+                    (approval,) = await session.scalars(select(ApprovalRequestTable))
+                assert approval.approval_id == proposal["control_plane_approval_id"]
+                assert (approval.status, approval.resolved_by) == ("rejected", _PJM_REVIEWER)
+
+            decompose.assert_not_awaited()
+            check_task.assert_not_awaited()
+            assert delivery.creates == []
+
+            retry_url = f"{_PJM_REVIEW_URL}/retry"
+            queue_length = await bus.get_queue_length(handoff.event_type)
+            outbox_ids = select(PJMEventOutbox.event_id)
+            async with sessions() as session:
+                original_outbox_ids = set(await session.scalars(outbox_ids))
+            for description in (False, "Synthetic work package scope. " * 128):
+                with monkeypatch.context() as invalid:
+                    invalid.setitem(delivery.packages[902]["description"], "raw", description)
+                    refused = await pm.post(retry_url)
+                assert refused.status_code == 400, refused.text
+                assert await bus.get_queue_length(handoff.event_type) == queue_length
+                current = await _assert_no_legacy_dev(sessions, bus)
+                for field in DecompositionRecord.__table__.columns.keys():
+                    assert getattr(current, field) == getattr(before, field), field
+                async with sessions() as session:
+                    assert set(await session.scalars(outbox_ids)) == original_outbox_ids
+
+            planner = decompose if wp_type == "Feature" else check_task
+            requeued = await _retry_with_competing_sync(
+                sessions, bus, pjm, pm, planner, handoff, before, queue_length,
+            )
+            assert requeued.event_id != fresh.event_id
+            new_proposal = await _pjm_proposal(pm, _PJM_REVIEW_URL)
+            assert new_proposal["proposal_id"] != proposal["proposal_id"]
+            pending = await _assert_no_legacy_dev(sessions, bus)
+            assert pending.status == "pending"
+            assert pending.assignee_id == before.assignee_id == handoff.payload["assignee_id"]
+            expected_context = {}
+            if wp_type == "Feature":
+                expected_context = {
+                    field: handoff.payload[field]
+                    for field in ("company_id", "requirement_id", "requirement_hash", "goal_id", "work_item_id")
+                }
+                expected_context.update(
+                    handoff_event_id=requeued.event_id, trace_id=handoff.metadata.trace_id,
+                )
+            assert pending.decompose_result.get("delivery_context", {}) == expected_context
+            assert "retry_event_id" not in pending.decompose_result
+
+            assert await pjm.handle_event(requeued) == []
+            planner.assert_awaited_once()
+            after = await _assert_no_legacy_dev(sessions, bus)
+            assert (after.id, after.status, after.assignee_id, after.decompose_result) == (
+                pending.id, pending.status, pending.assignee_id, pending.decompose_result,
+            )
+            async with sessions() as session:
+                approvals = await session.scalars(select(ApprovalRequestTable))
+                assert {row.approval_id: row.status for row in approvals} == {
+                    approval.approval_id: "rejected",
+                    new_proposal["control_plane_approval_id"]: "pending",
+                }
+            assert await bus.get_queue_length(EventTypes.PM_DECOMPOSITION_FAILED) == 0
+            assert delivery.creates == []
+
+
+@pytest.mark.parametrize(("provider_type", "outcome"), [
+    pytest.param("Feature", "decompose-error", id="feature-decompose-error"),
+    pytest.param("Task", "decompose-error", id="task-decompose-error"),
+    pytest.param("Task", "detailed", id="task-already-detailed"),
+    pytest.param("Feature", "database-error", id="replacement-database-error"),
+    pytest.param("Story", "database-error", id="renamed-type-replacement-database-error"),
+    pytest.param("Task", "database-error", id="task-replacement-database-error"),
+])
+async def test_postgres_pjm_manual_retry_preserves_rejection(monkeypatch, provider_type, outcome):
+    provider = FastAPI()
+    delivery = _legacy_delivery(provider, provider_type)
+    wp_type = "Task" if provider_type == "Task" else "Feature"
+    check_task = _task_refinement_check()
+    async with (
+        _database(single_connection=True) as (sessions, _),
+        _delivery_bus() as bus,
+        _listen(provider) as endpoint,
+        _legacy_pjm(monkeypatch, sessions, bus, endpoint, check_task=check_task) as (pjm, decompose),
+        _pjm_http(monkeypatch, pjm) as pm,
+    ):
+        handoff, proposal, before = await _reject_legacy_proposal(sessions, bus, pjm, pm, wp_type)
+        assert "retry_event_id" not in before.decompose_result
+
+        retry_url = f"{_PJM_REVIEW_URL}/retry"
+        retried = await pm.post(retry_url)
+        assert retried.status_code == 200 and retried.json()["status"] == "retrying", retried.text
+        requeued = await _next_delivery_event(bus, handoff.event_type, pjm.agent_id)
+        assert requeued.source_agent == pjm.agent_id
+        assert requeued.event_id != handoff.event_id
+        planner = decompose if wp_type == "Feature" else check_task
+        planner.reset_mock()
+
+        expected_result = before.decompose_result
+        if outcome == "database-error":
+            async with sessions.begin() as session:
+                await session.execute(text(
+                    "ALTER TABLE pjm_agent_decomposition_records "
+                    "ADD CONSTRAINT synthetic_retry_replacement CHECK (status <> 'pending')"
+                ))
+            with pytest.raises(RetryableEventError):
+                await pjm.handle_event(requeued)
+            expected_result = {
+                **expected_result, "retry_event_id": requeued.event_id, "retry_scope": _retry_scope(pjm),
+            }
+        else:
+            with monkeypatch.context() as planning:
+                if outcome == "decompose-error":
+                    planning.setattr(planner, "side_effect", DecomposeError("Synthetic planning failure"))
+                else:
+                    planning.setattr(planner, "return_value", TaskCheckResult(
+                        detailed=True, reason="The task is ready for implementation.",
+                    ))
+                emitted = await pjm.handle_event(requeued)
+            assert all(
+                event.event_type != EventTypes.PM_TASKS_READY_FOR_DEV
+                and event.payload.get("status") != "pending"
+                for event in emitted
+            )
+            planner.assert_awaited_once()
+        retained = await _assert_no_legacy_dev(sessions, bus)
+        retained_result = dict(retained.decompose_result)
+        if outcome == "database-error":
+            retained_result.pop("retry_proposal", None)
+        assert retained_result == expected_result
+        for field in DecompositionRecord.__table__.columns.keys():
+            if field not in {"decompose_result", "updated_at"}:
+                assert getattr(retained, field) == getattr(before, field), field
+        assert delivery.creates == []
+
+        prior_pending_id = None
+        if outcome == "database-error":
+            review = await pm.get(_PJM_REVIEW_URL)
+            assert review.status_code == 200 and review.json()["status"] == "rejected", review.text
+            assert {
+                key: value for key, value in review.json()["decompose_result"].items()
+                if key != "retry_event_id"
+            } == before.decompose_result
+            async with sessions.begin() as session:
+                pending_ids = await session.scalars(select(ApprovalRequestTable.approval_id).where(
+                    ApprovalRequestTable.status == "pending",
+                ))
+                prior_pending_id = pending_ids.one_or_none()
+                await session.execute(text(
+                    "ALTER TABLE pjm_agent_decomposition_records "
+                    "DROP CONSTRAINT synthetic_retry_replacement"
+                ))
+            assert await bus.publish(requeued)
+            resumed = await _next_delivery_event(bus, handoff.event_type, pjm.agent_id)
+            assert resumed == requeued
+        else:
+            assert await bus.publish(requeued)
+            replay = await _next_delivery_event(bus, handoff.event_type, pjm.agent_id)
+            assert replay == requeued
+            assert await pjm.handle_event(replay) == []
+            planner.assert_awaited_once()
+            if wp_type == "Feature" and outcome == "decompose-error":
+                pjm._decomposition_orchestrator._push.send_decompose_failure.assert_awaited_once_with(
+                    wp_id=902,
+                    subject="",
+                    error_message=(
+                        "Decomposition could not generate a plan. Check the decomposition service."
+                    ),
+                )
+            unchanged = await _assert_no_legacy_dev(sessions, bus)
+            for field in DecompositionRecord.__table__.columns.keys():
+                assert getattr(unchanged, field) == getattr(retained, field), field
+            async with sessions() as session:
+                (approval,) = await session.scalars(select(ApprovalRequestTable))
+            assert approval.approval_id == proposal["control_plane_approval_id"]
+            assert (approval.status, approval.resolved_by) == ("rejected", _PJM_REVIEWER)
+            assert delivery.creates == []
+
+            retried = await pm.post(retry_url)
+            assert retried.status_code == 200 and retried.json()["status"] == "retrying", retried.text
+            resumed = await _next_delivery_event(bus, handoff.event_type, pjm.agent_id)
+            assert resumed.event_id not in {handoff.event_id, requeued.event_id}
+
+        emitted = await pjm.handle_event(resumed)
+        assert all(event.event_type != EventTypes.PM_TASKS_READY_FOR_DEV for event in emitted)
+        if outcome != "database-error":
+            assert planner.await_count == 2
+        fresh = await _pjm_proposal(pm, _PJM_REVIEW_URL)
+        assert fresh["proposal_id"] != proposal["proposal_id"]
+        pending = await _assert_no_legacy_dev(sessions, bus)
+        assert pending.status == "pending"
+        assert pending.decompose_result.keys().isdisjoint({"retry_event_id", "retry_proposal", "retry_scope"})
+        approval_id = pending.decompose_result["control_plane_approval_id"]
+        assert approval_id != proposal["control_plane_approval_id"]
+        assert fresh["control_plane_approval_id"] == approval_id
+        async with sessions() as session:
+            approvals = await session.scalars(select(ApprovalRequestTable))
+            assert {
+                row.approval_id: (row.status, row.resolved_by, row.affected_resources)
+                for row in approvals
+            } == {
+                proposal["control_plane_approval_id"]: (
+                    "rejected", _PJM_REVIEWER, proposal["proposal_resources"],
+                ),
+                approval_id: ("pending", None, pending.decompose_result["proposal_resources"]),
+            }
+        if prior_pending_id is not None:
+            assert approval_id == prior_pending_id
+            planner.assert_awaited_once()
+        assert delivery.creates == []
+
+
+@pytest.mark.parametrize("wp_type", ["Feature", "Task"])
+async def test_postgres_delayed_sync_during_reserved_retry_commit(monkeypatch, wp_type):
+    provider = FastAPI()
+    delivery = _legacy_delivery(provider, wp_type)
+    check_task = _task_refinement_check()
+    async with (
+        _database() as (sessions, _),
+        _delivery_bus() as bus,
+        _listen(provider) as endpoint,
+        _legacy_pjm(monkeypatch, sessions, bus, endpoint, check_task=check_task) as (pjm, decompose),
+        _pjm_http(monkeypatch, pjm) as pm,
+    ):
+        handoff, rejected, before = await _reject_legacy_proposal(sessions, bus, pjm, pm, wp_type)
+        retry = await pm.post(f"{_PJM_REVIEW_URL}/retry")
+        assert retry.status_code == 200 and retry.json()["status"] == "retrying", retry.text
+        requeued = await _next_delivery_event(bus, handoff.event_type, pjm.agent_id)
+        assert requeued.source_agent == pjm.agent_id
+        delayed = _earlier_sync(handoff)
+        planner = decompose if wp_type == "Feature" else check_task
+        planner.reset_mock()
+
+        commit = _SqlAlchemyPJMDecompositionTransaction.commit
+        paused = asyncio.get_running_loop().create_future()
+        release = asyncio.Event()
+
+        async def pause_replacement_commit(tx):
+            if not paused.done():
+                pending = await tx._session.scalar(select(DecompositionRecord).where(
+                    DecompositionRecord.wp_id == handoff.payload["wp_id"],
+                ))
+                if pending.status == "rejected" and "retry_proposal" in pending.decompose_result:
+                    return await commit(tx)
+                assert pending.status == "pending"
+                assert pending.decompose_result["proposal_id"] != rejected["proposal_id"]
+                paused.set_result(await tx._session.scalar(text("SELECT pg_backend_pid()")))
+                await release.wait()
+            await commit(tx)
+
+        monkeypatch.setattr(_SqlAlchemyPJMDecompositionTransaction, "commit", pause_replacement_commit)
+        async with asyncio.timeout(30), asyncio.TaskGroup() as handlers:
+            replacing = handlers.create_task(pjm.handle_event(requeued))
+            try:
+                locker_pid = await paused
+                stale = handlers.create_task(pjm.handle_event(delayed))
+                async with sessions() as observer:
+                    while not stale.done():
+                        blocked = await observer.scalar(text(
+                            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity "
+                            "WHERE :locker_pid = ANY(pg_blocking_pids(pid)) "
+                            "AND query ILIKE '%pjm_agent_decomposition_records%FOR UPDATE%')"
+                        ), {"locker_pid": locker_pid})
+                        if blocked:
+                            break
+                        await observer.rollback()
+                        await asyncio.sleep(0.01)
+            finally:
+                release.set()
+
+        planner.assert_awaited_once()
+        assert stale.result() == []
+        (completed,) = replacing.result()
+        assert completed.event_type == EventTypes.PM_DECOMPOSE_COMPLETED
+        assert completed.payload["status"] == "pending"
+        pending = await _assert_no_legacy_dev(sessions, bus)
+        assert pending.status == "pending"
+        assert pending.assignee_id == before.assignee_id == handoff.payload["assignee_id"]
+        assert "retry_event_id" not in pending.decompose_result
+        async with sessions() as session:
+            approvals = await session.scalars(select(ApprovalRequestTable))
+            assert {row.approval_id: row.status for row in approvals} == {
+                rejected["control_plane_approval_id"]: "rejected",
+                pending.decompose_result["control_plane_approval_id"]: "pending",
+            }
+        assert await bus.get_queue_length(EventTypes.PM_DECOMPOSITION_FAILED) == 0
+        assert delivery.creates == []
+
+
+@pytest.mark.parametrize("wp_type", ["Feature", "Task"])
+@pytest.mark.parametrize("lost_receipt", [False, True], ids=["no-draft", "lost-approval-reply"])
+@pytest.mark.parametrize(
+    ("subject", "reason", "trace_id"),
+    [(" \t\n ", None, "trace"), ("  Supply estimate  ", "Supply estimate", "trace \u00a0")],
+    ids=["blank", "padded"],
+)
+async def test_postgres_pjm_recovers_published_retry_reservation(
+    monkeypatch, wp_type, lost_receipt, subject, reason, trace_id
+):
+    from agents.pjm_agent.core.decomposition_recovery_workflow import requeue_reserved_retry
+
+    provider = FastAPI()
+    provider_reads = AsyncMock()
+    delivery = _legacy_delivery(provider, wp_type, check_session=provider_reads)
+    check_task = _task_refinement_check()
+    retry_url = f"{_PJM_REVIEW_URL}/retry"
+    async with (
+        _database() as (sessions, _),
+        _delivery_bus() as bus,
+        _listen(provider) as endpoint,
+    ):
+        async with (
+            _legacy_pjm(monkeypatch, sessions, bus, endpoint, check_task=check_task) as (pjm, decompose),
+            _pjm_http(monkeypatch, pjm) as pm,
+        ):
+            handoff, proposal, before = await _reject_legacy_proposal(sessions, bus, pjm, pm, wp_type, trace_id=trace_id)
+            wp_id = WorkPackageId(handoff.payload["wp_id"])
+            delivery.packages[wp_id]["subject"] = subject
+            retried = await pm.post(retry_url)
+            assert retried.status_code == 200 and retried.json()["status"] == "retrying", retried.text
+            original = await _next_delivery_event(bus, handoff.event_type, pjm.agent_id)
+            assert original.payload["subject"] == subject
+            assert original.metadata.trace_id == handoff.metadata.trace_id == trace_id
+            assert original.source_agent == pjm.agent_id and original.event_id != handoff.event_id
+            queue_length = await bus.get_queue_length(handoff.event_type)
+
+            async def retry_rows():
+                query = select(PJMEventOutbox.__table__).where(PJMEventOutbox.event_type == handoff.event_type)
+                async with sessions() as session:
+                    return {row["event_id"]: row for row in (await session.execute(query)).mappings()}
+
+            (published,) = (await retry_rows()).values()
+            assert published["event_id"] == original.event_id and published["status"] == "published"
+            provider_reads.reset_mock()
+            assert (await pm.post(retry_url)).status_code == 400
+            expected_reserved = {
+                **before.decompose_result, "retry_event_id": original.event_id, "retry_scope": _retry_scope(pjm),
+            }
+            if lost_receipt:
+                planner = decompose if wp_type == "Feature" else check_task
+                planner.reset_mock()
+                request_approval = ApprovalGateService.request_approval_once
+
+                async def lose_receipt(gate, request):
+                    await request_approval(gate, request)
+                    raise RetryableEventError("Synthetic lost approval reply")
+
+                with monkeypatch.context() as fault, pytest.raises(
+                    RetryableEventError, match="Synthetic lost approval reply",
+                ):
+                    fault.setattr(ApprovalGateService, "request_approval_once", lose_receipt)
+                    await pjm.handle_event(original)
+                planner.assert_awaited_once()
+                review = await pm.get(_PJM_REVIEW_URL)
+                assert review.status_code == 200 and review.json()["status"] == "rejected", review.text
+                assert review.json()["decompose_result"] == {
+                    **before.decompose_result, "retry_event_id": original.event_id,
+                }
+                draft = (await _assert_no_legacy_dev(sessions, bus)).decompose_result["retry_proposal"]
+                expected_reserved["retry_proposal"] = draft
+                if wp_type == "Feature":
+                    assert draft["plan"]["delivery_context"] == {
+                        **proposal["delivery_context"], "handoff_event_id": original.event_id,
+                    }
+                async with sessions() as session:
+                    (prior_approval,) = await session.scalars(select(ApprovalRequestTable).where(
+                        ApprovalRequestTable.status == "pending",
+                    ))
+                assert prior_approval.approval_id == draft["approval"]["approval_id"]
+                assert prior_approval.affected_resources == draft["plan"]["proposal_resources"]
+
+            async def recover(expected_event_id, company_id=_PJM_COMPANY):
+                return await requeue_reserved_retry(
+                    pjm._decomposition_store, wp_id=wp_id, expected_event_id=expected_event_id, company_id=company_id,
+                    write_target=_retry_scope(pjm)["write_target"], requires_approval=True,
+                    validate_retry_payload=InputValidator(
+                        max_payload_bytes=settings.max_payload_size_bytes,
+                    ).validate,
+                )
+
+            assert await recover(handoff.event_id) is None
+            if wp_type == "Feature":
+                assert await recover(original.event_id, "cmp_other") is None
+
+            async with sessions.begin() as session:
+                await session.execute(text(
+                    "ALTER TABLE pjm_agent_event_outbox ADD CONSTRAINT refuse_pending CHECK (status <> 'pending')"
+                ))
+            with pytest.raises(DBAPIError):
+                await recover(original.event_id)
+            async with sessions.begin() as session:
+                await session.execute(text("ALTER TABLE pjm_agent_event_outbox DROP CONSTRAINT refuse_pending"))
+            reserved = await _assert_no_legacy_dev(sessions, bus)
+            assert reserved.decompose_result == expected_reserved
+            assert await retry_rows() == {original.event_id: published}
+
+            outcomes = await asyncio.gather(recover(original.event_id), recover(original.event_id))
+            assert outcomes.count(None) == 1
+            (replacement_id,) = [outcome for outcome in outcomes if outcome is not None]
+            assert isinstance(replacement_id, str) and replacement_id not in {handoff.event_id, original.event_id}
+            assert await recover(replacement_id) is None
+            assert (await pm.post(retry_url)).status_code == 400
+
+            rows = await retry_rows()
+            assert set(rows) == {original.event_id, replacement_id}
+            assert rows[original.event_id] == published
+            replacement = rows[replacement_id]
+            assert replacement["status"] == "pending" and replacement["published_at"] is None
+            assert replacement["payload"] == published["payload"] == original.payload
+            assert await bus.get_queue_length(handoff.event_type) == queue_length
+
+        check_task.reset_mock()
+        async with (
+            _legacy_pjm(monkeypatch, sessions, bus, endpoint, check_task=check_task) as (restarted, decompose),
+            _pjm_http(monkeypatch, restarted) as pm,
+        ):
+            planner = decompose if wp_type == "Feature" else check_task
+            assert await restarted.handle_event(original) == []
+            planner.assert_not_awaited()
+            retained = await _assert_no_legacy_dev(sessions, bus)
+            assert (retained.id, retained.status, retained.approved_by) == (before.id, "rejected", _PJM_REVIEWER)
+            assert retained.decompose_result == {**expected_reserved, "retry_event_id": replacement_id}
+            for field in set(DecompositionRecord.__table__.columns.keys()) - {"decompose_result", "updated_at"}:
+                assert getattr(retained, field) == getattr(reserved, field), field
+
+            assert await restarted.publish_pending_pjm_events() == {"total": 1, "published": 1, "failed": 0}
+            received = await _next_delivery_event(bus, original.event_type, restarted.agent_id)
+            assert (received.event_id, received.payload, received.metadata) == (
+                replacement_id, original.payload, original.metadata,
+            )
+            emitted = await restarted.handle_event(received)
+            assert [event.event_type for event in emitted] == [EventTypes.PM_DECOMPOSE_COMPLETED]
+            assert await restarted.handle_event(received) == []
+            fresh = await _pjm_proposal(pm, _PJM_REVIEW_URL)
+            assert fresh["proposal_id"] != proposal["proposal_id"]
+            if lost_receipt:
+                decompose.assert_not_awaited()
+                check_task.assert_not_awaited()
+                assert fresh == {
+                    **draft["plan"], "control_plane_approval_id": prior_approval.approval_id,
+                    "approval_requested_at": prior_approval.created_at.isoformat(),
+                }
+            else:
+                planner.assert_awaited_once()
+            pending = await _assert_no_legacy_dev(sessions, bus)
+            assert pending.decompose_result == fresh
+            assert pending.decompose_result.keys().isdisjoint({"retry_event_id", "retry_proposal", "retry_scope"})
+            assert await requeue_reserved_retry(
+                restarted._decomposition_store, wp_id=wp_id, expected_event_id=replacement_id,
+                **_retry_scope(restarted),
+                validate_retry_payload=InputValidator(
+                    max_payload_bytes=settings.max_payload_size_bytes,
+                ).validate,
+            ) is None
+            async with sessions() as session:
+                pending_row = await session.get(ApprovalRequestTable, fresh["control_plane_approval_id"])
+                assert pending_row is not None
+                assert pending_row.reason == (reason or f"Review the decomposition for OP WP#{wp_id}.")
+                assert pending_row.trace_id == "trace"
+                approvals = await session.scalars(select(ApprovalRequestTable))
+                assert {row.approval_id: (row.status, row.resolved_by, row.affected_resources) for row in approvals} == {
+                    proposal["control_plane_approval_id"]: ("rejected", _PJM_REVIEWER, proposal["proposal_resources"]),
+                    fresh["control_plane_approval_id"]: ("pending", None, fresh["proposal_resources"]),
+                }
+            rows = await retry_rows()
+            assert set(rows) == {original.event_id, replacement_id}
+            assert rows[original.event_id] == published
+            assert rows[replacement_id]["status"] == "published"
+            rejected = await pm.post(f"{_PJM_REVIEW_URL}/reject", json={
+                "operator": _PJM_REVIEWER, "proposal_id": fresh["proposal_id"],
+            })
+            assert rejected.status_code == 200 and rejected.json()["success"] is True, rejected.text
+            assert (await _assert_no_legacy_dev(sessions, bus)).status == "rejected"
+            provider_reads.assert_not_awaited()
+            assert delivery.creates == []
+
+
+@pytest.mark.parametrize("entrypoint", ["worker", "requeue"])
+@pytest.mark.parametrize("drift", ["company", "target"])
+async def test_postgres_pre_planning_retry_refuses_drift(monkeypatch, entrypoint, drift):
+    from agents.pjm_agent.app.requeue_retry import _requeue
+    from agents.pjm_agent.db import database as pjm_database
+
+    provider = FastAPI()
+    delivery = _legacy_delivery(provider, "Task")
+    check_task = _task_refinement_check()
+
+    async def retry_rows():
+        query = select(PJMEventOutbox.__table__).where(
+            PJMEventOutbox.event_type == EventTypes.SYNC_TASK_NEEDS_DECOMPOSE,
+        )
+        async with sessions() as session:
+            return (await session.execute(query)).mappings().all()
+
+    async with (
+        _database() as (sessions, _),
+        _delivery_bus() as bus,
+        _listen(provider) as endpoint,
+        _listen(provider) as other_endpoint,
+    ):
+        async with (
+            _legacy_pjm(monkeypatch, sessions, bus, endpoint, check_task=check_task) as (pjm, _),
+            _pjm_http(monkeypatch, pjm) as pm,
+        ):
+            with monkeypatch.context() as planning:
+                planning.setattr(check_task, "side_effect", DecomposeError("Synthetic planning failure"))
+                handoff = await _legacy_handoff(sessions, bus, pjm, wp_type="Task")
+            assert handoff.source_agent == "sync-module" and "company_id" not in handoff.payload
+            failed = await _assert_no_legacy_dev(sessions, bus)
+            assert failed.status == FAILED and failed.assignee_id == handoff.payload["assignee_id"]
+            assert failed.decompose_result.keys().isdisjoint({
+                "delivery_context", "proposal_id", "proposal_scope", "retry_event_id", "retry_proposal",
+            })
+
+            retried = await pm.post(f"{_PJM_REVIEW_URL}/retry")
+            assert retried.status_code == 200 and retried.json()["status"] == "retrying", retried.text
+            retry = await _next_delivery_event(bus, handoff.event_type, pjm.agent_id)
+            assert retry.source_agent == pjm.agent_id and retry.event_id != handoff.event_id
+            assert retry.payload["assignee_id"] == failed.assignee_id
+            (published,) = await retry_rows()
+            assert published["event_id"] == retry.event_id and published["status"] == "published"
+            reserved = await _assert_no_legacy_dev(sessions, bus)
+            assert reserved.decompose_result["retry_event_id"] == retry.event_id
+
+        company_id = _PJM_COMPANY
+        if drift == "company":
+            company_id = "cmp_retry_other"
+            async with sessions.begin() as session:
+                await ControlPlaneStores(session).companies.create_company(
+                    CompanyContext(company_id=company_id, name="Synthetic other company"),
+                )
+        drifted_endpoint = other_endpoint if drift == "target" else endpoint
+
+        check_task.reset_mock()
+        async with _legacy_pjm(
+            monkeypatch, sessions, bus, drifted_endpoint, check_task=check_task, company_id=company_id,
+        ) as (restarted, _):
+            if entrypoint == "worker":
+                try:
+                    emitted = await restarted.handle_event(retry)
+                except RetryableEventError:
+                    emitted = []
+                check_task.assert_not_awaited()
+                assert emitted == []
+            else:
+                with monkeypatch.context() as cli:
+                    cli.setattr(pjm_database, "db_manager", restarted._db_manager)
+                    cli.setattr(settings, "openproject_url", drifted_endpoint)
+                    cli.setattr(settings, "control_plane_enabled", True)
+                    assert await _requeue(WorkPackageId(failed.wp_id), retry.event_id) is None
+
+        retained = await _assert_no_legacy_dev(sessions, bus)
+        for field in DecompositionRecord.__table__.columns.keys():
+            assert getattr(retained, field) == getattr(reserved, field), field
+        assert await retry_rows() == [published]
+        async with sessions() as session:
+            assert await session.scalar(select(ApprovalRequestTable)) is None
+        assert published["payload"] == retry.payload
+        assert published["payload"]["company_id"] == _PJM_COMPANY
+
+        async with _legacy_pjm(monkeypatch, sessions, bus, endpoint, check_task=check_task) as (matching, _):
+            emitted = await matching.handle_event(retry)
+            assert [event.event_type for event in emitted] == [EventTypes.PM_DECOMPOSE_COMPLETED]
+            check_task.assert_awaited_once()
+        recovered = await _assert_no_legacy_dev(sessions, bus)
+        assert recovered.status == "pending" and recovered.wp_id == failed.wp_id
+        assert recovered.assignee_id == failed.assignee_id
+        assert recovered.decompose_result.keys().isdisjoint({"retry_event_id", "retry_proposal", "retry_scope"})
+        async with sessions() as session:
+            (approval,) = await session.scalars(select(ApprovalRequestTable))
+            assert (approval.company_id, approval.status) == (_PJM_COMPANY, "pending")
+        assert delivery.creates == []
 
 
 @pytest.mark.parametrize("fault", [
@@ -2616,7 +3345,8 @@ async def test_postgres_competing_pjm_retries_stage_one_requeue(monkeypatch):
         store = SqlAlchemyPJMDecompositionStore(database)
         wp_id = WorkPackageId(902)
         async with store.transaction() as decomposition:
-            await decomposition.create(wp_id, OpenProjectProjectId(71), {})
+            original = await decomposition.create(wp_id, OpenProjectProjectId(71), {})
+            original_id = original.id
             await decomposition.update_status(wp_id, FAILED)
             await decomposition.commit()
 
@@ -2624,8 +3354,12 @@ async def test_postgres_competing_pjm_retries_stage_one_requeue(monkeypatch):
         workflow = DecompositionRecoveryWorkflow(
             decomposition_store=store,
             op_client=Mock(get_work_package=read_work_package),
+            company_id=_PJM_COMPANY, write_target="a" * 64, requires_approval=True,
             approval_workflow=Mock(),
             request_workflow=Mock(),
+            validate_retry_payload=InputValidator(
+                max_payload_bytes=settings.max_payload_size_bytes,
+            ).validate,
         )
         async with sessions() as locker, sessions() as observer:
             await locker.execute(select(DecompositionRecord).with_for_update())
@@ -2658,19 +3392,156 @@ async def test_postgres_competing_pjm_retries_stage_one_requeue(monkeypatch):
                     await locker.rollback()
 
         async with sessions() as session:
-            outbox = list(await session.scalars(select(PJMEventOutbox)))
-            assert len(outbox) == 1
-            assert await session.scalar(select(DecompositionRecord)) is None
+            (row,) = await session.scalars(select(PJMEventOutbox))
+            (record,) = await session.scalars(select(DecompositionRecord))
+            assert (record.id, record.status) == (original_id, FAILED)
+            assert record.decompose_result == {
+                "retry_event_id": row.event_id,
+                "retry_scope": {"company_id": _PJM_COMPANY, "write_target": "a" * 64, "requires_approval": True},
+            }
+            assert row.payload["company_id"] == _PJM_COMPANY
 
         replies = [first.result(), second.result()]
         (winner,) = [reply for reply in replies if reply.staged_events]
         (refused,) = [reply for reply in replies if not reply.staged_events]
         assert winner.response == {"status": "retrying", "wp_id": wp_id}
-        assert refused.response["error_code"] == "pm.decomposition_not_found"
+        assert refused.response["error_code"] == "decomposition_retry_pending"
         (staged,) = winner.staged_events
-        (row,) = outbox
         assert row.event_id == staged.event.event_id
         assert row.event_type == EventTypes.SYNC_TASK_NEEDS_DECOMPOSE
         assert row.status == "pending"
         assert row.payload["wp_id"] == wp_id
         assert row.payload["project_id"] == 71
+
+
+@pytest.mark.parametrize("wp_type", ["Feature", "Task"])
+@pytest.mark.parametrize("decision", ["rejected", "expired"])
+async def test_postgres_retry_replay_after_approval_closes(monkeypatch, wp_type, decision):
+    provider = FastAPI()
+    delivery = _legacy_delivery(provider, wp_type)
+    check_task = _task_refinement_check()
+    retry_url = f"{_PJM_REVIEW_URL}/retry"
+    async with (
+        _database() as (sessions, _),
+        _delivery_bus() as bus,
+        _listen(provider) as endpoint,
+    ):
+        async with sessions.begin() as session:
+            await ControlPlaneStores(session).companies.create_company(
+                CompanyContext(company_id=_PJM_COMPANY, name="Synthetic legacy delivery"),
+            )
+            original = DecompositionRecord(
+                wp_id=902, project_id=71, assignee_id=28, status=FAILED,
+                decompose_result={"error": "Synthetic planning failure"},
+            )
+            session.add(original)
+
+        async with (
+            _legacy_pjm(monkeypatch, sessions, bus, endpoint, check_task=check_task) as (pjm, decompose),
+            _pjm_http(monkeypatch, pjm, control_plane_sessions=sessions) as pm,
+        ):
+            retried = await pm.post(retry_url)
+            assert retried.status_code == 200 and retried.json()["status"] == "retrying", retried.text
+            requeued = await _next_delivery_event(bus, EventTypes.SYNC_TASK_NEEDS_DECOMPOSE, pjm.agent_id)
+            assert requeued.source_agent == pjm.agent_id and requeued.payload["wp_type"] == wp_type
+            request_approval = ApprovalGateService.request_approval_once
+            expiry = datetime.now(UTC) + timedelta(hours=1)
+
+            class ExpiringApproval(ApprovalRequest):
+                expires_at: datetime | None = expiry
+
+            async def lose_receipt(gate, request):
+                await request_approval(gate, request)
+                raise RetryableEventError("Synthetic lost approval reply")
+
+            with monkeypatch.context() as fault, pytest.raises(
+                RetryableEventError, match="Synthetic lost approval reply",
+            ):
+                if decision == "expired":
+                    fault.setattr(decomposition_request_workflow, "ApprovalRequest", ExpiringApproval)
+                fault.setattr(ApprovalGateService, "request_approval_once", lose_receipt)
+                await pjm.handle_event(requeued)
+            planner = decompose if wp_type == "Feature" else check_task
+            planner.assert_awaited_once()
+            async with sessions() as session:
+                (approval,) = await session.scalars(select(ApprovalRequestTable))
+                assert approval.status == "pending"
+                (saved,) = await session.scalars(select(DecompositionRecord))
+                lost_proposal_id = saved.decompose_result["retry_proposal"]["plan"]["proposal_id"]
+
+            if decision == "rejected":
+                token = _operator_token(
+                    monkeypatch, companies=[_PJM_COMPANY], scopes=["control-plane:read", "approval:resolve"],
+                )
+                rejection = await pm.post(
+                    f"/api/v1/control-plane/approvals/{approval.approval_id}/reject",
+                    headers={"X-Control-Plane-Operator-Token": token},
+                    json={},
+                )
+                assert rejection.status_code == 200, rejection.text
+                closed_decision = ("rejected", _PJM_REVIEWER)
+            else:
+                assert approval.expires_at == expiry
+                monkeypatch.setattr(
+                    decomposition_request_workflow, "datetime", Mock(now=Mock(return_value=expiry)),
+                )
+                closed_decision = ("pending", None)
+
+        delayed = _earlier_sync(requeued)
+        check_task.reset_mock()
+        async with (
+            _legacy_pjm(monkeypatch, sessions, bus, endpoint, check_task=check_task) as (restarted, decompose),
+            _pjm_http(monkeypatch, restarted) as pm,
+        ):
+            assert await restarted.handle_event(requeued) == []
+            assert await restarted.handle_event(delayed) == []
+            decompose.assert_not_awaited()
+            check_task.assert_not_awaited()
+            assert delivery.creates == []
+            retained = await _assert_no_legacy_dev(sessions, bus)
+            assert (retained.id, retained.status, retained.assignee_id) == (original.id, FAILED, original.assignee_id)
+            assert retained.decompose_result == {
+                **original.decompose_result,
+                "retry_scope": _retry_scope(restarted),
+                "retry_closed_approval_id": approval.approval_id,
+            }
+            response = await pm.get(_PJM_REVIEW_URL)
+            assert response.status_code == 200 and response.json()["decompose_result"] == original.decompose_result
+            async with sessions() as session:
+                (closed,) = await session.scalars(select(ApprovalRequestTable))
+            assert closed.approval_id == approval.approval_id
+            assert (closed.status, closed.resolved_by) == closed_decision
+            assert closed.expires_at == approval.expires_at
+
+            retried = await pm.post(retry_url)
+            assert retried.status_code == 200 and retried.json()["status"] == "retrying", retried.text
+            resumed = await _next_delivery_event(bus, requeued.event_type, restarted.agent_id)
+            assert resumed.event_id != requeued.event_id
+            emitted = await restarted.handle_event(resumed)
+            assert [event.event_type for event in emitted] == [EventTypes.PM_DECOMPOSE_COMPLETED]
+            fresh = await _pjm_proposal(pm, _PJM_REVIEW_URL)
+            assert fresh["proposal_id"] != lost_proposal_id
+            fresh_approval_id = fresh["control_plane_approval_id"]
+            assert fresh_approval_id != approval.approval_id
+            pending = await _assert_no_legacy_dev(sessions, bus)
+            assert (pending.status, pending.assignee_id, pending.decompose_result) == (
+                "pending", original.assignee_id, fresh,
+            )
+
+            assert await restarted.handle_event(delayed) == []
+            assert await restarted.handle_event(resumed) == []
+            planner = decompose if wp_type == "Feature" else check_task
+            planner.assert_awaited_once()
+            unchanged = await _assert_no_legacy_dev(sessions, bus)
+            for field in DecompositionRecord.__table__.columns.keys():
+                assert getattr(unchanged, field) == getattr(pending, field), field
+            async with sessions() as session:
+                approvals = await session.scalars(select(ApprovalRequestTable))
+                assert {
+                    row.approval_id: (row.status, row.resolved_by, row.affected_resources)
+                    for row in approvals
+                } == {
+                    approval.approval_id: (*closed_decision, approval.affected_resources),
+                    fresh_approval_id: ("pending", None, fresh["proposal_resources"]),
+                }
+            assert delivery.creates == []

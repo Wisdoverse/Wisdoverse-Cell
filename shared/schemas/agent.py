@@ -62,6 +62,10 @@ class BaseAgent(ABC):
         """Whether MCP protocol support is enabled."""
         return self._mcp_enabled
 
+    def retry_event_on_timeout(self, event: Event) -> bool:
+        """Return whether a handler deadline should leave this event pending."""
+        return False
+
     @abstractmethod
     async def handle_event(self, event: Event) -> list[Event]:
         """

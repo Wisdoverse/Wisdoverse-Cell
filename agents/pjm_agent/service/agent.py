@@ -11,6 +11,7 @@ from typing import Optional
 from shared.config import settings as app_settings
 from shared.infra.event_bus import EventBus, event_bus
 from shared.infra.event_publisher import EventBusEventPublisher
+from shared.infra.input_validator import InputValidator
 from shared.infra.llm_gateway import llm_gateway
 from shared.integrations.feishu.bitable import bitable_service
 from shared.integrations.feishu.client import get_feishu_client
@@ -162,6 +163,9 @@ class PMAgent(BaseAgent):
             outbox_store=SqlAlchemyPJMEventOutboxStore(self._db_manager),
             decomposition_store=self._decomposition_store,
             config=self._core_config,
+            validate_retry_payload=InputValidator(
+                max_payload_bytes=app_settings.max_payload_size_bytes,
+            ).validate,
         )
         await self._config.refresh()
 
@@ -175,6 +179,13 @@ class PMAgent(BaseAgent):
         await self._event_bus.disconnect()
         await self._db_manager.close()
         logger.info("agent_stopped", agent_id=self.agent_id)
+
+    def retry_event_on_timeout(self, event: Event) -> bool:
+        """Leave timed-out decomposition retries pending for redelivery."""
+        return (
+            event.source_agent == self.agent_id
+            and event.event_type == EventTypes.SYNC_TASK_NEEDS_DECOMPOSE
+        )
 
     async def handle_event(self, event: Event) -> list[Event]:
         return await self._application.handle_event(event)

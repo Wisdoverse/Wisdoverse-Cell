@@ -540,6 +540,11 @@ The two signed callback paths run in Rust with recorded dependencies. Real platf
 ### PJM approval and recovery
 
 The operator reviews a specific plan before PJM can create children.
+Delayed intake cannot reopen a rejected plan. A manual retry keeps the original decision until a replacement proposal commits.
+PJM checks the consumer's payload limits before reserving a retry or replacing an exhausted delivery.
+The reservation binds the company, OpenProject destination, child types and approval requirement.
+An ordinary sync cannot reopen a failure after PJM discovers a closed approval during recovery.
+The [retry procedure](../runbooks/product-governance.md#recover-an-exhausted-pjm-retry) covers exhausted deliveries and requires another human review.
 Both Feishu handlers pass the proposal ID and the reviewer ID to PJM.
 PJM saves one marker before each request and verifies the provider's child IDs.
 An interrupted write resumes the same approval. An uncertain create requires a unique matching receipt.
@@ -549,6 +554,7 @@ Dev checks the publisher, version and complete batch before planning work.
 The [broker replay cases](../../tests/integration/test_dev_qa_delivery.py) cover an old Coordinator release, malformed children and a valid PJM retry.
 
 The [delivery tests](../../tests/integration/test_requirement_delivery_handoff.py) cover competing decisions, failed writes and restart with a fresh PJM agent.
+The [retry cases](../architecture/testing-strategy.md#pjm-decomposition-replay-and-retry) retain one pending approval after a lost reply and operator requeue.
 The [local OpenProject results](../evidence/pjm-approved-writes.md) separate real API observations from injected failures.
 See the [review contract](../guides/api-reference.md#review-a-pjm-proposal) and [upgrade procedure](../runbooks/product-governance.md#recover-an-approved-pjm-write).
 The target deployment still needs live Feishu, project permissions, operator recovery and business acceptance.

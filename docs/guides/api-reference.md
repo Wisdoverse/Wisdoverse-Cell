@@ -688,12 +688,25 @@ Read the saved status after a timeout or an uncertain result.
 
 | State before `POST /api/v1/pm/decompose/{wp_id}/retry` | Result |
 |---|---|
-| `failed` or `rejected` before writing | `retrying` queues a new decomposition. |
+| `failed` or `rejected` before writing | `retrying` reserves a retry and queues a new decomposition in one transaction. |
 | Old `pending` without a proposal ID | With verifiable ownership, PJM issues a fresh proposal for review. No write occurs. |
 | `writing` or `write_failed` with saved progress | PJM rechecks the approval and receipts. Only a complete handoff returns `success=true`. |
 | Old write without progress, current pending review, or completed work | PJM refuses to replace the plan. |
 
-Replay of `sync.task-needs-decompose` preserves pending reviews, outstanding writes and approved records.
+PJM checks the complete retry payload against the consumer's configured input limits before reserving an event.
+An oversized description returns HTTP 400. The previous decision and outbox remain unchanged.
+Correct the OpenProject description before requesting another retry.
+
+Read `decompose_result.retry_event_id` on the status route to identify a pending retry.
+The status remains `failed` or `rejected` during planning. Another retry returns HTTP 400 on the PM route.
+The status route hides the draft until PJM publishes the replacement for review.
+The retry binds the company, OpenProject endpoint, child types and approval requirement before the first delivery.
+The status response omits this private binding and any earlier closed approval ID.
+An orphaned draft or conflicting ownership blocks a new retry before PJM reads OpenProject.
+The event ID grants no approval. A new plan requires a new decision.
+Ordinary `sync.task-needs-decompose` delivery preserves rejections, reservations, pending reviews, outstanding writes and approved records.
+It also preserves a failure when PJM found a closed approval during recovery. Use an explicit retry after reconciliation.
+See [exhausted retry recovery](../runbooks/product-governance.md#recover-an-exhausted-pjm-retry) if broker delivery stops.
 Follow the [recovery procedure](../runbooks/product-governance.md#recover-an-approved-pjm-write) before any manual repair.
 
 ## Chat Agent and User Interaction Gateway API

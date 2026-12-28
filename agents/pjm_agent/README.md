@@ -35,10 +35,16 @@ Cross-link to the company-wide vocabulary:
 ## Consistency Rules
 
 - PJM keeps one meaningful `Decomposition` per `WorkPackageId`.
-- New decomposition intake skips records in `pending`, `writing`, `approved`,
-  or `write_failed` because those states already have an active approval/write
-  outcome.
-- Only a pre-write failure or rejection permits a new decomposition.
+- Ordinary intake can replace only an unreserved pre-write failure.
+- A rejection stands until an operator requests another review.
+- An explicit retry reserves one event ID and retains the old decision until PJM saves the new proposal.
+- Delivery and operator recovery must match the reserved company, OpenProject destination, child types and approval settings.
+- With Control Plane approvals enabled, PJM saves the retry plan and approval ID before requesting review.
+- If the OpenProject subject is blank, the approval reason identifies the work package by ID. The retry event retains the original subject.
+- PJM preserves the original delivery trace across retries. It applies the approval model's whitespace rules only when checking the receipt.
+- Retry recovery refuses padded, empty or overlong owner IDs. It also refuses traces longer than the outbox limit of 64 characters.
+- Redelivery reuses that plan and ID. A retry receipt never authorizes an OpenProject write.
+- Follow [retry recovery](../../docs/runbooks/product-governance.md#recover-an-exhausted-pjm-retry) if the broker exhausts delivery.
 - Each non-native review names one `proposal_id`. The review binds the plan, owner, destination and source context.
 - PJM saves each create marker before it sends the request to OpenProject.
 - Recovery checks the saved receipts and the original approval. It never repeats an uncertain create.

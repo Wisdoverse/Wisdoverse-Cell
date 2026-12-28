@@ -12,6 +12,11 @@ from .lifecycle.decomposition_lifecycle import (
 )
 
 DecompositionIntakeAction = Literal["start", "skip", "replace"]
+RETRY_EVENT_ID = "retry_event_id"
+RETRY_PROPOSAL = "retry_proposal"
+RETRY_SCOPE = "retry_scope"
+RETRY_CLOSED_APPROVAL_ID = "retry_closed_approval_id"
+PRIVATE_RETRY_KEYS = frozenset({RETRY_PROPOSAL, RETRY_SCOPE, RETRY_CLOSED_APPROVAL_ID})
 
 _RECOVERABLE_STATUSES: frozenset[str] = frozenset({FAILED, REJECTED})
 _RECOVERABLE_STATUS_LABEL = "failed/rejected"
@@ -46,9 +51,9 @@ class DecompositionRetryDecision:
 class DecompositionWorkflowPolicy:
     """Owns cross-record decomposition workflow rules.
 
-    PJM keeps one meaningful decomposition per OpenProject work package. New
-    intake skips active/write-in-progress records, replaces failed or rejected
-    records, and requeue is allowed only before an OpenProject write.
+    PJM keeps one meaningful decomposition per OpenProject work package.
+    New intake replaces failed records and skips all other existing records.
+    Explicit retry can requeue failed or rejected records only before an OpenProject write.
     """
 
     def intake_decision(
@@ -57,7 +62,7 @@ class DecompositionWorkflowPolicy:
     ) -> DecompositionIntakeDecision:
         if existing_status is None:
             return DecompositionIntakeDecision("start")
-        if existing_status not in _RECOVERABLE_STATUSES:
+        if existing_status != FAILED:
             return DecompositionIntakeDecision("skip", existing_status=existing_status)
         return DecompositionIntakeDecision("replace", existing_status=existing_status)
 
@@ -84,6 +89,11 @@ class DecompositionWorkflowPolicy:
 
 
 __all__ = [
+    "PRIVATE_RETRY_KEYS",
+    "RETRY_CLOSED_APPROVAL_ID",
+    "RETRY_EVENT_ID",
+    "RETRY_PROPOSAL",
+    "RETRY_SCOPE",
     "DecompositionIntakeDecision",
     "DecompositionRetryDecision",
     "DecompositionWorkflowPolicy",

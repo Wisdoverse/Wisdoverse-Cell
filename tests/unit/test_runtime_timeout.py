@@ -1,14 +1,16 @@
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, call
 
 import pytest
 from structlog import wrap_logger
 from structlog.testing import LogCapture
 
+from agents.pjm_agent.service.agent import PMAgent
 from shared.app import runtime as runtime_module
 from shared.app.runtime import AgentRuntime
 from shared.schemas.agent import BaseAgent, RetryableEventError
-from shared.schemas.event import Event
+from shared.schemas.event import Event, EventTypes
 
 
 class HangingAgent(BaseAgent):
@@ -58,6 +60,81 @@ async def test_fast_handler_completes_within_timeout(event):
     async with asyncio.timeout(5):
         result = await agent.handle_event(event)
     assert result == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("consumer", "source", "event_type", "disposition"),
+    [
+        ("pjm-agent", "pjm-agent", EventTypes.SYNC_TASK_NEEDS_DECOMPOSE, "retry"),
+        ("pjm-agent", "sync-module", EventTypes.SYNC_TASK_NEEDS_DECOMPOSE, "dlq"),
+        ("pjm-agent", "pjm-agent", EventTypes.SYNC_COMPLETED, "dlq"),
+        ("other-agent", "pjm-agent", EventTypes.SYNC_TASK_NEEDS_DECOMPOSE, "dlq"),
+        ("pjm-agent", "pjm-agent", EventTypes.SYNC_TASK_NEEDS_DECOMPOSE, "pending"),
+    ],
+    ids=["pjm-retry", "sync-origin", "other-event", "other-consumer", "shutdown"],
+)
+async def test_runtime_disposition_of_interrupted_events(
+    consumer, source, event_type, disposition, monkeypatch
+):
+    event = Event.create(
+        event_type=event_type,
+        source_agent=source,
+        payload={"wp_id": 123, "project_id": 456, "subject": "Split feature", "wp_type": "Feature"},
+    )
+    acknowledged = asyncio.Event()
+    handler_started = asyncio.Event()
+    deliveries = []
+
+    class Bus:
+        publish_dlq = AsyncMock(return_value=True)
+        disconnect = AsyncMock()
+
+        async def subscribe(self, event_types, group):
+            deliveries.append(event.event_id)
+            yield event
+            acknowledged.set()
+            await asyncio.Event().wait()
+
+    async def hang_on_first_delivery(*_args):
+        handler_started.set()
+        if len(deliveries) == 1:
+            await asyncio.Event().wait()
+        return []
+
+    bus = Bus()
+    handler = AsyncMock(side_effect=hang_on_first_delivery)
+    if consumer == "pjm-agent":
+        agent = PMAgent(db=SimpleNamespace(close=AsyncMock()), bus=bus)
+        agent._decomposition_orchestrator = SimpleNamespace(handle_decompose=handler)
+        agent._alert = SimpleNamespace(check_all=handler)
+    else:
+        agent = FastAgent(consumer, "Other Agent", subscribed_events=[event_type])
+        agent._event_bus = bus
+        agent.handle_event = handler
+
+    shutdown = disposition == "pending"
+    monkeypatch.setattr(
+        runtime_module.settings, "event_handler_timeout_seconds", 30 if shutdown else 0.01
+    )
+    completion = handler_started if shutdown else acknowledged
+    runtime = AgentRuntime(agent)
+    runtime.start_event_loop()
+    try:
+        await asyncio.wait_for(completion.wait(), timeout=3)
+    finally:
+        await runtime.shutdown()
+
+    expected_deliveries = 2 if disposition == "retry" else 1
+    assert deliveries == [event.event_id] * expected_deliveries
+    assert handler.await_count == expected_deliveries
+    assert acknowledged.is_set() == (disposition != "pending")
+    if disposition == "dlq":
+        bus.publish_dlq.assert_awaited_once_with(
+            event, "TimeoutError: handler exceeded deadline", consumer
+        )
+    else:
+        bus.publish_dlq.assert_not_awaited()
 
 
 @pytest.mark.asyncio

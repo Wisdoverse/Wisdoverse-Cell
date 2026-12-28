@@ -1,5 +1,7 @@
 """Decomposition workflow orchestration for PMAgent."""
 
+from collections.abc import Callable
+
 from shared.control_plane import ApprovalGateService
 from shared.core import (
     EventPublisher,
@@ -37,7 +39,7 @@ class DecompositionOrchestrator:
         op_writer: OPWriterService,
         decompose_service: DecomposeService,
         push_service: PushService,
-        create_event_fn,
+        create_event_fn: Callable[..., Event],
         event_publisher: EventPublisher,
         op_client: OpenProjectWorkPackagePort | None = None,
         messenger: FeishuMessengerPort | None = None,
@@ -46,6 +48,8 @@ class DecompositionOrchestrator:
         outbox_store: PJMEventOutboxStore | None = None,
         decomposition_store: PJMDecompositionStore | None = None,
         config: PJMCoreConfig | None = None,
+        *,
+        validate_retry_payload: Callable[[dict], None],
     ):
         self._op_writer = op_writer
         self._decompose = decompose_service
@@ -59,6 +63,7 @@ class DecompositionOrchestrator:
         self._outbox_store = outbox_store
         self._decomposition_store = decomposition_store
         self._config = config or PJMCoreConfig()
+        self._validate_retry_payload = validate_retry_payload
 
     def _require_outbox_store(self) -> PJMEventOutboxStore:
         if self._outbox_store is None:
@@ -105,6 +110,10 @@ class DecompositionOrchestrator:
             op_client=self._op,
             approval_workflow=self._approval_workflow(),
             request_workflow=self._request_workflow(),
+            validate_retry_payload=self._validate_retry_payload,
+            write_target=self._op_writer.write_target,
+            requires_approval=bool(self._approval_gate.enabled),
+            company_id=self._config.company_id,
         )
 
     async def publish_pending_pjm_events(self, limit: int = 100) -> dict[str, int]:
@@ -120,7 +129,7 @@ class DecompositionOrchestrator:
         published = 0
         failed = 0
         for row in rows:
-            if await self._publish_staged_pjm_event(self._event_from_outbox(row)):
+            if await self._publish_staged_pjm_event(event_from_outbox_row(row)):
                 published += 1
             else:
                 failed += 1
@@ -142,10 +151,6 @@ class DecompositionOrchestrator:
         """Stage a PJM integration event, then publish after the local commit."""
         await self._require_outbox_store().add(event)
         await self._publish_staged_pjm_event(event, wp_id=wp_id)
-
-    def _event_from_outbox(self, row) -> Event:
-        """Rebuild an immutable Event from a PJM outbox row."""
-        return event_from_outbox_row(row)
 
     async def _publish_staged_pjm_event(
         self,

@@ -32,6 +32,7 @@ PYTEST_PUBLIC_PATHS = \
 	tests/unit/test_rust_gateway_prod_shadow_preflight.py \
 	tests/unit/test_rust_gateway_prod_gate.py \
 	tests/unit/test_rust_gateway_contracts.py \
+	tests/unit/test_runtime_timeout.py \
 	tests/unit/test_runtime_standalone_startup.py::test_runtime_app_subprocess_import_is_isolated \
 	shared/control_plane/tests/test_store_factory.py \
 	tests/control_plane/test_audit_event_store.py \
@@ -44,6 +45,7 @@ PYTEST_PUBLIC_PATHS = \
 	tests/control_plane/test_agent_runner_process.py \
 	tests/control_plane/test_decision_store.py \
 	tests/control_plane/test_artifact_store.py \
+	tests/control_plane/test_approval_gate.py \
 	tests/control_plane/test_approval_store.py \
 	tests/control_plane/test_budget_store.py \
 	tests/control_plane/test_evolution_proposal_store.py \
@@ -64,6 +66,7 @@ PYTEST_PUBLIC_PATHS = \
 	agents/pjm_agent/tests/unit/test_op_writer.py \
 	agents/pjm_agent/tests/unit/test_openproject_write_workflow.py \
 	agents/pjm_agent/tests/unit/test_outbox.py \
+	agents/pjm_agent/tests/unit/test_requeue_retry.py \
 	agents/dev_agent/tests/unit/test_result_collector.py \
 	agents/chat_agent/tests/test_pending_bitable_store.py \
 	services/gateways/user_interaction/tests/unit/test_bitable.py \

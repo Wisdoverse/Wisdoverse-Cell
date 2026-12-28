@@ -3,6 +3,8 @@
 from contextlib import asynccontextmanager
 from typing import AsyncIterator
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from shared.core.identifiers import OpenProjectProjectId, WorkPackageId
 from shared.schemas.event import Event
 
@@ -15,7 +17,7 @@ from .repository import DecompositionRepository, PJMEventOutboxRepository
 class _SqlAlchemyPJMDecompositionTransaction(PJMDecompositionTransaction):
     """SQLAlchemy-backed transaction-scoped decomposition operations."""
 
-    def __init__(self, session):
+    def __init__(self, session: AsyncSession) -> None:
         self._session = session
         self._decompositions = DecompositionRepository(session)
         self._outbox = PJMEventOutboxRepository(session)
@@ -55,6 +57,9 @@ class _SqlAlchemyPJMDecompositionTransaction(PJMDecompositionTransaction):
 
     async def delete_by_wp_id(self, wp_id: WorkPackageId) -> bool:
         return await self._decompositions.delete_by_wp_id(wp_id)
+
+    async def get_published_event(self, event_id: str) -> Event | None:
+        return await self._outbox.get_published_event(event_id)
 
     async def stage_event(self, event: Event) -> None:
         await self._outbox.add(event)

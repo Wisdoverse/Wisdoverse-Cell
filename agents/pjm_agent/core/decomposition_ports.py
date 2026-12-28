@@ -3,6 +3,7 @@
 from contextlib import AbstractAsyncContextManager
 from copy import deepcopy
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Protocol
 
 from shared.core.identifiers import OpenProjectProjectId, WorkPackageId
@@ -36,6 +37,7 @@ class DecompositionSnapshot:
     assignee_id: int | None
     approved_by: str | None
     decompose_result: dict[str, Any]
+    updated_at: datetime | None = None
 
     @classmethod
     def from_record(cls, record: PJMDecompositionRecord) -> "DecompositionSnapshot":
@@ -47,6 +49,7 @@ class DecompositionSnapshot:
             assignee_id=record.assignee_id,
             approved_by=record.approved_by,
             decompose_result=deepcopy(record.decompose_result or {}),
+            updated_at=getattr(record, "updated_at", None),
         )
 
 
@@ -81,6 +84,9 @@ class PJMDecompositionTransaction(Protocol):
 
     async def delete_by_wp_id(self, wp_id: WorkPackageId) -> bool:
         """Delete a decomposition record by OpenProject work-package id."""
+
+    async def get_published_event(self, event_id: str) -> Event | None:
+        """Return a retained event with a publish receipt."""
 
     async def stage_event(self, event: Event) -> None:
         """Stage an integration event in the same local transaction."""

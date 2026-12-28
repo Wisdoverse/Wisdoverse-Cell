@@ -8,6 +8,7 @@ import pytest
 from agents.pjm_agent.core.decomposition_orchestrator import DecompositionOrchestrator
 from agents.pjm_agent.db.repository import PJMEventOutboxRepository
 from agents.pjm_agent.models import PJMEventOutbox
+from shared.infra.input_validator import InputValidator
 from shared.schemas.event import Event, EventTypes
 
 
@@ -96,6 +97,7 @@ async def test_publish_pending_pjm_events_marks_success():
     bus = MagicMock()
     bus.publish = AsyncMock(return_value=True)
     orchestrator = DecompositionOrchestrator(
+        validate_retry_payload=InputValidator().validate,
         db_manager=db,
         op_writer=MagicMock(),
         decompose_service=MagicMock(),
@@ -140,6 +142,7 @@ async def test_publish_pending_pjm_events_records_safe_failure_and_continues(
     bus = MagicMock()
     bus.publish = AsyncMock(side_effect=[publish_failure, True])
     orchestrator = DecompositionOrchestrator(
+        validate_retry_payload=InputValidator().validate,
         db_manager=db,
         op_writer=MagicMock(),
         decompose_service=MagicMock(),
@@ -173,6 +176,7 @@ async def test_publish_event_via_outbox_stages_before_publish():
     bus = MagicMock()
     bus.publish = AsyncMock(return_value=True)
     orchestrator = DecompositionOrchestrator(
+        validate_retry_payload=InputValidator().validate,
         db_manager=db,
         op_writer=MagicMock(),
         decompose_service=MagicMock(),

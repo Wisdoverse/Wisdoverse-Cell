@@ -3,6 +3,7 @@
 import re
 import time
 from contextlib import ExitStack, asynccontextmanager
+from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -18,6 +19,7 @@ from agents.pjm_agent.core.decomposition_approval_workflow import (
 from agents.pjm_agent.core.decomposition_orchestrator import (
     DecompositionOrchestrator,
 )
+from agents.pjm_agent.core.decomposition_recovery_workflow import DecompositionRecoveryWorkflow
 from agents.pjm_agent.core.decomposition_request_workflow import (
     DecompositionRequestWorkflow,
 )
@@ -32,14 +34,17 @@ from agents.pjm_agent.core.domain.native_delivery import (
     wbs_approval_resources,
 )
 from agents.pjm_agent.core.push_service import PushService
-from agents.pjm_agent.models.schemas import TaskCheckResult, WBSResult
+from agents.pjm_agent.models.schemas import DecomposePayload, TaskCheckResult, WBSResult
 from shared.api import ApiErrorCode
 from shared.control_plane import ApprovalGateService
 from shared.control_plane.models import ApprovalCategory, ApprovalRequest, ApprovalStatus
-from shared.schemas.event import Event, EventTypes
+from shared.infra.input_validator import InputValidator
+from shared.schemas.agent import RetryableEventError
+from shared.schemas.event import Event, EventMetadata, EventTypes
 
 COMPANY_ID = "cmp_pjm_delivery"
 WRITE_TARGET = "a" * 64
+RETRY_SCOPE = {"company_id": COMPANY_ID, "write_target": WRITE_TARGET, "requires_approval": True}
 
 
 @pytest.mark.asyncio
@@ -371,6 +376,101 @@ def _decomposition_record(status, *, native=False, record_id=1):
     return record
 
 
+_NATIVE_RETRY_MARKERS = (
+    "native_write_target", "native_wbs_review_version", "native_delivery_claim",
+    "native_delivery_release", "native_write",
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", [
+    None, "status", "native", "write", "missing", "source", "type", "version", "trace",
+    "normalized_trace", "proposal_scope", "proposal_lineage", "malformed", "oversized",
+    "missing_retry_scope", "retry_company", "retry_target", "gate_downgrade", "retry_gate_integer",
+    "wp_id", "project_id", "assignee_id", "company_id", "requirement_id",
+    "requirement_hash", "goal_id", "work_item_id", *_NATIVE_RETRY_MARKERS,
+])
+async def test_requeue_reserved_retry_requires_matching_scoped_pjm_event(change):
+    from agents.pjm_agent.core.decomposition_recovery_workflow import requeue_reserved_retry
+
+    context = {
+        "company_id": COMPANY_ID, "requirement_id": "req_1", "requirement_hash": "b" * 64,
+        "goal_id": "goal_1", "work_item_id": "work_1",
+    }
+    trace_id = "\u00a0trace-retry\u00a0"
+    record = _decomposition_record("pending" if change == "status" else "failed")
+    retry_scope = dict(RETRY_SCOPE)
+    record.decompose_result = {
+        "delivery_context": {**context, "trace_id": trace_id},
+        "retry_event_id": "evt_reserved",
+        "retry_scope": retry_scope,
+    }
+    if change == "missing_retry_scope":
+        del record.decompose_result["retry_scope"]
+    if change == "retry_company":
+        retry_scope["company_id"] = "cmp_other"
+    if change == "retry_target":
+        retry_scope["write_target"] = "b" * 64
+    if change == "retry_gate_integer":
+        retry_scope["requires_approval"] = 1
+    payload = {
+        **context,
+        "wp_id": 123, "project_id": 456, "assignee_id": 789, "subject": "Recover", "wp_type": "Feature",
+    }
+    if change == "native":
+        record.decompose_result["delivery_context"]["native_intake"] = {"run_id": "run_1"}
+    if change == "write":
+        record.decompose_result["openproject_write"] = {"attempted": True}
+    if change in _NATIVE_RETRY_MARKERS:
+        record.decompose_result[change] = None
+    if change == "trace":
+        record.decompose_result["proposal_trace_id"] = "tr_other"
+    if change == "proposal_scope":
+        record.decompose_result["proposal_scope"] = {"company_id": "cmp_other"}
+    if change == "proposal_lineage":
+        record.decompose_result["proposal_lineage"] = {"goal_id": "goal_other"}
+    if change == "malformed":
+        payload["wp_id"] = "123"
+    if change in payload:
+        payload[change] = 999 if isinstance(payload[change], int) else "different"
+    if change == "oversized":
+        payload["provider_note"] = "Synthetic note. " * 33
+    event = Event(
+        event_id="evt_reserved",
+        event_type=EventTypes.PM_DECOMPOSE_COMPLETED if change == "type" else EventTypes.SYNC_TASK_NEEDS_DECOMPOSE,
+        source_agent="sync-module" if change == "source" else "pjm-agent",
+        schema_version="2.0" if change == "version" else "1.0",
+        payload=payload,
+        metadata=EventMetadata(trace_id=trace_id.strip() if change == "normalized_trace" else trace_id),
+    )
+    transaction = SimpleNamespace(
+        get_by_wp_id=AsyncMock(return_value=record),
+        get_published_event=AsyncMock(return_value=None if change == "missing" else event),
+        update_status=AsyncMock(return_value=True),
+    )
+    result = await requeue_reserved_retry(
+        _decomposition_store(transaction), wp_id=123, expected_event_id=event.event_id, company_id=COMPANY_ID,
+        write_target=WRITE_TARGET, requires_approval=change != "gate_downgrade",
+        validate_retry_payload=InputValidator(max_payload_bytes=512).validate,
+    )
+    if change is not None:
+        assert result is None
+        transaction.update_status.assert_not_awaited()
+        transaction.stage_event.assert_not_awaited()
+        transaction.commit.assert_not_awaited()
+        return
+
+    transaction.stage_event.assert_awaited_once()
+    (replacement,) = transaction.stage_event.await_args.args
+    assert result == replacement.event_id != event.event_id
+    assert replacement.payload == event.payload
+    assert replacement.metadata == event.metadata
+    transaction.update_status.assert_awaited_once_with(
+        123, "failed", decompose_result={**record.decompose_result, "retry_event_id": result},
+    )
+    transaction.commit.assert_awaited_once()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("status", "native"),
@@ -387,6 +487,7 @@ async def test_handle_decompose_preserves_records_that_block_replay(status, nati
     decompose_service = MagicMock()
     decompose_service.decompose = AsyncMock()
     orchestrator = DecompositionOrchestrator(
+        validate_retry_payload=InputValidator().validate,
         db_manager=_db_manager_with_session(),
         op_writer=MagicMock(),
         decompose_service=decompose_service,
@@ -418,6 +519,34 @@ async def test_handle_decompose_preserves_records_that_block_replay(status, nati
     repo.commit.assert_not_awaited()
     repo.stage_event.assert_not_awaited()
     decompose_service.decompose.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["removed", "reserved", "replaced"])
+async def test_failed_intake_preserves_a_changed_record(change):
+    record = _decomposition_record("failed")
+    record.wp_id, record.project_id = 321, 654
+
+    async def current(wp_id, *, for_update=False):
+        if for_update:
+            if change == "removed":
+                return None
+            if change == "reserved":
+                record.decompose_result = {"retry_event_id": "evt_new"}
+            else:
+                record.status = "pending"
+        return record
+
+    repo = AsyncMock()
+    repo.get_by_wp_id.side_effect = current
+    repo.delete_by_wp_id.side_effect = AssertionError("Changed proposals must survive intake")
+    service = AsyncMock()
+    workflow, _ = _request_workflow(
+        store=_decomposition_store(repo), decompose_service=service, create_event_fn=_create_event,
+    )
+
+    assert await workflow.handle_decompose(_delivery_event()) == []
+    service.decompose.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -453,6 +582,7 @@ async def test_handle_decompose_failure_keeps_safe_evidence(
     event_publisher = MagicMock()
     outbox_store = _outbox_store()
     orchestrator = DecompositionOrchestrator(
+        validate_retry_payload=InputValidator().validate,
         db_manager=_db_manager_with_session(),
         op_writer=MagicMock(),
         decompose_service=decompose_service,
@@ -611,6 +741,61 @@ async def test_delivery_context_and_trace_survive_persistence_and_approved_dev_h
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("trace_id", "receipt_trace"),
+    [
+        pytest.param(None, None, id="absent"),
+        pytest.param("", None, id="empty"),
+        pytest.param(" \t ", "", id="blank"),
+        pytest.param("\u00a0trace-rm-pjm\u00a0", "trace-rm-pjm", id="nbsp-padded"),
+        pytest.param("trace-rm-pjm", "trace-rm-pjm", id="canonical"),
+        pytest.param("x" * 64, "x" * 64, id="maximum"),
+        pytest.param("\x1ctrace\x1c", "\x1ctrace\x1c", id="record-separator"),
+    ],
+)
+async def test_failed_handoff_retry_preserves_raw_trace_and_approval_receipt(trace_id, receipt_trace):
+    transaction = _MutableDecompositionTransaction()
+    store = _mutable_decomposition_store(transaction)
+    gate = MagicMock(enabled=True, enforced=True)
+    gate.request_approval_once = AsyncMock(side_effect=lambda request: request)
+    decompose = AsyncMock(side_effect=[DecomposeError("Synthetic failure"), _wbs_result()])
+    request, _ = _request_workflow(
+        store=store, create_event_fn=_create_event, decompose_service=SimpleNamespace(decompose=decompose),
+        gate=gate,
+    )
+    request._push.send_decompose_failure = AsyncMock()
+    recovery = DecompositionRecoveryWorkflow(
+        decomposition_store=store,
+        op_client=SimpleNamespace(get_work_package=AsyncMock(return_value={"subject": "Retry"})),
+        approval_workflow=_approval_workflow(transaction, gate=gate), request_workflow=request,
+        validate_retry_payload=InputValidator().validate, company_id=COMPANY_ID, write_target=WRITE_TARGET,
+        requires_approval=True,
+    )
+    await request.handle_decompose(_delivery_event(trace_id=trace_id))
+    assert transaction.record.status == "failed"
+    (staged,) = (await recovery.retry_decompose(321)).staged_events
+    retry = staged.event
+    assert retry.metadata.trace_id == trace_id
+    if trace_id != receipt_trace:
+        changed = retry.model_copy(update={"metadata": EventMetadata(trace_id=receipt_trace)})
+        with pytest.raises(RetryableEventError, match="retry scope does not match"):
+            await request.handle_decompose(changed)
+        decompose.assert_awaited_once()
+        gate.request_approval_once.assert_not_awaited()
+
+    (pending,) = await request.handle_decompose(retry)
+    assert pending.payload["status"] == transaction.record.status == "pending"
+    assert pending.metadata.trace_id == trace_id
+    plan = transaction.record.decompose_result
+    assert plan["delivery_context"]["trace_id"] == trace_id
+    assert "retry_event_id" not in plan
+    gate.request_approval_once.assert_awaited_once()
+    (receipt,) = gate.request_approval_once.await_args.args
+    assert receipt.trace_id == receipt_trace
+    assert plan["control_plane_approval_id"] == receipt.approval_id
+
+
+@pytest.mark.asyncio
 async def test_delivery_persistence_failure_prevents_approval_card_and_success_event():
     transaction = _MutableDecompositionTransaction(fail_create=True)
     store = _mutable_decomposition_store(transaction)
@@ -636,12 +821,26 @@ async def test_delivery_persistence_failure_prevents_approval_card_and_success_e
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", ["failed", "rejected"])
-async def test_retry_decompose_requeues_legacy_recoverable_records(status):
+@pytest.mark.parametrize(
+    ("subject", "raw_description", "context", "expected_description"),
+    [
+        ("Split feature", "Break it down", {}, "Break it down"),
+        ("Split feature", None, {}, ""),
+        ("Split feature", False, {}, None),
+        ("Split feature", 0, {}, None),
+        ("Split feature", {}, {}, None),
+        ({}, "Break it down", {}, None),
+        ("Split feature", "Valid", {"goal_id": "goal_1"}, "Valid"),
+    ],
+)
+async def test_retry_decompose_requeues_legacy_recoverable_records(
+    status, subject, raw_description, context, expected_description
+):
     op_client = MagicMock()
     op_client.get_work_package = AsyncMock(
         return_value={
-            "subject": "Split feature",
-            "description": {"raw": "Break it down"},
+            "subject": subject,
+            "description": {"raw": raw_description},
             "_links": {
                 "type": {"title": "Feature"},
                 "project": {"title": "Cell"},
@@ -653,34 +852,72 @@ async def test_retry_decompose_requeues_legacy_recoverable_records(status):
     event_publisher.publish = AsyncMock()
     outbox_store = _outbox_store()
     orchestrator = DecompositionOrchestrator(
+        validate_retry_payload=InputValidator().validate,
         db_manager=_db_manager_with_session(),
-        op_writer=MagicMock(),
+        op_writer=MagicMock(write_target=WRITE_TARGET),
         decompose_service=MagicMock(),
         push_service=MagicMock(),
         create_event_fn=MagicMock(),
         event_publisher=event_publisher,
         op_client=op_client,
+        approval_gate=MagicMock(enabled=True, enforced=False),
         outbox_store=outbox_store,
+        config=PJMCoreConfig(company_id=COMPANY_ID),
     )
     orchestrator._mark_pjm_event_published = AsyncMock()
     orchestrator._mark_pjm_event_failed = AsyncMock()
     repo = MagicMock()
     record = _decomposition_record(status)
-    repo.get_by_wp_id = AsyncMock(side_effect=[record, record, None])
+    if context:
+        record.decompose_result["delivery_context"] = context
+    original_result = dict(record.decompose_result)
+    repo.get_by_wp_id = AsyncMock(return_value=record)
+
+    async def update_status(_wp_id, new_status, *, decompose_result=None):
+        record.status = new_status
+        record.decompose_result = decompose_result
+        return True
+
+    repo.update_status = AsyncMock(side_effect=update_status)
     repo.delete_by_wp_id = AsyncMock(return_value=True)
     orchestrator._decomposition_store = _decomposition_store(repo)
 
     result = await orchestrator.retry_decompose(123)
 
+    if expected_description is None:
+        assert result["error"]
+        assert result["error_code"]
+        op_client.get_work_package.assert_awaited_once_with(123)
+        assert record.status == status
+        assert record.decompose_result == original_result
+        repo.delete_by_wp_id.assert_not_awaited()
+        repo.stage_event.assert_not_awaited()
+        repo.update_status.assert_not_awaited()
+        repo.commit.assert_not_awaited()
+        event_publisher.publish.assert_not_awaited()
+        return
+
     assert result == {"status": "retrying", "wp_id": 123}
-    assert (await orchestrator.retry_decompose(123))["error_code"] == "pm.decomposition_not_found"
+    duplicate = await orchestrator.retry_decompose(123)
+    assert duplicate["error_code"] == "decomposition_retry_pending"
     op_client.get_work_package.assert_awaited_once_with(123)
-    repo.delete_by_wp_id.assert_awaited_once_with(123)
+    assert record.status == status
+    assert record.decompose_result == original_result | {
+        "retry_event_id": repo.stage_event.await_args.args[0].event_id,
+        "retry_scope": RETRY_SCOPE,
+    }
+    assert record.decompose_result["retry_scope"]["requires_approval"] is True
+    repo.delete_by_wp_id.assert_not_awaited()
     repo.stage_event.assert_awaited_once()
     event_publisher.publish.assert_awaited_once()
     published = event_publisher.publish.await_args.args[0]
     assert published.event_type == EventTypes.SYNC_TASK_NEEDS_DECOMPOSE
-    assert published.payload["assignee_id"] == 789
+    payload = DecomposePayload.model_validate(published.payload)
+    assert payload.company_id == COMPANY_ID
+    assert payload.subject == subject
+    assert payload.description == expected_description
+    assert payload.assignee_id == 789
+    assert payload.goal_id == context.get("goal_id")
     orchestrator._mark_pjm_event_published.assert_awaited_once_with(published)
     orchestrator._mark_pjm_event_failed.assert_not_awaited()
 
@@ -688,50 +925,110 @@ async def test_retry_decompose_requeues_legacy_recoverable_records(status):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("after_provider_read", [False, True], ids=["initial", "recheck"])
 @pytest.mark.parametrize(
-    ("status", "native"),
+    ("status", "native", "saved_result"),
     [
-        ("pending", False),
-        ("writing", False),
-        ("write_failed", False),
-        ("approved", False),
-        ("failed", True),
-        ("rejected", True),
-        ("write_failed", True),
+        ("pending", False, None),
+        ("writing", False, None),
+        ("write_failed", False, None),
+        ("approved", False, None),
+        ("failed", True, None),
+        ("rejected", True, None),
+        ("write_failed", True, None),
+        pytest.param("failed", False, {"retry_proposal": {"handoff_event_id": "evt_old"}}, id="failed-orphan"),
+        pytest.param("rejected", False, {"retry_proposal": {"handoff_event_id": "evt_old"}}, id="rejected-orphan"),
+        pytest.param("failed", False, {"delivery_context": {"company_id": "cmp_other"}}, id="context-company"),
+        pytest.param("failed", False, {"proposal_scope": {"company_id": "cmp_other"}}, id="scope-company"),
+        *(
+            pytest.param("failed", False, {"proposal_scope": {key: 999}}, id=f"scope-{key}")
+            for key in ("wp_id", "project_id", "assignee_id")
+        ),
+        *(
+            pytest.param(status, False, {"proposal_scope": {"write_target": "b" * 64}}, id=f"{status}-scope-target")
+            for status in ("failed", "rejected")
+        ),
+        *(
+            pytest.param("failed", False, {
+                "delivery_context": {key: "original"}, "proposal_lineage": {key: "other"},
+            }, id=f"lineage-{key}")
+            for key in ("goal_id", "work_item_id")
+        ),
+        pytest.param("failed", False, {
+            "delivery_context": {"trace_id": "trace_original"}, "proposal_trace_id": "trace_other",
+        }, id="conflicting-traces"),
+        *(
+            pytest.param("failed", False, {"delivery_context": {key: value}}, id=f"{kind}-{key}")
+            for key, canonical in (
+                ("company_id", COMPANY_ID), ("goal_id", "goal_1"), ("work_item_id", "work_1"),
+            )
+            for kind, value in (("noncanonical", f" {canonical} "), ("overlong", canonical.ljust(49, "x")))
+        ),
+        pytest.param("failed", False, {"delivery_context": {"trace_id": "t" * 65}}, id="overlong-trace"),
+        pytest.param("failed", False, {"proposal_lineage": {"run_id": " run "}}, id="noncanonical-run"),
+        pytest.param("failed", False, {"proposal_lineage": {"run_id": "r" * 49}}, id="overlong-run"),
+        pytest.param("failed", False, ["invalid"], id="malformed-result"),
+        *(
+            pytest.param("failed", False, {key: []}, id=f"malformed-{key}")
+            for key in ("delivery_context", "proposal_scope", "proposal_lineage")
+        ),
+        pytest.param("failed", False, {"delivery_context": {"native_intake": {}}}, id="empty-native-intake"),
+        *(pytest.param("failed", False, {key: None}, id=key) for key in _NATIVE_RETRY_MARKERS),
     ],
 )
-async def test_retry_decompose_checks_status_and_lineage_twice(status, native, after_provider_read):
+async def test_retry_decompose_checks_status_and_lineage_twice(status, native, saved_result, after_provider_read):
     record = _decomposition_record(status, native=native)
+    if saved_result is not None:
+        record.decompose_result = saved_result
     if status == "pending":
         record.decompose_result["proposal_id"] = "current"
-    snapshots = [_decomposition_record("failed"), record] if after_provider_read else [record]
+    original_result = deepcopy(record.decompose_result)
+    target_mismatch = isinstance(saved_result, dict) and saved_result.get("proposal_scope") == {
+        "write_target": "b" * 64,
+    }
+    initial_record = _decomposition_record(status if target_mismatch else "failed")
+    if target_mismatch:
+        initial_record.decompose_result["proposal_scope"] = {"write_target": WRITE_TARGET}
+    snapshots = [initial_record if after_provider_read else record, record]
     repo = MagicMock(
-        get_by_wp_id=AsyncMock(side_effect=snapshots), delete_by_wp_id=AsyncMock()
+        get_by_wp_id=AsyncMock(side_effect=snapshots),
+        delete_by_wp_id=AsyncMock(), update_status=AsyncMock(return_value=True),
     )
     fetch = AsyncMock(return_value={"subject": "Split feature"})
     publish = AsyncMock()
     orchestrator = DecompositionOrchestrator(
+        validate_retry_payload=InputValidator().validate,
         db_manager=MagicMock(),
-        op_writer=MagicMock(),
+        op_writer=MagicMock(write_target=WRITE_TARGET),
         decompose_service=MagicMock(),
         push_service=MagicMock(),
         create_event_fn=MagicMock(),
         event_publisher=MagicMock(publish=publish),
         op_client=MagicMock(get_work_package=fetch),
+        approval_gate=MagicMock(enabled=True, enforced=False),
         decomposition_store=_decomposition_store(repo),
+        config=PJMCoreConfig(company_id=COMPANY_ID),
     )
 
     result = await orchestrator.retry_decompose(123)
 
-    if native:
-        expected = "native_intake_reconciliation_required"
+    if target_mismatch:
+        assert result["error_code"] == "decomposition_proposal_invalid"
+    elif saved_result is not None:
+        assert result["error_code"]
+    elif native:
+        assert result["error_code"] == "native_intake_reconciliation_required"
     elif status in {"writing", "write_failed"} and not after_provider_read:
-        expected = "openproject_reconciliation_required"
+        assert result["error_code"] == "openproject_reconciliation_required"
     else:
-        expected = "pm.decomposition_retry_not_allowed"
-    assert result["error_code"] == expected
-    assert result["status"] == status
+        assert result["error_code"] == "pm.decomposition_retry_not_allowed"
+    if saved_result is None:
+        assert result["status"] == status
+    assert record.status == status
+    assert record.decompose_result == original_result
     assert fetch.await_count == int(after_provider_read)
+    if after_provider_read:
+        repo.get_by_wp_id.assert_awaited_with(123, for_update=True)
     repo.delete_by_wp_id.assert_not_awaited()
+    repo.update_status.assert_not_awaited()
     repo.stage_event.assert_not_awaited()
     repo.commit.assert_not_awaited()
     publish.assert_not_awaited()
@@ -740,6 +1037,7 @@ async def test_retry_decompose_checks_status_and_lineage_twice(status, native, a
 @pytest.mark.asyncio
 async def test_retry_decompose_requires_wp_id_error_code():
     orchestrator = DecompositionOrchestrator(
+        validate_retry_payload=InputValidator().validate,
         db_manager=MagicMock(),
         op_writer=MagicMock(),
         decompose_service=MagicMock(),
@@ -759,6 +1057,7 @@ async def test_retry_decompose_requires_wp_id_error_code():
 @pytest.mark.asyncio
 async def test_retry_decompose_missing_record_error_code():
     orchestrator = DecompositionOrchestrator(
+        validate_retry_payload=InputValidator().validate,
         db_manager=_db_manager_with_session(),
         op_writer=MagicMock(),
         decompose_service=MagicMock(),
@@ -794,6 +1093,7 @@ async def test_approve_decomposition_publishes_only_committed_worker_events(monk
     event_publisher = MagicMock(publish=AsyncMock(return_value=True))
     outbox_store = _outbox_store()
     orchestrator = DecompositionOrchestrator(
+        validate_retry_payload=InputValidator().validate,
         db_manager=MagicMock(),
         op_writer=MagicMock(),
         decompose_service=MagicMock(),
@@ -1340,11 +1640,11 @@ async def test_historical_pending_review_retains_plan_and_cannot_reuse_old_appro
     workflow, _renderer = _request_workflow(
         store=store, create_event_fn=_create_event, decompose_service=MagicMock(), gate=gate,
     )
-    from agents.pjm_agent.core.decomposition_recovery_workflow import DecompositionRecoveryWorkflow
-
     recovery = DecompositionRecoveryWorkflow(
         decomposition_store=store, op_client=None,
         approval_workflow=approval, request_workflow=workflow,
+        validate_retry_payload=InputValidator().validate,
+        company_id=COMPANY_ID, write_target=WRITE_TARGET, requires_approval=True,
     )
     old_decision = await approval.approve_decomposition(321, "human:previous")
     assert old_decision.response["error_code"] == "decomposition_proposal_mismatch"
@@ -1475,6 +1775,7 @@ async def test_story_subject_limit_applies_to_native_review(
     transaction = _MutableDecompositionTransaction()
     op_writer = MagicMock(write_target=WRITE_TARGET)
     orchestrator = DecompositionOrchestrator(
+        validate_retry_payload=InputValidator().validate,
         db_manager=MagicMock(),
         op_writer=op_writer,
         decompose_service=DecomposeService(llm),
