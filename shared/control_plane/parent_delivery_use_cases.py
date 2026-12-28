@@ -526,13 +526,13 @@ class ParentDelivery:
             raise ExecutionDenied("agent_not_found", 404)
         roster_payload = roster.model_dump(mode="json")
         await self.store.record_roster(claim, hash_evidence(roster_payload))
-        await self.stores.executions.settle(
+        locked_run = await self.stores.executions.settle(
             claim.ticket,
             cost_usd=claim.ticket.ceiling_usd,
             failed=False,
             estimated=True,
         )
-        artifact_id = await complete_agent_wakeup_run(
+        artifact_id, _ = await complete_agent_wakeup_run(
             self.stores.agent_operations,
             agent.model_copy(update={"adapter_type": _DELIVERY_ADAPTER_TYPE}),
             run_id=claim.run.run_id,
@@ -553,6 +553,7 @@ class ParentDelivery:
             goal_id=scope.goal_id,
             work_item_id=work_item_id,
             trigger=DELIVERY_TRIGGER,
+            locked_run=locked_run,
         )
         await self.store.record_evidence(claim, artifact_id)
         await update_work_item_status_with_audit(

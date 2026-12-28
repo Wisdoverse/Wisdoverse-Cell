@@ -60,7 +60,9 @@ async def wake_agent_definition(
         idempotency_key=idempotency_key,
         trigger=trigger,
     )
-    run_row = await store.get_agent_run(wakeup.run_id)
+    run_row = wakeup.persisted_run
+    if run_row is None:
+        run_row = await store.get_agent_run(wakeup.run_id)
     return AgentWakeupUseCaseResult(
         run=run_row,
         wakeup=wakeup,

@@ -47,11 +47,12 @@ from .domain.execution_policy import (
 )
 from .domain.work_item import WorkItem as WorkItemAggregate
 from .domain_event_audit import DomainEventAuditContext, append_control_plane_domain_event_audits
-from .domain_records import agent_role_record, work_item_record
+from .domain_records import agent_role_record, agent_run_record, work_item_record
 from .execution_control_use_cases import validate_execution_control
 from .execution_models import ExecutionLeaseTable, ExecutionReservationTable
 from .execution_ports import ExecutionTicket
 from .models import (
+    AgentRun,
     ApprovalCategory,
     ApprovalRequest,
     ApprovalStatus,
@@ -914,7 +915,7 @@ class SqlAlchemyExecutionGovernanceStore:
 
     async def settle(
         self, ticket: ExecutionTicket, *, cost_usd: Decimal, failed: bool, estimated: bool = False
-    ) -> None:
+    ) -> AgentRun | None:
         company_id = (
             select(ExecutionLeaseTable.company_id)
             .where(ExecutionLeaseTable.execution_id == ticket.execution_id)
@@ -922,11 +923,15 @@ class SqlAlchemyExecutionGovernanceStore:
         )
         if not await self._lock_company(company_id):
             raise ExecutionDenied("execution_owner_lost")
-        await self._settle(ticket, cost_usd=cost_usd, failed=failed, estimated=estimated)
+        run = await self._settle(ticket, cost_usd=cost_usd, failed=failed, estimated=estimated)
+        # SQLite does not honor SELECT FOR UPDATE.
+        if self._session.get_bind().dialect.name == "postgresql":
+            return agent_run_record(run)
+        return None
 
     async def _settle(
         self, ticket: ExecutionTicket, *, cost_usd: Decimal, failed: bool, estimated: bool
-    ) -> None:
+    ) -> AgentRunTable:
         lease = await self._session.get(
             ExecutionLeaseTable, ticket.execution_id, with_for_update=True, populate_existing=True
         )
@@ -981,6 +986,7 @@ class SqlAlchemyExecutionGovernanceStore:
         run.metadata_json = {**(run.metadata_json or {}), "cost_is_estimate": estimated}
         lease.state = "failed" if failed else "succeeded"
         await self._session.flush()
+        return run
 
     async def _audit(
         self, company_id: str, resource: str, action: str, actor_id: str, detail: dict[str, Any]
