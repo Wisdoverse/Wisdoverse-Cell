@@ -795,7 +795,7 @@
     "evidence": "Evidence",
     "timeline": "Timeline",
     "workActivity": "Work activity",
-    "workActivityLimit": "Showing events from the latest {limit} entries. Earlier activity may be missing.",
+    "workActivityLimit": "Showing events from {limit} returned entries. Some activity may be missing.",
     "noWorkActivity": "No work activity to display.",
     "workCreated": "Work created",
     "workBlocked": "Work blocked",

@@ -795,7 +795,7 @@
     "evidence": "证据",
     "timeline": "时间线",
     "workActivity": "工作动态",
-    "workActivityLimit": "仅展示最近 {limit} 条记录中的事件，可能缺少更早的动态。",
+    "workActivityLimit": "仅展示本次返回的 {limit} 条记录中的事件，部分动态可能未显示。",
     "noWorkActivity": "暂无可展示的工作动态。",
     "workCreated": "工作项已创建",
     "workBlocked": "工作项已阻塞",

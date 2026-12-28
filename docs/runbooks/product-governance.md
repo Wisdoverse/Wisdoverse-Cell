@@ -202,7 +202,7 @@ HTTP execution disables redirects and bounds requests and responses.
 ## Inspect work across attempts
 
 Select a work item in the workbench. Open **Work activity**.
-The tab reads up to 100 recent entries across attempts. It also works before the first run.
+The tab reads up to 100 entries across attempts. It also works before the first run.
 The view shows runs, approvals, decisions, artifacts and selected audit events.
 It omits raw inputs, outputs, review reasons and unrelated audit details.
 
@@ -212,7 +212,8 @@ It omits raw inputs, outputs, review reasons and unrelated audit details.
 4. Compare the artifact ID and hash on each review.
 5. Match the review ID on closure to the accepted review.
 
-Earlier closures can lack a review ID. A full page can omit older entries.
+Earlier closures can lack a review ID. The API limits each source before sorting by event time.
+A full page can omit a recent decision on an older approval.
 Do not infer missing decisions or the order of simultaneous actions.
 Use **Refresh** after an error. The tab hides activity if a read fails or returns a different work item.
 

@@ -795,7 +795,7 @@
     "evidence": "証跡",
     "timeline": "タイムライン",
     "workActivity": "作業履歴",
-    "workActivityLimit": "最新の {limit} 件からイベントを表示しています。それ以前の履歴は表示されない場合があります。",
+    "workActivityLimit": "取得した {limit} 件の記録からイベントを表示しています。一部の履歴は表示されない場合があります。",
     "noWorkActivity": "表示できる作業履歴はありません。",
     "workCreated": "作業を作成",
     "workBlocked": "作業を保留",
