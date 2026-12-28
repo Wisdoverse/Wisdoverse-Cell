@@ -723,6 +723,17 @@ TEST_DATABASE_URL="postgresql+asyncpg://wisdoverse_cell:wisdoverse_cell@127.0.0.
   make migration-test
 ```
 
+Use a single `postgresql+asyncpg` URL with a username, host and disposable database ending in `_test`.
+Use letters, digits, underscores or hyphens for the database name. Percent-encode reserved characters in credentials.
+The runner rejects empty URLs, query parameters, fragments and multiple hosts.
+If you omit `TEST_DATABASE_URL`, it uses the local database shown above.
+The suffix cannot verify that a database is disposable. Check the target before running the command.
+
+The runner checks the database name and `public` schema before the first upgrade.
+All stages use the same connection. `POSTGRES_*` and `DATABASE_URL` cannot redirect the round trip.
+The final insert checks both QA JSONB defaults and rolls back its own row.
+The script exits with 1 for target or first upgrade failures, 2 for downgrade, 3 for re-upgrade and 4 for the insert probe.
+
 Dev S4.1's synthetic PostgreSQL 18.6 engineering rehearsal passed. To repeat
 it on a disposable PostgreSQL 18 database, use an asyncpg URL and run:
 

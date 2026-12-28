@@ -289,11 +289,6 @@ jobs:
       - name: Migration round-trip
         env:
           TEST_DATABASE_URL: postgresql+asyncpg://wisdoverse_cell:wisdoverse_cell@127.0.0.1:5433/wisdoverse_cell_migration_test
-          POSTGRES_HOST: 127.0.0.1
-          POSTGRES_PORT: "5433"
-          POSTGRES_USER: wisdoverse_cell
-          POSTGRES_PASSWORD: wisdoverse_cell
-          POSTGRES_DB: wisdoverse_cell_migration_test
           CONTROL_PLANE_ENABLED: "true"
         run: |
           make migration-test

@@ -1,97 +1,129 @@
-import os
-import subprocess
-from pathlib import Path
+"""Check migration target selection and failure reporting without connecting."""
+
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from sqlalchemy import create_engine, text
+
+from scripts import migration_round_trip as runner
+
+_TARGET = "postgresql+asyncpg://op%40team:encoded%40pw%2F%25@db.example/receipts_test"
 
 
-ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = ROOT / "scripts" / "migration_round_trip.sh"
-
-
-def _stub(path: Path, body: str) -> None:
-    path.write_text(f"#!/bin/sh\n{body}", encoding="utf-8")
-    path.chmod(0o755)
-
-
-def _run(
-    tmp_path: Path,
-    *,
-    database_url: str = "postgresql+asyncpg://rt100_user_marker:rt100_password_marker@rt100_host_marker:5432/rt100_url_db_marker_test",
-    postgres_db: str = "rt100_url_db_marker_test",
-    fail_stage: str = "",
-) -> tuple[subprocess.CompletedProcess[str], list[str]]:
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    count_file = tmp_path / "alembic-count"
-    calls_file = tmp_path / "calls"
-    _stub(
-        bin_dir / "alembic",
-        'count=0\n'
-        'if [ -f "$COUNT_FILE" ]; then read count < "$COUNT_FILE"; fi\n'
-        'count=$((count + 1))\n'
-        'printf \'%s\\n\' "$count" > "$COUNT_FILE"\n'
-        'printf \'alembic:%s\\n\' "$count" >> "$CALLS_FILE"\n'
-        'if [ "$FAIL_STAGE" = "alembic:$count" ]; then exit 29; fi\n',
+def test_migration_target_decodes_credentials_and_pins_the_port(monkeypatch):
+    monkeypatch.setenv("PGPORT", "1")
+    url = runner.parse_database_url(_TARGET)
+    assert (url.username, url.password, url.host, url.port, url.database) == (
+        "op@team", "encoded@pw/%", "db.example", 5432, "receipts_test",
     )
-    _stub(
-        bin_dir / "psql",
-        'printf \'psql\\n\' >> "$CALLS_FILE"\n'
-        'if [ "$FAIL_STAGE" = psql ]; then exit 31; fi\n',
+    local = runner.parse_database_url(None)
+    assert (local.host, local.port, local.database) == ("127.0.0.1", 5433, "wisdoverse_cell_migration_test")
+    ipv6 = runner.parse_database_url("postgresql+asyncpg://op@[::1]:5433/receipts_test")
+    assert (ipv6.host, ipv6.port) == ("::1", 5433)
+
+
+@pytest.mark.parametrize("target", [
+    "", "postgresql://op@db/receipts_test", "postgresql+asyncpg://host/db_test",
+    "postgresql+asyncpg://op:bad%00pw@db/receipts_test",
+    "postgresql+asyncpg://%ff@db/receipts_test",
+    *[f"postgresql+asyncpg://op:private@{part}" for part in (
+        "db/prod", "db/test", "db/receipts_test?", "db/receipts_test?host=other",
+        "db/receipts_test#other", "host/other@db/receipts_test", "db,other/receipts_test",
+        "db:0/receipts_test", "db:65536/receipts_test", "db/" + "a" * 59 + "_test",
+        "[invalid]/receipts_test", "[::1:2:3:4:5:6:7:8]/receipts_test",
+    )],
+])
+async def test_migration_rejects_ambiguous_targets_before_connecting(target, monkeypatch, capsys):
+    monkeypatch.setenv("TEST_DATABASE_URL", target)
+    create = MagicMock()
+    monkeypatch.setattr(runner, "create_async_engine", create)
+    assert await runner.main() == 1
+    create.assert_not_called()
+    out, err = capsys.readouterr()
+    assert "private" not in out + err
+
+
+def test_alembic_refuses_to_commit_a_callers_open_transaction(monkeypatch):
+    monkeypatch.setattr("logging.config.fileConfig", lambda *_: None)
+    monkeypatch.setattr(
+        "sqlalchemy.ext.asyncio.async_engine_from_config",
+        lambda *args, **kwargs: pytest.fail("Alembic opened a second connection"),
     )
-    _stub(bin_dir / "date", "printf '1700000000000000000\\n'\n")
-    _stub(bin_dir / "dirname", "printf '%s\\n' \"${1%/*}\"\n")
-
-    env = {
-        **os.environ,
-        "PATH": str(bin_dir),
-        "COUNT_FILE": str(count_file),
-        "CALLS_FILE": str(calls_file),
-        "FAIL_STAGE": fail_stage,
-        "TEST_DATABASE_URL": database_url,
-        "POSTGRES_DB": postgres_db,
-        "POSTGRES_HOST": "rt100_host_marker",
-        "POSTGRES_USER": "rt100_user_marker",
-        "POSTGRES_PASSWORD": "rt100_password_marker",
-    }
-    result = subprocess.run(
-        ["/bin/bash", str(SCRIPT)], cwd=ROOT, env=env, capture_output=True, text=True, timeout=10
-    )
-    calls = calls_file.read_text(encoding="utf-8").splitlines() if calls_file.exists() else []
-    return result, calls
+    with create_engine("sqlite://").connect() as connection:
+        connection.execute(text("CREATE TABLE fixture (value INTEGER)"))
+        connection.commit()
+        connection.execute(text("INSERT INTO fixture VALUES (7)"))
+        with pytest.raises(RuntimeError, match="idle connection"):
+            runner._run_migration(connection, runner.command.upgrade, "head")
+        assert connection.in_transaction()
+        connection.rollback()
+        assert connection.scalar(text("SELECT count(*) FROM fixture")) == 0
 
 
-def test_success_does_not_print_database_url_or_synthetic_markers(tmp_path: Path) -> None:
-    database_url = "postgresql+asyncpg://rt100_user_marker:rt100_password_marker@rt100_host_marker:5432/rt100_url_db_marker_test"
-    result, calls = _run(tmp_path, database_url=database_url)
+@pytest.mark.parametrize("failure,expected", [
+    ("database", 1), ("schema", 1), ("upgrade", 1), ("downgrade", 2),
+    ("re-upgrade", 3), ("probe", 4), ("defaults", 4), (None, 0),
+])
+async def test_migration_stages_share_one_target(failure, expected, monkeypatch, capsys):
+    monkeypatch.setenv("TEST_DATABASE_URL", _TARGET)
+    monkeypatch.setenv("POSTGRES_DB", "unrelated")
+    monkeypatch.setenv("DATABASE_URL", "unrelated")
+    create = MagicMock()
+    engine = create.return_value
+    engine.dispose = AsyncMock()
+    connection = MagicMock()
+    engine.connect.return_value.__aenter__.return_value = connection
+    connection.rollback = AsyncMock()
+    probe = connection.begin.return_value.__aenter__.return_value
+    probe.rollback = AsyncMock()
+    sync = object()
+    stages = []
 
-    assert result.returncode == 0, result.stderr
-    assert calls == ["alembic:1", "alembic:2", "alembic:3", "psql"]
-    for marker in (database_url, "rt100_user_marker", "rt100_password_marker", "rt100_host_marker", "rt100_url_db_marker_test"):
-        assert marker not in result.stdout
-        assert marker not in result.stderr
+    def step(name):
+        stages.append(name)
+        if name == failure:
+            raise RuntimeError("private diagnostic")
 
+    def upgrade(config, revision):
+        assert config.attributes["connection"] is sync and revision == "head"
+        step("re-upgrade" if stages else "upgrade")
 
-def test_conflicting_database_targets_fail_before_any_migration(tmp_path: Path) -> None:
-    result, calls = _run(tmp_path, postgres_db="rt100_conflicting_db_marker")
+    def downgrade(config, revision):
+        assert config.attributes["connection"] is sync and revision == "base"
+        step("downgrade")
 
-    assert result.returncode != 0
-    assert calls == []
+    async def execute(statement, parameters=None):
+        result = MagicMock()
+        if parameters is None:
+            result.one.return_value = (
+                "wrong" if failure == "database" else "receipts_test",
+                "wrong" if failure == "schema" else "public",
+            )
+        else:
+            assert len(parameters["id"]) <= 32
+            step("probe")
+            result.scalar_one.return_value = failure != "defaults"
+        return result
 
-
-@pytest.mark.parametrize(
-    ("fail_stage", "expected_code", "expected_calls"),
-    [
-        ("alembic:1", 1, ["alembic:1"]),
-        ("alembic:2", 2, ["alembic:1", "alembic:2"]),
-        ("alembic:3", 3, ["alembic:1", "alembic:2", "alembic:3"]),
-        ("psql", 4, ["alembic:1", "alembic:2", "alembic:3", "psql"]),
-    ],
-)
-def test_stage_failures_return_the_documented_status(
-    tmp_path: Path, fail_stage: str, expected_code: int, expected_calls: list[str]
-) -> None:
-    result, calls = _run(tmp_path, fail_stage=fail_stage)
-
-    assert result.returncode == expected_code
-    assert calls == expected_calls
+    connection.execute = execute
+    connection.run_sync = AsyncMock(side_effect=lambda fn, *args: fn(sync, *args))
+    monkeypatch.setattr(runner, "create_async_engine", create)
+    monkeypatch.setattr(runner.command, "upgrade", upgrade)
+    monkeypatch.setattr(runner.command, "downgrade", downgrade)
+    assert await runner.main() == expected
+    create.assert_called_once()
+    assert create.call_args.args[0] == runner.parse_database_url(_TARGET)
+    assert create.call_args.kwargs["connect_args"]["server_settings"]["search_path"] == "public"
+    engine.connect.assert_called_once()
+    engine.dispose.assert_awaited_once()
+    all_stages = ["upgrade", "downgrade", "re-upgrade", "probe"]
+    count = 0 if failure in ("database", "schema") else expected or 4
+    assert stages == all_stages[:count]
+    if count:
+        connection.rollback.assert_awaited_once()
+    else:
+        connection.run_sync.assert_not_awaited()
+    if failure is None:
+        probe.rollback.assert_awaited_once()
+    out, err = capsys.readouterr()
+    assert all(value not in out + err for value in ("private", "unrelated", "encoded", "db.example", "://"))

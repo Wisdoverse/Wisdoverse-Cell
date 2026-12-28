@@ -154,6 +154,14 @@ def _ensure_version_table_width(connection) -> None:
         connection.execute(text(statement))
 
 
+def _migrate_connection(connection) -> None:
+    if connection.in_transaction():
+        raise RuntimeError("Run migrations on an idle connection.")
+    _ensure_version_table_width(connection)
+    connection.commit()
+    do_run_migrations(connection)
+
+
 async def run_async_migrations() -> None:
     """Run migrations in 'online' mode with an async engine."""
     configuration = config.get_section(config.config_ini_section, {})
@@ -163,15 +171,20 @@ async def run_async_migrations() -> None:
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
     )
-    async with connectable.connect() as connection:
-        await connection.run_sync(_ensure_version_table_width)
-        await connection.commit()
-        await connection.run_sync(do_run_migrations)
-    await connectable.dispose()
+    try:
+        async with connectable.connect() as connection:
+            await connection.run_sync(_migrate_connection)
+    finally:
+        await connectable.dispose()
 
 
 def run_migrations_online() -> None:
-    asyncio.run(run_async_migrations())
+    connection = config.attributes.get("connection")
+    if connection is None:
+        asyncio.run(run_async_migrations())
+        return
+
+    _migrate_connection(connection)
 
 
 if context.is_offline_mode():
