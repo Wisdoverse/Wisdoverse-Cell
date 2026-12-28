@@ -570,9 +570,6 @@ async def test_real_workers_hold_effect_after_api_owner_death_for_operator_recon
                     assert replacement.pid != owner.pid
                     await _wait_for_tick(*new_worker)
                     assert runtime.effects == [effect]
-                    assert (await runtime.get(replacement_url, "/operating-metrics"))[
-                        "unresolved_execution_leases"
-                    ]["count"] == 1
                     row = await _scheduler_result(runtime, replacement_url)
                     assert (row["status"], row["skipped_reason"], row["run_id"]) == (
                         "skipped", "execution_recovery_required", run_id
@@ -586,6 +583,32 @@ async def test_real_workers_hold_effect_after_api_owner_death_for_operator_recon
                         replacement_url, "POST", path, json={**body, "effects_reconciled": False}
                     )
                     assert unreviewed.status_code == 409, unreviewed.text
+                    for field, value in (
+                        ("effects_reconciled", "true"),
+                        ("effects_reconciled", "yes"),
+                        ("effects_reconciled", 1),
+                        ("effects_reconciled", 1.0),
+                        ("effects_reconciled", "false"),
+                        ("effects_reconciled", 0),
+                        ("effects_reconciled", None),
+                        ("reason", " \t\n"),
+                        ("reason", "\u00a0\u2003"),
+                        ("reason", "\x1c"),
+                    ):
+                        refused = await runtime.request(
+                            replacement_url, "POST", path, json={**body, field: value}
+                        )
+                        assert refused.status_code == 422, (field, value)
+
+                    assert (await runtime.get(replacement_url, "/operating-metrics"))[
+                        "unresolved_execution_leases"
+                    ]["count"] == 1
+                    assert (await runtime.get(replacement_url, f"/runs/{run_id}"))["status"] == "running"
+                    assert not await _read_list(runtime, replacement_url, "/budgets/usage", "usage")
+                    audits = await _read_list(runtime, replacement_url, "/audit-events", "audit_events")
+                    assert not any(row["action"] == "execution.reconciled" for row in audits)
+                    assert runtime.effects == [effect]
+
                     recovered = await runtime.request(replacement_url, "POST", path, json=body)
                     assert recovered.status_code == 200, recovered.text
                     assert recovered.json()["handoff"] == "operator_reviewed_retry"
@@ -602,10 +625,10 @@ async def test_real_workers_hold_effect_after_api_owner_death_for_operator_recon
                     assert metrics["unresolved_execution_leases"]["count"] == 0
                     assert metrics["costs"]["charged_ceiling_usd_total"] == pytest.approx(CEILING)
                     audits = await _read_list(runtime, replacement_url, "/audit-events", "audit_events")
-                    assert any(
-                        row["action"] == "execution.reconciled" and row["actor_id"] == OPERATOR_ACTOR
-                        for row in audits
-                    )
+                    audit, = (row for row in audits if row["action"] == "execution.reconciled")
+                    assert audit["actor_id"] == OPERATOR_ACTOR
+                    assert audit["detail"]["run_id"] == run_id
+                    assert audit["detail"]["reason"] == body["reason"]
 
 
 @pytest.mark.asyncio

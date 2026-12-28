@@ -106,6 +106,10 @@ Reconcile any outstanding effect before you close an expired execution.
 Do not repeat the external action to repair the ledger.
 Use an operator with `execution:recover` for the affected company.
 After reconciliation, send `POST /api/v1/control-plane/executions/{run_id}/recover` with `company_id`, a redacted `reason` and `effects_reconciled: true`.
+Send a JSON boolean. Replace string or numeric confirmations in older clients before upgrading.
+Use a reason with at least one non-whitespace character.
+Invalid types and blank reasons return HTTP 422. Explicit `false` returns HTTP 409.
+These refusals leave the unresolved execution and its reservation intact.
 Recovery closes the run as failed and charges the reserved ceiling as an estimate.
 Verify the terminal audit and the charge for each applicable budget.
 A late response from the original executor can return HTTP 409 with `execution_owner_lost`.
