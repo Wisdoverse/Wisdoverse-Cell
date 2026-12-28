@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page, type Request } from "@playwright/test";
+import type { ControlPlaneTimelineItem } from "../src/entities/control-plane";
 import type { ParentDelivery } from "../src/entities/control-plane/api/parent-delivery";
 import { loginAsAdmin } from "./helpers/auth";
 import { confirmReviewedIntake } from "./helpers/native-intake";
@@ -346,6 +347,32 @@ test("delivers a native requirement through WBS approval, verified QA, artifact 
   expect(replay.status(), await replay.text()).toBe(200);
   expect(await replay.json()).toEqual(terminal);
   expect(browserPosts).toEqual({ start: 1, complete: 1 });
+
+  const activityLimit = 100;
+  const activityResponse = await page.request.get(`${workPath}/activity`, {
+    params: { company_id: companyId, limit: activityLimit },
+  });
+  expect(activityResponse.status()).toBe(200);
+  type ActivityItem = ControlPlaneTimelineItem & { data: { detail?: { command?: string } } };
+  const { activity }: { activity: ActivityItem[] } = await activityResponse.json();
+  expect(activity.length).toBeLessThan(activityLimit);
+  const activityScope = { company_id: companyId, work_item_id: workItemId };
+  const approvalRecords = activity.filter(({ type }) => type === "approval");
+  expect(approvalRecords).toMatchObject([{
+    data: {
+      ...activityScope, approval_id: approvalId, status: "approved", resolved_by: "synthetic-delivery-reviewer",
+    },
+  }]);
+  const interventionEvents = activity.filter(({ type, data }) => type === "audit_event" && (
+    data.action === "approval.granted" || data.action === "approval.rejected" ||
+    data.action === "outcome.rejected" || data.detail?.command === "reassign"
+  ));
+  expect(interventionEvents).toMatchObject([{
+    data: {
+      ...activityScope, action: "approval.granted", target_type: "approval", target_id: approvalId,
+      actor_id: "synthetic-delivery-reviewer",
+    },
+  }]);
 
   await testInfo.attach("native-parent-delivery-receipts", {
     contentType: "application/json",

@@ -59,6 +59,28 @@ After an API restart, the operator inspected the same run and confirmed reconcil
 One $0.10 ceiling charge and one recovery audit remained. Repeated recovery returned HTTP 409.
 This experiment adds no business acceptance and runs outside the two browser cases.
 
+## Scripted interventions
+
+Each row covers one accepted work item. Count each required approval once by its saved ID.
+Exclude the final acceptance and closure from rescue actions. Each case had one of each.
+
+| Case | Required approvals | Rescue actions | Additional reviews | Output revisions |
+| --- | ---: | ---: | ---: | ---: |
+| Software delivery | 1 | 0 | 0 | 0 |
+| Operating report | 0 | 0 | 0 | 0 |
+| Failure recovery | 2 | 2 | 1 | 0 |
+
+Software delivery required one WBS approval. Replaying completion added no approval.
+The [report test](../../tests/unit/test_first_success.py) requests no execution approval and resumes without another decision.
+Recovery required a separate approval for each attempt, including the failed one.
+The initial assignment was setup. Changing the owner after failure and requesting a retry were the two rescue actions.
+The approved retry used that request. The operator rejected the resulting artifact and later accepted the same hash.
+That rejection added a review. The output did not change.
+
+Both browser cases checked fewer than 100 activity entries, below the requested limit.
+The scenarios define which actions count as rescue. An audit entry alone cannot establish unplanned work or board authority.
+Real human intervention rates remain unknown.
+
 ## Configuration and reproduction
 
 Use the `Real PostgreSQL operator browser acceptance` step in the [CI workflow](../../.github/workflows/ci.yml) for the browser cases.
@@ -73,6 +95,7 @@ Their browser inputs changed across #620, #627, #639 and #643.
 | Stage | SHA-256 of the seven checksum lines |
 |---|---|
 | Fixed outcomes | `ed526201747664d3bdf6a2bbe3f390962918c70d254fab7e21d5054e1887c9bf` |
+| Intervention checks | `ce24c439ad5bb56c06a9ae51d8680be713e83d30b03a9d168bf5108d3ea5e9d7` |
 
 Check the fixture and test revision from the repository root with GNU utilities.
 
@@ -84,6 +107,7 @@ sha256sum scripts/first_success.py scripts/fixtures/operating_report.json \
   frontend/e2e/native-requirement-intake-real-api.spec.ts | sha256sum
 ```
 
-The recorded digest was `086cb0e05d9b5ef089193e92ce3a6a514f85cf9c10f50d3f7962c3bcc681f207`.
+The original digest was `086cb0e05d9b5ef089193e92ce3a6a514f85cf9c10f50d3f7962c3bcc681f207`.
+The digest after adding intervention checks was `01e3384d22e9db4f35a73a8d1ecbe02b947a46173a26b668885a922fe0f5f902`.
 It identifies these seven inputs only. Each case describes one observed workflow.
 Live provider charges, target recovery and business approval remain open.
