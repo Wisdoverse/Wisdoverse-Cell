@@ -33,6 +33,18 @@ class ControlPlaneUnitOfWork:
     def completed(self) -> bool:
         return self._completed
 
+    async def begin_read_snapshot(self) -> None:
+        """Start a consistent read before the first data query."""
+        connection = await self._session.connection()
+        if connection.dialect.name == "postgresql":
+            await connection.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        elif connection.dialect.name == "sqlite":
+            driver = (await connection.get_raw_connection()).driver_connection
+            if driver is None:
+                raise RuntimeError("sqlite_connection_unavailable")
+            if not driver.in_transaction:
+                await connection.exec_driver_sql("BEGIN")
+
     async def commit(self) -> None:
         await self._session.commit()
         self._completed = True

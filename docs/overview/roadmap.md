@@ -622,9 +622,13 @@ The operator selects a [company reader role](../runbooks/product-governance.md#c
 The lookup preserves manually entered IDs and grants outside the first 500 results.
 The access form enforces the limit of 100 distinct readers without truncating the draft.
 Deletion requires a new read and review after a version conflict.
-Two [company tests](../../tests/integration/test_company_reuse_acceptance.py) exercise PostgreSQL.
-One verifies the stored knowledge reference and tombstone.
-The other verifies the example round trip, permission checks, paused policies and absence of runs.
+The [company tests](../../tests/integration/test_company_reuse_acceptance.py) verify the stored knowledge reference and tombstone on PostgreSQL.
+They also check the playbook round trip, permission checks, paused policies, and absence of runs.
+One export previously combined an old goal list with a newly committed budget.
+PostgreSQL now uses repeatable read for the export. SQLite starts a read transaction before the first query.
+All four reads share that transaction, so a goal and budget committed together appear together.
+The tests commit both during exports with 0, 499, and 500 existing goals on both databases.
+The next request sees the pair or rejects 501 goals.
 
 ## R0 — Deployment Acceptance and Backend Migration
 
