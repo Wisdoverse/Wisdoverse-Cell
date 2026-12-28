@@ -1243,9 +1243,9 @@ Assume the operating system reports exit and the wait operation either returns o
 
 With zero interruptions, the wait returns before workspace cleanup.
 Suppose the order holds for up to `n` interruptions.
-For `n + 1` interruptions, the runner saves the first cancellation and repeats the wait without releasing the workspace.
+For `n + 1` interruptions, the runner records a cancellation and repeats the wait without releasing the workspace.
 At most `n` interruptions remain, so the same order holds for `n + 1`.
-The runner propagates the saved cancellation after exit.
+After exit, the runner propagates the last cancellation it received during that wait.
 This argument covers finite interruptions. It gives no deadline or guarantee for detached descendants.
 
 The [regression cases](../../tests/control_plane/test_process_conformance.py) delay exit during shutdown, repeated cancellation and output overflow.
