@@ -1,5 +1,6 @@
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI
@@ -9,6 +10,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from agents.requirement_manager.api import webui
 from agents.requirement_manager.api.webui import router
+from agents.requirement_manager.core.webui_ports import WebUIControlPlaneQueryStore
+from agents.requirement_manager.core.webui_queries import WebUIQueryService
 from shared.config import settings
 from shared.control_plane.models import (
     AgentRole,
@@ -18,6 +21,8 @@ from shared.control_plane.models import (
     ApprovalRequest,
     ApprovalStatus,
     CompanyContext,
+    WorkItem,
+    WorkItemStatus,
 )
 from shared.control_plane.store_factory import ControlPlaneStores
 from shared.control_plane.tables import control_plane_metadata
@@ -128,6 +133,62 @@ async def test_list_agent_runtime_statuses_uses_control_plane_records(monkeypatc
     async with engine.begin() as conn:
         await conn.run_sync(control_plane_metadata.drop_all)
     await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_list_agent_runtime_statuses_projects_records_in_role_order() -> None:
+    company_id = "test-company"
+    start = datetime(2026, 12, 25, tzinfo=UTC)
+    store = AsyncMock(spec=WebUIControlPlaneQueryStore)
+    store.list_agent_roles.return_value = [
+        AgentRole(company_id=company_id, agent_id=agent_id, display_name=agent_id)
+        for agent_id in ("empty-agent", "qa-agent", "dev-agent")
+    ]
+    store.list_agent_runs.return_value = [
+        AgentRun(
+            company_id=company_id,
+            agent_id=agent_id,
+            status=status,
+            started_at=start.replace(hour=started),
+            completed_at=completed_at,
+        )
+        for agent_id, status, started, completed_at in (
+            ("dev-agent", AgentRunStatus.RUNNING, 4, None),
+            ("qa-agent", AgentRunStatus.FAILED, 1, start.replace(hour=6)),
+            ("dev-agent", AgentRunStatus.TIMED_OUT, 1, start.replace(hour=2)),
+        )
+    ]
+    store.list_work_items.return_value = [
+        WorkItem(
+            company_id=company_id,
+            title=status.value,
+            owner_agent_id=owner,
+            status=status,
+            updated_at=start.replace(hour=hour),
+        )
+        for owner, status, hour in (
+            ("dev-agent", WorkItemStatus.READY, 3),
+            ("other-agent", WorkItemStatus.QUEUED, 8),
+            ("qa-agent", WorkItemStatus.COMPLETED, 5),
+            ("dev-agent", WorkItemStatus.BLOCKED, 7),
+            (None, WorkItemStatus.FAILED, 9),
+            ("qa-agent", WorkItemStatus.FAILED, 3),
+        )
+    ]
+    service = WebUIQueryService(store=store, company_id=company_id)
+
+    result = await service.list_agent_runtime_statuses()
+    filtered = await service.list_agent_runtime_statuses(status="error")
+
+    agents = result["agents"]
+    assert result["total"] == 3
+    fields = ("agent_id", "status", "pending_count", "error_count", "task_count", "last_active_at")
+    assert [tuple(row[key] for key in fields) for row in agents] == [
+        ("empty-agent", "idle", 0, 0, 0, None),
+        ("qa-agent", "error", 0, 2, 1, start.replace(hour=6).isoformat()),
+        ("dev-agent", "running", 2, 1, 2, start.replace(hour=7).isoformat()),
+    ]
+    assert filtered == {"agents": [agents[1]], "total": 1}
 
 
 @pytest.mark.asyncio

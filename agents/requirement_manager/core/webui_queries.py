@@ -1,5 +1,6 @@
 """Application query use cases for WebUI compatibility read models."""
 
+from collections import defaultdict
 from typing import Any
 
 from shared.control_plane.models import AgentRunStatus, WorkItemStatus
@@ -46,16 +47,20 @@ class WebUIQueryService:
             limit=500,
         )
 
+        runs_by_agent_id: defaultdict[str, list[Any]] = defaultdict(list)
+        for run in runs:
+            runs_by_agent_id[run.agent_id].append(run)
+
+        work_items_by_owner_id: defaultdict[str | None, list[Any]] = defaultdict(list)
+        for work_item in work_items:
+            work_items_by_owner_id[work_item.owner_agent_id].append(work_item)
+
         rows = [
             _agent_runtime_status(
                 agent_id=role.agent_id,
                 role_status=role.status,
-                runs=[run for run in runs if run.agent_id == role.agent_id],
-                work_items=[
-                    work_item
-                    for work_item in work_items
-                    if work_item.owner_agent_id == role.agent_id
-                ],
+                runs=runs_by_agent_id.get(role.agent_id, []),
+                work_items=work_items_by_owner_id.get(role.agent_id, []),
             )
             for role in roles
         ]
