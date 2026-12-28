@@ -96,6 +96,7 @@ Their browser inputs changed across #620, #627, #639 and #643.
 |---|---|
 | Fixed outcomes | `ed526201747664d3bdf6a2bbe3f390962918c70d254fab7e21d5054e1887c9bf` |
 | Intervention checks | `ce24c439ad5bb56c06a9ae51d8680be713e83d30b03a9d168bf5108d3ea5e9d7` |
+| Activity after reload | `6bb0c19d9c287e3fe18325b492f698e2a52222f06ffd01958bf13c9380f9e2d8` |
 
 Check the fixture and test revision from the repository root with GNU utilities.
 
