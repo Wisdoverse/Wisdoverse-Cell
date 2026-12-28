@@ -388,11 +388,12 @@ class EventBus:
                 stream=stream_key,
             )
             return True
-        except Exception as e:
+        except Exception as exc:
             logger.error(
                 "event_publish_failed",
                 event_id=event.event_id,
-                error=str(e)
+                event_type=event.event_type,
+                error_type=type(exc).__name__,
             )
             return False
 

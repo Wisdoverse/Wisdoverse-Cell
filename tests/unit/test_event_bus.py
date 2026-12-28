@@ -373,12 +373,19 @@ async def test_publish_uses_approximate_maxlen(bus, mock_redis):
 
 @pytest.mark.asyncio
 async def test_publish_returns_false_on_error(bus, mock_redis):
-    mock_redis.xadd = AsyncMock(side_effect=ConnectionError("Redis down"))
+    mock_redis.xadd.side_effect = ConnectionError("synthetic Redis failure")
     event = _make_event()
 
-    result = await bus.publish(event)
+    with patch.object(_event_bus_mod, "logger") as mock_logger:
+        result = await bus.publish(event)
 
     assert result is False
+    mock_logger.error.assert_called_once_with(
+        "event_publish_failed",
+        event_id=event.event_id,
+        event_type=event.event_type,
+        error_type="ConnectionError",
+    )
 
 
 # ── dead letter queue ────────────────────────────────────────────────

@@ -164,12 +164,12 @@ class NATSEventBus:
                 seq=ack.seq,
             )
             return ack.seq > 0
-        except Exception as e:
+        except Exception as exc:
             logger.error(
                 "nats_event_publish_failed",
                 event_id=event.event_id,
                 event_type=event.event_type,
-                error=str(e),
+                error_type=type(exc).__name__,
             )
             return False
 
