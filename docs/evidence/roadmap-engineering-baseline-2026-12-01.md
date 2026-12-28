@@ -1234,3 +1234,23 @@ The [workbench test](../../frontend/e2e/control-plane-workflow.spec.ts) changes 
 The workbench keeps the original response for that company and work item.
 A different receipt blocks closure until another review or explicit confirmation after reload.
 The confirmation belongs to one acceptance and artifact pair. A change to either ID clears it.
+
+### Process cleanup during cancellation
+
+The [process runner](../../shared/control_plane/agent_runner.py) owns the temporary workspace until it observes the group leader exit.
+Consider exceptional cleanup after the runner sends the stop signal and closes the pipes.
+Assume the operating system reports exit and the wait operation either returns or raises cancellation.
+
+With zero interruptions, the wait returns before workspace cleanup.
+Suppose the order holds for up to `n` interruptions.
+For `n + 1` interruptions, the runner records a cancellation and repeats the wait without releasing the workspace.
+At most `n` interruptions remain, so the same order holds for `n + 1`.
+After exit, the runner propagates the last cancellation it received during that wait.
+This argument covers finite interruptions. It gives no deadline or guarantee for detached descendants.
+
+The [regression cases](../../tests/control_plane/test_process_conformance.py) delay exit during shutdown, repeated cancellation and output overflow.
+Linux runs used Python 3.12 and 3.13 with asyncio and uvloop.
+Each combination ran five times with zero, one or three additional cancellations.
+Before the fix, all 40 repeated cancellations started workspace removal before the runner observed exit.
+After the fix, all 60 runs observed exit first, including the 20 single-cancellation controls.
+The [input checks](../../tests/control_plane/test_agent_runner_process.py) also cover valid output, invalid output and nonzero exit with a closed input pipe.

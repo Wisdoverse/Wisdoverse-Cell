@@ -535,8 +535,9 @@ class ControlPlaneAgentRunner:
 
         async def feed_stdin() -> None:
             try:
-                stdin.write(stdin_payload)
-                await stdin.drain()
+                if not stdin.is_closing():
+                    stdin.write(stdin_payload)
+                    await stdin.drain()
             except (BrokenPipeError, ConnectionResetError):
                 # An executor can produce its result and exit before reading stdin.
                 pass
@@ -592,7 +593,16 @@ class ControlPlaneAgentRunner:
                 pipe = process._transport.get_pipe_transport(fd)
                 if pipe is not None:
                     pipe.close()
-            await process.wait()
+            wait_cancellation = None
+            while True:
+                try:
+                    await process.wait()
+                    break
+                except asyncio.CancelledError as cancelled:
+                    # Keep the workspace until the group leader's exit is observed.
+                    wait_cancellation = cancelled
+            if wait_cancellation is not None:
+                raise wait_cancellation
             if isinstance(exc, asyncio.TimeoutError):
                 raise AgentWakeupError(
                     "local_adapter_timeout",

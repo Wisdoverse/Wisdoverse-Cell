@@ -3,6 +3,7 @@
 import asyncio
 import json
 import sys
+from unittest.mock import Mock
 
 import pytest
 
@@ -30,11 +31,14 @@ async def test_process_that_exits_before_stdin_feed_still_validates_result(
     monkeypatch, exit_code, output, expected_error,
 ):
     spawn = asyncio.create_subprocess_exec
+    write = Mock()
 
     async def exited_before_feed(*args, **kwargs):
         child = await spawn(*args, **kwargs)
         await child.wait()
         assert child.stdin is not None and child.stdin.is_closing()
+        write.side_effect = child.stdin.write
+        monkeypatch.setattr(child.stdin, "write", write)
         return child
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", exited_before_feed)
@@ -60,6 +64,7 @@ async def test_process_that_exits_before_stdin_feed_still_validates_result(
         result = await runner._execute_process(adapter, {"input": "The child can ignore stdin."})
         assert result["status"] == "ok"
         assert result["cost_usd"] == 0.02
+    write.assert_not_called()
 
 
 DUPLEX_RESPONSE = json.dumps({

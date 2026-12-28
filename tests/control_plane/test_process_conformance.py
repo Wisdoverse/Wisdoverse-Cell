@@ -281,16 +281,23 @@ Path({str(child_effect_path)!r}).touch()
     assert not child_effect_path.exists(), f"Child survived {stop} after the group leader exited"
 
 
+@pytest.mark.parametrize(
+    ("stop", "cancel_waiter"),
+    [("shutdown", True), ("repeat", True), ("repeat", False), ("overflow", False)],
+)
 @pytest.mark.asyncio
-async def test_process_cleanup_waits_for_exit_when_caller_and_waiter_are_cancelled(
+async def test_process_cleanup_waits_for_exit_during_cancellation(
     monkeypatch: pytest.MonkeyPatch,
+    stop: str,
+    cancel_waiter: bool,
 ) -> None:
     waiter_started = asyncio.get_running_loop().create_future()
     killed = asyncio.Event()
+    release_exit = asyncio.Event()
     process = Mock(
         returncode=None,
-        stdin=Mock(drain=AsyncMock()),
-        stdout=Mock(read=AsyncMock(return_value=b"")),
+        stdin=Mock(drain=AsyncMock(), is_closing=Mock(return_value=False)),
+        stdout=Mock(read=AsyncMock(return_value=b"x" * 1_000_001 if stop == "overflow" else b"")),
         stderr=Mock(read=AsyncMock(return_value=b"")),
     )
     spawn = AsyncMock(return_value=process)
@@ -298,7 +305,7 @@ async def test_process_cleanup_waits_for_exit_when_caller_and_waiter_are_cancell
     async def wait_for_exit() -> int:
         if not waiter_started.done():
             waiter_started.set_result(asyncio.current_task())
-        await killed.wait()
+        await release_exit.wait()
         assert Path(spawn.call_args.kwargs["cwd"]).is_dir()
         process.returncode = -signal.SIGKILL
         return process.returncode
@@ -312,10 +319,18 @@ async def test_process_cleanup_waits_for_exit_when_caller_and_waiter_are_cancell
     )
     waiter = await asyncio.wait_for(waiter_started, timeout=4)
     assert waiter is not None and waiter is not execution
-    execution.cancel()
-    waiter.cancel()
+    if stop != "overflow":
+        execution.cancel()
+    if cancel_waiter:
+        waiter.cancel()
+    try:
+        await asyncio.wait_for(killed.wait(), timeout=4)
+        if stop != "shutdown":
+            assert execution.cancel()
+    finally:
+        release_exit.set()
     with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(execution, timeout=4)
+        await asyncio.wait_for(asyncio.shield(execution), timeout=4)
     assert process.returncode == -signal.SIGKILL
     assert not Path(spawn.call_args.kwargs["cwd"]).exists()
 
