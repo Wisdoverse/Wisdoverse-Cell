@@ -40,6 +40,7 @@ Cross-link to the company-wide vocabulary:
 - An explicit retry reserves one event ID and retains the old decision until PJM saves the new proposal.
 - Delivery and operator recovery must match the reserved company, OpenProject destination, child types and approval settings.
 - With Control Plane approvals enabled, PJM saves the retry plan and approval ID before requesting review.
+- If the OpenProject subject is blank, the approval reason identifies the work package by ID. The retry event retains the original subject.
 - Redelivery reuses that plan and ID. A retry receipt never authorizes an OpenProject write.
 - Follow [retry recovery](../../docs/runbooks/product-governance.md#recover-an-exhausted-pjm-retry) if the broker exhausts delivery.
 - Each non-native review names one `proposal_id`. The review binds the plan, owner, destination and source context.

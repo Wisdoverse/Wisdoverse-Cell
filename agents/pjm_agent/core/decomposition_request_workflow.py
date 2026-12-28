@@ -413,7 +413,7 @@ class DecompositionRequestWorkflow:
         return {
             "category": ApprovalCategory.CUSTOMER,
             "proposed_action": f"Write approved decomposition for OP WP#{wp_id}",
-            "reason": subject or f"Review the decomposition for OP WP#{wp_id}.",
+            "reason": subject.strip() or f"Review the decomposition for OP WP#{wp_id}.",
             "risk": "Creates or refines OpenProject work packages from an AI-generated decomposition.",
             "rollback_note": (
                 "Reject the decomposition before OP write; after write, revert created "
@@ -500,7 +500,6 @@ class DecompositionRequestWorkflow:
             raise ValueError("retry_proposal_invalid")
         approval = ApprovalRequest.model_validate(draft["approval"])
         intent = self._approval_intent(snapshot.wp_id, payload.subject)
-        intent["reason"] = intent["reason"].strip()
         expected_context = {**delivery_context, "handoff_event_id": handoff_id} if delivery_context else {}
         expected_type = "task_refinement" if payload.wp_type == "Task" else None
         if (
