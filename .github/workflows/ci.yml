@@ -198,7 +198,7 @@ jobs:
           import xml.etree.ElementTree as ET
 
           cases = ET.parse('/tmp/execution-concurrency.xml').findall('.//testcase')
-          if len(cases) != 117 or any(case.find('skipped') is not None for case in cases):
+          if len(cases) != 120 or any(case.find('skipped') is not None for case in cases):
               sys.exit('Execution concurrency or run evidence test was skipped or not collected')
           if any(case.find('failure') is not None or case.find('error') is not None for case in cases):
               sys.exit('Execution concurrency or run evidence test failed')

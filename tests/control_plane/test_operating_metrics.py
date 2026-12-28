@@ -27,6 +27,7 @@ from shared.control_plane.tables import (
     BudgetUsageTable,
     CompanyContextTable,
     ControlPlaneEventOutboxTable,
+    GoalTable,
     WorkItemTable,
 )
 from tests.control_plane.test_execution_governance import _postgres_schema_factory
@@ -123,6 +124,287 @@ def _acceptance(
         reason="Reviewed",
         created_at=now,
     )
+
+
+@pytest.mark.asyncio
+async def test_attempts_count_distinct_work_in_one_company(
+    cost_session: AsyncSession,
+) -> None:
+    now = datetime.now(UTC)
+    await _add_company(cost_session, COMPANY)
+    await _add_company(cost_session, OTHER_COMPANY)
+    store = SqlAlchemyOperatingMetricsStore(cost_session)
+    empty = {
+        "attempted": 0,
+        "accepted": 0,
+        "acceptance_rate": None,
+        "rejected": 0,
+        "failed": 0,
+        "cancelled": 0,
+        "approval_blocked": 0,
+    }
+    assert (await store.get_metrics(COMPANY, now=now))["work_items"] == empty
+
+    statuses = ("pending", "running", "succeeded", "failed", "timed_out", "cancelled")
+    cost_session.add_all(
+        WorkItemTable(work_item_id=f"work-{status}", company_id=COMPANY, title=status)
+        for status in statuses
+    )
+    cost_session.add(WorkItemTable(
+        work_item_id="work-foreign", company_id=OTHER_COMPANY, title="Foreign", status="failed",
+    ))
+    await cost_session.flush()
+    cost_session.add_all(
+        _run(COMPANY, f"run-{status}", now, cost=0, status=status, work_item_id=f"work-{status}")
+        for status in statuses
+    )
+    cost_session.add_all([
+        _run(COMPANY, "run-retry", now, cost=0, work_item_id="work-succeeded"),
+        _run(OTHER_COMPANY, "run-foreign-on-local", now, cost=0, work_item_id="work-pending"),
+        _run(COMPANY, "run-local-on-foreign", now, cost=0, work_item_id="work-foreign"),
+        _run(COMPANY, "run-standalone", now, cost=0),
+    ])
+    await cost_session.flush()
+
+    assert (await store.get_metrics(COMPANY, now=now))["work_items"] == (
+        empty | {"attempted": 5, "acceptance_rate": 0}
+    )
+
+
+@pytest.mark.asyncio
+async def test_outcome_rate_counts_current_reviews_on_the_latest_run(
+    cost_session: AsyncSession,
+) -> None:
+    work, run, artifact = await _seed_reviewable(
+        cost_session, company_id=COMPANY, run_id="run-reviewed",
+        output=_versioned_output("process", response={"report": "ready"}),
+    )
+    work_row = await cost_session.get(WorkItemTable, work.work_item_id)
+    run_row = await cost_session.get(AgentRunTable, run.run_id)
+    artifact_row = await cost_session.get(ArtifactTable, artifact.artifact_id)
+    assert work_row is not None and run_row is not None and artifact_row is not None
+    store = SqlAlchemyOperatingMetricsStore(cost_session)
+
+    async def review(verdict: str) -> None:
+        await SqlAlchemyOutcomeStore(cost_session).review(
+            company_id=COMPANY, work_item_id=work.work_item_id, artifact_id=artifact.artifact_id,
+            actor_id="reviewer", verdict=verdict, reason="Reviewed the report.",
+        )
+
+    await review("accepted")
+    legacy = await store.get_metrics(COMPANY)
+    assert legacy["costs"]["accepted_outcome_count"] == 1
+    assert legacy["work_items"]["attempted"] == 1
+    assert legacy["work_items"]["accepted"] == 0
+    assert legacy["work_items"]["acceptance_rate"] == 0
+
+    goal = GoalTable(goal_id="goal-report", company_id=COMPANY, title="Report")
+    cost_session.add_all([
+        goal,
+        WorkItemTable(work_item_id="work-in-progress", company_id=COMPANY, title="In progress"),
+    ])
+    await cost_session.flush()
+    work_row.goal_id = run_row.goal_id = goal.goal_id
+    earlier = _run(
+        COMPANY, "run-reviewed-older", run.started_at - timedelta(seconds=1), cost=0,
+        work_item_id=work.work_item_id,
+    )
+    cost_session.add_all([
+        _run(COMPANY, "run-in-progress", run.started_at, cost=0, status="running",
+             work_item_id="work-in-progress"),
+        earlier,
+    ])
+    await cost_session.flush()
+    assert (await store.get_metrics(COMPANY))["work_items"]["accepted"] == 0
+
+    artifact_row.goal_id = goal.goal_id
+    await cost_session.flush()
+    accepted = (await store.get_metrics(COMPANY))["work_items"]
+    assert accepted == {
+        "attempted": 2,
+        "accepted": 1,
+        "acceptance_rate": 0.5,
+        "rejected": 0,
+        "failed": 0,
+        "cancelled": 0,
+        "approval_blocked": 0,
+    }
+
+    latest = work_row.metadata_json
+    work_row.metadata_json = {**latest, "last_outcome_review_id": "unrelated"}
+    await cost_session.flush()
+    assert (await store.get_metrics(COMPANY))["work_items"]["accepted"] == 0
+    work_row.metadata_json = {key: value for key, value in latest.items() if key != "last_outcome_review_id"}
+    await cost_session.flush()
+    assert (await store.get_metrics(COMPANY))["work_items"] == accepted
+    work_row.metadata_json = latest
+    work_row.status = "failed"
+    await cost_session.flush()
+    assert (await store.get_metrics(COMPANY))["work_items"] == (
+        accepted | {"accepted": 0, "acceptance_rate": 0, "failed": 1}
+    )
+
+    work_row.status = "blocked"
+    await cost_session.flush()
+    await review("rejected")
+    rejected = accepted | {"accepted": 0, "acceptance_rate": 0, "rejected": 1}
+    unreviewed = rejected | {"rejected": 0}
+    assert (await store.get_metrics(COMPANY))["work_items"] == rejected
+
+    review_metadata = work_row.metadata_json
+    work_row.metadata_json = {}
+    await cost_session.flush()
+    assert (await store.get_metrics(COMPANY))["work_items"] == rejected
+    for pointer in ("last_outcome_review_id", "acceptance_id"):
+        work_row.metadata_json = {pointer: "unrelated"}
+        await cost_session.flush()
+        assert (await store.get_metrics(COMPANY))["work_items"] == unreviewed, pointer
+    work_row.metadata_json = review_metadata
+    artifact_row.content_hash = "changed-after-review"
+    await cost_session.flush()
+    assert (await store.get_metrics(COMPANY))["work_items"] == unreviewed
+
+    artifact_row.content_hash = artifact.content_hash
+    work_row.status = "cancelled"
+    await cost_session.flush()
+    assert (await store.get_metrics(COMPANY))["work_items"] == (
+        rejected | {"rejected": 0, "cancelled": 1}
+    )
+
+    work_row.status = "blocked"
+    retry = _run(
+        COMPANY, "run-retry", run.started_at, cost=0, status="running",
+        work_item_id=work.work_item_id,
+    )
+    retry.goal_id = goal.goal_id
+    retry.completed_at = None
+    cost_session.add(retry)
+    await cost_session.flush()
+    assert (await store.get_metrics(COMPANY))["work_items"] == rejected
+
+    earlier.started_at = run.started_at
+    await cost_session.flush()
+    assert (await store.get_metrics(COMPANY))["work_items"] == unreviewed
+
+    earlier.started_at = run.started_at - timedelta(seconds=1)
+    retry.started_at = run.started_at + timedelta(seconds=1)
+    await cost_session.flush()
+    assert (await store.get_metrics(COMPANY))["work_items"] == unreviewed
+    retry.status = "succeeded"
+    retry.completed_at = retry.started_at + timedelta(seconds=5)
+    work_row.metadata_json = {}
+    await cost_session.flush()
+    assert (await store.get_metrics(COMPANY))["work_items"] == unreviewed
+
+
+@pytest.mark.asyncio
+async def test_approval_blocks_count_distinct_work_before_dispatch(cost_session: AsyncSession) -> None:
+    now = datetime.now(UTC)
+    await _add_company(cost_session, COMPANY)
+    execution, plan = (
+        WorkItemTable(
+            work_item_id=name, company_id=COMPANY, title=name, status=status, owner_agent_id="agent-test",
+        )
+        for name, status in (("job", "awaiting_approval"), ("plan", "blocked"))
+    )
+    cost_session.add_all([execution, plan])
+    await cost_session.flush()
+    first, second, wbs = (_pending_approval(now) for _ in range(3))
+    for index, row in enumerate((first, second)):
+        row.approval_id = f"dispatch-{index}"
+        row.work_item_id = execution.work_item_id
+        row.expires_at = now + timedelta(hours=1)
+        row.metadata_json = {"execution_intent_hash": str(index) * 64}
+    wbs.work_item_id = plan.work_item_id
+    wbs.category = "customer"
+    wbs.source_agent_id = "pjm-agent"
+    wbs.requested_by = "agent:pjm-agent"
+    wbs.metadata_json = {"native_wbs_review": {"intent_hash": "a" * 64}}
+    cost_session.add_all([first, second, wbs])
+    store = SqlAlchemyOperatingMetricsStore(cost_session)
+
+    async def blocked() -> int:
+        await cost_session.flush()
+        counts = (await store.get_metrics(COMPANY, now=now))["work_items"]
+        assert counts["attempted"] == 0 and counts["acceptance_rate"] is None
+        return counts["approval_blocked"]
+
+    assert await blocked() == 1
+    first.status = "approved"
+    second.expires_at = now
+    assert await blocked() == 0
+    wbs.status = "rejected"
+    second.expires_at = now + timedelta(hours=1)
+    execution.owner_agent_id = "replacement"
+    assert await blocked() == 0
+
+    legacy = second.metadata_json
+    identity = {"company_id": COMPANY, "work_item_id": execution.work_item_id}
+    for owner in ("replacement", None):
+        execution.owner_agent_id = owner
+        second.metadata_json = legacy | {
+            "reviewed_parameters": {"work_item": identity | {"owner_agent_id": owner}},
+        }
+        assert await blocked() == 1, owner
+        execution.owner_agent_id = second.source_agent_id
+        assert await blocked() == 0, owner
+
+    snapshot = identity | {"owner_agent_id": execution.owner_agent_id}
+    for key, value in (("company_id", OTHER_COMPANY), ("work_item_id", plan.work_item_id)):
+        second.metadata_json = legacy | {
+            "reviewed_parameters": {"work_item": snapshot | {key: value}},
+        }
+        assert await blocked() == 0, key
+
+    reviewed = legacy | {"reviewed_parameters": {"work_item": snapshot}}
+    second.metadata_json = reviewed
+    assert await blocked() == 1
+
+    for agent, user in (("replacement", "user-current"), (None, None)):
+        execution.owner_agent_id = agent
+        execution.owner_user_id = user
+        second.metadata_json = reviewed | {
+            "execution_work_owner": {"owner_agent_id": agent, "owner_user_id": user},
+        }
+        assert await blocked() == 1
+
+    execution.owner_agent_id = second.source_agent_id
+    execution.owner_user_id = None
+    second.metadata_json = reviewed
+    assert await blocked() == 1
+    for dedicated_owner in (
+        None,
+        {"owner_agent_id": second.source_agent_id},
+        {"owner_user_id": None},
+        {"owner_agent_id": "replacement", "owner_user_id": None},
+        {"owner_agent_id": second.source_agent_id, "owner_user_id": "other-user"},
+    ):
+        second.metadata_json = reviewed | {"execution_work_owner": dedicated_owner}
+        assert await blocked() == 0, dedicated_owner
+
+    execution.owner_user_id = "current-user"
+    second.metadata_json = reviewed
+    assert await blocked() == 0
+    second.metadata_json = legacy | {
+        "reviewed_parameters": {"work_item": snapshot | {"owner_user_id": "current-user"}},
+    }
+    assert await blocked() == 1
+    execution.owner_user_id = None
+    assert await blocked() == 0
+
+    second.metadata_json = reviewed
+    assert await blocked() == 1
+    for marker in (
+        {"consumed_execution_id": "exec-prior"},
+        {"execution_namespace": "scheduled_heartbeat"},
+        {"heartbeat_review_version": 1},
+        wbs.metadata_json,
+    ):
+        second.metadata_json = reviewed | marker
+        assert await blocked() == 0, marker
+    second.metadata_json = reviewed
+    execution.status = "cancelled"
+    assert await blocked() == 0
 
 
 @pytest.mark.asyncio
@@ -534,6 +816,7 @@ async def test_postgres_metrics_keep_related_values_consistent_during_commits(
                 "unestimated_execution_count": 0,
             }
             assert {field: metrics["costs"][field] for field in expected} == expected
+            assert metrics["work_items"]["rejected"] == 1 - outcomes
 
         assert first["runs"] == {
             "total": 2,
@@ -620,12 +903,15 @@ def test_metrics_routes_enforce_scope_and_emit_low_cardinality_prometheus() -> N
         "unresolved_execution_leases": {"count": 1},
         "pending_outbox": {"oldest_age_seconds": 60},
         "runs": {"adapter_errors": 2, "success_rate": 0.75},
+        "work_items": {"acceptance_rate": 0.5},
         "queue_delay": {"p95_seconds": 12},
         "costs": {"full_cost_usd_per_accepted_outcome": 4.5},
     }
     body = allowed.text
     assert "control_plane_work_queue_delay_p95_seconds 12" in body
     assert "control_plane_run_success_rate 0.75" in body
+    assert "# TYPE control_plane_work_item_acceptance_rate gauge" in body.splitlines()
+    assert "control_plane_work_item_acceptance_rate 0.5" in body.splitlines()
     assert "control_plane_full_cost_usd_per_accepted_outcome 4.5" in body
     for metric_name in (
         "control_plane_pending_approval_oldest_age_seconds",
@@ -648,6 +934,7 @@ class _FakeMetricsStore:
             "unresolved_execution_leases": {"count": 1},
             "pending_outbox": {"oldest_age_seconds": 60},
             "runs": {"adapter_errors": 2, "success_rate": 0.75},
+            "work_items": {"acceptance_rate": 0.5},
             "queue_delay": {"p95_seconds": 12},
             "costs": {"full_cost_usd_per_accepted_outcome": 4.5},
         }

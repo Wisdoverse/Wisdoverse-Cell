@@ -645,6 +645,14 @@ experiment. Until measured, targets and current performance are pending.
 | Policy compliance | Unauthorized launches, unapproved sensitive effects and privacy leaks in the declared negative-case suite; any failure blocks promotion |
 | Evolution value | Candidate quality/cost/latency versus a frozen baseline, with sample size, policy results and verified rollback |
 
+The [operator workbench](../../frontend/src/widgets/control-plane-workbench/ui/operating-metrics-panel.tsx) reports goal-linked acceptance separately from run success.
+The [scorecard checks](../../tests/control_plane/test_operating_metrics.py) cover retries, revised reviews, missing goals and pending approvals.
+The [browser workflow](../../frontend/e2e/control-plane-real-api.spec.ts) accepts one item after two attempts.
+Its final acceptance rate is 100%. Its run success rate is 50%.
+The [counting rules](../runbooks/control-plane-metrics.md#read-goal-linked-acceptance) describe the denominators and evidence limits.
+The [local measurements](../evidence/control-plane-command-connections.md#goal-linked-acceptance) separate the cost of the new counts from earlier query savings.
+The local workflow establishes no pilot baseline.
+
 ## Maintenance and Public Evidence
 
 Each delivery issue names a milestone, responsible role, dependency,

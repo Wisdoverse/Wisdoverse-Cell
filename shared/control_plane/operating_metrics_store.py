@@ -6,16 +6,21 @@ import math
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import and_, case, func, or_, select, true
+from sqlalchemy import and_, case, func, or_, select, true, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.selectable import ScalarSelect, Subquery
 
+from .domain.agent_wakeup_adapter import SCHEDULED_HEARTBEAT
+from .domain.approval_request import NATIVE_WBS_REVIEW
 from .execution_models import ExecutionLeaseTable, ExecutionReservationTable
 from .outcome_models import OutcomeAcceptanceTable
 from .tables import (
     AgentRunTable,
     ApprovalRequestTable,
+    ArtifactTable,
     BudgetUsageTable,
     ControlPlaneEventOutboxTable,
+    GoalTable,
     WorkItemTable,
 )
 
@@ -39,6 +44,210 @@ def _p95(values: list[float]) -> float | None:
         return None
     values.sort()
     return values[max(0, math.ceil(0.95 * len(values)) - 1)]
+
+
+def _approval_blocked(company_id: str, captured_at: datetime) -> ScalarSelect[int]:
+    approval = ApprovalRequestTable
+    work = WorkItemTable
+    run = AgentRunTable
+    approval_metadata = approval.metadata_json
+    # The -> operator distinguishes a missing key from JSON null.
+    approval_key = approval_metadata.op("->")
+    owner_path = "execution_work_owner"
+    owner = approval_key(owner_path)
+    owner_key = owner.op("->")
+    owner_matches = and_(
+        owner_key("owner_agent_id").is_not(None),
+        owner_key("owner_user_id").is_not(None),
+        approval_metadata[(owner_path, "owner_agent_id")]
+        .as_string()
+        .is_not_distinct_from(work.owner_agent_id),
+        approval_metadata[(owner_path, "owner_user_id")]
+        .as_string()
+        .is_not_distinct_from(work.owner_user_id),
+    )
+    snapshot_path = ("reviewed_parameters", "work_item")
+    snapshot = approval_key("reviewed_parameters").op("->")("work_item")
+    snapshot_matches = and_(
+        approval_metadata[(*snapshot_path, "company_id")].as_string() == work.company_id,
+        approval_metadata[(*snapshot_path, "work_item_id")].as_string() == work.work_item_id,
+        snapshot.op("->")("owner_agent_id").is_not(None),
+        approval_metadata[(*snapshot_path, "owner_agent_id")]
+        .as_string()
+        .is_not_distinct_from(work.owner_agent_id),
+        approval_metadata[(*snapshot_path, "owner_user_id")]
+        .as_string()
+        .is_not_distinct_from(work.owner_user_id),
+    )
+    execution_namespace = approval_metadata["execution_namespace"].as_string()
+    approval_unexpired = approval.expires_at > captured_at
+    intakes = select(run.run_id, run.work_item_id, run.goal_id, run.trace_id).where(
+        run.company_id == company_id,
+        func.trim(run.trace_id) != "",
+        run.agent_id == "requirement-manager",
+        run.status == "succeeded",
+        run.input_event[("payload", "trigger")].as_string() == "work_item_run",
+        run.input_event[("payload", "input", "action")].as_string() == "ingest",
+    )
+    return (
+        select(func.count(approval.work_item_id.distinct()))
+        .select_from(approval)
+        .join(
+            work,
+            and_(
+                approval.work_item_id == work.work_item_id,
+                approval.company_id == work.company_id,
+                approval.goal_id.is_not_distinct_from(work.goal_id),
+            ),
+        )
+        .where(
+            approval.company_id == company_id,
+            approval.status == "pending",
+            approval_key("consumed_execution_id").is_(None),
+            approval_key("heartbeat_review_version").is_(None),
+            execution_namespace.is_distinct_from(SCHEDULED_HEARTBEAT),
+            or_(
+                and_(
+                    work.status == "awaiting_approval",
+                    approval.category == "technical",
+                    approval_metadata["execution_intent_hash"].as_string() != "",
+                    approval_key(NATIVE_WBS_REVIEW).is_(None),
+                    approval_unexpired,
+                    case(
+                        (owner.is_not(None), owner_matches),
+                        (snapshot.is_not(None), snapshot_matches),
+                        else_=work.owner_agent_id == approval.source_agent_id,
+                    ),
+                ),
+                and_(
+                    work.status.in_(("queued", "ready", "running", "blocked", "awaiting_approval")),
+                    approval.category == "customer",
+                    approval.source_agent_id == "pjm-agent",
+                    approval.requested_by == "agent:pjm-agent",
+                    approval_key("execution_intent_hash").is_(None),
+                    approval_key("reviewed_intent_hash").is_(None),
+                    approval_metadata[(NATIVE_WBS_REVIEW, "intent_hash")].as_string() != "",
+                    tuple_(
+                        approval.run_id, approval.work_item_id, approval.goal_id, approval.trace_id
+                    ).in_(intakes),
+                    or_(approval.expires_at.is_(None), approval_unexpired),
+                ),
+            ),
+        )
+        .correlate(None)
+        .scalar_subquery()
+    )
+
+
+def _work_item_totals(company_id: str, captured_at: datetime) -> Subquery:
+    work = WorkItemTable
+    run = AgentRunTable
+    outcome = OutcomeAcceptanceTable
+    artifact = ArtifactTable
+    ranked_runs = (
+        select(
+            run.run_id,
+            run.work_item_id,
+            run.goal_id,
+            run.status,
+            func.row_number()
+            .over(partition_by=run.work_item_id, order_by=(run.started_at.desc(), run.run_id.desc()))
+            .label("rank"),
+            func.max(case((run.status.in_(("running", *TERMINAL_RUN_STATUSES)), 1), else_=0))
+            .over(partition_by=run.work_item_id)
+            .label("attempted"),
+        )
+        .where(run.company_id == company_id, run.work_item_id.is_not(None))
+        .subquery()
+    )
+    latest = ranked_runs.c
+    ranked_reviews = (
+        select(
+            outcome.acceptance_id,
+            outcome.company_id,
+            outcome.work_item_id,
+            outcome.run_id,
+            outcome.artifact_id,
+            outcome.artifact_hash,
+            outcome.verdict,
+            func.row_number()
+            .over(
+                partition_by=outcome.work_item_id,
+                order_by=(outcome.created_at.desc(), outcome.acceptance_id.desc()),
+            )
+            .label("rank"),
+        )
+        .where(outcome.company_id == company_id)
+        .subquery()
+    )
+    review = ranked_reviews.c
+    acceptance_id = work.metadata_json["acceptance_id"].as_string()
+    review_id = func.coalesce(work.metadata_json["last_outcome_review_id"].as_string(), acceptance_id)
+
+    return (
+        select(
+            # Costs retain every current acceptance, including work without a goal.
+            func.count(outcome.acceptance_id).label("accepted_outcome_count"),
+            func.count().filter(latest.attempted == 1).label("attempted"),
+            func.count()
+            .filter(
+                review.verdict == "accepted",
+                review.acceptance_id == acceptance_id,
+                artifact.artifact_id == work.metadata_json["accepted_artifact_id"].as_string(),
+                GoalTable.goal_id == latest.goal_id,
+                GoalTable.goal_id == artifact.goal_id,
+            )
+            .label("accepted"),
+            func.count()
+            .filter(review.verdict == "rejected", artifact.artifact_id.is_not(None))
+            .label("rejected"),
+            func.count().filter(work.status == "failed").label("failed"),
+            func.count().filter(work.status == "cancelled").label("cancelled"),
+            _approval_blocked(company_id, captured_at).label("approval_blocked"),
+        )
+        .select_from(work)
+        .outerjoin(
+            outcome,
+            and_(
+                outcome.acceptance_id == acceptance_id,
+                outcome.company_id == work.company_id,
+                outcome.work_item_id == work.work_item_id,
+                outcome.verdict == "accepted",
+            ),
+        )
+        .outerjoin(ranked_runs, and_(latest.work_item_id == work.work_item_id, latest.rank == 1))
+        .outerjoin(
+            ranked_reviews,
+            and_(
+                review.company_id == work.company_id,
+                review.work_item_id == work.work_item_id,
+                or_(
+                    review.acceptance_id == review_id,
+                    and_(review_id.is_(None), review.rank == 1),
+                ),
+                review.run_id == latest.run_id,
+                latest.status == "succeeded",
+                work.status.not_in(("failed", "cancelled")),
+            ),
+        )
+        .outerjoin(
+            artifact,
+            and_(
+                artifact.artifact_id == review.artifact_id,
+                artifact.company_id == work.company_id,
+                artifact.work_item_id == work.work_item_id,
+                artifact.run_id == review.run_id,
+                artifact.content_hash == review.artifact_hash,
+                artifact.content_hash != "",
+            ),
+        )
+        .outerjoin(
+            GoalTable,
+            and_(GoalTable.goal_id == work.goal_id, GoalTable.company_id == work.company_id),
+        )
+        .where(work.company_id == company_id)
+        .subquery()
+    )
 
 
 class SqlAlchemyOperatingMetricsStore:
@@ -121,28 +330,6 @@ class SqlAlchemyOperatingMetricsStore:
                 )
             )
         ).one()
-
-        # A work item contributes once, only while its latest acceptance pointer
-        # still names an accepted decision. Repeated/overridden history is ignored.
-        current_acceptance_id = WorkItemTable.metadata_json["acceptance_id"].as_string()
-        accepted_totals = (
-            select(func.count().label("accepted_outcome_count"))
-            .select_from(WorkItemTable)
-            .join(
-                OutcomeAcceptanceTable,
-                and_(
-                    OutcomeAcceptanceTable.acceptance_id == current_acceptance_id,
-                    OutcomeAcceptanceTable.company_id == WorkItemTable.company_id,
-                    OutcomeAcceptanceTable.work_item_id == WorkItemTable.work_item_id,
-                    OutcomeAcceptanceTable.verdict == "accepted",
-                ),
-            )
-            .where(
-                WorkItemTable.company_id == company_id,
-                current_acceptance_id.is_not(None),
-            )
-            .subquery()
-        )
 
         # Reservations from overlapping budgets are one execution ceiling. Missing
         # reservations and missing actual usage remain visible as coverage gaps.
@@ -235,11 +422,12 @@ class SqlAlchemyOperatingMetricsStore:
             .where(AgentRunTable.company_id == company_id)
             .subquery()
         )
-        # All cost summaries and the outcome count must share one statement snapshot.
+        work_item_totals = _work_item_totals(company_id, captured_at)
+        # Work item and cost summaries must share one statement snapshot.
         totals = (
             await self._session.execute(
-                select(accepted_totals, reservation_totals, usage_totals, run_totals).select_from(
-                    accepted_totals.join(reservation_totals, true())
+                select(work_item_totals, reservation_totals, usage_totals, run_totals).select_from(
+                    work_item_totals.join(reservation_totals, true())
                     .join(usage_totals, true())
                     .join(run_totals, true())
                 )
@@ -304,6 +492,15 @@ class SqlAlchemyOperatingMetricsStore:
                 "pending": pending_approvals,
                 "oldest_pending_age_seconds": _age_seconds(captured_at, oldest_pending_approval),
             },
+            "work_items": {
+                "attempted": totals.attempted,
+                "accepted": totals.accepted,
+                "acceptance_rate": totals.accepted / totals.attempted if totals.attempted else None,
+                "rejected": totals.rejected,
+                "failed": totals.failed,
+                "cancelled": totals.cancelled,
+                "approval_blocked": totals.approval_blocked,
+            },
             "costs": {
                 "accepted_outcome_count": accepted_count,
                 "full_cost_usd_total": full_cost_total,
@@ -353,6 +550,7 @@ def render_prometheus_metrics(metrics: dict[str, Any]) -> str:
         "control_plane_adapter_errors_total": metrics["runs"]["adapter_errors"],
         "control_plane_work_queue_delay_p95_seconds": metrics["queue_delay"]["p95_seconds"],
         "control_plane_run_success_rate": metrics["runs"]["success_rate"],
+        "control_plane_work_item_acceptance_rate": metrics["work_items"]["acceptance_rate"],
         "control_plane_full_cost_usd_per_accepted_outcome": metrics["costs"][
             "full_cost_usd_per_accepted_outcome"
         ],

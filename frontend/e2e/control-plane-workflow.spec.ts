@@ -65,10 +65,11 @@ async function mockControlPlane(page: Page, options: {
       return route.fulfill({ json: {
         company_id: "company_e2e", as_of_utc: "2026-10-01T00:00:00Z",
         export_policy: { retention_days: 90, applies_to: "exported snapshots" },
-        runs: { total: 0, by_status: {}, success_rate: null, adapter_errors: 0 },
+        runs: { total: 25, by_status: { succeeded: 16, failed: 2, cancelled: 2, running: 5 }, success_rate: 0.8, adapter_errors: 0 },
+        work_items: { attempted: 16, accepted: 6, acceptance_rate: 0.375, rejected: 2, failed: 1, cancelled: 3, approval_blocked: 4 },
         queue_delay: { p95_seconds: null, sample_size: 0, sample_limit: 1000, sampled_work_items: 0, excluded_without_run: 0, source: "work item create to first associated run" },
-        approvals: { pending: 0, oldest_pending_age_seconds: null },
-        costs: { accepted_outcome_count: 0, full_cost_usd_total: 0, full_cost_usd_per_accepted_outcome: null, full_cost_basis: "max of run and budget usage totals", run_reported_cost_usd_total: 0, deduplicated_budget_usage_usd_total: 0, failed_run_reported_cost_usd: 0, failed_run_budget_charges_usd: 0, charged_ceiling_usd_total: 0, charged_ceiling_charge_count: 0, estimated_ceiling_usd_total: 0, estimated_ceiling_usd_per_accepted_outcome: null, estimated_execution_count: 0, unestimated_execution_count: 0, budget_usage_run_coverage: 0, run_cost_coverage: 0, unmetered_run_count: 0 },
+        approvals: { pending: 5, oldest_pending_age_seconds: 120 },
+        costs: { accepted_outcome_count: 7, full_cost_usd_total: 0, full_cost_usd_per_accepted_outcome: 0, full_cost_basis: "max of run and budget usage totals", run_reported_cost_usd_total: 0, deduplicated_budget_usage_usd_total: 0, failed_run_reported_cost_usd: 0, failed_run_budget_charges_usd: 0, charged_ceiling_usd_total: 0, charged_ceiling_charge_count: 0, estimated_ceiling_usd_total: 0, estimated_ceiling_usd_per_accepted_outcome: 0, estimated_execution_count: 0, unestimated_execution_count: 25, budget_usage_run_coverage: 0, run_cost_coverage: 0, unmetered_run_count: 25 },
         unresolved_execution_leases: { count: 0, oldest_age_seconds: null },
         pending_outbox: { count: 0, oldest_age_seconds: null },
       } });
@@ -198,6 +199,18 @@ test.describe("Control-plane work lifecycle", () => {
   test("runs work, accepts its artifact with a reason, then closes it", async ({ page }) => {
     const mock = await mockControlPlane(page);
     await loginAsAdmin(page, "/en/workflows");
+
+    const metrics = page.getByRole("region", { name: "Operating metrics", exact: true });
+    const runSuccess = metrics.getByText("Terminal run success rate", { exact: true }).locator("..");
+    const goalAcceptance = metrics.getByText("Goal-linked acceptance", { exact: true }).locator("..");
+    await expect(runSuccess.getByText("80%", { exact: true })).toBeVisible();
+    await expect(goalAcceptance.getByText("37.5%", { exact: true })).toBeVisible();
+    await expect(goalAcceptance.getByText("Accepted 6 of 16 attempted work items", { exact: true })).toBeVisible();
+    await expect(goalAcceptance.getByText("Failed 1 · Rejected 2", { exact: true })).toBeVisible();
+    await expect(goalAcceptance.getByText("Cancelled 3 · Awaiting approval 4", { exact: true })).toBeVisible();
+    const acceptedOutcomes = metrics.getByText("Accepted outcomes", { exact: true }).locator("..");
+    await expect(acceptedOutcomes.getByText("7", { exact: true })).toBeVisible();
+
     await expect(page.getByRole("button", { name: "Run work" })).toBeVisible();
     await page.getByRole("button", { name: "Run work" }).click();
     await page.getByRole("tab", { name: "Artifacts" }).click();

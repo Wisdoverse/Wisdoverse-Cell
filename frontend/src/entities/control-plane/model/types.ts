@@ -147,6 +147,15 @@ export interface ControlPlaneOperatingMetrics {
     success_rate: number | null;
     adapter_errors: number;
   };
+  work_items?: {
+    attempted: number;
+    accepted: number;
+    acceptance_rate: number | null;
+    rejected: number;
+    failed: number;
+    cancelled: number;
+    approval_blocked: number;
+  };
   queue_delay: {
     p95_seconds: number | null;
     sample_size: number;

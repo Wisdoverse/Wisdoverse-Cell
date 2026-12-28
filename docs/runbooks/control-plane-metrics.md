@@ -48,7 +48,8 @@ the exported families, including `control_plane_pending_approval_oldest_age_seco
 `control_plane_pending_outbox_oldest_age_seconds`,
 `control_plane_adapter_errors_total`,
 `control_plane_work_queue_delay_p95_seconds`,
-`control_plane_run_success_rate`, and
+`control_plane_run_success_rate`,
+`control_plane_work_item_acceptance_rate`, and
 `control_plane_full_cost_usd_per_accepted_outcome`.
 
 If the target is down, inspect only sanitized scrape errors and verify network
@@ -74,6 +75,46 @@ Generic `wakeup_error` records include valid executor responses that report a fa
 They affect run success but do not identify an adapter failure reliably.
 Inspect unresolved HTTP effects through the execution recovery queue.
 
+## Read goal-linked acceptance
+
+`GET /api/v1/control-plane/operating-metrics` returns the company's current `work_items` counts.
+The acceptance rate divides `accepted` by `attempted`. The Prometheus gauge uses the same fraction.
+With zero attempts, the API returns null, Prometheus reports `NaN` and the workbench shows an unknown rate.
+The workbench displays the two counts and distinguishes small nonzero fractions from zero or full acceptance.
+The card stays hidden with older servers that omit `work_items`.
+
+| Field | Counting rule |
+|-------|---------------|
+| `attempted` | Each work item with a running or terminal run counts once, including work without a goal. |
+| `accepted` | The current acceptance and artifact must match the latest run, the artifact hash and the same company goal. |
+| `rejected` | The current rejection must match the latest run and its artifact hash. A goal is optional. |
+| `failed`, `cancelled` | Each count follows the current work status. These items cannot contribute to accepted or rejected counts. |
+| `approval_blocked` | Each item with a matching pending execution or native WBS approval counts once, even before its first run. |
+
+The latest run must succeed for either verdict to count.
+A newer run displaces the prior review, even before it finishes.
+Run IDs break start-time ties in descending order.
+The last review pointer takes precedence, followed by the acceptance pointer.
+Without either pointer, the latest ledger decision can establish a rejection. Acceptance always requires explicit acceptance and artifact pointers.
+
+The approval count checks scope, expiry and the reviewed owner or native intake identifiers.
+It excludes consumed and scheduled heartbeat approvals.
+The approval endpoint still validates the full evidence before any decision.
+These counts can overlap. Do not sum them to derive attempts.
+The cost denominator retains current acceptances without a goal.
+
+Work execution can use an agent other than the owner.
+New execution approvals for work store both owner IDs under `metadata.execution_work_owner`.
+Unassigned owners have explicit nulls. Both IDs must match the current work item.
+Run and retry use the work item as read for dispatch. Manual wake uses the database record at claim time.
+The count excludes approvals with incomplete owner pairs or a different goal, including an omitted goal on linked work.
+Redaction can prevent a match if an identifier resembles a credential.
+The approval decision still covers every input, including fields omitted from the 100-field summary.
+
+For older approvals, the count checks the stored work snapshot first.
+Without that snapshot, the count compares the current agent owner with the executor.
+Older manual inputs and truncated summaries can misattribute a blocker. Check the original approval before intervening.
+
 ## Read costs on the outcome card
 
 The [operator workbench](../../frontend/src/widgets/control-plane-workbench/ui/operating-metrics-panel.tsx) shows the current accepted outcome count and the cost of all attempts in USD.
@@ -94,7 +135,7 @@ Each row below describes one database query for the selected company.
 |-------|----------------------|
 | Runs | Status counts, success rate and adapter error count |
 | Approvals | Pending count and oldest pending creation time |
-| Outcome costs | Current acceptance count, run costs, recorded usage, coverage, reservation totals and both costs per accepted outcome |
+| Work and costs | Work item counts, acceptance rate, cost denominator, run costs, usage, coverage, reservations and both costs per accepted outcome |
 
 Overlapping reservations contribute the largest amount for each execution.
 A zero reservation counts as an estimate. A lease without a reservation has no estimate.

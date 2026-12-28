@@ -27,6 +27,7 @@ class ExecutionGovernanceStore(Protocol):
         actor_id: str,
         idempotency_key: str,
         scheduled_heartbeat: bool = False,
+        work_owner: tuple[str | None, str | None] | None = None,
     ) -> ExecutionTicket: ...
 
     async def heartbeat_recovery_required(
