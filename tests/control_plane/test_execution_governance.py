@@ -2242,14 +2242,30 @@ async def test_postgres_execution_settlement_flushes_budget_usage_once(
     idempotency_key = "report-settlement-batch"
     execution_id = execution_identifier(company_id, idempotency_key)
     usage_flushes: list[set[str]] = []
+    run_reads: list[tuple[str, set[str]]] = []
+    adapter_run_id: str | None = None
+    run_table = AgentRunTable.__table__
 
-    async def execute_report(*_args, **_kwargs):
+    async def execute_report(_runner, _agent, *, run_id, **_kwargs):
+        nonlocal adapter_run_id
+        adapter_run_id = run_id
         return {"summary": "Report generated", "cost_usd": "0.10"}
 
     def record_usage_flush(sync_session, _flush_context, _instances):
         usage_ids = {row.usage_id for row in sync_session.new if isinstance(row, BudgetUsageTable)}
         if usage_ids:
             usage_flushes.append(usage_ids)
+
+    def record_run_read(_conn, _cursor, statement, _params, context, _executemany):
+        if adapter_run_id is None or context.compiled is None:
+            return
+        query = context.compiled.statement
+        if (
+            isinstance(query, Select)
+            and adapter_run_id in context.compiled_parameters[0].values()
+            and any(source.is_derived_from(run_table) for source in query.get_final_froms())
+        ):
+            run_reads.append((statement, set(query.selected_columns.keys())))
 
     monkeypatch.setattr(ControlPlaneAgentRunner, "_execute_adapter", execute_report)
     async with _postgres_schema_factory("test_settlement_batch") as factory:
@@ -2266,7 +2282,9 @@ async def test_postgres_execution_settlement_flushes_budget_usage_once(
                 budget_ids.add(extra_policy.budget_id)
             await session.commit()
 
+            engine = session.get_bind()
             event.listen(session.sync_session, "before_flush", record_usage_flush)
+            event.listen(engine, "before_cursor_execute", record_run_read)
             try:
                 result = await run_work_item_with_agent(
                     stores.work_items, stores.agent_operations,
@@ -2275,6 +2293,7 @@ async def test_postgres_execution_settlement_flushes_budget_usage_once(
                 )
                 await session.commit()
             finally:
+                event.remove(engine, "before_cursor_execute", record_run_read)
                 event.remove(session.sync_session, "before_flush", record_usage_flush)
 
         async with factory() as reader:
@@ -2284,6 +2303,12 @@ async def test_postgres_execution_settlement_flushes_budget_usage_once(
             assert run is not None and run.status == AgentRunStatus.SUCCEEDED
             assert run.cost_usd == pytest.approx(0.10)
             assert run.metadata["cost_is_estimate"] is False
+            assert run.completed_at is not None and run.started_at <= run.completed_at
+            assert result.agent_wakeup.run == run
+            completion, = run.output_events
+            artifact, = await stores.artifacts.list_artifacts(company_id=company_id, run_id=run_id)
+            assert result.agent_wakeup.wakeup.evidence_artifact_id == artifact.artifact_id
+            assert completion["metadata"]["evidence_artifact_id"] == artifact.artifact_id
             (lease,) = (await reader.scalars(select(ExecutionLeaseTable))).all()
             assert (lease.execution_id, lease.run_id) == (execution_id, run_id)
             reservations = (await reader.scalars(select(ExecutionReservationTable))).all()
@@ -2303,6 +2328,10 @@ async def test_postgres_execution_settlement_flushes_budget_usage_once(
                 assert charge.metadata["charged_ceiling"] is False
 
     assert usage_flushes == [{charge.usage_id for charge in usage}]
+    assert len(run_reads) == 1, [statement for statement, _ in run_reads]
+    statement, columns = run_reads[0]
+    assert columns == set(run_table.columns.keys())
+    assert statement.rstrip().endswith("FOR UPDATE")
 
 
 async def _assert_report_settlement(
