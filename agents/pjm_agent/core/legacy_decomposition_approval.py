@@ -1,8 +1,20 @@
 """Checks shared by legacy proposal decisions and review refresh."""
 
+from pydantic import TypeAdapter
+
 from shared.control_plane.models import ApprovalCategory, ApprovalRequest
 
 from .decomposition_ports import DecompositionSnapshot
+
+_APPROVAL_TRACE = TypeAdapter(str | None, config=ApprovalRequest.model_config)
+
+
+def legacy_approval_trace_matches(actual: str | None, expected: object) -> bool:
+    """Compare the receipt with the trace as stored by ApprovalRequest."""
+    return (
+        (expected is None or isinstance(expected, str))
+        and actual == _APPROVAL_TRACE.validate_python(expected)
+    )
 
 
 def legacy_approval_matches(

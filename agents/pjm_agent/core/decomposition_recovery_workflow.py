@@ -31,6 +31,7 @@ from .domain.decomposition_policy import (
 from .domain.decomposition_proposal import (
     RETRY_CONTEXT_KEYS,
     has_native_decomposition_evidence,
+    legacy_delivery_trace,
     legacy_retry_scope,
     legacy_retry_scope_matches,
 )
@@ -233,7 +234,7 @@ class DecompositionRecoveryWorkflow:
                         if key in context
                     },
                 },
-                trace_id=result.get("proposal_trace_id") or context.get("trace_id"),
+                trace_id=legacy_delivery_trace(result),
             )
             self._request_workflow.validate_decompose_event(event)
             self._validate_retry_payload(event.payload)

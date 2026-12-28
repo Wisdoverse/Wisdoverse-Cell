@@ -36,6 +36,7 @@ from .domain.decomposition_policy import (
 from .domain.decomposition_proposal import (
     bind_legacy_proposal,
     has_native_decomposition_evidence,
+    legacy_delivery_scope_valid,
     legacy_proposal_resources,
     legacy_proposal_scope,
     legacy_retry_scope_matches,
@@ -43,7 +44,7 @@ from .domain.decomposition_proposal import (
 from .domain.lifecycle.decomposition_lifecycle import FAILED, PENDING
 from .domain.native_delivery import native_wbs_review, wbs_approval_resources
 from .domain.openproject_write import OpenProjectWritePlan
-from .legacy_decomposition_approval import legacy_approval_matches
+from .legacy_decomposition_approval import legacy_approval_matches, legacy_approval_trace_matches
 
 logger = get_logger("pjm_agent.decomposition_request_workflow")
 
@@ -115,6 +116,10 @@ class DecompositionRequestWorkflow:
         payload = DecomposePayload.model_validate(event.payload)
         if payload.company_id is not None and payload.company_id != self._config.company_id:
             raise ValueError("delivery_handoff_company_mismatch")
+        if payload.native_intake is None and not legacy_delivery_scope_valid(
+            self._config.company_id, payload.goal_id, payload.work_item_id, event.metadata.trace_id,
+        ):
+            raise ValueError("delivery_handoff_scope_invalid")
         if payload.native_intake is not None and (
             event.source_agent != "requirement-manager"
             or payload.wp_type != "Feature"
@@ -437,6 +442,16 @@ class DecompositionRequestWorkflow:
             raise ApprovalRequiredError("decomposition_approval_company_mismatch")
         trace_id = trace_id or (run_context.trace_id if run_context else None)
         lineage = previous_approval or run_context
+        goal_id = context.get("goal_id")
+        work_item_id = context.get("work_item_id")
+        if lineage:
+            if goal_id is None:
+                goal_id = lineage.goal_id
+            if work_item_id is None:
+                work_item_id = lineage.work_item_id
+        run_id = lineage.run_id if lineage else None
+        if not legacy_delivery_scope_valid(self._config.company_id, goal_id, work_item_id, trace_id, run_id=run_id):
+            raise ApprovalRequiredError("decomposition_approval_scope_invalid")
         bind_legacy_proposal(
             result,
             company_id=self._config.company_id,
@@ -446,9 +461,9 @@ class DecompositionRequestWorkflow:
             trace_id=trace_id,
             requires_approval=requires_approval,
             write_target=self._write_target,
-            run_id=lineage.run_id if lineage else None,
-            goal_id=context.get("goal_id") or (lineage.goal_id if lineage else None),
-            work_item_id=context.get("work_item_id") or (lineage.work_item_id if lineage else None),
+            run_id=run_id,
+            goal_id=goal_id,
+            work_item_id=work_item_id,
         )
         return trace_id
 
@@ -527,8 +542,8 @@ class DecompositionRequestWorkflow:
                 self._config.company_id, snapshot.project_id, snapshot.wp_id, snapshot.assignee_id,
                 self._write_target,
             )
-            or plan.get("proposal_trace_id") != approval.trace_id
-            or (trace_id is not None and trace_id != approval.trace_id)
+            or not legacy_approval_trace_matches(approval.trace_id, plan.get("proposal_trace_id"))
+            or (trace_id and trace_id != plan.get("proposal_trace_id"))
             or plan.get("proposal_lineage") != {
                 "run_id": approval.run_id, "goal_id": approval.goal_id, "work_item_id": approval.work_item_id,
             }
@@ -690,10 +705,16 @@ class DecompositionRequestWorkflow:
         ):
             return None
         context = snapshot.decompose_result.get("delivery_context", {})
+        context_trace = context.get("trace_id")
+        if (
+            approval.trace_id is not None
+            and context_trace is not None
+            and not legacy_approval_trace_matches(approval.trace_id, context_trace)
+        ):
+            return None
         if any(
             actual is not None and expected is not None and actual != expected
             for actual, expected in (
-                (approval.trace_id, context.get("trace_id")),
                 (approval.goal_id, context.get("goal_id")),
                 (approval.work_item_id, context.get("work_item_id")),
             )

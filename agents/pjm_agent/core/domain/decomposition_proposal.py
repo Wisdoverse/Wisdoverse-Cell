@@ -34,6 +34,22 @@ def legacy_retry_scope(company_id: str, write_target: str, requires_approval: bo
     }
 
 
+def legacy_delivery_scope_valid(
+    company_id: object, goal_id: object, work_item_id: object, trace_id: object, *, run_id: object = None,
+) -> bool:
+    return all(
+        value is None or (isinstance(value, str) and 0 < len(value) <= 48 and value == value.strip())
+        for value in (company_id, goal_id, work_item_id, run_id)
+    ) and (trace_id is None or (isinstance(trace_id, str) and len(trace_id) <= 64))
+
+
+def legacy_delivery_trace(result: dict) -> str | None:
+    context = result.get("delivery_context", {})
+    if "trace_id" in context and context["trace_id"] in (None, ""):
+        return context["trace_id"]
+    return result.get("proposal_trace_id") or context.get("trace_id")
+
+
 def legacy_retry_scope_matches(
     result: dict,
     *,
@@ -54,7 +70,7 @@ def legacy_retry_scope_matches(
     if not all(isinstance(value, dict) for value in (context, scope, lineage)):
         return False
 
-    if not company_id.strip() or not write_target.strip() or type(requires_approval) is not bool:
+    if not company_id or not write_target.strip() or type(requires_approval) is not bool:
         return False
     if RETRY_CLOSED_APPROVAL_ID in result:
         approval_id = result[RETRY_CLOSED_APPROVAL_ID]
@@ -75,7 +91,13 @@ def legacy_retry_scope_matches(
     proposal_trace = result.get("proposal_trace_id")
     context_trace = context.get("trace_id")
     if (
-        has_native_decomposition_evidence(result, context)
+        not legacy_delivery_scope_valid(
+            company_id, lineage.get("goal_id"), lineage.get("work_item_id"), proposal_trace, run_id=lineage.get("run_id"),
+        )
+        or not legacy_delivery_scope_valid(
+            context.get("company_id"), context.get("goal_id"), context.get("work_item_id"), context_trace,
+        )
+        or has_native_decomposition_evidence(result, context)
         or "openproject_write" in result
         or result.get(RETRY_EVENT_ID) != event_id
         or (event_id is None and (RETRY_EVENT_ID in result or RETRY_PROPOSAL in result))
@@ -95,7 +117,11 @@ def legacy_retry_scope_matches(
             key in lineage and context.get(key) is not None and lineage[key] != context[key]
             for key in ("goal_id", "work_item_id")
         )
-        or (proposal_trace is not None and context_trace is not None and proposal_trace != context_trace)
+        # An empty event trace can leave the approval bound to the run trace.
+        or (
+            proposal_trace is not None and context_trace is not None and proposal_trace != context_trace
+            and (context_trace != "" or not lineage.get("run_id"))
+        )
     ):
         return False
     return payload is None or (
@@ -106,7 +132,7 @@ def legacy_retry_scope_matches(
             for key, value in record_scope.items()
         )
         and all(payload.get(key) == context.get(key) for key in RETRY_CONTEXT_KEYS)
-        and trace_id == (proposal_trace or context_trace)
+        and trace_id == legacy_delivery_trace(result)
     )
 
 

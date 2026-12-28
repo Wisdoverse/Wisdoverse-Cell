@@ -15,6 +15,7 @@ from shared.schemas.event_payloads import PMTasksReadyForDevPayload
 from shared.utils.logger import get_logger
 
 from .decomposition_ports import PJMDecompositionRecord, PJMDecompositionStore
+from .domain.decomposition_proposal import legacy_delivery_trace
 from .domain.lifecycle.decomposition_lifecycle import (
     APPROVED,
     WRITE_FAILED,
@@ -63,7 +64,7 @@ class _AuthorizedWrite:
 
     @property
     def trace_id(self) -> str | None:
-        return self.result.get("proposal_trace_id") or self.delivery_context.get("trace_id")
+        return legacy_delivery_trace(self.result)
 
     def snapshot_matches(self, row: PJMDecompositionRecord | None) -> bool:
         return (
