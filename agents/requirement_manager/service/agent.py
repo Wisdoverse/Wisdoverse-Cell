@@ -149,7 +149,9 @@ class RequirementManagerAgent(BaseAgent):
             uow_factory=lambda: self.get_unit_of_work(),
         )
         self._read_query_use_case = RequirementReadQueryUseCase(
-            uow_factory=lambda: self.get_unit_of_work(),
+            uow_factory=SqlAlchemyRequirementUnitOfWorkFactory(
+                self._db_manager, detach_on_success=True
+            ),
         )
         self._application = RequirementApplicationFacade(
             uow_factory=lambda: self.get_unit_of_work(),

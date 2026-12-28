@@ -45,7 +45,7 @@ async def test_list_pending_requirements_returns_agent_projection_page():
     ).list_pending_requirements(page=2, page_size=2)
 
     requirements.list_all.assert_awaited_once_with(
-        status="PENDING",
+        status="pending",
         skip=2,
         limit=2,
     )
@@ -91,7 +91,7 @@ async def test_get_confirmed_requirements_returns_export_projection():
     result = await _service(requirements=requirements).get_confirmed_requirements()
 
     requirements.list_all.assert_awaited_once_with(
-        status="CONFIRMED",
+        status="confirmed",
         limit=1000,
     )
     assert result == [

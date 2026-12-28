@@ -152,8 +152,11 @@ class SqlAlchemyRequirementSessionUnitOfWorkFactory:
 class SqlAlchemyRequirementUnitOfWorkFactory:
     """Create explicit Requirement unit-of-work contexts from the runtime DB manager."""
 
-    def __init__(self, db_manager: DatabaseManager):
+    def __init__(
+        self, db_manager: DatabaseManager, *, detach_on_success: bool = False
+    ) -> None:
         self._db_manager = db_manager
+        self._detach_on_success = detach_on_success
 
     @asynccontextmanager
     async def __call__(self) -> AsyncIterator[RequirementUnitOfWork]:
@@ -165,6 +168,10 @@ class SqlAlchemyRequirementUnitOfWorkFactory:
                 if not uow.completed:
                     await uow.rollback()
                 raise
+            else:
+                if self._detach_on_success and not uow.completed:
+                    # Rollback expires loaded attributes on attached objects.
+                    session.expunge_all()
             finally:
                 if not uow.completed:
                     await uow.rollback()
