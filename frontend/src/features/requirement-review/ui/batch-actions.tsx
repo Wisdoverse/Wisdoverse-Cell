@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
 import { Check, X } from "lucide-react";
@@ -14,66 +14,58 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/shared/ui/dialog";
+import { useDialogFocusReturn } from "@/shared/ui/use-dialog-focus-return";
 import { batchConfirm, batchReject } from "@/lib/api/feedback";
+import type { Requirement } from "@/lib/api/types";
 
 interface BatchActionsProps {
-  selectedIds: string[];
+  selected: Requirement[];
   onComplete: () => void;
 }
 
-export function BatchActions({ selectedIds, onComplete }: BatchActionsProps) {
+export function BatchActions({ selected, onComplete }: BatchActionsProps) {
   const t = useTranslations("requirements");
   const tc = useTranslations("common");
-  const [confirmOpen, setConfirmOpen] = useState(false);
-  const [rejectOpen, setRejectOpen] = useState(false);
+  const [decision, setDecision] = useState<"confirm" | "reject" | null>(null);
   const [reason, setReason] = useState("");
   const [loading, setLoading] = useState(false);
+  const inFlight = useRef(false);
+  const { onOpenAutoFocus, onCloseAutoFocus, clearOpener } = useDialogFocusReturn();
+  const canConfirm = selected.every(({ status }) => status === "pending" || status === "changed");
+  const canReject = selected.every(({ status }) =>
+    status === "pending" || status === "changed" || status === "confirmed",
+  );
+  const rejecting = decision === "reject";
+  const canSubmit = decision !== null && (rejecting ? canReject && !!reason.trim() : canConfirm);
 
-  const handleBatchConfirm = async () => {
-    setLoading(true);
-    try {
-      const result = await batchConfirm(selectedIds);
-      if (result.failed > 0) {
-        toast.warning(
-          t("batchConfirmSuccess", { succeeded: result.succeeded, total: result.total }),
-        );
-      } else {
-        toast.success(
-          t("batchConfirmSuccess", { succeeded: result.succeeded, total: result.total }),
-        );
-      }
-      setConfirmOpen(false);
-      onComplete();
-    } catch (err) {
-      console.error("[batch-actions] Batch confirm failed:", err);
-      toast.error(tc("error"));
-    } finally {
-      setLoading(false);
-    }
+  const closeDialog = () => {
+    if (inFlight.current) return;
+    setDecision(null);
+    setReason("");
   };
 
-  const handleBatchReject = async () => {
-    if (!reason.trim()) return;
+  const submitDecision = async () => {
+    if (inFlight.current || !canSubmit) return;
+    inFlight.current = true;
     setLoading(true);
+    const ids = selected.map(({ id }) => id);
     try {
-      const result = await batchReject(selectedIds, reason.trim());
-      if (result.failed > 0) {
-        toast.warning(
-          t("batchRejectSuccess", { succeeded: result.succeeded, total: result.total }),
-        );
+      const { succeeded, total } = rejecting ? await batchReject(ids, reason) : await batchConfirm(ids);
+      if (succeeded === 0) {
+        toast.error(t("batchDecisionNone"));
       } else {
-        toast.success(
-          t("batchRejectSuccess", { succeeded: result.succeeded, total: result.total }),
-        );
+        const message = t(rejecting ? "batchRejectSuccess" : "batchConfirmSuccess", { succeeded, total });
+        if (succeeded === total) toast.success(message);
+        else toast.warning(message);
       }
-      setReason("");
-      setRejectOpen(false);
-      onComplete();
-    } catch (err) {
-      console.error("[batch-actions] Batch reject failed:", err);
-      toast.error(tc("error"));
+    } catch {
+      toast.error(t("batchDecisionUnknown"));
     } finally {
+      clearOpener();
+      inFlight.current = false;
       setLoading(false);
+      closeDialog();
+      onComplete();
     }
   };
 
@@ -81,13 +73,14 @@ export function BatchActions({ selectedIds, onComplete }: BatchActionsProps) {
     <>
       <div className="flex items-center gap-3 rounded-lg border bg-muted/50 px-4 py-2">
         <span className="text-sm font-medium">
-          {t("selectedCount", { count: selectedIds.length })}
+          {t("selectedCount", { count: selected.length })}
         </span>
         <Button
           size="sm"
           variant="outline"
           className="text-green-600 border-green-200 hover:bg-green-50"
-          onClick={() => setConfirmOpen(true)}
+          onClick={() => setDecision("confirm")}
+          disabled={loading || !canConfirm}
         >
           <Check className="mr-1 h-4 w-4" />
           {t("batchConfirm")}
@@ -96,75 +89,55 @@ export function BatchActions({ selectedIds, onComplete }: BatchActionsProps) {
           size="sm"
           variant="outline"
           className="text-red-600 border-red-200 hover:bg-red-50"
-          onClick={() => setRejectOpen(true)}
+          onClick={() => setDecision("reject")}
+          disabled={loading || !canReject}
         >
           <X className="mr-1 h-4 w-4" />
           {t("batchReject")}
         </Button>
       </div>
 
-      <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
-        <DialogContent>
+      <Dialog open={decision !== null} onOpenChange={(open) => !open && closeDialog()}>
+        <DialogContent
+          className="max-h-[calc(100dvh-2rem)] overflow-y-auto"
+          showCloseButton={!loading}
+          onOpenAutoFocus={onOpenAutoFocus}
+          onCloseAutoFocus={onCloseAutoFocus}
+        >
           <DialogHeader>
-            <DialogTitle>{t("batchConfirm")}</DialogTitle>
+            <DialogTitle>{t(rejecting ? "batchReject" : "batchConfirm")}</DialogTitle>
             <DialogDescription>
-              {t("batchConfirmMessage", { count: selectedIds.length })}
+              {t(rejecting ? "batchRejectMessage" : "batchConfirmMessage", { count: selected.length })}
             </DialogDescription>
           </DialogHeader>
-          <DialogFooter>
-            <Button
-              variant="outline"
-              onClick={() => setConfirmOpen(false)}
-              disabled={loading}
-            >
-              {tc("cancel")}
-            </Button>
-            <Button onClick={handleBatchConfirm} disabled={loading}>
-              {tc("confirm")}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      <Dialog
-        open={rejectOpen}
-        onOpenChange={(open) => {
-          setRejectOpen(open);
-          if (!open) setReason("");
-        }}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{t("batchReject")}</DialogTitle>
-            <DialogDescription>
-              {t("batchRejectMessage", { count: selectedIds.length })}
-            </DialogDescription>
-          </DialogHeader>
-          <div className="py-2">
+          <ul className="list-disc space-y-2 pl-5 text-sm wrap-break-word">
+            {selected.map(({ id, title }) => (
+              <li key={id}>
+                {title}
+                <span className="block font-mono text-xs text-muted-foreground">{id}</span>
+              </li>
+            ))}
+          </ul>
+          {rejecting && (
             <Textarea
+              aria-label={t("rejectReason")}
               placeholder={t("rejectReasonPlaceholder")}
               value={reason}
-              onChange={(e) => setReason(e.target.value)}
+              onChange={(event) => setReason(event.target.value)}
+              disabled={loading}
               rows={3}
             />
-          </div>
+          )}
           <DialogFooter>
-            <Button
-              variant="outline"
-              onClick={() => {
-                setRejectOpen(false);
-                setReason("");
-              }}
-              disabled={loading}
-            >
+            <Button variant="outline" onClick={closeDialog} disabled={loading}>
               {tc("cancel")}
             </Button>
             <Button
-              variant="destructive"
-              onClick={handleBatchReject}
-              disabled={loading || !reason.trim()}
+              variant={rejecting ? "destructive" : "default"}
+              onClick={submitDecision}
+              disabled={loading || !canSubmit}
             >
-              {tc("reject")}
+              {tc(rejecting ? "reject" : "confirm")}
             </Button>
           </DialogFooter>
         </DialogContent>

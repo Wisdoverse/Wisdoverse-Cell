@@ -197,6 +197,16 @@ TZ=Europe/Berlin npm test -- company-governance --maxWorkers=1
 TZ=UTC npm test -- company-governance --maxWorkers=1
 ```
 
+### Batch review
+
+Select rows on one page and review the titles and IDs before submitting.
+Changing the search, filters or page clears the selection.
+Rejection requires a reason.
+Each submission sends one request with the selected requirement IDs and the `user` source label.
+The API can apply only some decisions.
+The client checks each result ID and the totals before reporting success.
+If the result is unknown, check the current statuses before retrying.
+
 ### Native intake browser fixture
 
 Set `TEST_DATABASE_URL` to a disposable PostgreSQL database using

@@ -277,6 +277,8 @@
     "batchRejectMessage": "请输入 {count} 个需求的拒绝原因：",
     "batchConfirmSuccess": "成功确认 {succeeded}/{total} 个需求",
     "batchRejectSuccess": "成功拒绝 {succeeded}/{total} 个需求",
+    "batchDecisionNone": "本次批量操作成功处理了 0 项需求。请先检查需求状态，再重试。",
+    "batchDecisionUnknown": "批量操作的结果未知。请先检查需求状态，再重试。",
     "selectedCount": "已选择 {count} 项",
     "selectAll": "选择全部需求",
     "selectRequirement": "选择 {title}",
