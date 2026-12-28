@@ -618,6 +618,17 @@ Primary prefix: `/api/v1`.
 | `GET` | `/admin/llm-usage` | LLM usage summary |
 | `GET` | `/admin/circuit-breaker` | LLM circuit breaker state |
 | `POST` | `/admin/circuit-breaker/reset` | Reset LLM circuit breaker |
+| `GET` | `/agents` | List agent runtime summaries |
+| `GET` | `/agents/{agent_id}/status` | Read one agent runtime summary |
+
+### Agent runtime status
+
+The list reads up to 200 runs and 500 work items for the company.
+The detail view applies those limits to one agent. The two views can therefore cover different histories.
+Both report `running` if any loaded run is pending or running, even after a newer run finishes.
+Otherwise, a failed or timed-out latest run or any failed work item takes precedence over a stopped role.
+The list applies the status filter after loading the requested roles.
+The [route tests](../../tests/unit/test_webui_compat_api.py) check both views and the running filter.
 
 ### Meeting intake outcomes
 

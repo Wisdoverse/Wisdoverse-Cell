@@ -19,6 +19,7 @@ PYTEST_PUBLIC_PATHS = \
 	tests/unit/test_config_secrets.py \
 	tests/unit/test_database_readiness.py \
 	tests/unit/test_docker_contracts.py \
+	tests/unit/test_webui_compat_api.py \
 	tests/unit/test_middleware.py \
 	tests/unit/test_outbox_dispatcher_plugins.py \
 	tests/unit/test_openproject_collection.py \

@@ -115,7 +115,7 @@ def _agent_runtime_status(
         for work_item in work_items
         if work_item.status == WorkItemStatus.FAILED.value
     ]
-    if latest_run is not None and latest_run.status in _RUNNING_RUN_STATUSES:
+    if any(run.status in _RUNNING_RUN_STATUSES for run in runs):
         status = "running"
     elif (
         latest_run is not None and latest_run.status in _FAILED_RUN_STATUSES
