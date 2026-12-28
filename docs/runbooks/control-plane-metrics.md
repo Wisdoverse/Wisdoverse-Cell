@@ -103,6 +103,13 @@ The approval endpoint still validates the full evidence before any decision.
 These counts can overlap. Do not sum them to derive attempts.
 The cost denominator retains current acceptances without a goal.
 
+Work execution can use an agent other than the owner.
+The work item run endpoint supplies the owner snapshot, including an explicit null for unassigned work.
+New work approvals keep the top-level `work_item` within the first 100 fields of the stored summary.
+The same redaction rules apply. Even an input omitted from this summary affects the approval decision.
+For older approvals without a work snapshot, the count compares the current owner with the executor.
+This fallback can miss a blocker or attribute one to a later owner. Check the original approval before intervening.
+
 ## Read costs on the outcome card
 
 The [operator workbench](../../frontend/src/widgets/control-plane-workbench/ui/operating-metrics-panel.tsx) shows the current accepted outcome count and the cost of all attempts in USD.

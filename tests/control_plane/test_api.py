@@ -2353,10 +2353,12 @@ async def test_approval_blocked_tracks_reviewed_owner(
     assert work.status_code == 201
     work_item_id = work.json()["work_item_id"]
     uri = f"work-items/{work_item_id}"
-    denied = await client.post(f"{uri}/run", json={
+    payload = {f"k{i:03d}": i for i in range(input_size)}
+    request = {
         "agent_id": None if owner_agent_id == executor else executor,
-        "input": {"work_item": {"owner_agent_id": "unreviewed"}, **{f"k{i}": i for i in range(input_size)}},
-    })
+        "input": {"work_item": {"owner_agent_id": "unreviewed"}, **payload},
+    }
+    denied = await client.post(f"{uri}/run", json=request)
     assert denied.status_code == 403
     assert denied.json()["detail"] == "execution_approval_required"
     waiting = await client.get(uri)
@@ -2376,6 +2378,19 @@ async def test_approval_blocked_tracks_reviewed_owner(
     assert len(parameters) <= MAX_DETAIL_ITEMS + 1
     assert description not in json.dumps(review["metadata"])
 
+    if input_size == MAX_DETAIL_ITEMS:
+        last_key = max(payload)
+        assert last_key not in parameters
+        request["input"][last_key] = -1
+        changed = await client.post(f"{uri}/run", json=request)
+        assert changed.status_code == 403
+        assert changed.json()["detail"] == "execution_approval_required"
+        listed = await client.get("approvals", params=pending)
+        reviews = listed.json()["approvals"]
+        assert len(reviews) == 2 and review in reviews
+        assert all(r["metadata"]["reviewed_parameters"] == parameters for r in reviews)
+        assert len({r["metadata"]["execution_intent_hash"] for r in reviews}) == 2
+
     before = await client.get("operating-metrics")
     assert before.status_code == 200
     new_owner = other_owner if owner_agent_id == executor else executor
@@ -2387,7 +2402,7 @@ async def test_approval_blocked_tracks_reviewed_owner(
     assert after.status_code == 200
     pending_after = await client.get("approvals", params=pending)
     assert pending_after.status_code == 200
-    assert pending_after.json()["approvals"] == [review]
+    assert pending_after.json()["approvals"] == listed.json()["approvals"]
     runs = await client.get("runs")
     assert runs.status_code == 200
     assert runs.json()["runs"] == []

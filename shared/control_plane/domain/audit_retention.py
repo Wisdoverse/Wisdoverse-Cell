@@ -166,19 +166,23 @@ def export_audit_events(
     )
 
 
-def sanitize_audit_detail(value: Mapping[str, Any] | None) -> Mapping[str, Any]:
-    """Return a deterministic deeply immutable, bounded redaction of audit detail."""
+def sanitize_audit_detail(
+    value: Mapping[str, Any] | None, *, priority_key: str | None = None
+) -> Mapping[str, Any]:
+    """Return immutable, bounded detail and prefer the priority key at the root."""
     if value is None:
         return MappingProxyType({})
     if not isinstance(value, Mapping):
         raise AuditRetentionError("audit_detail_must_be_object")
-    sanitized = _sanitize_value(value, depth=0)
+    sanitized = _sanitize_value(value, depth=0, priority_key=priority_key)
     return sanitized if isinstance(sanitized, Mapping) else MappingProxyType({})
 
 
-def audit_detail_for_storage(value: Mapping[str, Any] | None) -> dict[str, Any]:
+def audit_detail_for_storage(
+    value: Mapping[str, Any] | None, *, priority_key: str | None = None
+) -> dict[str, Any]:
     """Return a JSON-compatible copy of the immutable sanitized detail."""
-    return dict(_thaw(sanitize_audit_detail(value)))
+    return dict(_thaw(sanitize_audit_detail(value, priority_key=priority_key)))
 
 
 def _sanitize_event(record: AuditEvent) -> SanitizedAuditEvent:
@@ -199,12 +203,15 @@ def _sanitize_event(record: AuditEvent) -> SanitizedAuditEvent:
     )
 
 
-def _sanitize_value(value: Any, *, depth: int) -> Any:
+def _sanitize_value(value: Any, *, depth: int, priority_key: str | None = None) -> Any:
     if depth > MAX_DETAIL_DEPTH:
         return "[TRUNCATED]"
     if isinstance(value, Mapping):
         pairs: dict[str, Any] = {}
-        items = sorted(value.items(), key=lambda item: str(item[0]))[:MAX_DETAIL_ITEMS]
+        items = sorted(
+            value.items(),
+            key=lambda item: (priority_key is None or item[0] != priority_key, str(item[0])),
+        )[:MAX_DETAIL_ITEMS]
         for raw_key, raw_value in items:
             key = str(raw_key)[:128]
             if _FREEFORM_KEY.search(key) and not _LINKAGE_KEY.search(key):

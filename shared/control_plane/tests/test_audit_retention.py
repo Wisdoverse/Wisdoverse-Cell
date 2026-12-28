@@ -105,6 +105,22 @@ def test_redaction_has_deterministic_depth_item_and_string_bounds() -> None:
     assert node == "[TRUNCATED]"
 
 
+def test_priority_keeps_one_root_key_without_changing_nested_limits_or_redaction() -> None:
+    fields = {f"k{i:03d}": i for i in range(MAX_DETAIL_ITEMS)}
+    nested = fields | {"work_item": "not a root snapshot"}
+    value = fields | {
+        "work_item": {"description": "omitted", "token": "private", "child": nested}
+    }
+    ordinary = fields | {"_truncated_items": 1}
+    for data in (value, dict(reversed(value.items()))):
+        assert sanitize_audit_detail(data) == ordinary
+        preferred = sanitize_audit_detail(data, priority_key="work_item")
+        assert len(preferred) == MAX_DETAIL_ITEMS + 1
+        assert preferred["_truncated_items"] == 1
+        assert max(fields) not in preferred
+        assert preferred["work_item"] == {"token": "[REDACTED]", "child": ordinary}
+
+
 def test_export_filters_exact_company_sorts_and_exposes_retention_and_source_counts() -> None:
     events = [
         _event(audit_id="z_event", actor_type="agent", created_at=NOW - timedelta(hours=1)),

@@ -889,6 +889,12 @@ A distinct work count reduced this to one approval scan. The draft never shipped
 An explicit executor can differ from the owner. Matching only the executor missed two of three pending items in a local API check.
 Matching the reviewed owner snapshot counted all three, including an unassigned item.
 
+The [API tests](../../tests/control_plane/test_api.py) cross three owner assignments with one or 100 input fields.
+With 100 earlier keys, the stored summary dropped the server-supplied work snapshot.
+Two cases counted zero blockers before reassignment and one afterward on both SQLite and PostgreSQL.
+The summary now reserves a place for `work_item` before applying the existing size and redaction rules.
+The intent still covers every input. Two requests that differ only in a dropped field must produce separate approval requests.
+
 Two paired trials measured the final query against separate baselines on PostgreSQL 18.7.
 The first baseline was version D. The second was the query at `bf08b04e`, before the cost changes.
 Each four usage rows represented one work item with a run, a pending approval and a lease.

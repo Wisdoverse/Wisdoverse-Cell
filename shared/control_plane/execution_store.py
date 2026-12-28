@@ -371,7 +371,9 @@ class SqlAlchemyExecutionGovernanceStore:
                     metadata: dict[str, Any] = {
                         "execution_intent_hash": digest,
                         "execution_key": idempotency_key,
-                        "reviewed_parameters": audit_detail_for_storage(payload),
+                        "reviewed_parameters": audit_detail_for_storage(
+                            payload, priority_key="work_item" if work is not None else None
+                        ),
                         "reviewed_adapter_type": current.adapter_type,
                         "cost_ceiling_usd": str(ceiling),
                     }
