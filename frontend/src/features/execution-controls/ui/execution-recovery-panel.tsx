@@ -72,7 +72,8 @@ function CompanyExecutionRecovery({ companyId, unresolvedCount, activeRun, onRef
   const t = useTranslations("executionControls");
   const [page, setPage] = useState<{ cursor?: string }>();
   const [selection, setSelection] = useState<{ runId: string; legacyError?: ApiClientError }>();
-  const [completion, setCompletion] = useState<{ message: string; runIds: Set<string> }>();
+  const [settled, setSettled] = useState(() => new Set<string>());
+  const [completion, setCompletion] = useState<string>();
   const [pending, setPending] = useState(false);
   const submitting = useRef(false);
   const query = useUnresolvedExecutions(page ? companyId : undefined, page?.cursor);
@@ -80,11 +81,11 @@ function CompanyExecutionRecovery({ companyId, unresolvedCount, activeRun, onRef
     activeRun.metadata.adapter_type === "process" ? activeRun : undefined;
   const legacyError = query.error instanceof ApiClientError && (query.error.status === 404 || query.error.status === 405)
     ? query.error : undefined;
-  const legacyRun = page && legacyError && processRun && !completion?.runIds.has(processRun.run_id)
+  const legacyRun = page && legacyError && processRun && !settled.has(processRun.run_id)
     ? processRun : undefined;
   const data = page && !query.error && !query.isLoading ? query.data : undefined;
   const nextCursor = data?.next_cursor;
-  const items = data?.items.filter((lease) => !completion?.runIds.has(lease.run_id)) ?? [];
+  const items = data?.items.filter((lease) => !settled.has(lease.run_id)) ?? [];
   const selectedRunId = selection?.legacyError
     ? (selection.legacyError === legacyError && legacyRun?.run_id === selection.runId ? selection.runId : undefined)
     : items.find((lease) => lease.run_id === selection?.runId && lease.expired && lease.agent_id)?.run_id;
@@ -95,6 +96,11 @@ function CompanyExecutionRecovery({ companyId, unresolvedCount, activeRun, onRef
   function showPage(next?: { cursor?: string }) {
     setSelection(undefined);
     setPage(next);
+  }
+
+  function reviewRun(runId: string) {
+    setCompletion(undefined);
+    setSelection({ runId, legacyError });
   }
 
   async function recover(runId: string, reason: string) {
@@ -112,10 +118,8 @@ function CompanyExecutionRecovery({ companyId, unresolvedCount, activeRun, onRef
         receipt.state !== "failed" ||
         receipt.handoff !== "operator_reviewed_retry"
       ) return false;
-      setCompletion((previous) => ({
-        message: t("recoveryCompleted", { state: receipt.state, handoff: receipt.handoff }),
-        runIds: new Set(previous?.runIds).add(runId),
-      }));
+      setSettled((previous) => new Set(previous).add(runId));
+      setCompletion(t("recoveryCompleted", { state: receipt.state, handoff: receipt.handoff }));
       setSelection(undefined);
     } catch {
       return false;
@@ -139,7 +143,7 @@ function CompanyExecutionRecovery({ companyId, unresolvedCount, activeRun, onRef
           {t(page ? "hideRecovery" : "viewRecovery")}
         </Button>
       )}
-      {completion && <p role="status" className="text-sm">{completion.message}</p>}
+      {completion && <p role="status" className="text-sm">{completion}</p>}
       {page && (
         <>
           {query.error ? (
@@ -155,7 +159,7 @@ function CompanyExecutionRecovery({ companyId, unresolvedCount, activeRun, onRef
                 <div className="space-y-2 rounded-lg border p-3">
                   <p className="text-xs text-muted-foreground">{t("legacyRecovery")}</p>
                   <code className="block wrap-anywhere text-xs">{legacyRun.run_id}</code>
-                  <Button type="button" size="sm" variant="outline" disabled={pending} aria-pressed={!!selectedRunId} onClick={() => setSelection({ runId: legacyRun.run_id, legacyError })}>
+                  <Button type="button" size="sm" variant="outline" disabled={pending} aria-pressed={!!selectedRunId} onClick={() => reviewRun(legacyRun.run_id)}>
                     {t("reviewRun")}
                   </Button>
                   {form}
@@ -180,7 +184,7 @@ function CompanyExecutionRecovery({ companyId, unresolvedCount, activeRun, onRef
                   ) : !lease.expired ? (
                     <p className="text-xs text-muted-foreground">{t("awaitingExpiry")}</p>
                   ) : (
-                    <Button type="button" size="sm" variant="outline" disabled={pending} aria-pressed={selectedRunId === lease.run_id} onClick={() => setSelection({ runId: lease.run_id })}>
+                  <Button type="button" size="sm" variant="outline" disabled={pending} aria-pressed={selectedRunId === lease.run_id} onClick={() => reviewRun(lease.run_id)}>
                       {t("reviewRun")}
                     </Button>
                   )}
@@ -189,7 +193,7 @@ function CompanyExecutionRecovery({ companyId, unresolvedCount, activeRun, onRef
               ))}
             </ul>
           ) : data && (
-            <p className="text-sm text-muted-foreground">{t("noExecutions")}</p>
+            <p className="text-sm text-muted-foreground">{t("noExecutionsOnPage")}</p>
           )}
           {(page.cursor || nextCursor) && (
             <div className="flex flex-wrap gap-2">

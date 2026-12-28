@@ -33,7 +33,7 @@
     "firstPage": "第一页",
     "reviewRun": "查看运行详情",
     "loading": "正在加载执行记录…",
-    "noExecutions": "没有未决执行。",
+    "noExecutionsOnPage": "本页没有未决执行。",
     "listFailed": "无法加载未决执行。",
     "retryList": "重新加载执行记录",
     "legacyRecovery": "此服务器只能查看选定的运行中进程。",

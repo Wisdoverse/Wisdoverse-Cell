@@ -33,7 +33,7 @@
     "firstPage": "最初のページ",
     "reviewRun": "実行を確認",
     "loading": "実行を読み込み中…",
-    "noExecutions": "未解決の実行はありません。",
+    "noExecutionsOnPage": "このページに未解決の実行はありません。",
     "listFailed": "未解決の実行を読み込めませんでした。",
     "retryList": "実行を再読み込み",
     "legacyRecovery": "このサーバーでは、選択した実行中のプロセスのみ確認できます。",

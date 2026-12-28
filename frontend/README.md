@@ -259,6 +259,8 @@ Operators can find expired HTTP heartbeats even when no work item links to the r
 The panel uses the existing operator proxy and a separate confirmation for each recovery.
 The panel confirms recovery only when the receipt matches the requested run, the `failed` state and the `operator_reviewed_retry` handoff.
 After reconciliation, the operator must decide whether to retry the failed run.
+Opening another review clears the previous success message. An empty page can still have earlier entries.
+Return to the first page to check for other runs.
 Pause, resume and terminate remain available only for running process adapters.
 Follow the [reconciliation procedure](../docs/runbooks/product-governance.md#heartbeat-review-and-recovery) before submitting a decision.
 

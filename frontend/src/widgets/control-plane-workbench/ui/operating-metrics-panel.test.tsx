@@ -48,7 +48,7 @@ describe("OperatingMetricsPanel", () => {
     metricsHook.mockReturnValue({ data: { ...metrics, company_id: "another" } });
     rerender(<OperatingMetricsPanel companyId="another" />);
     expect(open()).toBeVisible();
-    expect(screen.queryByText("noExecutions")).not.toBeInTheDocument();
+    expect(screen.queryByText("noExecutionsOnPage")).not.toBeInTheDocument();
     fireEvent.click(open());
     expect(leases.mock.lastCall?.at(0)).toBe("another");
     metricsHook.mockReturnValue({ data: metrics, error: new Error("unavailable") });

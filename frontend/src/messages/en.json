@@ -33,7 +33,7 @@
     "firstPage": "First page",
     "reviewRun": "Review run",
     "loading": "Loading executions…",
-    "noExecutions": "No unresolved executions.",
+    "noExecutionsOnPage": "No unresolved executions on this page.",
     "listFailed": "Unable to load unresolved executions.",
     "retryList": "Reload executions",
     "legacyRecovery": "You can only review the selected running process on this server.",
