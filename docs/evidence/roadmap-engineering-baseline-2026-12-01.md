@@ -111,13 +111,31 @@ The table identifies five invariants with existing regression cases. Each row de
 
 | Product invariant | Existing evidence at this revision | Coverage class and gap |
 |---|---|---|
-| A QA acceptance run starts only from `requested`, completes only from `running`, and emits one completion event. | `agents/qa_agent/core/domain/acceptance_run.py:157-180`; `agents/qa_agent/tests/unit/test_acceptance_run_aggregate.py:51-163` | Finite transition and invalid-transition cases; no generated state-sequence property. |
+| A QA run starts only from `requested` and completes only from `running`. Completion raises one event. | [Aggregate](../../agents/qa_agent/core/domain/acceptance_run.py) and [lifecycle histories](../../agents/qa_agent/tests/unit/test_acceptance_run_aggregate.py) | [125 three-action histories](#qa-completion-and-retry) cover rejected transitions and event construction. |
 | An approval cannot move from `approved` back to `rejected`, or from `rejected` to `approved`. | `shared/control_plane/tests/test_approval_request_aggregate.py:39-71,104-119` | Finite enum and counterexample cases; the test does not enumerate every status-pair transition. |
 | A native executor replays an identical durable request once; changed or uncertain work cannot dispatch again automatically. | `tests/integration/test_native_executor_postgres.py:78-145` | PostgreSQL integration examples across four named owners, with a synthetic handler; runs skip without `TEST_DATABASE_URL`. This is not arbitrary-payload property coverage. |
 | A delivery handoff rejects an unconfirmed or changed requirement and a foreign, mismatched, or completed work context before queueing. | `tests/unit/test_delivery_handoff.py:98-159,228-256` | Finite in-memory and mocked-HTTP counterexamples; no live Control Plane acceptance is shown here. |
 | Chat history trimming removes orphaned tool results and respects configured message or serialized-size limits. | `agents/chat_agent/tests/test_conversation_aggregate.py:24-118` | Finite examples, including an oversized single message; no arbitrary transcript generator. |
 
 No Hypothesis, Proptest, or QuickCheck import, macro, or `@given` decorator was found. Reproduce the scan with `git grep -n -I -E '(^|[[:space:]])(from hypothesis|import hypothesis|proptest!|use proptest|quickcheck!)|@given' a6a653e`. The repository strategy targets transition and contract coverage, not line coverage (`docs/architecture/testing-strategy.md:165-202`). The migration plan reports 22/22 DDD remediation rows closed at code-architecture level (`docs/architecture/migration-plan.md:56`). That count does not establish property-based coverage for every invariant.
+
+### QA completion and retry
+
+The test enumerates every three-action sequence over five operations.
+They cover start, valid completion, invalid duration, an unknown verdict and an unreadable evidence mapping.
+Before the fix, 12 histories left a completed run without an event after the evidence copy raised an exception.
+The normal runner supplies materialized evidence. The counterexample uses a deferred mapping at the domain boundary.
+
+For a fresh run, let `N` count queued and previously drained events. The invariant is `N = 1` exactly when completed, and zero otherwise.
+Assume sequential calls, ordinary field assignments and enough memory for list operations.
+
+1. A request starts with zero events. Starting changes only the status and start time.
+2. Invalid transitions and input errors occur before mutation. The event constructor also finishes every mapping copy before mutation.
+3. Only a running aggregate can complete. It becomes terminal and appends exactly one event.
+4. Draining transfers all queued events to the caller without changing `N`.
+
+These cases preserve the invariant by induction over calls. The executable histories drain twice at the end.
+Persistence and broker delivery have separate tests.
 
 ## Historical change evidence
 
