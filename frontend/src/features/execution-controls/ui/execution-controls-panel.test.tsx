@@ -124,6 +124,48 @@ describe("ExecutionRecoveryPanel", () => {
     expect(screen.getByText(/recoveryCompleted/)).toBeVisible();
   });
 
+  it("clears earlier success when reviewing another run and keeps the settled row hidden", async () => {
+    const second = { ...lease, run_id: "second-run" };
+    useUnresolvedExecutions.mockReturnValue({ data: { items: [lease, second], next_cursor: null }, mutate });
+    render(<ExecutionRecoveryPanel {...props} unresolvedCount={2} />);
+    fireEvent.click(button("viewRecovery"));
+    fireEvent.click(screen.getAllByRole("button", { name: "reviewRun" })[0]!);
+    fireEvent.change(reason(), { target: { value: "first checked" } });
+    fireEvent.click(reviewed());
+    fireEvent.click(button("recover"));
+    expect(await screen.findByRole("status")).toHaveTextContent("recoveryCompleted");
+
+    api.recoverAbandonedExecution.mockRejectedValueOnce(new ApiClientError(403, "denied"));
+    fireEvent.click(button("reviewRun"));
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    fireEvent.change(reason(), { target: { value: "second checked" } });
+    fireEvent.click(reviewed());
+    fireEvent.click(button("recover"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("recoveryFailed");
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(screen.queryByText(lease.run_id)).not.toBeInTheDocument();
+    expect(screen.getByText(second.run_id)).toBeVisible();
+  });
+
+  it("limits the empty message to the current page after settling its last run", async () => {
+    const first = { ...lease, run_id: "first-run" };
+    useUnresolvedExecutions.mockImplementation((_, cursor) => ({
+      data: cursor ? { items: [lease], next_cursor: null } : { items: [first], next_cursor: first.run_id },
+      mutate,
+    }));
+    render(<ExecutionRecoveryPanel {...props} unresolvedCount={2} />);
+    fireEvent.click(button("viewRecovery"));
+    fireEvent.click(button("nextPage"));
+    fireEvent.click(button("reviewRun"));
+    fireEvent.change(reason(), { target: { value: "checked" } });
+    fireEvent.click(reviewed());
+    fireEvent.click(button("recover"));
+    expect(await screen.findByRole("status")).toHaveTextContent("recoveryCompleted");
+    expect(screen.getByText("noExecutionsOnPage")).toBeVisible();
+    fireEvent.click(button("firstPage"));
+    expect(screen.getByText(first.run_id)).toBeVisible();
+  });
+
   it.each([
     ["denied", { denied: true }],
     ["unmatched receipt", { run_id: "another-run" }],
