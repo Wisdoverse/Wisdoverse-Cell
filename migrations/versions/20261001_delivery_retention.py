@@ -63,10 +63,11 @@ def upgrade():
 
 
 def downgrade():
+    # Retention reads a prior run before writing its tombstones.
     tables = (
         "requirement_delivery_handoffs",
-        "control_plane_audit_retention_tombstones",
         "control_plane_retention_runs",
+        "control_plane_audit_retention_tombstones",
     )
     prepare_downgrade(op, tables, sqlite_write_column="requirement_id")
     connection = op.get_bind()

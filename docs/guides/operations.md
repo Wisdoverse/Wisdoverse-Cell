@@ -710,6 +710,8 @@ The native receipt and delivery retention revisions also read before locking at 
 The same six revisions preserved all committed writes after the correction.
 At `READ COMMITTED`, each downgrade waited, rejected a commit and allowed a rollback.
 At the two higher isolation levels, the guard stopped before acquiring locks.
+Retention locks the run table before the tombstone table.
+Reversing this order deadlocked both writer outcomes in the two-session test.
 The [automated cases](../../tests/integration/test_guarded_downgrades.py) cover the three ledger revisions, including two schema controls.
 The [SQLite checks](../../tests/unit/test_downgrade_guards.py) use a second connection to verify writer exclusion.
 
