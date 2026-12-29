@@ -147,7 +147,7 @@ The table identifies five invariants with existing regression cases. Each row de
 
 | Product invariant | Existing evidence at this revision | Coverage class and gap |
 |---|---|---|
-| A QA run starts only from `requested` and completes only from `running`. Completion raises one event. | [Aggregate](../../agents/qa_agent/core/domain/acceptance_run.py) and [lifecycle histories](../../agents/qa_agent/tests/unit/test_acceptance_run_aggregate.py) | [125 three-action histories](#qa-completion-and-retry) cover rejected transitions and event construction. |
+| A QA run starts only from `requested` and completes only from `running`. Completion raises one event. | [Aggregate](../../agents/qa_agent/core/domain/acceptance_run.py) and [lifecycle histories](../../agents/qa_agent/tests/unit/test_acceptance_run_aggregate.py) | [729 three-action histories](#qa-completion-and-retry) cover rejected transitions and event construction. |
 | An approval cannot move from `approved` back to `rejected`, or from `rejected` to `approved`. | `shared/control_plane/tests/test_approval_request_aggregate.py:39-71,104-119` | Finite enum and counterexample cases; the test does not enumerate every status-pair transition. |
 | A native executor replays an identical durable request once; changed or uncertain work cannot dispatch again automatically. | `tests/integration/test_native_executor_postgres.py:78-145` | PostgreSQL integration examples across four named owners, with a synthetic handler; runs skip without `TEST_DATABASE_URL`. This is not arbitrary-payload property coverage. |
 | A delivery handoff rejects an unconfirmed or changed requirement and a foreign, mismatched, or completed work context before queueing. | `tests/unit/test_delivery_handoff.py:98-159,228-256` | Finite in-memory and mocked-HTTP counterexamples; no live Control Plane acceptance is shown here. |
@@ -157,9 +157,12 @@ No Hypothesis, Proptest, or QuickCheck import, macro, or `@given` decorator was 
 
 ### QA completion and retry
 
-The test enumerates every three-action sequence over five operations.
-They cover start, valid completion, invalid duration, an unknown verdict and an unreadable evidence mapping.
-Before the fix, 12 histories left a completed run without an event after the evidence copy raised an exception.
+The test enumerates all 729 three-step sequences over nine actions.
+It covers start, valid completion, an unknown verdict and failures copying either findings or source evidence.
+Four more actions pass a negative duration, NaN, positive infinity or negative infinity.
+Each rejected call must preserve all fields and queued events. A subsequent valid call must still work when the state allows it.
+
+Before the fix, 12 of the original 125 histories left a completed run without an event after the evidence copy failed.
 The normal runner supplies materialized evidence. The counterexample uses a deferred mapping at the domain boundary.
 
 For a fresh run, let `N` count queued and previously drained events. The invariant is `N = 1` exactly when completed, and zero otherwise.
@@ -171,6 +174,8 @@ Assume sequential calls, ordinary field assignments and enough memory for list o
 4. Draining transfers all queued events to the caller without changing `N`.
 
 These cases preserve the invariant by induction over calls. The executable histories drain twice at the end.
+Removing the finite duration check broke 46 of the 729 histories.
+Skipping the findings copy or the source evidence copy broke 24 histories each.
 Persistence and broker delivery have separate tests.
 
 ## Historical change evidence
@@ -380,9 +385,13 @@ These finite checks cover one chat turn and two-event publication histories. The
 
 ### Check the public inventory
 
-The [repair map](historical-fixes.tsv) records 210 behaviors across 140 revisions through #632 at `dbe52f211d2a7824d4e6a1b0de17edebfdfeae44`.
-The pinned history contains 498 non-merge commits. Of those, 95 subjects start with `fix` or `bugfix` followed by `(`, `:` or `!`, ignoring case.
-Every matching commit has a row. The other 45 mapped revisions cover selected changes with different titles.
+The [repair map](historical-fixes.tsv) records 223 behaviors across 143 revisions through #635 at `8c2fa961f9d9f9daa015acfcb574abe92812f23b`.
+The pinned history contains 501 non-merge commits. Of those, 97 subjects start with `fix` or `bugfix` followed by `(`, `:` or `!`, ignoring case.
+Every matching commit has a row. The other 46 mapped revisions cover selected changes with different titles.
+
+Count each revision once if any row cites an enumeration, schedule or proof.
+By this measure 81 revisions have at least one such check and 62 have none.
+This includes existing checks identified during review. A single check may cover only one behavior in a larger change.
 
 Each row names one source reference, the behavior it checks and a limit.
 Different rows can cite the same test. A reference does not establish that the check ran.
@@ -390,9 +399,9 @@ The map cannot establish how many defects went unreported or whether every impli
 
 | Evidence | Rows | Interpretation |
 |---|---:|---|
-| `example` | 113 | Selected inputs, including parameterized examples. |
-| `enumeration` | 47 | Finite combinations, generated histories or comparisons with an independent model. |
-| `schedule` | 38 | Specified interleavings, interruptions or competing writes. |
+| `example` | 109 | Selected inputs, including parameterized examples. |
+| `enumeration` | 56 | Finite combinations, generated histories or comparisons with an independent model. |
+| `schedule` | 46 | Specified interleavings, interruptions or competing writes. |
 | `proof` | 4 | A named Lean theorem within the stated model. |
 | `static` | 7 | A configuration, lockfile, checker or fixture path. |
 | `retired` | 1 | The Go gateway was removed. Its replacement cannot verify the old dependency update. |
@@ -417,7 +426,7 @@ Run these commands at the repository root. The second requires a full clone.
 
 ```sh
 python -m pytest -q tests/unit/test_historical_evidence.py
-python tests/unit/test_historical_evidence.py dbe52f211d2a7824d4e6a1b0de17edebfdfeae44
+python tests/unit/test_historical_evidence.py 8c2fa961f9d9f9daa015acfcb574abe92812f23b
 ```
 
 The [source check](../../tests/unit/test_historical_evidence.py) validates distinct revision and behavior pairs, source paths and selectors.
