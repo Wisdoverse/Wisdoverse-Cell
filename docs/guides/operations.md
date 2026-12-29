@@ -845,10 +845,12 @@ operator -> POST /api/v1/control-plane/work-items/{work_item_id}/run
          -> output/error/budget/artifact evidence persisted
 ```
 
-Manual agent wakeups remain available for internal service calls at
-`POST /api/v1/control-plane/agents/{agent_id}/wake`; operator-facing workflows
-should prefer the work-item command so task state, run evidence, and timeline
-records advance together.
+Use the work-item command to keep task state, run evidence and timeline records together.
+Internal services can also call `POST /api/v1/control-plane/agents/{agent_id}/wake`.
+For a manual wakeup, supply the work item's `goal_id` to link the run to that goal.
+If you omit `goal_id` or send null, the run keeps its work item link and has no goal.
+If the supplied goal conflicts with the work item's goal, the service returns HTTP 400 `link_mismatch`.
+Check the work item before retrying. The denial creates no approval, execution or charge.
 
 Task operation path:
 

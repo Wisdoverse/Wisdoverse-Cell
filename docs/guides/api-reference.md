@@ -246,7 +246,7 @@ The name check ignores surrounding whitespace and case. Neither conflict replace
 | `GET` | `/agents/{agent_id}/prompt-config` | Read the persisted system-prompt override |
 | `PUT` | `/agents/{agent_id}/prompt-config` | Update the persisted system-prompt override |
 | `PATCH` | `/agents/{agent_id}/status` | Change agent role status |
-| `POST` | `/agents/{agent_id}/wake` | Start a manual wakeup through the configured adapter |
+| `POST` | `/agents/{agent_id}/wake` | Start a manual wakeup through the configured adapter. A supplied `goal_id` that conflicts with the work item's goal returns HTTP 400 `link_mismatch` |
 | `POST` | `/scheduler/heartbeats/run-once` | Run due heartbeat wakeups once |
 | `GET` | `/approvals` | List approval requests |
 | `POST` | `/approvals/{approval_id}/approve` | Approve one request |

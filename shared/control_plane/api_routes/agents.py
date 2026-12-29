@@ -405,7 +405,13 @@ def create_agent_router(
         await uow.commit()
         return row_to_dict(row)
 
-    @router.post("/agents/{agent_id}/wake", dependencies=[Depends(verify_internal_key)])
+    @router.post(
+        "/agents/{agent_id}/wake",
+        dependencies=[Depends(verify_internal_key)],
+        responses={
+            400: {"description": "A goal conflict with the work item returns `link_mismatch`."}
+        },
+    )
     async def wake_agent(
         agent_id: str,
         body: AgentWakeupRequest,
