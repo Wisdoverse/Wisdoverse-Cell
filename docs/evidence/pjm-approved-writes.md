@@ -16,6 +16,21 @@ The authenticated PJM route used PostgreSQL, Redis and an HTTP provider fixture.
 | The provider committed the task and returned HTTP 503 | The writer submitted the task twice. | Read the matching receipt before continuing. |
 | The database pool allowed one connection | Approval returned HTTP 500 before any create. | Release the PJM connection before approval or provider calls. |
 
+## Assignee checks on 2026-12-30
+
+At `8dbda924`, PJM could release a task with an unverified assignee.
+The local HTTP fixture returned a different user, a null link, no assignee or a numeric link.
+We tried each result on creation, on a read after a short reply and on recovery after a lost reply.
+Eight approvals released work immediately. Four retries released work after a restart.
+
+The updated writer held all 12 cases. Two retries per case left the marker intact and sent no new create request.
+After the fixture restored the requested user, PJM completed the original plan with one Dev event per case.
+A short reply followed by a matching read also succeeded.
+
+The [recovery test](../../tests/integration/test_requirement_delivery_handoff.py) changes the assignee on a confirmed story while a child awaits reconciliation.
+The [writer tests](../../agents/pjm_agent/tests/unit/test_openproject_write_workflow.py) cover direct tasks and omitted assignments.
+The checks used PostgreSQL, Redis and an HTTP fixture. They cannot detect an external edit after the last read.
+
 ## Dev release boundary
 
 On [e2377f1](https://github.com/Wisdoverse/Wisdoverse-Cell/commit/e2377f16cb050f4438c9055bda6f8974589da657), a Coordinator decision could launch work after a rejected proposal.
