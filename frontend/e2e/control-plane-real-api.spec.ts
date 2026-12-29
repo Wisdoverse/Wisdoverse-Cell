@@ -389,10 +389,12 @@ test("recovers a failed run and closes work only after a persisted artifact acce
   await expect(goalAcceptance.getByText("Failed 0 · Rejected 0", { exact: true })).toBeVisible();
   const runSuccess = metrics.getByText("Terminal run success rate", { exact: true }).locator("..");
   await expect(runSuccess.getByText("50%", { exact: true })).toBeVisible();
-  const acceptedOutcomes = metrics.getByText("Accepted outcomes", { exact: true }).locator("..");
-  await expect(acceptedOutcomes.getByText("1", { exact: true })).toBeVisible();
-  await expect(acceptedOutcomes.getByText(/All-attempt cost.*\$0\.12\b/)).toBeVisible();
-  await expect(acceptedOutcomes.getByText(/Estimated execution charges \(1\) \$0\.10\b/)).toBeVisible();
+  await test.step("distinguish estimated execution charges from the all-attempt cost (#639)", async () => {
+    const acceptedOutcomes = metrics.getByText("Accepted outcomes", { exact: true }).locator("..");
+    await expect(acceptedOutcomes.getByText("1", { exact: true })).toBeVisible();
+    await expect(acceptedOutcomes.getByText(/All-attempt cost.*\$0\.12\b/)).toBeVisible();
+    await expect(acceptedOutcomes.getByText(/Estimated execution charges \(1\) \$0\.10\b/)).toBeVisible();
+  });
 
   const closed = await clickAndWaitForPost(closeButton, `${workPath}/close`);
   expect(closed.request().postDataJSON()).toMatchObject({
