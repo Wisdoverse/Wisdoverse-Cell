@@ -41,9 +41,14 @@ async def test_publish_budget_usage_recorded_emits_valid_event() -> None:
 
 
 @pytest.mark.asyncio
-async def test_publish_budget_usage_recorded_returns_none_when_bus_rejects() -> None:
+@pytest.mark.parametrize(
+    "publish_error", [None, ConnectionError], ids=["rejected", "transport-error"]
+)
+async def test_publish_budget_usage_recorded_returns_none_when_bus_fails(
+    publish_error: type[ConnectionError] | None,
+) -> None:
     event_bus = AsyncMock()
-    event_bus.publish = AsyncMock(return_value=False)
+    event_bus.publish = AsyncMock(return_value=False, side_effect=publish_error)
 
     event = await publish_budget_usage_recorded(
         company_id="cmp_test",
@@ -56,6 +61,7 @@ async def test_publish_budget_usage_recorded_returns_none_when_bus_rejects() -> 
     )
 
     assert event is None
+    event_bus.publish.assert_awaited_once()
 
 
 @pytest.mark.asyncio

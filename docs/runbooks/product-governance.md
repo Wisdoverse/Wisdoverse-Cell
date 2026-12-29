@@ -339,6 +339,9 @@ Reconcile by usage ID before replaying staged events. No dispatcher is enabled b
 ### Local recovery evidence
 
 The [hold tests](../../tests/control_plane/test_budget_holds.py) cover competing model, tool and executor claims.
+An independent database session checks that it can read the charge when the publisher calls the event bus.
+The [publication tests](../../shared/tests/test_budget_events.py) cover a rejected message and a connection error.
+If publication fails, check the usage record before considering another paid call.
 The [gateway tests](../../tests/control_plane/test_llm_budget_events.py) check each retry against its own committed hold.
 The [tool tests](../../tests/control_plane/test_tool_budget_registry.py) verify transaction ownership and run progress.
 The [operator cases](../../tests/control_plane/test_budget_hold_api.py) check scope, invalid input, replay and notification failure.
