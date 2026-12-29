@@ -462,6 +462,8 @@ The [batch measurements](../evidence/roadmap-engineering-baseline-2026-12-01.md#
 cover up to 1,000 audits and 1,000 knowledge pointers per request.
 The path does not erase WAL or
 backup copies, and operational retention/recovery sign-off remains open.
+Eight [native receipt cases](../runbooks/native-executor.md#v1-receipt-retention-invariant)
+show how a lost response prevents replay and a lost claim permits a second invocation.
 Physical retention of the four native receipt ledgers remains open.
 Live provider pilots and R0 deployment acceptance also remain open.
 

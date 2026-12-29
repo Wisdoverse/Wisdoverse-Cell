@@ -123,6 +123,20 @@ Their run ID and request hash are identical, so replay cannot distinguish the
 two without retaining their outcome and response. Under v1, keep the claim and
 the complete terminal response for as long as that run ID can be retried.
 
+The [PostgreSQL cases](../../tests/integration/test_native_executor_postgres.py)
+exercise all four owners with both recorded and failed results.
+Each case retries a run after three changes in an isolated test schema.
+
+| Stored data | Result on retry | Total handler calls |
+|---|---|---:|
+| Full row with both timestamps moved back five years | Original response | 1 |
+| SQL `NULL` response, changed request | The executor returns 409 with `executor_request_conflict` | 1 |
+| SQL `NULL` response, original request | The executor returns 503 with `executor_effects_uncertain` | 1 |
+| Row removed | A second invocation can produce a different outcome for the same request | 2 |
+
+Changing the timestamps simulates age. It does not establish a safe expiry date.
+Never apply the test mutations to a live ledger.
+
 ## Review a native Requirement Manager intake
 
 Upgrade the Control Plane and operator console before PJM emits versioned WBS reviews.

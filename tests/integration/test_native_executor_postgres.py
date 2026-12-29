@@ -7,7 +7,7 @@ from importlib import import_module
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import null, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from shared.app.native_executor import NativeExecutorUseCase, request_digest
@@ -201,3 +201,67 @@ async def test_postgres_native_terminal_receipt_preserves_canonical_request(stat
                 row = (await session.execute(select(table))).mappings().one()
             assert (row["request_hash"], row["state"], row["response"]) == (digest, state, payload)
             assert effects == [parts]
+
+
+@pytest.mark.parametrize("owner,action", OWNERS)
+@pytest.mark.parametrize("state,next_state", [("recorded", "failed"), ("failed", "recorded")])
+async def test_postgres_native_terminal_receipt_retention(owner, action, state, next_state):
+    async with _ledger(owner) as (ledger, sessions, table):
+        command = _command(action)
+        run_row = table.c.run_id == command.run_id
+        effects = []
+
+        async def handler(native):
+            effects.append(native)
+            outcome = state if len(effects) == 1 else next_state
+            return {"status": "ok" if outcome == "recorded" else "failed", "items": ["result"]}
+
+        result = await _use_case(ledger, handler, action).execute(command, command.run_id)
+        assert result.status == state
+        age = text("INTERVAL '5 years'")
+        async with sessions.begin() as session:
+            assert await session.scalar(
+                table.update().where(run_row).values(
+                    created_at=table.c.created_at - age,
+                    updated_at=table.c.updated_at - age,
+                ).returning(table.c.run_id)
+            ) == command.run_id
+
+        fresh = SqlAlchemyNativeExecutorLedger(sessions, table)
+        use_case = _use_case(fresh, handler, action)
+        replay = await use_case.execute(command, command.run_id)
+        assert replay.model_dump(mode="json") == result.model_dump(mode="json")
+        assert len(effects) == 1
+
+        async with sessions.begin() as session:
+            retained = (
+                await session.execute(
+                    table.update().where(run_row).values(response=null()).returning(table)
+                )
+            ).mappings().one()
+
+        claim = await fresh.lookup(command.company_id, command.run_id)
+        assert claim is not None
+        assert (claim.state, claim.request_hash, claim.response) == (
+            state, request_digest(command), None,
+        )
+        changed = command.model_copy(update={"input": {"action": action, "different": True}})
+        for retry, error, status in (
+            (changed, "executor_request_conflict", 409),
+            (command, "executor_effects_uncertain", 503),
+        ):
+            with pytest.raises(NativeExecutorError, match=error) as exc:
+                await use_case.execute(retry, command.run_id)
+            assert exc.value.status_code == status
+            async with sessions() as session:
+                assert (await session.execute(select(table))).mappings().one() == retained
+            assert len(effects) == 1
+
+        async with sessions.begin() as session:
+            await session.execute(table.delete().where(run_row, table.c.response.is_(None)))
+        assert await fresh.lookup(command.company_id, command.run_id) is None
+
+        redelivery = await use_case.execute(command, command.run_id)
+        assert redelivery.status == next_state
+        assert redelivery.output["executor_receipt"] == result.output["executor_receipt"]
+        assert len(effects) == 2
