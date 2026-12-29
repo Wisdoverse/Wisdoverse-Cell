@@ -95,6 +95,8 @@ async def test_heartbeat_projection_bounds_idle_reads_and_finds_abandoned_role_r
     async with _postgres_schema_factory() as factory:
         company_id = "cmp_idle_heartbeats"
         checked_at = datetime.now(UTC)
+        started_at = checked_at - timedelta(seconds=2)
+        completed_at = checked_at - timedelta(seconds=1)
         agent_ids = [f"enabled-{index:03d}" for index in range(500)]
         intervals = [60, "120", {"invalid": True}, 60.5, None]
         async with factory.begin() as session:
@@ -135,8 +137,8 @@ async def test_heartbeat_projection_bounds_idle_reads_and_finds_abandoned_role_r
                         "company_id": company_id,
                         "agent_id": agent_id,
                         "status": "succeeded",
-                        "started_at": checked_at - timedelta(seconds=2),
-                        "completed_at": checked_at - timedelta(seconds=1),
+                        "started_at": started_at,
+                        "completed_at": completed_at,
                     }
                     for agent_id in agent_ids
                 ],
@@ -167,9 +169,14 @@ async def test_heartbeat_projection_bounds_idle_reads_and_finds_abandoned_role_r
             finally:
                 event.remove(engine, "before_cursor_execute", record_select)
 
-        heartbeat, manual = agent_ids[:2]
+        heartbeat, manual, started_only, foreign_only = agent_ids[:4]
+        foreign_company = "cmp_foreign_heartbeats"
         async with factory.begin() as session:
-            work = await ControlPlaneStores(session).work_items.create_work_item(
+            stores = ControlPlaneStores(session)
+            await stores.companies.create_company(
+                CompanyContext(company_id=foreign_company, name="Foreign heartbeat projection")
+            )
+            work = await stores.work_items.create_work_item(
                 WorkItem(company_id=company_id, title="Newer manual work")
             )
             await session.execute(
@@ -204,17 +211,45 @@ async def test_heartbeat_projection_bounds_idle_reads_and_finds_abandoned_role_r
                         created_at=checked_at - timedelta(minutes=5),
                     )
                 )
+            await session.execute(
+                insert(AgentRunTable).values(
+                    run_id=f"run_{manual}_tie",
+                    company_id=company_id,
+                    agent_id=manual,
+                    status="failed",
+                    started_at=started_at,
+                    completed_at=started_at,
+                )
+            )
+            await session.execute(
+                update(AgentRunTable)
+                .where(AgentRunTable.run_id == f"run_{started_only}")
+                .values(completed_at=None)
+            )
+            await session.execute(
+                update(AgentRunTable)
+                .where(AgentRunTable.run_id == f"run_{foreign_only}")
+                .values(company_id=foreign_company, started_at=completed_at, completed_at=checked_at)
+            )
 
         async with factory() as session:
-            candidates = await ControlPlaneStores(session).agent_operations.list_heartbeat_candidates(
+            operations = ControlPlaneStores(session).agent_operations
+            candidates = await operations.list_heartbeat_candidates(
                 company_id=CompanyId(company_id), cursor=None, limit=2
             )
             assert [
-                (row.agent_id, row.latest_status, row.recovery_run_id)
+                (row.agent_id, row.latest_status, row.latest_run_at, row.recovery_run_id)
                 for row in candidates
             ] == [
-                (heartbeat, "succeeded", f"run_old_{heartbeat}"),
-                (manual, "succeeded", None),
+                (heartbeat, "succeeded", completed_at, f"run_old_{heartbeat}"),
+                (manual, "failed", started_at, None),
+            ]
+            candidates = await operations.list_heartbeat_candidates(
+                company_id=CompanyId(company_id), cursor=manual, limit=2
+            )
+            assert [(row.agent_id, row.latest_status, row.latest_run_at) for row in candidates] == [
+                (started_only, "succeeded", started_at),
+                (foreign_only, None, None),
             ]
 
 
