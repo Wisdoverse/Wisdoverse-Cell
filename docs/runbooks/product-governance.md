@@ -887,7 +887,8 @@ Check the deployment, rollout state, experiment, linked report and six saved inp
 
 Reconciliation and recovery require separate operator actions.
 After either action succeeds, the panel checks the saved proposal against the receipt and any known release inputs.
-If verification fails, the receipt stays visible and all four release actions remain disabled.
+If the proposal check fails, the panel keeps the accepted receipt visible.
+If the receipt or the proposal fails verification, all four release actions remain disabled.
 Reload the page before requesting another release.
 Use the original evaluation report ID and version hashes for the approved rollback.
 Submit corrected evidence on a new proposal after the release has been frozen.
