@@ -10,7 +10,7 @@ Use a disposable PostgreSQL database and set `TEST_DATABASE_URL`. Install the pr
 
 ~~~bash
 set -eu
-driver="$PWD/scripts/measure_control_plane_commands.py"
+driver="${MEASUREMENT_DRIVER:-$PWD/scripts/measure_control_plane_commands.py}"
 reports="$(mktemp -d)"
 baseline="$reports/baseline"
 candidate="$reports/candidate"
@@ -76,6 +76,7 @@ The usual workflow used 67 statements instead of 70. One additional poll can add
 Reassignment, execution and close each saved one query. Close occurs after the acceptance measurement.
 
 Repeat the command experiment above with baseline A at `665f5903d4b4e43c8b924bbd6c9dee994ff6083c`.
+Use the [original driver](#loopback-calibration-on-2026-12-28) for this historical experiment.
 For B, apply only the work item store change from the prototype commit in this pull request.
 Its subject is `perf(work): read active execution with the locked work item`.
 The following commit restores the original queries and statement limits.
@@ -116,9 +117,104 @@ The paired speedup divides baseline latency by candidate latency.
 The `acceptance_100x_met` field checks both acceptance percentiles against that pair alone.
 Review completion rates, costs, approvals and effects separately. Keep the [frozen target](roadmap-engineering-baseline-2026-12-01.md#workflow-latency-and-source-size) unchanged.
 
+### Loopback calibration on 2026-12-28
+
+The original driver passed a socket with protocol number zero to Uvicorn.
+CPython 3.12.12 checks for the TCP protocol before enabling `TCP_NODELAY` on accepted sockets.
+The [driver](../../scripts/measure_control_plane_commands.py) now names TCP explicitly.
+The [socket test](../../tests/unit/test_measure_control_plane_commands.py) reads the option on a real accepted connection without a time threshold.
+
+The [standalone fixture](../../scripts/roadmap_acceptance_server.py) uses host and port binding.
+The [agent entrypoint](../../docker/agents-entrypoint.sh) uses Gunicorn with a Uvicorn worker.
+Neither starts the benchmark listener. Deployed socket settings remain unverified.
+
+In a separate diagnostic, four alternating batches of twelve serial workflows used the same application at `bd6d99c0cef79e06844713d7df9d8f63757b6ca5`.
+The original server sockets reported zero and the revised sockets reported one. The client always reported one.
+The median wait from HTTPX response headers to the completed request was 43.43, 0.84, 0.79 and 44.06 ms across the batches.
+With four clients these medians were 43.06, 1.14, 1.06 and 44.09 ms.
+
+The calibration below used the uninstrumented drivers on a single application tree at `bd52aae08cf24154083251cf3a08cf5cb3f62ce8`.
+Python 3.12.12, SQLAlchemy 2.1.10, asyncpg 0.31.0, HTTPX 0.28.1 and Uvicorn 0.46.0 ran on a shared Linux host.
+Each load ran in ABBA then BAAB order. A is the original driver and B is the revised driver.
+Both used eight pool slots, a three-second pool timeout and zero dependencies.
+All 352 measured workflows and 32 warmups passed. Each measured workflow used 70 SQL statements, one local process, zero tokens and $0.02.
+
+| Clients | Driver | Verified | Acceptance median / p95 in ms | Closure median / p95 in ms | Verified per hour |
+|---:|---|---:|---:|---:|---:|
+| 1 | A | 112 | 532.7 / 943.9 | 639.7 / 1118.1 | 5186 |
+| 1 | B | 112 | 250.2 / 842.9 | 281.8 / 1013.8 | 8622 |
+| 4 | A | 64 | 801.4 / 1410.3 | 884.8 / 1543.0 | 13677 |
+| 4 | B | 64 | 969.3 / 1856.6 | 1141.5 / 2049.9 | 11409 |
+
+Both orders improved serial medians and worsened four-client medians. Serial p95 increased in the second order, from 672.2 to 1220.5 ms.
+Load varied during the trial. A shorter wait for a response body does not imply faster completion under contention.
+These results measure a driver change. They cannot establish an application speedup or satisfy the [frozen target](roadmap-engineering-baseline-2026-12-01.md#workflow-latency-and-source-size).
+
+Use the application revision above for every batch. Keep driver groups separate.
+The comparison command rejects a pair with different driver digests.
+
+| Driver | SHA-256 |
+|---|---|
+| A | `764810bbe855c91103456e8e71c0e62338a0f8a6cfd59110750a5861f56ee338` |
+| B | `f8af35b04e7961e270caa2d6b2cab54421f24588f8d3e62b6ffee9b44924e59e` |
+
+Run this from the checkout containing driver B with a disposable PostgreSQL database.
+Pool verified observations separately for each driver and load. Divide verified counts by elapsed measurement hours across the same group.
+
+~~~bash
+set -eu
+reports="$(mktemp -d)"
+git worktree add --detach "$reports/app" bd52aae08cf24154083251cf3a08cf5cb3f62ce8
+cp "$reports/app/scripts/measure_control_plane_commands.py" "$reports/A.py"
+cp scripts/measure_control_plane_commands.py "$reports/B.py"
+sha256sum "$reports"/[AB].py
+for clients in 1 4; do
+  samples=28
+  if test "$clients" = 4; then samples=16; fi
+  batch=0
+  for arm in A B B A B A A B; do
+    batch=$((batch + 1))
+    (
+      cd "$reports/app"
+      PYTHONPATH="$PWD:${PYTHONPATH:-}" python "$reports/$arm.py" \
+        --pool 8 --concurrency "$clients" --samples "$samples" --warmups 2
+    ) > "$reports/c$clients-$batch-$arm.json"
+  done
+done
+git worktree remove "$reports/app"
+printf 'Reports saved in %s\n' "$reports"
+~~~
+
+### Matched product comparison on 2026-12-28
+
+We ran driver B on both application revisions using the same environment and settings as the calibration.
+The [baseline](#reproduction) was `430bdf8673f5630d43203ca64942362a25304784`.
+Set `CANDIDATE_REVISION=c4f625a562d4dd2171dc3c1926d1c0e426adcc8f` and run the [reproduction](#reproduction) with driver B.
+Repeat with the revision order reversed in a fresh report directory.
+Keep the baseline and candidate labels attached to revisions when pooling the two orders.
+For each load, pass all four baseline files and all four candidate files to the comparison command.
+
+| Clients | Revision | Verified / attempted | Acceptance median / p95 in ms | Closure median / p95 in ms | Verified per hour | Recorded / nominal USD per verified outcome |
+|---:|---|---:|---:|---:|---:|---:|
+| 1 | Baseline | 112 / 112 | 220.7 / 294.3 | 254.4 / 370.5 | 13636.7 | 0.020 / 0.020 |
+| 1 | Candidate | 112 / 112 | 209.2 / 303.3 | 242.4 / 347.8 | 14443.8 | 0.020 / 0.020 |
+| 4 | Baseline | 19 / 64 | 2571.4 / 3693.7 | 2612.5 / 3722.4 | 1524.5 | 0.02105 / 0.06737 |
+| 4 | Candidate | 64 / 64 | 752.9 / 1326.6 | 859.5 / 1533.6 | 14464.2 | 0.020 / 0.020 |
+
+All 32 warmups passed. Every measured attempt started one local process. No model tokens were recorded.
+At four clients the baseline failed 44 run requests and one artifact read.
+It recorded $0.40, including one charge on a failed attempt. Its nominal cost was $1.28.
+The candidate recorded the full $1.28 across 64 verified outcomes.
+
+The serial median improved in both orders. The serial p95 worsened in both orders.
+The pooled acceptance ratios were 1.055× and 0.971× for one client, then 3.415× and 2.784× for four clients.
+Four-client latency compares different numbers of successes. Check throughput and failures alongside the percentiles.
+Neither load meets the paired 100× goal. The original 516 / 796 ms reference and 5.16 / 7.96 ms target remain unchanged.
+
 ### Local command comparison on 2026-12-27
 
-Set `CANDIDATE_REVISION=f168181480d7b786b383b8696735f671d85a5717` before the reproduction above to select the measured application.
+Set `CANDIDATE_REVISION=f168181480d7b786b383b8696735f671d85a5717` before the [reproduction](#reproduction) to select the measured application.
+Use driver A from the [calibration](#loopback-calibration-on-2026-12-28) by setting `MEASUREMENT_DRIVER` to its absolute path.
 The driver SHA-256 was `764810bbe855c91103456e8e71c0e62338a0f8a6cfd59110750a5861f56ee338`.
 The shared Linux host used Python 3.12.12, SQLAlchemy 2.1.10 and PostgreSQL 18.7.
 Both revisions used a pool of eight with a three-second timeout and no dependencies.
@@ -1084,6 +1180,7 @@ Use the [command experiment](#reproduction) with A at `bd6d99c0cef79e06844713d7d
 Start B from A. Apply only the two store changes from the prototype commit in this pull request.
 They affect `shared/control_plane/audit_event_store.py` and `shared/control_plane/event_outbox_store.py`.
 Its subject is `perf(audit): trial one PostgreSQL command per audit and receipt`. The next commit reverts both files.
+Use driver A from the [calibration](#loopback-calibration-on-2026-12-28) for this historical experiment.
 The driver SHA-256 was `764810bbe855c91103456e8e71c0e62338a0f8a6cfd59110750a5861f56ee338`.
 Use Python 3.12.12, SQLAlchemy 2.1.10, PostgreSQL 18.7, eight connections, a three-second pool timeout and zero dependencies.
 

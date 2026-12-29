@@ -856,6 +856,19 @@ model tokens. Acceptance p50/p95 increased from 1,936/3,907 ms to
 2,804/8,763 ms in this trial. The PostgreSQL change fixed two concurrent
 write failures and reduced SQL calls per workflow. [Command trial](control-plane-command-connections.md#reassignment-and-blocking-under-concurrent-writes)
 
+The [December 28 comparison](control-plane-command-connections.md#matched-product-comparison-on-2026-12-28) retains those targets.
+The [source count](#source-size) at `c4f625a562d4dd2171dc3c1926d1c0e426adcc8f` was 157,624 implementation lines in 1,361 files.
+Retiring the unserved dashboard removed 1,138 lines in #636. Batch review added 32 in #637.
+The measured tree remains 8,962 lines above the starting point and 83,293 above the half-size target.
+The matched serial median improved by a factor of 1.055. The p95 ratio was 0.971.
+At four clients, 19 of 64 baseline attempts and all 64 candidate attempts passed verification.
+The [driver calibration](control-plane-command-connections.md#loopback-calibration-on-2026-12-28) reports transport effects separately.
+
+At #671 (`af3c2bd61101a771ee28e250116d954e69ae5cb6`), the same filter counted 159,841 implementation lines in 1,371 files.
+That is 11,179 above the starting point and 85,510 above the target of 74,331.
+All tracked text totaled 398,417 lines across 2,339 files.
+These size counts use a later revision than the matched command comparison.
+
 The fixture requires a newly launched process to supply its report before
 acceptance. On this shared host, 64 warm CPython 3.12.12 subprocess launches
 with the fixture command, a temporary working directory and verified JSON

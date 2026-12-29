@@ -15,6 +15,7 @@ PYTEST_PUBLIC_PATHS = \
 	tests/unit/test_architecture_boundaries.py::test_pjm_decomposition_workflows_use_domain_policy_service \
 	tests/unit/test_agents_catalog.py \
 	tests/unit/test_compare_control_plane_commands.py \
+	tests/unit/test_measure_control_plane_commands.py \
 	tests/unit/test_canary_judgment.py::test_comparable_candidate_scores_wait_for_promotion_approval \
 	tests/unit/test_config_secrets.py \
 	tests/unit/test_database_readiness.py \

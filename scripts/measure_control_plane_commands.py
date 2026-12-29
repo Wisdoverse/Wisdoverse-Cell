@@ -7,7 +7,7 @@ import json
 import os
 import socket
 import sys
-from contextlib import ExitStack, redirect_stdout
+from contextlib import ExitStack, contextmanager, redirect_stdout
 from contextvars import ContextVar
 from dataclasses import dataclass
 from decimal import Decimal
@@ -36,6 +36,13 @@ class RunAlignment:
     first_executor: asyncio.Event
     executors: asyncio.Barrier
     before_settlement: asyncio.Barrier
+
+
+@contextmanager
+def _loopback_listener():
+    with socket.socket(proto=socket.IPPROTO_TCP) as listener:
+        listener.bind(("127.0.0.1", 0))
+        yield listener
 
 
 async def main(args):
@@ -307,14 +314,13 @@ async def main(args):
             "recorded_output_tokens": sum(charge.output_tokens for charge, _ in usage),
         }
 
-    with ExitStack() as patches, socket.socket() as listener:
+    with ExitStack() as patches, _loopback_listener() as listener:
         patches.enter_context(patch.object(asyncio, "create_subprocess_exec", observe_subprocess))
         if args.align_run_finalization:
             patches.enter_context(patch.object(ControlPlaneAgentRunner, "_execute_adapter", align_executor))
             patches.enter_context(patch.object(
                 work_item_execution_use_cases, "update_work_item_status_with_audit", observe_run_finalization
             ))
-        listener.bind(("127.0.0.1", 0))
         server = uvicorn.Server(uvicorn.Config(app, access_log=False, log_level="error"))
         task = asyncio.create_task(server.serve(sockets=[listener]))
         try:
