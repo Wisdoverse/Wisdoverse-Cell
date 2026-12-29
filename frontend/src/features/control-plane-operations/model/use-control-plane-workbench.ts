@@ -1,7 +1,7 @@
 "use client";
 
 import Decimal from "decimal.js-light";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import useSWR, { useSWRConfig } from "swr";
 
 import {
@@ -22,6 +22,7 @@ import {
   reassignControlPlaneWorkItem,
   retryControlPlaneWorkItem,
   runControlPlaneWorkItem,
+  selectWorkItemExecutionReview,
   updateControlPlaneBudgetPolicy,
   updateControlPlaneWorkItemStatus,
   type ControlPlaneBudgetPolicyCreateRequest,
@@ -34,6 +35,7 @@ import {
   type ControlPlaneWorkItemCloseRequest,
   type ControlPlaneWorkItemReassignRequest,
   type ControlPlaneWorkItemRunRequest,
+  type ControlPlaneWorkItemRunResult,
 } from "@/entities/control-plane";
 import { useControlPlaneGoals, useControlPlaneRuns, useControlPlaneWorkItems } from "@/entities/control-plane";
 import type {
@@ -68,6 +70,60 @@ const BUDGET_USAGE_LIMIT = 50;
 const BudgetDecimal = Decimal.clone({ precision: 660 });
 
 type ReviewedAcceptance = { acceptanceId: string; artifactId: string };
+type WorkRequestCommand = "run" | "retry";
+type WorkRequest = {
+  command: WorkRequestCommand;
+  workItem: ControlPlaneWorkItem;
+  body: ControlPlaneWorkItemRunRequest;
+  unconfirmed: boolean;
+  pending?: Promise<ControlPlaneWorkItemRunResult>;
+};
+
+const SETTLED_EXECUTION_502_DETAILS = new Set([
+  "agent_wakeup_failed",
+  "executor_contract_invalid",
+  "executor_cost_ceiling_exceeded",
+  "executor_output_limit_exceeded",
+  "http_executor_failed",
+  "local_adapter_failed",
+  "process_executor_failed",
+]);
+
+function workRequestScope({ company_id, work_item_id }: ControlPlaneWorkItem): string {
+  return JSON.stringify([company_id, work_item_id]);
+}
+
+function matchesWorkRequest(request: WorkRequest, item: ControlPlaneWorkItem, approvedKey?: string): boolean {
+  return request.workItem.owner_agent_id === item.owner_agent_id &&
+    request.workItem.owner_user_id === item.owner_user_id &&
+    request.workItem.approval_required === item.approval_required &&
+    (approvedKey === undefined || approvedKey === request.body.idempotency_key);
+}
+
+function isWorkExecutionFailure(error: unknown): boolean {
+  return error instanceof ApiClientError && (
+    (error.status === 502 && SETTLED_EXECUTION_502_DETAILS.has(error.detail)) ||
+    (error.status === 504 && error.detail === "local_adapter_timeout") ||
+    (error.status === 409 && (error.detail === "previous_attempt_failed" || error.detail === "execution_terminated"))
+  );
+}
+
+function requiresWorkItemReview(error: unknown): boolean {
+  return error instanceof ApiClientError && (
+    (error.status === 403 && error.detail === "execution_approval_required") ||
+    (error.status === 409 && error.detail === "work_item_owner_changed")
+  );
+}
+
+function isWorkRequestUnconfirmed(error: unknown, wasUnconfirmed: boolean): boolean {
+  if (isWorkExecutionFailure(error) || requiresWorkItemReview(error)) return false;
+  // A new refusal can precede lookup of the original execution.
+  if (wasUnconfirmed || error instanceof TypeError) return true;
+  return error instanceof ApiClientError && (
+    error.status === 408 || (error.status >= 200 && error.status < 300) ||
+    (error.status >= 500 && error.status < 600)
+  );
+}
 
 export function withIdempotencyKey(
   payload: ControlPlaneWorkItemRunRequest,
@@ -145,6 +201,26 @@ export function useControlPlaneWorkbench(showWorkActivity = false) {
   const [workItemReviews, setWorkItemReviews] = useState(
     () => new Map<string, { receipt: ReviewedAcceptance | null }>(),
   );
+  const [workRequests, setWorkRequests] = useState(() => new Map<string, WorkRequest>());
+  const currentWorkRequests = useRef(workRequests);
+  const recordWorkRequest = useCallback((scope: string, entry?: WorkRequest) => {
+    const requests = new Map(currentWorkRequests.current);
+    if (entry) requests.set(scope, entry);
+    else requests.delete(scope);
+    currentWorkRequests.current = requests;
+    setWorkRequests(requests);
+  }, []);
+  const discardChangedWorkRequest = useCallback((
+    item: ControlPlaneWorkItem, expectedId = item?.work_item_id, expectedCompany = item?.company_id,
+  ) => {
+    if (!item || item.work_item_id !== expectedId || item.company_id !== expectedCompany ||
+        typeof item.approval_required !== "boolean" ||
+        (item.owner_agent_id !== null && typeof item.owner_agent_id !== "string") ||
+        (item.owner_user_id !== null && typeof item.owner_user_id !== "string")) return;
+    const scope = workRequestScope(item);
+    const request = currentWorkRequests.current.get(scope);
+    if (request && !matchesWorkRequest(request, item)) recordWorkRequest(scope);
+  }, [recordWorkRequest]);
 
   const goalsQuery = useControlPlaneGoals({ limit: 100 });
   const goals = useMemo(() => goalsQuery.data?.goals ?? [], [goalsQuery.data]);
@@ -159,6 +235,9 @@ export function useControlPlaneWorkbench(showWorkActivity = false) {
     () => workItemsQuery.data?.work_items ?? [],
     [workItemsQuery.data],
   );
+  useEffect(() => {
+    for (const item of workItems) discardChangedWorkRequest(item);
+  }, [discardChangedWorkRequest, workItems]);
   const activeWorkItemId = selectedWorkItemId ?? workItems[0]?.work_item_id;
   const selectedWorkItem = workItems.find(
     (workItem) => workItem.work_item_id === activeWorkItemId,
@@ -219,6 +298,12 @@ export function useControlPlaneWorkbench(showWorkActivity = false) {
     activeWorkItemId ? ["control-plane-approvals", selectedWorkItem?.company_id, activeWorkItemId] : null,
     () => listControlPlaneApprovals({ company_id: selectedWorkItem?.company_id, work_item_id: activeWorkItemId, limit: 50 }),
   );
+  const selectedRequest = selectedWorkItem && workRequests.get(workRequestScope(selectedWorkItem));
+  const unconfirmedWorkRequest = selectedWorkItem && selectedRequest?.unconfirmed && matchesWorkRequest(
+    selectedRequest,
+    selectedWorkItem,
+    selectWorkItemExecutionReview(selectedWorkItem, approvalsQuery.data?.approvals ?? []).approvedExecutionKey,
+  ) ? selectedRequest.command : undefined;
 
   const budgetUsageQuery = useSWR<ControlPlaneBudgetUsageListResponse>(
     activeRunId ? ["control-plane-budget-usage", activeRunId] : null,
@@ -411,6 +496,7 @@ export function useControlPlaneWorkbench(showWorkActivity = false) {
           actor_id: "human:operator",
           ...payload,
         });
+        discardChangedWorkRequest(workItem, workItemId, payload.company_id);
         setSelectedWorkItemId(workItem.work_item_id);
         setSelectedRunId(undefined);
         await refreshAll();
@@ -418,11 +504,11 @@ export function useControlPlaneWorkbench(showWorkActivity = false) {
         setWorkItemActionId(undefined);
       }
     },
-    [refreshAll],
+    [discardChangedWorkRequest, refreshAll],
   );
 
   const withWorkItemAction = useCallback(async <T,>(
-    id: string, action: () => Promise<T>, showError = true,
+    id: string, action: () => Promise<T>, showError = () => true,
   ) => {
     setWorkItemActions((actions) =>
       new Map(actions).set(id, { pending: (actions.get(id)?.pending ?? 0) + 1 }),
@@ -433,13 +519,8 @@ export function useControlPlaneWorkbench(showWorkActivity = false) {
       await refreshAll();
       return result;
     } catch (error) {
-      if (showError) errorMessage = error instanceof Error ? error.message : String(error);
-      if (
-        error instanceof ApiClientError && (
-          (error.status === 403 && error.detail === "execution_approval_required") ||
-          (error.status === 409 && error.detail === "work_item_owner_changed")
-        )
-      ) {
+      if (showError()) errorMessage = error instanceof Error ? error.message : String(error);
+      if (requiresWorkItemReview(error)) {
         await Promise.allSettled([refreshWorkItems(), refreshApprovals(), refreshWorkActivity()]);
       }
       throw error;
@@ -461,16 +542,64 @@ export function useControlPlaneWorkbench(showWorkActivity = false) {
     }
   }, [refreshAll, refreshApprovals, refreshWorkActivity, refreshWorkItems]);
 
-  const runWorkItem = useCallback((id: string, payload: ControlPlaneWorkItemRunRequest, approvedExecutionKey?: string) => {
-    const request = withIdempotencyKey(payload, approvedExecutionKey);
-    return withWorkItemAction(id, () => runControlPlaneWorkItem(id, request));
-  }, [withWorkItemAction]);
-  const retryWorkItem = useCallback((id: string, payload: ControlPlaneWorkItemRunRequest) => {
-    const request = withIdempotencyKey(payload);
-    return withWorkItemAction(id, () => retryControlPlaneWorkItem(id, request));
-  }, [withWorkItemAction]);
+  const executeWorkItem = useCallback((
+    command: WorkRequestCommand, id: string, payload: ControlPlaneWorkItemRunRequest, approvedKey?: string,
+  ) => {
+    const send = command === "run" ? runControlPlaneWorkItem : retryControlPlaneWorkItem;
+    const workItem = workItems.find((item) => item.work_item_id === id && item.company_id === payload.company_id);
+    if (!workItem || !payload.actor_id || payload.idempotency_key !== undefined ||
+        payload.agent_id !== undefined || payload.input !== undefined || payload.trace_id !== undefined) {
+      return withWorkItemAction(id, () => send(id, withIdempotencyKey(payload, approvedKey)));
+    }
+
+    const scope = workRequestScope(workItem);
+    const existing = currentWorkRequests.current.get(scope);
+    const compatibleKey = approvedKey ?? selectWorkItemExecutionReview(
+      workItem, approvalsQuery.data?.approvals ?? [],
+    ).approvedExecutionKey;
+    const canReplay = existing && existing.command === command && existing.body.actor_id === payload.actor_id &&
+      matchesWorkRequest(existing, workItem, compatibleKey);
+    if (canReplay && existing.pending) return existing.pending;
+    const entry: WorkRequest = canReplay ? existing : {
+      command, workItem, body: withIdempotencyKey(payload, approvedKey), unconfirmed: false,
+    };
+
+    let showError = true;
+    const pending = withWorkItemAction(id, async () => {
+      try {
+        const receipt = await Promise.resolve().then(() => send(id, entry.body));
+        if (receipt?.work_item?.company_id !== workItem.company_id ||
+            receipt.work_item.work_item_id !== id ||
+            typeof receipt.run?.run_id !== "string" || !receipt.run.run_id.trim()) {
+          throw new ApiClientError(200, "Invalid work execution response");
+        }
+        if (currentWorkRequests.current.get(scope)?.body === entry.body) recordWorkRequest(scope);
+        return receipt;
+      } catch (error) {
+        const current = currentWorkRequests.current.get(scope);
+        const unconfirmed = isWorkRequestUnconfirmed(error, current?.body === entry.body && current.unconfirmed);
+        showError = current?.body === entry.body;
+        if (current?.body === entry.body) {
+          recordWorkRequest(scope, unconfirmed ? { ...entry, pending: undefined, unconfirmed } : undefined);
+        }
+        if (unconfirmed || isWorkExecutionFailure(error)) await Promise.allSettled([refreshAll()]);
+        if (unconfirmed) showError = currentWorkRequests.current.get(scope)?.body === entry.body;
+        throw error;
+      }
+    }, () => showError);
+    recordWorkRequest(scope, { ...entry, pending });
+    return pending;
+  }, [approvalsQuery.data?.approvals, recordWorkRequest, refreshAll, withWorkItemAction, workItems]);
+  const runWorkItem = useCallback((id: string, payload: ControlPlaneWorkItemRunRequest, approvedKey?: string) =>
+    executeWorkItem("run", id, payload, approvedKey), [executeWorkItem]);
+  const retryWorkItem = useCallback((id: string, payload: ControlPlaneWorkItemRunRequest) =>
+    executeWorkItem("retry", id, payload), [executeWorkItem]);
   const reassignWorkItem = useCallback((id: string, payload: ControlPlaneWorkItemReassignRequest) =>
-    withWorkItemAction(id, () => reassignControlPlaneWorkItem(id, payload), false), [withWorkItemAction]);
+    withWorkItemAction(id, async () => {
+      const workItem = await reassignControlPlaneWorkItem(id, payload);
+      discardChangedWorkRequest(workItem, id, payload.company_id);
+      return workItem;
+    }, () => false), [discardChangedWorkRequest, withWorkItemAction]);
   const blockWorkItem = useCallback((id: string, payload: ControlPlaneWorkItemBlockRequest) =>
     withWorkItemAction(id, () => blockControlPlaneWorkItem(id, payload)), [withWorkItemAction]);
   const closeWorkItem = useCallback((id: string, payload: ControlPlaneWorkItemCloseRequest) =>
@@ -578,6 +707,7 @@ export function useControlPlaneWorkbench(showWorkActivity = false) {
     updateWorkItemStatus,
     runWorkItem,
     retryWorkItem,
+    unconfirmedWorkRequest,
     reassignWorkItem,
     blockWorkItem,
     closeWorkItem,

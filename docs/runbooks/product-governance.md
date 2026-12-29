@@ -68,7 +68,18 @@ Refreshing the same item preserves the draft. Changing the company or work item 
 ### Check a previous work item execution
 
 Read the work item activity before starting another attempt.
-For a missing response, repeat the same request with the original idempotency key.
+If the workbench cannot confirm a run or retry, keep the page open.
+Check the company, assignment, approval, recent runs and charges.
+Select **Resend original request** only if you still intend to run that work.
+The workbench sends the same command with the original idempotency key.
+If the first request never reached the service, this action can start an execution.
+The workbench does not resend automatically.
+
+The workbench keeps the request in memory while the page is open.
+After a reload or handoff, check the execution records before you submit any new command.
+Resolve any uncertain external effect through execution recovery.
+
+API clients should repeat the same request with the original idempotency key after a missing response.
 A matching success returns the original output and current work item.
 An earlier failure can coexist with a later successful retry.
 For an older run without a linked proof ID, inspect the artifacts and audit trail for that run.

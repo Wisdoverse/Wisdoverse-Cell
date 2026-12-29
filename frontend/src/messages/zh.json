@@ -889,6 +889,8 @@
     "run": "运行",
     "runWork": "运行任务",
     "retryWork": "重试失败运行",
+    "recoverWorkRequest": "重新发送原请求",
+    "recoverWorkRequestNotice": "原请求的结果尚未确认。如果服务未收到原请求，重新发送可能会启动一次执行。",
     "blockWork": "阻止任务",
     "closeWork": "关闭已验收任务",
     "acceptanceChanged": "验收内容已更改。请重新审核产物后再关闭此任务。",

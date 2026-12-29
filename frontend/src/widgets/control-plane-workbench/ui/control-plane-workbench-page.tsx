@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useId, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { toast } from "sonner";
 import {
@@ -1234,6 +1234,7 @@ function CloseWorkItem({ item, workbench }: { item: ControlPlaneWorkItem; workbe
 function WorkItemActions({ workbench, openDeliveryEvidence }: { workbench: Workbench; openDeliveryEvidence: (runId: string) => void }) {
   const t = useTranslations("controlPlane");
   const [reason, setReason] = useState("");
+  const recoveryNoticeId = useId();
   const item = workbench.selectedWorkItem;
   if (!item) return null;
   const busy = workbench.workItemAction === item.work_item_id;
@@ -1256,6 +1257,21 @@ function WorkItemActions({ workbench, openDeliveryEvidence }: { workbench: Workb
     typeof parentWpId === "number" && Number.isSafeInteger(parentWpId) && parentWpId > 0
     ? { ...nativeScope, intake_run_id: intakeRunId, parent_wp_id: parentWpId } : undefined;
   const showIntake = Boolean(nativeScope && item.owner_agent_id === "requirement-manager" && !parentScope);
+  const recoveryAction = workbench.unconfirmedWorkRequest;
+  const needsApproval = approvalPending || workbench.workItemError === "execution_approval_required";
+  const canRecover = item.status !== "completed" && item.status !== "cancelled" &&
+    workbench.workItemError !== "work_item_owner_changed" && (!needsApproval || Boolean(approvedExecutionKey));
+  const showWorkAction = !showIntake && !parentScope && (recoveryAction ? canRecover : canRun || canRetry);
+  const isRetry = recoveryAction ? recoveryAction === "retry" : canRetry;
+  const WorkActionIcon = recoveryAction ? RefreshCw : Play;
+
+  const submitWorkRequest = () => {
+    const payload = { company_id: item.company_id, actor_id: "human:operator" };
+    const result = isRetry
+      ? workbench.retryWorkItem(item.work_item_id, payload)
+      : workbench.runWorkItem(item.work_item_id, payload, approvedExecutionKey);
+    void result.catch(() => undefined);
+  };
 
   return (
     <div className="mt-3 space-y-2 rounded-lg border p-3">
@@ -1266,7 +1282,17 @@ function WorkItemActions({ workbench, openDeliveryEvidence }: { workbench: Workb
       )}
       {workbench.activeRun?.metadata?.adapter_type === "builtin" && <p className="text-xs text-muted-foreground">{t("builtinRecordedOnly")}</p>}
       <div className="flex flex-wrap gap-2">
-        {!showIntake && !parentScope && (canRun || canRetry) && <Button size="sm" disabled={busy} onClick={() => void (canRetry ? workbench.retryWorkItem(item.work_item_id, { company_id: item.company_id, actor_id: "human:operator" }) : workbench.runWorkItem(item.work_item_id, { company_id: item.company_id, actor_id: "human:operator" }, approvedExecutionKey)).catch(() => undefined)}>{busy ? <Loader2 className="size-4 animate-spin" /> : <Play className="size-4" />}{canRetry ? t("retryWork") : t("runWork")}</Button>}
+        {showWorkAction && (
+          <Button
+            size="sm"
+            disabled={busy}
+            aria-describedby={recoveryAction ? recoveryNoticeId : undefined}
+            onClick={submitWorkRequest}
+          >
+            {busy ? <Loader2 aria-hidden className="size-4 animate-spin" /> : <WorkActionIcon aria-hidden className="size-4" />}
+            {t(recoveryAction ? "recoverWorkRequest" : isRetry ? "retryWork" : "runWork")}
+          </Button>
+        )}
         {item.status !== "blocked" && item.status !== "completed" && <Button variant="outline" size="sm" disabled={busy || !reason.trim()} onClick={() => void workbench.blockWorkItem(item.work_item_id, { company_id: item.company_id, reason: reason.trim(), actor_id: "human:operator" }).then(() => setReason("")).catch(() => undefined)}>{t("blockWork")}</Button>}
         {item.status !== "completed" && (
           <CloseWorkItem
@@ -1276,6 +1302,9 @@ function WorkItemActions({ workbench, openDeliveryEvidence }: { workbench: Workb
           />
         )}
       </div>
+      {showWorkAction && recoveryAction && (
+        <p id={recoveryNoticeId} role="status" className="text-sm text-muted-foreground">{t("recoverWorkRequestNotice")}</p>
+      )}
       {item.status !== "blocked" && item.status !== "completed" && <Input aria-label={t("actionReason")} value={reason} onChange={(event) => setReason(event.target.value)} placeholder={t("blockReasonPlaceholder")} />}
       {approvalPending && <p role="status" className="text-sm text-amber-700">{approvedExecutionKey ? t("approvedExecutionBound") : approvedWithoutKey ? t("approvedExecutionKeyMissing") : t("approvalRequiredState")}</p>}
       {parentScope && <ParentDeliveryReview key={[parentScope.work_item_id, parentScope.intake_run_id, parentScope.parent_wp_id].join(":")}
