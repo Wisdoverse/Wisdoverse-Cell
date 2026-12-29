@@ -7420,6 +7420,9 @@
             },
             "description": "Successful Response"
           },
+          "409": {
+            "description": "A running execution or one awaiting recovery returns execution_control_or_recovery_required."
+          },
           "422": {
             "content": {
               "application/json": {
@@ -7700,6 +7703,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "409": {
+            "description": "A running execution or one awaiting recovery returns execution_control_or_recovery_required."
           },
           "422": {
             "content": {
