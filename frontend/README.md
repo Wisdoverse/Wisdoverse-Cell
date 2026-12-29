@@ -265,6 +265,11 @@ operator-focused rather than marketing-oriented.
 
 ## Execution recovery in Workflow Desk
 
+The [operating metrics panel](src/widgets/control-plane-workbench/ui/operating-metrics-panel.tsx) hides the cards and recovery controls if a refresh fails or the response belongs to a different selected company.
+Without a selected company, the server resolves the company.
+Terminal run success and work acceptance use different denominators. Both display `<0.1%` or `>99.9%` near the endpoints.
+Only exact zero and one appear as `0%` and `100%`.
+
 The [recovery panel](src/features/execution-controls/ui/execution-recovery-panel.tsx) uses the company returned by Operating metrics.
 Operators can find expired HTTP heartbeats even when no work item links to the run.
 The panel uses the existing operator proxy and a separate confirmation for each recovery.
