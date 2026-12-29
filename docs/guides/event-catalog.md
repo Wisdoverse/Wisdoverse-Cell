@@ -34,6 +34,7 @@ actions only when the event intentionally requests work, such as `sync.trigger`.
 `shared.schemas.event.event_from_outbox_row` rebuilds the immutable event
 envelope from its stored ID, timestamp, schema version, payload, and retry
 metadata. Each runtime owns its publication and acknowledgment behavior.
+See [outbox table ownership](../architecture/event-guidelines.md#outbox-table-ownership) for the shared columns and local transaction boundaries.
 Each outbox preserves its first committed publication receipt. Consumers must tolerate duplicate deliveries with the same event ID.
 
 The native executor is a synchronous HTTP request/receipt boundary, not an

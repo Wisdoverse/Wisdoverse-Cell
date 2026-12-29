@@ -87,6 +87,7 @@ Chat, Dev, PJM, QA, Channel, Coordinator, Analysis and Sync reuse the [JSONB col
 Each runtime maps those columns on its own declarative base.
 Keep outbox model imports free of runtime setup so Alembic can collect table metadata.
 Sync keeps separate tables for its primary outbox, OpenProject and Feishu Bitable.
+Both [Sync stores](../../shared/capabilities/sync/db/sync_stores.py) stage events in `sync_agent_event_outbox`.
 The [Sync checks](../../shared/capabilities/sync/tests/unit/test_outbox.py) verify that each column belongs to its own table.
 Review all ten tables before changing a shared column.
 

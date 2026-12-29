@@ -74,13 +74,7 @@ class SyncLock(Base):
 
 
 class SyncEventOutbox(EventOutboxColumns, Base):
-    """Durable outbox for Sync integration events.
-
-    Legacy single-table outbox. DDD-014 / ADR-0009 Step 1 introduces
-    per-side tables (`SyncOpenProjectEventOutbox`,
-    `SyncFeishuBitableEventOutbox`); this table is dual-written
-    during the cutover window and removed in a follow-up migration.
-    """
+    """Durable outbox for Sync integration events."""
 
     __tablename__ = "sync_agent_event_outbox"
 
