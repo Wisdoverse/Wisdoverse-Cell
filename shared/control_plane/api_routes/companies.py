@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from shared.api import raise_control_plane_api_error
 
 from ..api_serialization import row_to_dict
+from ..company_template_use_cases import CompanyTemplateNameCollisionError
 from ..company_use_cases import (
     CompanyAlreadyExistsError,
     CompanyNotFoundError,
@@ -106,6 +107,8 @@ def create_company_router(
             )
         except CompanyAlreadyExistsError:
             raise_control_plane_api_error(status_code=409, detail="company_already_exists")
+        except CompanyTemplateNameCollisionError:
+            raise_control_plane_api_error(status_code=409, detail="company_template_name_collision")
         except InvalidCompanyContextError:
             raise_control_plane_api_error(status_code=400, detail="invalid_company_context")
         await uow.commit()

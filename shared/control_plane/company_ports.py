@@ -28,6 +28,9 @@ class ControlPlaneCompanyStore(ControlPlaneCompanySetupStore, Protocol):
     `shared.core.identifiers` (DDD-007 adoption).
     """
 
+    async def insert_company_if_absent(self, company: CompanyContext) -> bool:
+        """Insert a company and return whether its ID was available."""
+
     async def list_companies(
         self,
         *,

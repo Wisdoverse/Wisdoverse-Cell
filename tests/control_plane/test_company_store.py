@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.control_plane.audit_event_store import SqlAlchemyControlPlaneAuditEventStore
 from shared.control_plane.company_store import SqlAlchemyControlPlaneCompanyStore
-from shared.control_plane.company_use_cases import ensure_default_company
+from shared.control_plane.company_use_cases import create_company_with_audit, ensure_default_company
 from shared.control_plane.models import AuditEvent, CompanyContext
 from shared.control_plane.store_factory import ControlPlaneStores
 from shared.schemas.event import EventTypes
@@ -94,8 +94,9 @@ async def test_default_company_setup_is_rolled_back_by_caller(
 
 
 @pytest.mark.asyncio
-async def test_default_company_setup_propagates_other_unique_constraint(
-    db_session: AsyncSession,
+@pytest.mark.parametrize("audited", [False, True], ids=["default", "audited"])
+async def test_company_setup_propagates_other_unique_constraint(
+    db_session: AsyncSession, audited: bool,
 ) -> None:
     store = SqlAlchemyControlPlaneCompanyStore(db_session)
     await db_session.execute(
@@ -110,7 +111,17 @@ async def test_default_company_setup_propagates_other_unique_constraint(
     await db_session.commit()
 
     with pytest.raises(IntegrityError):
-        await ensure_default_company(store, "cmp_default_name_collision_other")
+        if audited:
+            await create_company_with_audit(
+                store,
+                company_id="cmp_default_name_collision_other",
+                name=existing.name,
+                mission="",
+                metadata={},
+                created_by="human:operator",
+            )
+        else:
+            await ensure_default_company(store, "cmp_default_name_collision_other")
 
     await db_session.rollback()
     stored = await store.get_company(existing.company_id)

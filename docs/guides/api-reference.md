@@ -196,6 +196,12 @@ legacy generic request behavior is preserved.
 
 Mounted at `/api/v1/control-plane` when `CONTROL_PLANE_ENABLED=true`.
 
+`POST /companies` returns HTTP 409 with `company_already_exists` when the company ID already exists.
+This includes a concurrent request that commits the ID first, even through default company setup.
+Read `GET /companies/{company_id}` before deciding whether to use that company.
+When `metadata.template_import` is true, a reserved name on a different ID returns HTTP 409 with `company_template_name_collision`.
+The name check ignores surrounding whitespace and case. Neither conflict replaces the company or adds a creation audit.
+
 | Method | Path | Purpose |
 |--------|------|---------|
 | `GET` | `/companies` | List company contexts |

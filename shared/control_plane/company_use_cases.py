@@ -84,8 +84,9 @@ async def create_company_with_audit(
     if company_id:
         company_values["company_id"] = company_id
     aggregate = CompanyContextAggregate.for_creation(CompanyContext(**company_values))
-    company = await store.create_company(aggregate.record)
-    aggregate.record = company
+    company = aggregate.record
+    if not await store.insert_company_if_absent(company):
+        raise CompanyAlreadyExistsError(company.company_id)
     aggregate.mark_created()
     await append_control_plane_domain_event_audits(
         store,
