@@ -736,7 +736,6 @@ def _ensure_run_and_evidence(
     agent_id = agent["agent_id"]
     response: dict[str, Any] = {}
     run_id = checkpoint.get("run_id")
-    artifact_id = checkpoint.get("artifact_id")
     run: dict[str, Any] | None
     if run_id:
         run = api.get(f"/runs/{run_id}")
@@ -767,7 +766,6 @@ def _ensure_run_and_evidence(
             },
         )
         run = response.get("run")
-        artifact_id = response.get("evidence_artifact_id")
         if not isinstance(run, dict):
             raise FirstSuccessError("Work execution returned no run record.")
         if run.get("status") != "succeeded":
@@ -784,9 +782,13 @@ def _ensure_run_and_evidence(
         if field in run:
             _require_id(run, field, expected)
     run_id = _require_text(run.get("run_id"), "run_id")
+    events = run.get("output_events")
+    event = events[-1] if isinstance(events, list) and events else None
+    artifact_id = _resolve_evidence_artifact_id(
+        event, checkpoint.get("artifact_id"), response.get("evidence_artifact_id")
+    )
     checkpoint["run_id"] = run_id
     if artifact_id is not None:
-        artifact_id = _require_text(artifact_id, "artifact_id")
         checkpoint["artifact_id"] = artifact_id
     _save_checkpoint_from_run(checkpoint)
 
@@ -814,8 +816,33 @@ def _ensure_run_and_evidence(
     expected_report = _fixture_report(fixture)
     if "output" in response:
         _validated_operating_report(response["output"], expected_report)
-    report = _validated_operating_report(_output_from_run(run), expected_report)
+    payload = event.get("payload") if isinstance(event, dict) else None
+    output = payload.get("output") if isinstance(payload, dict) else None
+    report = _validated_operating_report(output, expected_report)
     return run_id, artifact_id, report
+
+
+def _resolve_evidence_artifact_id(event: Any, checkpoint_id: Any, response_id: Any) -> str | None:
+    artifact_id = None
+    if isinstance(event, dict):
+        if "event_type" in event and event["event_type"] != "agent.wakeup-completed":
+            raise FirstSuccessError("The final run event does not confirm wakeup completion.")
+        metadata = event.get("metadata", {})
+        if not isinstance(metadata, dict):
+            raise FirstSuccessError("The completion event has invalid metadata.")
+        if "evidence_artifact_id" in metadata:
+            if "event_type" not in event:
+                raise FirstSuccessError("The evidence ID requires a wakeup completion event.")
+            artifact_id = _require_text(metadata["evidence_artifact_id"], "evidence_artifact_id")
+
+    for candidate in (checkpoint_id, response_id):
+        if candidate is None:
+            continue
+        candidate = _require_text(candidate, "artifact_id")
+        if artifact_id is not None and candidate != artifact_id:
+            raise FirstSuccessError("Run evidence IDs do not agree.")
+        artifact_id = candidate
+    return artifact_id
 
 
 def _find_prior_run(
@@ -841,22 +868,20 @@ def _find_prior_run(
 def _find_run_artifact(
     api: JsonApi, company_id: str, work_item_id: str, run_id: str
 ) -> dict[str, Any] | None:
-    rows = cast(
-        list[dict[str, Any]],
-        api.get(
-            "/artifacts",
-            params={
-                "company_id": company_id,
-                "run_id": run_id,
-                "work_item_id": work_item_id,
-                "limit": "100",
-            },
-        ).get("artifacts", []),
-    )
-    for row in rows:
-        if row.get("run_id") == run_id and row.get("work_item_id") == work_item_id:
-            return row
-    return None
+    rows = api.get(
+        "/artifacts",
+        params={
+            "company_id": company_id,
+            "run_id": run_id,
+            "work_item_id": work_item_id,
+            "limit": "2",
+        },
+    ).get("artifacts", [])
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise FirstSuccessError("The artifact list has an invalid shape.")
+    if len(rows) > 1:
+        raise FirstSuccessError("The successful run has multiple artifacts and no evidence ID.")
+    return rows[0] if rows else None
 
 
 def _review_and_close(
@@ -1041,13 +1066,6 @@ def _validate_artifact(
         or not artifact.get("content_hash")
     ):
         raise FirstSuccessError("Run evidence is not linked to the expected company and work item.")
-
-
-def _output_from_run(run: dict[str, Any]) -> Any:
-    events = run.get("output_events")
-    event = events[-1] if isinstance(events, list) and events else None
-    payload = event.get("payload") if isinstance(event, dict) else None
-    return payload.get("output") if isinstance(payload, dict) else None
 
 
 def _load_fixture() -> dict[str, Any]:
