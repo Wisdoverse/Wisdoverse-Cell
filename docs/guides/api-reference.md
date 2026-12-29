@@ -586,7 +586,15 @@ Unknown attempts within the authorized company return HTTP 404. Invalid decision
 
 ## Requirement Manager API
 
-Primary prefix: `/api/v1`.
+Use the `/api/v1` prefix.
+
+The compatibility route redirects unmatched legacy `/api` paths with HTTP 307.
+It preserves the method and query string for `GET`, `POST`, `PUT`, `DELETE`, and `PATCH`.
+For example, `/api/requirements` redirects to `/api/v1/requirements`.
+The request path determines the destination. A request to `/api?path=x` redirects to `/api/v1?path=x`.
+An encoded question mark or number sign in an identifier stays in the path.
+An unknown path under `/api/v1` returns HTTP 404.
+Unsupported methods on existing routes return HTTP 405 with an `Allow` header.
 
 | Method | Path | Purpose |
 |--------|------|---------|

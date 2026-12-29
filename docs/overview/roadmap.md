@@ -410,6 +410,10 @@ and live delivery require separate checks.
 
 ## M2 — Executor and Integration Conformance
 
+The Requirement Manager redirects legacy requests to the versioned API.
+The [route tests](../../agents/requirement_manager/tests/test_routes.py) check five methods, query preservation, and missing routes.
+An unknown versioned path now returns HTTP 404 without a redirect loop.
+
 The optional [Python callback](../../services/gateways/user_interaction/README.md#optional-python-callback)
 admits signed private text and uses the authenticated Chat Agent boundary.
 The [callback tests](../../services/gateways/user_interaction/tests/unit/test_webhook.py)
