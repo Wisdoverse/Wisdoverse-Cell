@@ -415,12 +415,12 @@ These finite checks cover one chat turn and two-event publication histories. The
 
 ### Check the public inventory
 
-The [repair map](historical-fixes.tsv) records 256 behaviors across 146 revisions through #639 at `f9c768633231308036843e23390fcbf51d987065`.
+The [repair map](historical-fixes.tsv) records 257 behaviors across 146 revisions through #639 at `f9c768633231308036843e23390fcbf51d987065`.
 The pinned history contains 505 non-merge commits. Of those, 100 subjects start with `fix` or `bugfix` followed by `(`, `:` or `!`, ignoring case.
 Every matching commit has a row. The other 46 mapped revisions cover selected changes with different titles.
 
 Count each revision once if any row cites an enumeration, schedule or proof.
-By this measure 123 revisions have at least one such check and 23 have none.
+By this measure 124 revisions have at least one such check and 22 have none.
 This includes existing checks identified during review. A single check may cover only one behavior in a larger change.
 
 Each row names one source reference, the behavior it checks and a limit.
@@ -431,7 +431,7 @@ The map cannot establish how many defects went unreported or whether every impli
 |---|---:|---|
 | `example` | 95 | Selected inputs, including parameterized examples. |
 | `enumeration` | 89 | Finite combinations, generated histories or comparisons with an independent model. |
-| `schedule` | 60 | Specified interleavings, interruptions or competing writes. |
+| `schedule` | 61 | Specified interleavings, interruptions or competing writes. |
 | `proof` | 4 | A named Lean theorem within the stated model. |
 | `static` | 7 | A configuration, lockfile, checker or fixture path. |
 | `retired` | 1 | The Go gateway was removed. Its replacement cannot verify the old dependency update. |

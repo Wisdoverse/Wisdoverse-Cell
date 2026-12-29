@@ -6,9 +6,11 @@ This exercises the Control Plane and evolution runtime SQL stores together. The
 
 from __future__ import annotations
 
+import asyncio
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from uuid import uuid4
 
 import httpx
@@ -33,6 +35,7 @@ from shared.control_plane.evolution_proposal_store import (
     SqlAlchemyControlPlaneEvolutionProposalStore,
 )
 from shared.control_plane.models import (
+    ApprovalRequest,
     ApprovalStatus,
     CompanyContext,
     EvolutionProposal,
@@ -210,7 +213,7 @@ async def test_synthetic_50_case_evolution_release_and_regression_rollback(
                 )
                 deployment_store = SqlAlchemyEvolutionDeploymentStore(control_session)
 
-                async def authorize(action: str, payload: dict) -> None:
+                async def authorize(action: str, payload: dict) -> ApprovalRequest | None:
                     try:
                         await deployment_store.prepare(
                             proposal_id=proposal_id, action=action, actor_id=actor, **payload,
@@ -225,12 +228,15 @@ async def test_synthetic_50_case_evolution_release_and_regression_rollback(
                             ).order_by(ApprovalRequestTable.created_at.desc())
                         )
                         assert pending is not None and pending.status == "pending"
-                        await SqlAlchemyControlPlaneApprovalStore(control_session).resolve_approval(
+                        approval_store = SqlAlchemyControlPlaneApprovalStore(control_session)
+                        approved = await approval_store.resolve_approval(
                             pending.approval_id,
                             status=ApprovalStatus.APPROVED,
                             resolved_by="synthetic-review-board",
                         )
                         await control_session.commit()
+                        return approved
+                    return None
 
                 async def apply_and_ack(action: str, payload: dict) -> dict:
                     await authorize(action, payload)
@@ -245,19 +251,30 @@ async def test_synthetic_50_case_evolution_release_and_regression_rollback(
 
                 shadow = await apply_and_ack("shadow", release_body)
                 assert shadow["state"] == "shadow"
-                await authorize("canary", release_body)
+                approved_canary = await authorize("canary", release_body)
+                assert approved_canary is not None
                 applied = []
                 looked_up = []
+                lookup_transactions = []
+                request_session: ContextVar[AsyncSession] = ContextVar("request_session")
+                lookup_paused = asyncio.Event()
+                resume_lookup = asyncio.Event()
 
                 async def lose_ack(_gateway, command: SkillReleaseCommand) -> None:
                     async with evolution_factory() as receiver:
                         await SqlAlchemySkillReleaseStore(receiver).apply(command)
                         await receiver.commit()
-                    applied.append(command.command_id)
+                    applied.append(command)
                     raise httpx.ReadTimeout("canary response lost after receiver commit")
 
                 async def lookup(_gateway, command: SkillReleaseCommand) -> dict | None:
-                    looked_up.append(command.command_id)
+                    looked_up.append(command)
+                    lookup_transactions.append(request_session.get().in_transaction())
+                    lookup_number = len(looked_up)
+                    if lookup_number == 2:
+                        raise httpx.ReadTimeout("canary receipt lookup timed out")
+                    if lookup_number == 3:
+                        return None
                     async with evolution_factory() as receiver:
                         receipt = await SqlAlchemySkillReleaseStore(receiver).get_command(
                             command.command_id,
@@ -269,11 +286,24 @@ async def test_synthetic_50_case_evolution_release_and_regression_rollback(
                         return None
                     assert receipt["payload_hash"] == canonical_hash(command.model_dump(mode="json"))
                     assert receipt["deployment_id"] == command.deployment_id
+                    if lookup_number == 4:
+                        lookup_paused.set()
+                        await resume_lookup.wait()
                     return receipt["response"]
 
                 async def get_uow() -> AsyncIterator[ControlPlaneUnitOfWork]:
                     async with control_plane_factory() as session:
-                        yield ControlPlaneUnitOfWork(session)
+                        token = request_session.set(session)
+                        try:
+                            yield ControlPlaneUnitOfWork(session)
+                        finally:
+                            request_session.reset(token)
+
+                async def read_pending() -> SkillReleaseCommand:
+                    async with control_plane_factory() as reader:
+                        return await SqlAlchemyEvolutionDeploymentStore(reader).pending(
+                            company_id=company_id, proposal_id=proposal_id,
+                        )
 
                 monkeypatch.setattr(HttpEvolutionDeploymentGateway, "apply", lose_ack)
                 monkeypatch.setattr(HttpEvolutionDeploymentGateway, "lookup", lookup)
@@ -286,25 +316,45 @@ async def test_synthetic_50_case_evolution_release_and_regression_rollback(
                 async with httpx.AsyncClient(
                     transport=httpx.ASGITransport(app=app), base_url="http://control-plane",
                 ) as client:
+                    async def reconcile() -> httpx.Response:
+                        return await client.post(
+                            f"{release_path}/reconcile", params={"company_id": company_id},
+                        )
+
                     lost_ack = await client.post(release_path, json={**release_body, "action": "canary"})
                     assert lost_ack.status_code == 502
                     assert "evolution_release_pending_reconciliation" in lost_ack.text
 
-                    async with control_plane_factory() as reader:
-                        pending = await SqlAlchemyEvolutionDeploymentStore(reader).pending(
-                            company_id=company_id, proposal_id=proposal_id,
-                        )
+                    pending = await read_pending()
                     assert pending.action == "canary"
-                    assert applied == [pending.command_id]
+                    assert pending.approval_id == approved_canary.approval_id
+                    assert applied == [pending]
 
-                    reconciled = await client.post(
-                        f"{release_path}/reconcile", params={"company_id": company_id},
-                    )
+                    for status, reason in (
+                        (502, "evolution_release_pending_reconciliation"),
+                        (409, "release_not_applied_pending_review"),
+                    ):
+                        failed = await reconcile()
+                        assert failed.status_code == status
+                        assert failed.headers["X-Error-Code"] == f"control_plane.{reason}"
+                        assert await read_pending() == pending
+
+                    async with asyncio.timeout(30), asyncio.TaskGroup() as requests:
+                        stale = requests.create_task(reconcile())
+                        await lookup_paused.wait()
+                        reconciled = await reconcile()
+                        resume_lookup.set()
+
                     assert reconciled.status_code == 200
                     canary = reconciled.json()
+                    stale_response = stale.result()
+                    assert stale_response.status_code == 409
+                    assert stale_response.headers["X-Error-Code"] == (
+                        "control_plane.evolution_release_owner_lost"
+                    )
 
-                assert applied == [pending.command_id]
-                assert looked_up == [pending.command_id, pending.command_id]
+                assert applied == [pending]
+                assert looked_up == [pending] * 5
                 async with control_plane_factory() as reader:
                     deployment = await reader.get(EvolutionDeploymentTable, pending.deployment_id)
                     assert deployment is not None and deployment.state == "canary"
@@ -317,6 +367,9 @@ async def test_synthetic_50_case_evolution_release_and_regression_rollback(
                         )
                     )
                     assert approvals.one().approval_id == pending.approval_id
+                    assert await SqlAlchemyControlPlaneApprovalStore(reader).get_approval(
+                        approved_canary.approval_id
+                    ) == approved_canary
 
                 async with evolution_factory() as reader:
                     commands = await reader.scalars(
@@ -412,6 +465,7 @@ async def test_synthetic_50_case_evolution_release_and_regression_rollback(
                 )
             ).all()
             assert len(audit_rows) == 4
+            assert [row.detail for row in audit_rows if row.detail.get("state") == "canary"] == [canary]
             assert all(row.detail.get("deployment_id") == shadow["deployment_id"] for row in audit_rows)
             deployment = await control_session.scalar(
                 select(EvolutionDeploymentTable).where(
@@ -429,3 +483,4 @@ async def test_synthetic_50_case_evolution_release_and_regression_rollback(
             )
             assert requested is not None
             assert requested.detail["evaluation_report_id"] == report.evaluation_report_id
+            assert lookup_transactions == [False] * 5
