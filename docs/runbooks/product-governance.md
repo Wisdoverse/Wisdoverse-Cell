@@ -871,12 +871,25 @@ Select an evaluation report in the proposal panel.
 Check the full report ID and both skill versions below the selector.
 The panel selects the linked report when the proposal records a frozen release.
 Each new acknowledgement stores the skill ID, agent ID, both versions and both configuration hashes on the proposal.
-Reload the proposal to restore these inputs from the acknowledged command.
+The panel locks these inputs when the saved configuration is complete.
 For older acknowledgements with missing fields, enter the original values from the approved release record.
 Other reports remain available for inspection.
 If the linked report is missing, verify the original proposal and its evidence before proceeding.
-Reconcile an uncertain release on the original proposal before requesting a rollback.
+If the browser loses a reply, do not repeat the release.
+Reconcile the release on the original proposal.
+The panel blocks new release requests while the result is unknown.
+An expired command, revoked approval or concurrent confirmation also requires reconciliation.
+
+If reconciliation returns `pending_release_not_found`, reload the proposal.
+The Control Plane might already have the receipt.
+This response does not confirm a receiver miss.
+Check the deployment, rollout state, experiment, linked report and six saved inputs against the approved record.
+
 Reconciliation and recovery require separate operator actions.
+After either action succeeds, the panel checks the saved proposal against the receipt and any known release inputs.
+If the proposal check fails, the panel keeps the accepted receipt visible.
+If the receipt or the proposal fails verification, all four release actions remain disabled.
+Reload the page before requesting another release.
 Use the original evaluation report ID and version hashes for the approved rollback.
 Submit corrected evidence on a new proposal after the release has been frozen.
 
@@ -899,6 +912,8 @@ receipt or authorized recovery is possible.
 
 An applied command still needs receipt reconciliation when its historical evaluation fails a current check.
 For an expired command, a definitive receiver miss permits recovery to restore the last acknowledged state.
+If recovery requests a new approval, review the restored state and obtain that approval.
+Request the release again on the same proposal.
 If the evidence fails validation, the ledger records that restoration and refuses a replacement live command.
 Check the audit record and the acknowledged state before requesting an approved rollback.
 

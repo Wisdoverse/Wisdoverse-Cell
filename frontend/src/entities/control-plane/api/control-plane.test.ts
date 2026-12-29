@@ -6,6 +6,7 @@ import {
   createControlPlaneBudgetPolicy,
   createControlPlaneWorkItem,
   getControlPlaneOperatingMetrics,
+  getControlPlaneEvolutionProposal,
   getControlPlaneTimeline,
   listControlPlaneArtifacts,
   listControlPlaneApprovals,
@@ -135,6 +136,20 @@ describe("control-plane API client", () => {
         limit: 25,
       },
     );
+  });
+
+  it("fetches an evolution proposal by encoded ID and company", async () => {
+    const proposalId = "proposal/one?draft=1";
+    const response = { proposal_id: proposalId, company_id: "company_1", rollout_state: "shadow" };
+    getMock.mockResolvedValue(response);
+
+    const result = await getControlPlaneEvolutionProposal(proposalId, "company_1");
+
+    expect(getMock).toHaveBeenCalledWith(
+      "/control-plane/evolution-proposals/proposal%2Fone%3Fdraft%3D1",
+      { company_id: "company_1" },
+    );
+    expect(result).toBe(response);
   });
 
   it("fetches approvals by work item so approvals without a run ID remain visible", async () => {

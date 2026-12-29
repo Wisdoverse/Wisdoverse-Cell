@@ -3,6 +3,8 @@
 import { useEffect, useId, useState } from "react";
 import { useTranslations } from "next-intl";
 
+import { getControlPlaneEvolutionProposal } from "@/entities/control-plane";
+import { ApiClientError } from "@/lib/api/client";
 import { Button } from "@/shared/ui/button";
 import { Input } from "@/shared/ui/input";
 import { Label } from "@/shared/ui/label";
@@ -22,6 +24,8 @@ type Proposal = { proposal_id: string; company_id: string; metadata: Record<stri
 type EvaluationInput = { baseline: Record<string, unknown>; candidate: Record<string, unknown>; policy: Record<string, unknown> };
 const blankEvaluation = "";
 const RELEASE_ACTIONS: EvolutionReleasePayload["action"][] = ["shadow", "canary", "promote", "rollback"];
+const RELEASE_STATES = { shadow: "shadow", canary: "canary", promote: "active", rollback: "rolled_back" } as const;
+const RELEASE_FIELDS = ["skill_id", "agent_id", "baseline_version", "candidate_version", "baseline_config_hash", "candidate_config_hash"] as const;
 
 function validateEvaluation(value: unknown): value is EvaluationInput {
   if (!value || typeof value !== "object") return false;
@@ -67,6 +71,58 @@ function record(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" ? value as Record<string, unknown> : {};
 }
 
+function readId(value: unknown) {
+  return typeof value === "string" && value.trim() ? value : undefined;
+}
+
+function releaseReceipt(value: unknown) {
+  const { deployment_id, state, version, experiment_id } = record(value);
+  const deploymentId = readId(deployment_id);
+  if (!deploymentId || typeof version !== "number" || !Number.isSafeInteger(version) || version < 1 ||
+    (state !== "shadow" && state !== "canary" && state !== "active" && state !== "rolled_back")) return;
+  if (experiment_id !== null && experiment_id !== deploymentId) return;
+  if ((state === "shadow" && experiment_id !== null) ||
+    ((state === "canary" || state === "active") && experiment_id === null)) return;
+  return { deploymentId, state, experimentId: experiment_id };
+}
+
+function requiresReleaseReview(cause: unknown) {
+  if (cause instanceof TypeError) return true;
+  if (!(cause instanceof ApiClientError)) return false;
+  const { status, detail } = cause;
+  return status === 408 || (status >= 500 && status < 600) || (status >= 200 && status < 300) ||
+    (status === 403 && detail === "skill_release_approval_revoked") ||
+    (status === 409 && [
+      "release_command_expired_recovery_required",
+      "evolution_release_owner_lost",
+      "release_not_applied_pending_review",
+      "release_command_not_expired",
+    ].includes(detail));
+}
+
+function releaseDraft(metadata: Record<string, unknown>) {
+  return {
+    skill_id: typeof metadata.skill_id === "string" ? metadata.skill_id : "",
+    agent_id: typeof metadata.agent_id === "string" ? metadata.agent_id : "",
+    baseline_version: typeof metadata.baseline_version === "number" ? String(metadata.baseline_version) : "",
+    candidate_version: typeof metadata.candidate_version === "number" ? String(metadata.candidate_version) : "",
+    baseline_config_hash: typeof metadata.baseline_config_hash === "string" ? metadata.baseline_config_hash : "",
+    candidate_config_hash: typeof metadata.candidate_config_hash === "string" ? metadata.candidate_config_hash : "",
+  };
+}
+
+function releaseInputs(draft: ReturnType<typeof releaseDraft>) {
+  const inputs = {
+    skill_id: draft.skill_id.trim(), agent_id: draft.agent_id.trim(),
+    baseline_version: Number(draft.baseline_version), candidate_version: Number(draft.candidate_version),
+    baseline_config_hash: draft.baseline_config_hash.trim(), candidate_config_hash: draft.candidate_config_hash.trim(),
+  };
+  if (!inputs.skill_id || !inputs.agent_id || !Number.isInteger(inputs.baseline_version) || inputs.baseline_version < 1 ||
+    !Number.isInteger(inputs.candidate_version) || inputs.candidate_version < 1 ||
+    !/^[a-f0-9]{64}$/.test(inputs.baseline_config_hash) || !/^[a-f0-9]{64}$/.test(inputs.candidate_config_hash)) return;
+  return inputs;
+}
+
 export function EvolutionEvaluationReleasePanel({ proposal }: { proposal: Proposal }) {
   return <ScopedEvaluationReleasePanel key={JSON.stringify([proposal.company_id, proposal.proposal_id])} proposal={proposal} />;
 }
@@ -77,21 +133,17 @@ function ScopedEvaluationReleasePanel({ proposal }: { proposal: Proposal }) {
   const [json, setJson] = useState(blankEvaluation);
   const [listedReports, setListedReports] = useState<EvaluationReport[]>();
   const [createdReports, setCreatedReports] = useState<EvaluationReport[]>([]);
-  const [selectedReportId, setSelectedReportId] = useState<string>();
-  const [acknowledgedReportId, setAcknowledgedReportId] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
-  const [reconcilePending, setReconcilePending] = useState(false);
+  const [pendingRelease, setPendingRelease] = useState<{ payload?: EvolutionReleasePayload; deploymentId?: string }>();
+  const [releaseRefreshFailed, setReleaseRefreshFailed] = useState(false);
   const { company_id: companyId, proposal_id: proposalId, metadata } = proposal;
-  const [release, setRelease] = useState({
-    skill_id: typeof metadata.skill_id === "string" ? metadata.skill_id : "",
-    agent_id: typeof metadata.agent_id === "string" ? metadata.agent_id : "",
-    baseline_version: typeof metadata.baseline_version === "number" ? String(metadata.baseline_version) : "",
-    candidate_version: typeof metadata.candidate_version === "number" ? String(metadata.candidate_version) : "",
-    baseline_config_hash: typeof metadata.baseline_config_hash === "string" ? metadata.baseline_config_hash : "",
-    candidate_config_hash: typeof metadata.candidate_config_hash === "string" ? metadata.candidate_config_hash : "",
-  });
+  const [releaseState, setReleaseState] = useState<{
+    draft: ReturnType<typeof releaseDraft>;
+    selectedReportId?: string;
+    binding?: { deploymentId: string; reportId: string };
+  }>(() => ({ draft: releaseDraft(metadata) }));
 
   useEffect(() => {
     let active = true;
@@ -109,9 +161,19 @@ function ScopedEvaluationReleasePanel({ proposal }: { proposal: Proposal }) {
     ...createdReports.filter((created) => !listedReports?.some((listed) => listed.evaluation_report_id === created.evaluation_report_id)),
     ...(listedReports ?? []),
   ];
-  const frozenReportId = typeof metadata.evaluation_report_id === "string" && metadata.evaluation_report_id
-    ? metadata.evaluation_report_id : acknowledgedReportId;
-  const selection = selectedReportId ?? frozenReportId ?? reports[0]?.evaluation_report_id;
+  const { binding, draft, selectedReportId } = releaseState;
+  const knownDeploymentId = binding?.deploymentId ?? readId(metadata.deployment_id);
+  const frozenReportId = binding?.reportId ?? readId(metadata.evaluation_report_id);
+  const pendingPayload = pendingRelease?.payload;
+  const releaseBlocked = Boolean(pendingRelease) || releaseRefreshFailed;
+  const initialDraft = releaseDraft(metadata);
+  const initialInputs = releaseInputs(initialDraft);
+  const initiallyFrozen = Boolean(knownDeploymentId && frozenReportId && initialInputs &&
+    RELEASE_FIELDS.every((key) => initialInputs[key] === metadata[key]));
+  const release = pendingPayload ? releaseDraft({ ...pendingPayload }) : initiallyFrozen && !binding ? initialDraft : draft;
+  const releaseReadOnly = busy || Boolean(pendingPayload || binding) || initiallyFrozen;
+  const knownDraft = binding ? draft : knownDeploymentId || frozenReportId ? initialDraft : undefined;
+  const selection = pendingPayload?.evaluation_report_id ?? selectedReportId ?? frozenReportId ?? reports[0]?.evaluation_report_id;
   const selected = reports.find((report) => report.evaluation_report_id === selection);
   const releaseReport = !frozenReportId || selected?.evaluation_report_id === frozenReportId ? selected : undefined;
   const missingFrozenReport = listedReports !== undefined && !reports.some((report) => report.evaluation_report_id === frozenReportId);
@@ -119,7 +181,8 @@ function ScopedEvaluationReleasePanel({ proposal }: { proposal: Proposal }) {
     Number(record(selected.comparison_report.candidate).sample_count) >= 50);
 
   async function evaluate() {
-    setBusy(true); setError(""); setMessage("");
+    setBusy(true); setError("");
+    if (!releaseRefreshFailed) setMessage("");
     try {
       const parsed: unknown = JSON.parse(json);
       if (!validateEvaluation(parsed)) throw new Error(t("invalidBatch"));
@@ -136,60 +199,97 @@ function ScopedEvaluationReleasePanel({ proposal }: { proposal: Proposal }) {
   }
 
   async function releaseAction(action: EvolutionReleasePayload["action"]) {
-    if (busy || !releaseReport) return;
+    if (busy || releaseBlocked || !releaseReport) return;
     setBusy(true); setError(""); setMessage("");
+    let submitted: EvolutionReleasePayload | undefined;
     try {
+      const inputs = releaseInputs(release);
+      if (!inputs) throw new Error(t("invalidRelease"));
       const payload: EvolutionReleasePayload = {
         company_id: companyId,
         evaluation_report_id: releaseReport.evaluation_report_id,
-        skill_id: release.skill_id.trim(), agent_id: release.agent_id.trim(),
-        baseline_version: Number(release.baseline_version), candidate_version: Number(release.candidate_version),
-        baseline_config_hash: release.baseline_config_hash.trim(), candidate_config_hash: release.candidate_config_hash.trim(),
+        ...inputs,
         action,
       };
-      if (!payload.skill_id || !payload.agent_id || !Number.isInteger(payload.baseline_version) ||
-        payload.baseline_version < 1 || !Number.isInteger(payload.candidate_version) || payload.candidate_version < 1 ||
-        !/^[a-f0-9]{64}$/.test(payload.baseline_config_hash) || !/^[a-f0-9]{64}$/.test(payload.candidate_config_hash)) {
-        throw new Error(t("invalidRelease"));
-      }
       if (releaseReport.baseline_skill_version_id !== `${payload.skill_id}@${payload.baseline_version}` ||
         releaseReport.candidate_skill_version_id !== `${payload.skill_id}@${payload.candidate_version}`) {
         throw new Error(t("configRevisionMismatch"));
       }
       if ((action === "canary" || action === "promote") && !liveReady) throw new Error(t("liveSampleGate"));
+      submitted = payload;
       const response = await requestEvolutionRelease(proposalId, payload);
-      setAcknowledgedReportId(payload.evaluation_report_id);
-      setReconcilePending(false);
+      const receipt = releaseReceipt(response);
+      if (!receipt || receipt.state !== RELEASE_STATES[action] ||
+        (knownDeploymentId && receipt.deploymentId !== knownDeploymentId)) {
+        setPendingRelease({ payload, deploymentId: knownDeploymentId });
+        setReleaseRefreshFailed(true);
+        return;
+      }
+      setReleaseState({
+        draft: releaseDraft(inputs), selectedReportId: payload.evaluation_report_id,
+        binding: { deploymentId: receipt.deploymentId, reportId: payload.evaluation_report_id },
+      });
       setMessage(`${t("receiverAcknowledged")} ${JSON.stringify(response)}`);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
-      if (cause instanceof Error && cause.message.includes("evolution_release_pending_reconciliation")) {
-        setReconcilePending(true);
+      if (submitted && requiresReleaseReview(cause)) {
+        setPendingRelease({ payload: submitted, deploymentId: knownDeploymentId });
       }
     } finally { setBusy(false); }
   }
 
-  async function reconcileRelease() {
-    setBusy(true); setError(""); setMessage("");
+  async function resolveRelease(recover: boolean) {
+    if (busy) return;
+    setBusy(true); setError("");
+    if (!releaseRefreshFailed) setMessage("");
+    let acknowledged = false;
     try {
-      const response = await reconcileEvolutionRelease(proposal.proposal_id, proposal.company_id);
-      setReconcilePending(false);
-      setMessage(`${t("reconcileCompleted")} ${JSON.stringify(response)}`);
-    } catch (cause) {
-      setReconcilePending(true);
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally { setBusy(false); }
-  }
+      const submit = recover ? recoverEvolutionRelease : reconcileEvolutionRelease;
+      const response = await submit(proposalId, companyId);
+      acknowledged = true;
+      const receipt = releaseReceipt(response);
+      if (!receipt ||
+        (pendingPayload && receipt.state !== RELEASE_STATES[pendingPayload.action]) ||
+        (knownDeploymentId && receipt.deploymentId !== knownDeploymentId) ||
+        (pendingRelease?.deploymentId && receipt.deploymentId !== pendingRelease.deploymentId)) {
+        throw new Error(t("releaseRefreshFailed"));
+      }
+      setMessage(`${t(recover ? "recoveryCompleted" : "reconcileCompleted")} ${JSON.stringify(response)}`);
 
-  async function recoverRelease() {
-    setBusy(true); setError(""); setMessage("");
-    try {
-      const response = await recoverEvolutionRelease(proposal.proposal_id, proposal.company_id);
-      setReconcilePending(false);
-      setMessage(`${t("recoveryCompleted")} ${JSON.stringify(response)}`);
+      const detail = await getControlPlaneEvolutionProposal(proposalId, companyId);
+      const refreshedMetadata = record(detail.metadata);
+      const { deploymentId, state, experimentId } = receipt;
+      const reportId = readId(refreshedMetadata.evaluation_report_id);
+      const refreshedDraft = releaseDraft(refreshedMetadata);
+      const inputs = releaseInputs(refreshedDraft);
+      if (detail.company_id !== companyId || detail.proposal_id !== proposalId ||
+        deploymentId !== refreshedMetadata.deployment_id || state !== detail.rollout_state ||
+        experimentId !== refreshedMetadata.experiment_id || !reportId ||
+        (frozenReportId && reportId !== frozenReportId) ||
+        (pendingPayload && reportId !== pendingPayload.evaluation_report_id) || !inputs ||
+        RELEASE_FIELDS.some((key) => inputs[key] !== refreshedMetadata[key] ||
+          (pendingPayload && inputs[key] !== pendingPayload[key]) ||
+          (knownDraft?.[key] && knownDraft[key] !== refreshedDraft[key]))) {
+        throw new Error(t("releaseRefreshFailed"));
+      }
+      setReleaseState({ draft: refreshedDraft, selectedReportId: reportId, binding: { deploymentId, reportId } });
+      setPendingRelease(undefined);
+      setReleaseRefreshFailed(false);
     } catch (cause) {
-      setReconcilePending(true);
-      setError(cause instanceof Error ? cause.message : String(cause));
+      if (acknowledged) setReleaseRefreshFailed(true);
+      else if (pendingRelease && cause instanceof ApiClientError && cause.status === 404 &&
+        cause.detail === "pending_release_not_found") {
+        setError(t("pendingReleaseNotFound"));
+      } else {
+        if (recover && cause instanceof ApiClientError && cause.status === 403 &&
+          (cause.detail === "skill_release_approval_required" || cause.detail === "evaluation_release_gates_failed")) {
+          // Recovery commits the restored release state before either denial.
+          setPendingRelease(undefined);
+        } else if (requiresReleaseReview(cause)) {
+          setPendingRelease((current) => current ?? {});
+        }
+        setError(cause instanceof Error ? cause.message : String(cause));
+      }
     } finally { setBusy(false); }
   }
 
@@ -198,6 +298,7 @@ function ScopedEvaluationReleasePanel({ proposal }: { proposal: Proposal }) {
       <h3 className="text-sm font-semibold">{t("title")}</h3>
       <p className="text-xs text-muted-foreground">{t("fixedCaseDisclaimer")}</p>
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      {releaseRefreshFailed && <p role="alert" className="text-sm text-destructive">{t("releaseRefreshFailed")}</p>}
       {message && <p role="status" className="break-all text-sm">{message}</p>}
       <label className="block space-y-1 text-xs font-medium">
         <span>{t("batchJson")}</span>
@@ -207,8 +308,11 @@ function ScopedEvaluationReleasePanel({ proposal }: { proposal: Proposal }) {
       <div className="space-y-2">
         <Label htmlFor={reportSelectId}>{t("evaluationReport")}</Label>
         <select id={reportSelectId} className="w-full rounded-md border bg-background px-2 py-1.5 text-sm focus-visible:outline-ring"
-          value={selected?.evaluation_report_id ?? ""} disabled={busy || !reports.length}
-          onChange={(event) => setSelectedReportId(event.target.value)}>
+          value={selected?.evaluation_report_id ?? ""} disabled={busy || Boolean(pendingPayload) || !reports.length}
+          onChange={(event) => {
+            const selectedReportId = event.target.value;
+            setReleaseState((current) => ({ ...current, selectedReportId }));
+          }}>
           <option value="" disabled>{t("selectEvaluationReport")}</option>
           {reports.map((report) => (
             <option key={report.evaluation_report_id} value={report.evaluation_report_id}>
@@ -239,26 +343,32 @@ function ScopedEvaluationReleasePanel({ proposal }: { proposal: Proposal }) {
         <pre className="max-h-80 overflow-auto whitespace-pre-wrap break-words text-xs">{JSON.stringify(selected.comparison_report, null, 2)}</pre>
       </div>}
       <div className="grid gap-2 sm:grid-cols-2">
-        {(["skill_id", "agent_id", "baseline_version", "candidate_version", "baseline_config_hash", "candidate_config_hash"] as const).map((key) => (
-          <Input key={key} aria-label={t(key)} placeholder={t(key)} value={release[key]} onChange={(event) => setRelease((current) => ({ ...current, [key]: event.target.value }))} />
+        {RELEASE_FIELDS.map((key) => (
+          <Input key={key} aria-label={t(key)} placeholder={t(key)} value={release[key]} readOnly={releaseReadOnly}
+            onChange={(event) => {
+              if (!releaseReadOnly) {
+                const value = event.target.value;
+                setReleaseState((current) => ({ ...current, draft: { ...current.draft, [key]: value } }));
+              }
+            }} />
         ))}
       </div>
       <div className="flex flex-wrap gap-2">
         {RELEASE_ACTIONS.map((action) => <Button key={action} size="sm" variant={action === "promote" ? "default" : "outline"}
-          disabled={busy || !releaseReport || !release.skill_id.trim() || !release.agent_id.trim() ||
+          disabled={busy || releaseBlocked || !releaseReport || !release.skill_id.trim() || !release.agent_id.trim() ||
             ((action === "canary" || action === "promote") && !liveReady)} onClick={() => void releaseAction(action)}>
           {t(action)}
         </Button>)}
       </div>
       <p className="text-xs text-muted-foreground">{t("releaseApprovalNote")}</p>
-      <div className={`flex flex-wrap items-center gap-2 rounded-md border p-3 ${reconcilePending ? "border-amber-400/60 bg-amber-50/50 dark:bg-amber-950/20" : ""}`}>
+      <div className={`flex flex-wrap items-center gap-2 rounded-md border p-3 ${pendingRelease ? "border-amber-400/60 bg-amber-50/50 dark:bg-amber-950/20" : ""}`}>
         <div className="min-w-0 flex-1 space-y-1 text-xs text-muted-foreground">
-          <p>{t(reconcilePending ? "releasePending" : "reconcileNote")}</p>
+          <p>{t(pendingRelease ? "releasePending" : "reconcileNote")}</p>
           <p>{t("recoveryNote")}</p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button size="sm" variant="outline" disabled={busy} onClick={() => void reconcileRelease()}>{t("reconcileRelease")}</Button>
-          <Button size="sm" variant="outline" disabled={busy} onClick={() => void recoverRelease()}>{t("recoverRelease")}</Button>
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => void resolveRelease(false)}>{t("reconcileRelease")}</Button>
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => void resolveRelease(true)}>{t("recoverRelease")}</Button>
         </div>
       </div>
     </section>
