@@ -86,11 +86,18 @@ function releaseReceipt(value: unknown) {
   return { deploymentId, state, experimentId: experiment_id };
 }
 
-function isAmbiguousResponse(cause: unknown) {
-  return cause instanceof TypeError || (cause instanceof ApiClientError && (
-    cause.status === 408 || (cause.status >= 500 && cause.status < 600) ||
-    (cause.status >= 200 && cause.status < 300)
-  ));
+function requiresReleaseReview(cause: unknown) {
+  if (cause instanceof TypeError) return true;
+  if (!(cause instanceof ApiClientError)) return false;
+  const { status, detail } = cause;
+  return status === 408 || (status >= 500 && status < 600) || (status >= 200 && status < 300) ||
+    (status === 403 && detail === "skill_release_approval_revoked") ||
+    (status === 409 && [
+      "release_command_expired_recovery_required",
+      "evolution_release_owner_lost",
+      "release_not_applied_pending_review",
+      "release_command_not_expired",
+    ].includes(detail));
 }
 
 function releaseDraft(metadata: Record<string, unknown>) {
@@ -225,7 +232,7 @@ function ScopedEvaluationReleasePanel({ proposal }: { proposal: Proposal }) {
       setMessage(`${t("receiverAcknowledged")} ${JSON.stringify(response)}`);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
-      if (submitted && isAmbiguousResponse(cause)) {
+      if (submitted && requiresReleaseReview(cause)) {
         setPendingRelease({ payload: submitted, deploymentId: knownDeploymentId });
       }
     } finally { setBusy(false); }
@@ -274,8 +281,7 @@ function ScopedEvaluationReleasePanel({ proposal }: { proposal: Proposal }) {
         cause.detail === "pending_release_not_found") {
         setError(t("pendingReleaseNotFound"));
       } else {
-        if (isAmbiguousResponse(cause) || (cause instanceof ApiClientError && cause.status === 409 &&
-          (cause.detail === "release_not_applied_pending_review" || cause.detail === "release_command_not_expired"))) {
+        if (requiresReleaseReview(cause)) {
           setPendingRelease((current) => current ?? {});
         }
         setError(cause instanceof Error ? cause.message : String(cause));

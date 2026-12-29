@@ -878,6 +878,8 @@ If the linked report is missing, verify the original proposal and its evidence b
 If the browser loses a reply, do not repeat the release.
 Reconcile the release on the original proposal.
 The panel blocks new release requests while the result is unknown.
+An expired command, revoked approval or concurrent confirmation also requires reconciliation.
+If the service requests a new approval, obtain that approval before you retry.
 If reconciliation returns `pending_release_not_found`, reload the proposal.
 The Control Plane can already have the receipt.
 This response does not confirm a receiver miss.
