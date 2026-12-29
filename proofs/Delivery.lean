@@ -315,7 +315,7 @@ structure NativeIdentity where
 inductive NativeState where
   | running
   | uncertain
-  | completed (receipt : Nat)
+  | completed (receipt : Option Nat)
   deriving DecidableEq
 
 structure NativeEntry where
@@ -338,7 +338,11 @@ def nativeReplay (incoming : NativeIdentity) (entry : NativeEntry) : NativeDecis
   | .running | .uncertain =>
     if entry.identity = incoming then .effectsUncertain else .conflictingIntent
   | .completed receipt =>
-    if entry.identity = incoming then .replay receipt else .conflictingReceipt
+    if entry.identity = incoming then
+      match receipt with
+      | none => .effectsUncertain
+      | some present => .replay present
+    else .conflictingReceipt
 
 def nativeAdmission (owner runId key : Nat) (incoming : NativeIdentity)
     (entry : Option NativeEntry) : NativeDecision :=
@@ -355,6 +359,7 @@ theorem retainedNativeEntryIsIneligible (owner runId key : Nat) (incoming : Nati
   by_cases hCompany : incoming.company = owner <;> by_cases hKey : key = runId <;>
     cases hState : entry.state <;> by_cases hIdentity : entry.identity = incoming <;>
     simp [nativeAdmission, nativeReplay, hCompany, hKey, hState, hIdentity]
+  split <;> simp
 
 theorem nativeClaimEligibilityRequiresFreshKey (owner runId key : Nat) (incoming : NativeIdentity)
     (entry : Option NativeEntry) : nativeAdmission owner runId key incoming entry = .eligible ↔
@@ -367,7 +372,12 @@ theorem nativeClaimEligibilityRequiresFreshKey (owner runId key : Nat) (incoming
 
 theorem nativeReplayPreservesReceipt (identity : NativeIdentity) (runId receipt : Nat) :
     nativeAdmission identity.company runId runId identity
-      (some ⟨identity, .completed receipt⟩) = .replay receipt := by
+      (some ⟨identity, .completed (some receipt)⟩) = .replay receipt := by
+  simp [nativeAdmission, nativeReplay]
+
+theorem nativeMissingResponseBlocksReplay (identity : NativeIdentity) (runId : Nat) :
+    nativeAdmission identity.company runId runId identity
+      (some ⟨identity, .completed none⟩) = .effectsUncertain := by
   simp [nativeAdmission, nativeReplay]
 
 theorem nativeUncertainReplayNeverRedispatches (identity : NativeIdentity) (runId : Nat) :
@@ -375,7 +385,7 @@ theorem nativeUncertainReplayNeverRedispatches (identity : NativeIdentity) (runI
       (some ⟨identity, .uncertain⟩) = .effectsUncertain := by
   simp [nativeAdmission, nativeReplay]
 
-theorem nativeConflictNeverReplaysReceipt (owner runId receipt : Nat)
+theorem nativeConflictNeverReplaysReceipt (owner runId : Nat) (receipt : Option Nat)
     (stored incoming : NativeIdentity) (owned : incoming.company = owner) (different : stored ≠ incoming) :
     nativeAdmission owner runId runId incoming (some ⟨stored, .completed receipt⟩) =
       .conflictingReceipt := by
@@ -387,7 +397,7 @@ inductive Settlement where
 
 def Settlement.state : Settlement → NativeState
   | .uncertain => .uncertain
-  | .complete receipt => .completed receipt
+  | .complete receipt => .completed (some receipt)
 
 /-- Failed writes without a commit leave the ledger unchanged. -/
 inductive NativeAction where
@@ -445,6 +455,7 @@ theorem nativeStepAcquisitionCreatesEntry (owner runId : Nat) (entry : Option Na
       simp [nativeStep, h] at acquired ⊢
   | settle digest settlement => simp [nativeStep] at acquired
 
+/-- Count acknowledged dispatch permissions along a trace. -/
 def nativeAcquisitions (owner runId : Nat) (entry : Option NativeEntry) : List NativeAction → Nat
   | [] => 0
   | action :: rest =>
@@ -490,6 +501,19 @@ theorem nativeUnacknowledgedClaimBlocksDispatch (identity : NativeIdentity) (run
     (later : List NativeAction) :
     nativeAcquisitions identity.company runId none (.commitClaim runId identity false :: later) = 0 := by
   simp [nativeAcquisitions, nativeStep, nativeAdmission, nativeTraceRetainedNeverAcquires]
+
+/-- Compare retries after response loss and row loss between two ledger trace segments. -/
+theorem nativeRowLossAllowsSecondAcquisition (identity : NativeIdentity) (runId receipt : Nat) :
+    let claim := NativeAction.commitClaim runId identity true
+    let settle := NativeAction.settle identity.digest (.complete receipt)
+    let claimed := (nativeStep identity.company runId none claim).1
+    let terminal := (nativeStep identity.company runId claimed settle).1
+    let withoutResponse := terminal.map fun row => { row with state := .completed none }
+    let prefixCount := nativeAcquisitions identity.company runId none [claim, settle]
+    terminal = some ⟨identity, .completed (some receipt)⟩ ∧
+      prefixCount + nativeAcquisitions identity.company runId withoutResponse [claim] = 1 ∧
+      prefixCount + nativeAcquisitions identity.company runId none [claim] = 2 := by
+  simp [nativeStep, nativeAdmission, nativeAcquisitions, Settlement.state, nativeReplay]
 
 def validWorkPackage (id : Nat) : Prop := 0 < id ∧ id ≤ 2147483647
 

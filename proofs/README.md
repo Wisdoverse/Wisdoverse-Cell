@@ -13,7 +13,7 @@ Declare public theorems at the start of a line inside the matching `Cell` namesp
 | Model | What Lean checks | What the Python examples exercise |
 |---|---|---|
 | [Review](Review.lean) | Terminal states and event bounds over finite command lists. Closed work requires replay. Replay rechecks the same evidence as an open review. | Approval, agent run and QA decisions, plus 320 executor review comparisons across all eight work-item statuses. |
-| [Delivery](Delivery.lean) | Audit and receipt IDs agree on the first valid commit. Receipt stability, reported batch counts and cancellation. A retained native key grants dispatch at most once. Typed roster bounds precede authorization. A Feishu success requires HTTP 2xx and platform code zero. | SQLite checks eight publication sequences and 16 audit retries across validation, commit and rollback. Feishu receipt checks cover 78 SDK response shapes. |
+| [Delivery](Delivery.lean) | Audit and receipt IDs agree on the first valid commit. Receipt stability, reported batch counts and cancellation. A retained native key grants dispatch at most once. Typed roster bounds precede authorization. A Feishu success requires HTTP 2xx and platform code zero. | SQLite checks eight publication sequences, 16 audit retries and five native admission decisions. Feishu receipt checks cover 78 SDK response shapes. |
 | [Delivery context](DeliveryContext.lean) | Two well-formed replies identify at most one eligible company, goal and work item triple. A triple matches exactly when all five returned IDs match and the status permits handoff. | The HTTP adapter reads two mock responses. Each of five IDs can match or differ. All 32 combinations run against ten status values, including `done` and `unknown`. |
 | [Evidence](Evidence.lean) | Scope, local writes, order and the 100-row limit. Newer visible runs displace earlier runs. A stale receipt blocks guarded completion. | SQLite checks page scope, six run orderings, five receipt changes or retained values and twelve closure decisions. |
 | [Evaluation](Evaluation.lean) | Rational costs, quality, policy flags and trace ownership after input validation. Grouped decimal totals and cap preservation over finite reservation histories. Retained attempt IDs admit at most once. | Both stamp modes across 16 combinations of top-level and nested ownership claims. SQLite grouped charges, exact limits, outstanding holds, denials, and repeat attempts. |
@@ -44,6 +44,8 @@ Declare public theorems at the start of a line inside the matching `Cell` namesp
   Broker effects and crash recovery require separate observations.
 - Native claims assume validated input, serialized commits, opaque identity values and retained records.
   A lost claim reply can leave zero dispatches. Envelope validation alone grants no authority.
+  Losing the response blocks replay. Losing the whole row allows a second dispatch.
+  The model counts permissions. The [receiver tests](../tests/integration/test_native_executor_postgres.py) count handler calls for each owner.
 - A singleton may exceed its transcript byte limit. The model takes encoded widths and orphan classification as inputs.
 - Two decimal amounts of `1e308` sum above the largest finite binary64 value.
   [BudgetGuard](../shared/control_plane/budget_guard.py) refuses to convert this total in `check`. The reservation fails with `budget_exceeded` and creates no hold.
