@@ -75,6 +75,18 @@ async def test_api_v1_redirect(
         assert response.headers["location"] == f"http://test{expected_path}{query}"
 
 
+@pytest.mark.parametrize("method", ["get", "post", "put", "delete", "patch"])
+@pytest.mark.parametrize("path", ["/api", "/api/", "/api/{path}"])
+def test_api_v1_redirect_openapi_response(path: str, method: str) -> None:
+    from agents.requirement_manager.app.main import app
+
+    responses = app.openapi()["paths"][path][method]["responses"]
+    assert set(responses) == {"307", "422"}
+    redirect = responses["307"]
+    assert redirect["headers"]["Location"]["schema"] == {"type": "string"}
+    assert "content" not in redirect
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "identifier", ["req%3Fpart", "req%23part", "req%253Fpart", "req%20%E4%B8%AD+part"]
