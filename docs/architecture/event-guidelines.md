@@ -81,6 +81,21 @@ Rules:
    (b) `docs/guides/event-catalog.md` (row);
    (c) a producer/consumer contract test under `tests/contract/events/`.
 
+#### Outbox table ownership
+
+Chat, Dev, PJM, QA, Channel, Coordinator, Analysis and Sync reuse the [JSONB column definitions](../../shared/infra/outbox_columns.py).
+Each runtime maps those columns on its own declarative base.
+Keep outbox model imports free of runtime setup so Alembic can collect table metadata.
+Sync keeps separate tables for its primary outbox, OpenProject and Feishu Bitable.
+The [Sync checks](../../shared/capabilities/sync/tests/unit/test_outbox.py) verify that each column belongs to its own table.
+Review all ten tables before changing a shared column.
+
+Ten runtime ports inherit the four [persistence methods](../../shared/core/outbox_ports.py).
+These methods add events, list pending rows and record publication or failure.
+PJM, QA and Requirement Manager also define `stage` for transactions that the caller owns.
+Identity keeps its postponed type annotations. The Control Plane returns a sequence of pending rows.
+Both define their own ports.
+
 #### Delivery outcomes
 
 Dev, Analysis, Evolution, Coordinator, Channel and Chat share the [delivery loop](../../shared/outbox_delivery.py).
