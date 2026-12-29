@@ -297,6 +297,40 @@ async def test_control_plane_api_manages_company_contexts(db_session: AsyncSessi
 
 
 @pytest.mark.asyncio
+async def test_control_plane_api_rejects_duplicate_company_template_name(db_session: AsyncSession):
+    app = FastAPI()
+    app.include_router(create_control_plane_router(session_provider=_session_provider(db_session)))
+    companies_url = "/api/v1/control-plane/companies"
+    winner_id = "cmp_template_winner"
+    rejected_id = "cmp_template_rejected"
+
+    transport = ASGITransport(app=app, raise_app_exceptions=False)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        winner = await client.post(companies_url, json={
+            "company_id": winner_id, "name": "Template Company",
+            "metadata": {"template_import": True},
+        })
+        rejected = await client.post(companies_url, json={
+            "company_id": rejected_id, "name": "  TEMPLATE COMPANY  ",
+            "metadata": {"template_import": True},
+        })
+        duplicate = await client.post(companies_url, json={"company_id": winner_id, "name": "Other Company"})
+
+    assert winner.status_code == 201
+    assert rejected.status_code == 409
+    assert rejected.json()["detail"] == "company_template_name_collision"
+    assert duplicate.status_code == 409
+    assert duplicate.json()["detail"] == "company_already_exists"
+
+    stores = ControlPlaneStores(db_session)
+    (company,) = await stores.companies.list_companies()
+    assert (company.company_id, company.name) == (winner_id, "Template Company")
+    assert await stores.audit_events.list_audit_events(company_id=rejected_id) == []
+    (audit,) = await stores.audit_events.list_audit_events(company_id=winner_id)
+    assert (audit.action, audit.target_id) == (EventTypes.COMPANY_CREATED, winner_id)
+
+
+@pytest.mark.asyncio
 async def test_control_plane_api_manages_evolution_proposals(
     db_session: AsyncSession,
 ):
