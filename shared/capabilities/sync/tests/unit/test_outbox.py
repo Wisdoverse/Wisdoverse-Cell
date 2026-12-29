@@ -14,9 +14,29 @@ from structlog.testing import LogCapture
 from shared.capabilities.sync.core import application_facade, outbox_delivery_use_cases
 from shared.capabilities.sync.core.sync_ports import SyncEventOutboxStore
 from shared.capabilities.sync.db.repository import SyncEventOutboxRepository
-from shared.capabilities.sync.models import SyncEventOutbox
+from shared.capabilities.sync.models import (
+    SyncEventOutbox,
+    SyncFeishuBitableEventOutbox,
+    SyncOpenProjectEventOutbox,
+)
 from shared.capabilities.sync.service.agent import SyncModule
 from shared.schemas.event import Event, EventTypes
+
+
+def test_sync_outboxes_keep_separate_tables_and_columns():
+    tables = (
+        SyncEventOutbox.__table__,
+        SyncOpenProjectEventOutbox.__table__,
+        SyncFeishuBitableEventOutbox.__table__,
+    )
+    assert [table.name for table in tables] == [
+        "sync_agent_event_outbox",
+        "sync_openproject_event_outbox",
+        "sync_feishu_bitable_event_outbox",
+    ]
+    for table in tables:
+        assert table.c.keys() == tables[0].c.keys()
+        assert all(column.table is table for column in table.c)
 
 
 @pytest.fixture
