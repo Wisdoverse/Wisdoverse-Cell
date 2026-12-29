@@ -415,12 +415,12 @@ These finite checks cover one chat turn and two-event publication histories. The
 
 ### Check the public inventory
 
-The [repair map](historical-fixes.tsv) records 257 behaviors across 146 revisions through #639 at `f9c768633231308036843e23390fcbf51d987065`.
-The pinned history contains 505 non-merge commits. Of those, 100 subjects start with `fix` or `bugfix` followed by `(`, `:` or `!`, ignoring case.
+The [repair map](historical-fixes.tsv) records 263 behaviors across 147 revisions through #641 at `8faefaced1de6f722d62ff02c9a449f8106b36a4`.
+The pinned history contains 507 non-merge commits. Of those, 101 subjects start with `fix` or `bugfix` followed by `(`, `:` or `!`, ignoring case.
 Every matching commit has a row. The other 46 mapped revisions cover selected changes with different titles.
 
 Count each revision once if any row cites an enumeration, schedule or proof.
-By this measure 124 revisions have at least one such check and 22 have none.
+By this measure 129 revisions have at least one such check and 18 have none.
 This includes existing checks identified during review. A single check may cover only one behavior in a larger change.
 
 Each row names one source reference, the behavior it checks and a limit.
@@ -430,11 +430,30 @@ The map cannot establish how many defects went unreported or whether every impli
 | Evidence | Rows | Interpretation |
 |---|---:|---|
 | `example` | 95 | Selected inputs, including parameterized examples. |
-| `enumeration` | 89 | Finite combinations, generated histories or comparisons with an independent model. |
-| `schedule` | 61 | Specified interleavings, interruptions or competing writes. |
+| `enumeration` | 94 | Finite combinations, generated histories or comparisons with an independent model. |
+| `schedule` | 62 | Specified interleavings, interruptions or competing writes. |
 | `proof` | 4 | A named Lean theorem within the stated model. |
 | `static` | 7 | A configuration, lockfile, checker or fixture path. |
 | `retired` | 1 | The Go gateway was removed. Its replacement cannot verify the old dependency update. |
+
+The [cost display tests](../../frontend/src/widgets/control-plane-workbench/ui/operating-metrics-panel.test.tsx) vary eight amount states and four count states.
+Each response has the same $4.00 total. An omitted or null estimate must leave a known count visible.
+With that count hidden, all 20 existing cases passed and four of the 32 new cases failed.
+The cases also detected double counting, truncation and treating a missing amount or count as zero.
+
+The [HTTP tests](../../tests/integration/test_runtime_error_contract.py) vary the method, exception class and message shape.
+They check the public response, trace correlation and bounded metric labels for twelve failures.
+Redis and JetStream each have six publication failure cases.
+With four HTTP controls, these cases total 28 checks. We changed the logged exception class in three separate trials.
+
+| Change to the log | Failed checks |
+|---|---:|
+| Always report `RuntimeError` | 16 of 28 |
+| Report `OtherError` when the formatted exception contains a newline | 10 of 28 |
+| Report `OtherError` when the original message contains a newline | 12 of 28 |
+
+Python escapes newlines when formatting a `KeyError` with a string key. This accounts for the two extra failures in the last trial.
+The [outbound logging checks](../../shared/observability/tests/test_privacy.py) also cover a loopback retry and redirect at two log levels.
 
 All twelve [pagination cases](../../frontend/src/shared/ui/data-table.test.tsx) failed to identify the icon buttons by name before the labels were added.
 Four boundary clicks must do nothing. Each of the other eight must request the adjacent page once.
@@ -472,7 +491,7 @@ Run these commands at the repository root. The second requires a full clone.
 
 ```sh
 python -m pytest -q tests/unit/test_historical_evidence.py
-python tests/unit/test_historical_evidence.py f9c768633231308036843e23390fcbf51d987065
+python tests/unit/test_historical_evidence.py 8faefaced1de6f722d62ff02c9a449f8106b36a4
 ```
 
 The [source check](../../tests/unit/test_historical_evidence.py) validates distinct revision and behavior pairs, source paths and selectors.

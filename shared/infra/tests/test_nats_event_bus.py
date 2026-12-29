@@ -208,8 +208,13 @@ class TestNATSEventBusPublish:
         }
 
     @pytest.mark.asyncio
-    async def test_publish_returns_false_on_error(self, connected_bus):
-        connected_bus._js.publish.side_effect = RuntimeError("synthetic JetStream failure")
+    @pytest.mark.parametrize("error_type", [ConnectionError, RuntimeError, TimeoutError])
+    @pytest.mark.parametrize(
+        "error_message",
+        ["synthetic JetStream failure", "synthetic JetStream failure\nwith detail"],
+    )
+    async def test_publish_returns_false_on_error(self, connected_bus, error_type, error_message):
+        connected_bus._js.publish.side_effect = error_type(error_message)
 
         event = Event(
             event_id="evt_fail",
@@ -225,7 +230,7 @@ class TestNATSEventBusPublish:
             "nats_event_publish_failed",
             event_id=event.event_id,
             event_type=event.event_type,
-            error_type="RuntimeError",
+            error_type=error_type.__name__,
         )
 
     @pytest.mark.asyncio
