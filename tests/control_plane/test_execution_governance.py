@@ -14,7 +14,7 @@ import signal
 import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, contextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 from functools import partial
 from itertools import product
@@ -1250,10 +1250,24 @@ async def test_postgres_budget_claim_uses_exact_decimal_sum(
         await _assert_exact_budget_claim(factory, monkeypatch, charges, limit, ceiling, held, allowed)
 
 
+_budget_window_cases = pytest.mark.parametrize(
+    "usage_timezones",
+    [
+        pytest.param((UTC, UTC), id="utc"),
+        pytest.param((timezone(timedelta(hours=-4)), UTC), id="boundary-minus-four"),
+        pytest.param((UTC, timezone(timedelta(hours=2))), id="preceding-plus-two"),
+    ],
+)
+
+
 async def _assert_budget_windows_and_denial_order(
-    factory: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    usage_timezones: tuple[timezone, timezone],
 ) -> None:
     now = datetime(2040, 5, 17, 12, 34, 56, tzinfo=UTC)
+    boundary_timezone, preceding_timezone = usage_timezones
 
     class FrozenDateTime(datetime):
         @classmethod
@@ -1292,7 +1306,11 @@ async def _assert_budget_windows_and_denial_order(
         ]
         for policy, (period, start) in zip(policies[-4:], windows, strict=True):
             policy.period = period
-            for cost, created_at in ((0.5, start), (2, start - timedelta(microseconds=1))):
+            preceding = start - timedelta(microseconds=1)
+            for cost, created_at in (
+                (0.5, start.astimezone(boundary_timezone)),
+                (2, preceding.astimezone(preceding_timezone)),
+            ):
                 await stores.budgets.record_budget_usage(
                     BudgetUsage(
                         company_id=company_id, budget_id=policy.budget_id, cost_usd=cost,
@@ -1382,20 +1400,25 @@ async def _assert_budget_windows_and_denial_order(
 
 
 @pytest.mark.asyncio
+@_budget_window_cases
 async def test_sqlite_budget_claim_checks_windows_and_denial_order(
     execution_session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    usage_timezones: tuple[timezone, timezone],
 ) -> None:
-    await _assert_budget_windows_and_denial_order(execution_session_factory, monkeypatch, tmp_path)
+    await _assert_budget_windows_and_denial_order(
+        execution_session_factory, monkeypatch, tmp_path, usage_timezones,
+    )
 
 
 @pytest.mark.asyncio
+@_budget_window_cases
 async def test_postgres_budget_claim_checks_windows_and_denial_order(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, usage_timezones: tuple[timezone, timezone],
 ) -> None:
     async with _postgres_schema_factory("test_budget_windows") as factory:
-        await _assert_budget_windows_and_denial_order(factory, monkeypatch, tmp_path)
+        await _assert_budget_windows_and_denial_order(factory, monkeypatch, tmp_path, usage_timezones)
 
 
 @pytest.mark.asyncio

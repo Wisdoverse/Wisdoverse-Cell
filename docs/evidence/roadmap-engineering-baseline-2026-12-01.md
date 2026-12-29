@@ -178,6 +178,36 @@ Removing the finite duration check broke 46 of the 729 histories.
 Skipping the findings copy or the source evidence copy broke 24 histories each.
 Persistence and broker delivery have separate tests.
 
+### Execution budget windows
+
+Changing the offset used to express a charge must preserve its instant and the execution decision.
+An execution counts charges from the UTC period start, including the boundary.
+It also counts every open call estimate and reserved execution amount, regardless of age.
+The new ceiling fits when the exact sum is at most the policy limit.
+The separate call guard uses all historical charges.
+
+SQLite discarded offsets when storing local time. At midnight UTC on May 17, 2040, the following records reversed the intended decisions.
+
+| Charge time | UTC position | Prior SQLite result |
+|---|---|---|
+| `2040-05-16T20:00:00-04:00` | At the cutoff | Excluded |
+| `2040-05-17T01:59:59.999999+02:00` | One microsecond before | Included |
+
+The [writer](../../shared/control_plane/budget_store.py) converts new offset-aware records to UTC without changing the caller's timestamp.
+Naive inputs keep their previous behavior. Stored SQLite rows cannot reveal an offset that was already discarded.
+
+The [admission cases](../../tests/control_plane/test_budget_windows.py) use May 17, May 1, April 1 and the Unix epoch as the four cutoffs.
+They cross both instants with three call states, two execution states and two charge orders.
+Each of the 96 cases uses the exact required limit and a limit lower by one millionth of a dollar.
+The expected amount uses rational arithmetic on the input decimals.
+
+Before the fix, SQLite admitted 48 over-budget cases and denied 48 cases within budget.
+PostgreSQL agreed with the model on all 192 decisions.
+After the fix, both databases agreed on every decision.
+The test reads the exact limit from the database, then lowers it in memory without saving the change.
+The [execution tests](../../tests/control_plane/test_execution_governance.py) also vary each offset separately across a batch of 513 policies.
+They check approval, denial order and dispatch. These tests cannot establish the amount a provider will bill.
+
 ## Historical change evidence
 
 `git log --no-merges --format=%s a6a653e | rg -i '\b(fix(es|ed)?|bug|regression|hotfix)\b' | wc -l` returns 23 of 355 non-merge commit subjects. This is only a title-keyword count. It includes test/tooling and dependency changes, misses behavior changes with other titles, and is not an exhaustive bug ledger.
@@ -385,12 +415,12 @@ These finite checks cover one chat turn and two-event publication histories. The
 
 ### Check the public inventory
 
-The [repair map](historical-fixes.tsv) records 223 behaviors across 143 revisions through #635 at `8c2fa961f9d9f9daa015acfcb574abe92812f23b`.
+The [repair map](historical-fixes.tsv) records 224 behaviors across 143 revisions through #635 at `8c2fa961f9d9f9daa015acfcb574abe92812f23b`.
 The pinned history contains 501 non-merge commits. Of those, 97 subjects start with `fix` or `bugfix` followed by `(`, `:` or `!`, ignoring case.
 Every matching commit has a row. The other 46 mapped revisions cover selected changes with different titles.
 
 Count each revision once if any row cites an enumeration, schedule or proof.
-By this measure 81 revisions have at least one such check and 62 have none.
+By this measure 82 revisions have at least one such check and 61 have none.
 This includes existing checks identified during review. A single check may cover only one behavior in a larger change.
 
 Each row names one source reference, the behavior it checks and a limit.
@@ -400,7 +430,7 @@ The map cannot establish how many defects went unreported or whether every impli
 | Evidence | Rows | Interpretation |
 |---|---:|---|
 | `example` | 109 | Selected inputs, including parameterized examples. |
-| `enumeration` | 56 | Finite combinations, generated histories or comparisons with an independent model. |
+| `enumeration` | 57 | Finite combinations, generated histories or comparisons with an independent model. |
 | `schedule` | 46 | Specified interleavings, interruptions or competing writes. |
 | `proof` | 4 | A named Lean theorem within the stated model. |
 | `static` | 7 | A configuration, lockfile, checker or fixture path. |
