@@ -389,15 +389,19 @@ describe("useControlPlaneWorkbench", () => {
     action, endpoint, initialStatus, error,
   }) => {
     const workItem = { ...workA, status: initialStatus } satisfies ControlPlaneWorkItem;
+    const receipt = { work_item: { ...workA, status: "blocked" }, run: runA } as const;
+    let listedWork: ControlPlaneWorkItem = workItem;
     const get = vi.mocked(apiClient.get);
     const defaultGet = get.getMockImplementation()!;
     get.mockImplementation((path, filters) => path === "/control-plane/work-items"
-      ? Promise.resolve({ work_items: [workItem, workB], total: 2 })
+      ? Promise.resolve({ work_items: [listedWork, workB], total: 2 })
       : defaultGet(path, filters));
-    const receipt = { work_item: workA, run: runA };
     const nextReceipt = { work_item: workA, run: { ...runA, run_id: "run_a_next" } };
     const post = vi.mocked(apiClient.post)
-      .mockRejectedValueOnce(error)
+      .mockImplementationOnce(async () => {
+        listedWork = receipt.work_item;
+        throw error;
+      })
       .mockResolvedValueOnce(receipt)
       .mockResolvedValueOnce(nextReceipt);
     const { result } = renderWorkbench();
@@ -410,6 +414,8 @@ describe("useControlPlaneWorkbench", () => {
       await expect(submit()).rejects.toBe(error);
     });
     const requestWithKey = { ...payload, idempotency_key: expect.any(String) };
+    expect(result.current.selectedWorkItem?.status).toBe("blocked");
+    expect(result.current.unconfirmedWorkRequest).toBe(endpoint);
     expect(post).toHaveBeenCalledExactlyOnceWith(path, requestWithKey);
     const [, originalBody] = post.mock.calls[0];
 
@@ -418,6 +424,7 @@ describe("useControlPlaneWorkbench", () => {
     });
     expect(post).toHaveBeenCalledTimes(2);
     expect(post).toHaveBeenNthCalledWith(2, path, originalBody);
+    expect(result.current.unconfirmedWorkRequest).toBeUndefined();
 
     await act(async () => {
       await expect(submit()).resolves.toEqual(nextReceipt);
@@ -425,6 +432,127 @@ describe("useControlPlaneWorkbench", () => {
     expect(post).toHaveBeenCalledTimes(3);
     expect(post).toHaveBeenNthCalledWith(3, path, requestWithKey);
     expect(post).not.toHaveBeenNthCalledWith(3, path, originalBody);
+  });
+
+  it.each([
+    new ApiClientError(502, "local_adapter_failed"),
+    new ApiClientError(409, "previous_attempt_failed"),
+    new ApiClientError(403, "execution_approval_required"),
+  ])("clears unconfirmed execution after $detail", async (error) => {
+    const { result } = renderWorkbench();
+    await waitFor(() => expect(result.current.selectedWorkItem).toEqual(workA));
+    const payload = { company_id: companyId, actor_id: "human:operator" };
+    const submit = () => result.current.runWorkItem(workA.work_item_id, payload);
+    const path = `/control-plane/work-items/${workA.work_item_id}/run`;
+    const post = vi.mocked(apiClient.post);
+    const lostReply = new TypeError("Failed to fetch");
+    if (error.detail !== "local_adapter_failed") {
+      post.mockRejectedValueOnce(lostReply);
+      await act(async () => { await expect(submit()).rejects.toBe(lostReply); });
+      expect(result.current.unconfirmedWorkRequest).toBe("run");
+    }
+
+    post.mockRejectedValueOnce(error);
+    await act(async () => { await expect(submit()).rejects.toBe(error); });
+    expect(result.current.unconfirmedWorkRequest).toBeUndefined();
+    const [, originalBody] = post.mock.calls[0];
+    if (error.detail !== "local_adapter_failed") {
+      expect(post).toHaveBeenNthCalledWith(2, path, originalBody);
+    }
+
+    post.mockResolvedValueOnce({ work_item: workA, run: runA });
+    await act(async () => { await submit(); });
+    expect(post).toHaveBeenLastCalledWith(path, { ...payload, idempotency_key: expect.any(String) });
+    expect(post).not.toHaveBeenLastCalledWith(path, originalBody);
+  });
+
+  it("keeps a bound request until another approval supplies a different key", async () => {
+    const { result } = renderWorkbench();
+    await waitFor(() => expect(result.current.selectedWorkItem).toEqual(workA));
+    const payload = { company_id: companyId, actor_id: "human:operator" };
+    const path = `/control-plane/work-items/${workA.work_item_id}/run`;
+    const receipt = { work_item: workA, run: runA };
+    const lostReply = new TypeError("Failed to fetch");
+    const post = vi.mocked(apiClient.post)
+      .mockResolvedValueOnce({ ...receipt, run: {} })
+      .mockResolvedValueOnce(receipt)
+      .mockRejectedValueOnce(lostReply)
+      .mockResolvedValue(receipt);
+
+    await act(async () => {
+      await expect(result.current.runWorkItem(workA.work_item_id, payload, "approved-key")).rejects.toMatchObject({
+        status: 200, detail: "Invalid work execution response",
+      });
+    });
+    expect(result.current.unconfirmedWorkRequest).toBe("run");
+
+    const callerPayload = { ...payload, idempotency_key: "caller-owned-key", input: { note: "Explicit input" } };
+    await act(async () => { await result.current.runWorkItem(workA.work_item_id, callerPayload); });
+    expect(post).toHaveBeenNthCalledWith(2, path, callerPayload);
+    expect(result.current.unconfirmedWorkRequest).toBe("run");
+
+    await act(async () => {
+      await expect(result.current.runWorkItem(workA.work_item_id, payload)).rejects.toBe(lostReply);
+    });
+    expect(post).toHaveBeenNthCalledWith(3, path, { ...payload, idempotency_key: "approved-key" });
+    expect(result.current.unconfirmedWorkRequest).toBe("run");
+
+    await act(async () => { await result.current.runWorkItem(workA.work_item_id, payload, "new-approved-key"); });
+    expect(post).toHaveBeenNthCalledWith(4, path, { ...payload, idempotency_key: "new-approved-key" });
+    expect(result.current.unconfirmedWorkRequest).toBeUndefined();
+  });
+
+  it("keeps a late reply scoped to the original assignment", async () => {
+    const get = vi.mocked(apiClient.get);
+    const defaultGet = get.getMockImplementation()!;
+    let listedWork = workA;
+    get.mockImplementation((path, filters) => path === "/control-plane/work-items"
+      ? Promise.resolve({ work_items: [listedWork, workB], total: 2 })
+      : defaultGet(path, filters));
+    const post = vi.mocked(apiClient.post);
+    const pending = Promise.withResolvers<never>();
+    post.mockReturnValueOnce(pending.promise);
+    const { result } = renderWorkbench();
+    await waitFor(() => expect(result.current.selectedWorkItem).toEqual(workA));
+    const payload = { company_id: companyId, actor_id: "human:operator" };
+    const path = `/control-plane/work-items/${workA.work_item_id}/run`;
+    const submit = (approvedKey: string) => result.current.runWorkItem(workA.work_item_id, payload, approvedKey);
+    let oldRequest!: Promise<unknown>;
+    act(() => {
+      const completion = submit("old-assignment-key");
+      expect(submit("old-assignment-key")).toBe(completion);
+      oldRequest = completion.catch((error) => error);
+    });
+
+    const newAssignment = { ...workA, owner_user_id: "new-owner" };
+    listedWork = newAssignment;
+    act(() => result.current.refresh());
+    await waitFor(() => expect(result.current.selectedWorkItem).toEqual(listedWork));
+    const timeout = new ApiClientError(408, "Request timeout");
+    post.mockRejectedValueOnce(timeout);
+    await act(async () => { await expect(submit("new-assignment-key")).rejects.toBe(timeout); });
+    expect(post).toHaveBeenNthCalledWith(2, path, { ...payload, idempotency_key: "new-assignment-key" });
+
+    await act(async () => {
+      pending.reject(new TypeError("Old assignment reply was lost"));
+      await oldRequest;
+    });
+    expect(result.current.unconfirmedWorkRequest).toBe("run");
+    expect(result.current.workItemError).toBe(timeout.detail);
+    post.mockRejectedValueOnce(timeout);
+    await act(async () => {
+      await expect(result.current.runWorkItem(workA.work_item_id, payload)).rejects.toBe(timeout);
+    });
+    expect(post).toHaveBeenNthCalledWith(3, path, { ...payload, idempotency_key: "new-assignment-key" });
+
+    listedWork = workA;
+    act(() => result.current.refresh());
+    await waitFor(() => expect(result.current.selectedWorkItem).toEqual(workA));
+    expect(result.current.unconfirmedWorkRequest).toBeUndefined();
+    listedWork = newAssignment;
+    act(() => result.current.refresh());
+    await waitFor(() => expect(result.current.selectedWorkItem).toEqual(newAssignment));
+    expect(result.current.unconfirmedWorkRequest).toBeUndefined();
   });
 
   it("keeps a dependency denial without refreshing approvals", async () => {

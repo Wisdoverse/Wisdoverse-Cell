@@ -889,6 +889,8 @@
     "run": "Run",
     "runWork": "Run work",
     "retryWork": "Retry failed run",
+    "recoverWorkRequest": "Resend original request",
+    "recoverWorkRequestNotice": "The result is unknown. If the original request never arrived, resending it may start an execution.",
     "blockWork": "Block work",
     "closeWork": "Close accepted work",
     "acceptanceChanged": "The acceptance changed. Review the artifact again before closing this work.",

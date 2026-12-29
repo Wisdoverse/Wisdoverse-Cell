@@ -889,6 +889,8 @@
     "run": "実行",
     "runWork": "作業を実行",
     "retryWork": "失敗した実行を再試行",
+    "recoverWorkRequest": "元のリクエストを再送",
+    "recoverWorkRequestNotice": "結果は確認できていません。元のリクエストがサービスに届いていない場合、再送によって実行が開始されることがあります。",
     "blockWork": "作業をブロック",
     "closeWork": "承認済み作業を完了",
     "acceptanceChanged": "受け入れ内容が変更されました。作業を完了する前に、成果物をもう一度確認してください。",

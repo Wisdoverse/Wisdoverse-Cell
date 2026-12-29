@@ -222,6 +222,7 @@ function buildWorkbenchState(): ControlPlaneWorkbenchState {
     updateWorkItemStatus: vi.fn().mockResolvedValue(undefined),
     runWorkItem: vi.fn().mockResolvedValue(undefined),
     retryWorkItem: vi.fn().mockResolvedValue(undefined),
+    unconfirmedWorkRequest: undefined,
     reassignWorkItem: vi.fn().mockResolvedValue(undefined),
     blockWorkItem: vi.fn().mockResolvedValue(undefined),
     reviewedAcceptance: undefined,
@@ -751,6 +752,97 @@ describe("ControlPlaneWorkbenchPage", () => {
     expect(state.retryWorkItem).toHaveBeenCalledWith("work_alpha", { company_id: "company_1", actor_id: "human:operator" });
   });
 
+  it.each([
+    ["run", "blocked"],
+    ["run", "failed"],
+    ["run", "ready"],
+    ["retry", "failed"],
+    ["retry", "blocked"],
+  ] as const)("resends an unconfirmed %s only on request when work is %s", async (action, status) => {
+    const user = userEvent.setup();
+    const state = buildWorkbenchState();
+    state.selectedWorkItem!.status = status;
+    state.unconfirmedWorkRequest = action;
+    useControlPlaneWorkbenchMock.mockReturnValue(state);
+    const { rerender } = render(<ControlPlaneWorkbenchPage />, englishMessages);
+    const recovery = screen.getByRole("button", { name: "Resend original request" });
+
+    expect(recovery).toHaveAccessibleDescription(
+      "The result is unknown. If the original request never arrived, resending it may start an execution.",
+    );
+    expect(screen.queryByRole("button", { name: "Run work" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry failed run" })).not.toBeInTheDocument();
+    expect(state.runWorkItem).not.toHaveBeenCalled();
+    expect(state.retryWorkItem).not.toHaveBeenCalled();
+
+    state.workItemAction = "work_alpha";
+    rerender(<ControlPlaneWorkbenchPage />);
+    expect(recovery).toBeDisabled();
+    state.workItemAction = undefined;
+    rerender(<ControlPlaneWorkbenchPage />);
+    await user.click(recovery);
+
+    const payload = { company_id: "company_1", actor_id: "human:operator" };
+    if (action === "run") {
+      expect(state.runWorkItem).toHaveBeenCalledExactlyOnceWith("work_alpha", payload, undefined);
+      expect(state.retryWorkItem).not.toHaveBeenCalled();
+    } else {
+      expect(state.retryWorkItem).toHaveBeenCalledExactlyOnceWith("work_alpha", payload);
+      expect(state.runWorkItem).not.toHaveBeenCalled();
+    }
+  });
+
+  it("keeps recovery hidden while work awaits approval for its current owners", () => {
+    const state = buildWorkbenchState();
+    state.unconfirmedWorkRequest = "run";
+    Object.assign(state.selectedWorkItem!, { status: "awaiting_approval", owner_user_id: "current-user" });
+    Object.assign(state.approvals[0], {
+      status: "approved",
+      metadata: {
+        execution_key: "previous-execution-key",
+        execution_work_owner: { owner_agent_id: "dev-agent", owner_user_id: "previous-user" },
+      },
+    });
+    useControlPlaneWorkbenchMock.mockReturnValue(state);
+    render(<ControlPlaneWorkbenchPage />);
+
+    expect(screen.getByText("approvalRequiredState")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "recoverWorkRequest" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "runWork" })).not.toBeInTheDocument();
+    expect(state.runWorkItem).not.toHaveBeenCalled();
+  });
+
+  it("resends an awaiting-approval request only after the current owners' intent is approved", async () => {
+    const user = userEvent.setup();
+    const state = buildWorkbenchState();
+    state.unconfirmedWorkRequest = "run";
+    state.selectedWorkItem!.status = "awaiting_approval";
+    state.approvals[0].metadata = { execution_key: "original-approved-key" };
+    useControlPlaneWorkbenchMock.mockReturnValue(state);
+    const { rerender } = render(<ControlPlaneWorkbenchPage />);
+
+    expect(screen.queryByRole("button", { name: "recoverWorkRequest" })).not.toBeInTheDocument();
+    state.approvals[0].status = "approved";
+    rerender(<ControlPlaneWorkbenchPage />);
+    expect(screen.queryByRole("button", { name: "runWork" })).not.toBeInTheDocument();
+    expect(state.runWorkItem).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "recoverWorkRequest" }));
+    expect(state.runWorkItem).toHaveBeenCalledExactlyOnceWith("work_alpha", {
+      company_id: "company_1", actor_id: "human:operator",
+    }, "original-approved-key");
+  });
+
+  it.each(["completed", "cancelled"] as const)("hides recovery for %s work", (status) => {
+    const state = buildWorkbenchState();
+    state.selectedWorkItem!.status = status;
+    state.unconfirmedWorkRequest = "run";
+    useControlPlaneWorkbenchMock.mockReturnValue(state);
+    render(<ControlPlaneWorkbenchPage />);
+
+    expect(screen.queryByRole("button", { name: "recoverWorkRequest" })).not.toBeInTheDocument();
+    expect(state.runWorkItem).not.toHaveBeenCalled();
+  });
+
   it("shows a translated message when ownership changes during execution", () => {
     const state = buildWorkbenchState();
     state.workItemError = "work_item_owner_changed";
@@ -1176,11 +1268,13 @@ describe("ControlPlaneWorkbenchPage", () => {
     Object.assign(state.selectedWorkItem!, {
       status: "failed", owner_agent_id: "requirement-manager", owner_user_id: "previous-user",
     });
+    state.unconfirmedWorkRequest = "run";
     const submit = vi.mocked(state.runWorkItem).mockRejectedValue(new Error("intake failed"));
     useControlPlaneWorkbenchMock.mockReturnValue(state);
     const { rerender } = render(<ControlPlaneWorkbenchPage />);
     const source = "Add an operator export";
 
+    expect(screen.queryByRole("button", { name: "recoverWorkRequest" })).not.toBeInTheDocument();
     await user.type(screen.getByLabelText("sourceText"), source);
     await user.click(screen.getByRole("button", { name: "runIntake" }));
     await screen.findByText("intakeFailed");
