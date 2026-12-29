@@ -110,6 +110,8 @@ async def test_sync_op_to_feishu_lock_held(engine, db_session):
     [
         ("row", 502, "failed", "failed", [], EventTypes.SYNC_FAILED),
         ("partial", 200, "partial_failure", "partial_failure", [1, 3], EventTypes.SYNC_COMPLETED),
+        ("group", 502, "failed", "failed", [], EventTypes.SYNC_FAILED),
+        ("mixed", 200, "partial_failure", "partial_failure", [1, 3], EventTypes.SYNC_COMPLETED),
         ("empty", 200, "success", "completed", [], EventTypes.SYNC_COMPLETED),
     ],
 )
@@ -147,6 +149,14 @@ async def test_openproject_sync_reports_committed_outcome(
     elif case == "partial":
         mock_op_client.get_all_work_packages.return_value = work_packages
         mock_bitable.create_record.side_effect = ["rec_1", "r" * 65, "rec_3"]
+    elif case in {"group", "mixed"}:
+        work_packages[0]["_links"]["assignee"] = {"href": "/api/v3/users/42"}
+        work_packages[1]["_links"]["assignee"] = {"href": "/api/v3/groups/42"}
+        work_packages[2]["_links"]["assignee"] = {"href": None}
+        mock_op_client.get_all_work_packages.return_value = (
+            work_packages if case == "mixed" else [work_packages[1]]
+        )
+        mock_bitable.create_record.side_effect = ["rec_1", "rec_2", "rec_3"]
 
     app = FastAPI()
     app.include_router(router)
@@ -210,6 +220,13 @@ async def test_openproject_sync_reports_committed_outcome(
         diagnostic = "openproject_projection_reconciliation_required: wp_id=2"
         assert response.json()["errors"] == [diagnostic]
         assert diagnostic in log.error_message
+    elif case in {"group", "mixed"}:
+        assert response.json()["errors"] == ["openproject_projection_failed: wp_id=2"]
+        assert mock_bitable.create_record.await_count == len(mapped_ids)
+        assert sorted(
+            (event.payload["wp_id"], event.payload["assignee_id"]) for event in events
+            if event.event_type == EventTypes.SYNC_TASK_NEEDS_DECOMPOSE
+        ) == ([(1, 42), (3, None)] if case == "mixed" else [])
     assert "private-provider-body" not in response.text
     assert "private-provider-body" not in str(log.error_message)
     assert "private-provider-body" not in str(terminal.payload)
