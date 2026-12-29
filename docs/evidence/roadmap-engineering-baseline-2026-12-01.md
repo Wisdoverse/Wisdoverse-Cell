@@ -135,6 +135,12 @@ All four cases now reload one company and exactly the committed work and audit r
 Higher isolation can still require a transaction retry.
 SQLite checks cover caller rollback, an unrelated unique constraint and a padded identifier that collides with an existing key.
 
+The seven SQLAlchemy stores also share the company setup and audit methods.
+This removes another 91 implementation lines across eight files.
+The [adapter tests](../../tests/control_plane/test_company_store.py) check each store in the caller's transaction.
+They verify that a repeated default preserves the first company and a repeated audit preserves the first event.
+Rollback removes both. Only the company store exposes company listing and updates.
+
 ## Invariant seed and current evidence
 
 The table identifies five invariants with existing regression cases. Each row describes the inputs those cases cover.

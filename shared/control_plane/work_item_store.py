@@ -9,34 +9,26 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.core.identifiers import CompanyId, GoalId, WorkItemId
 
-from .company_store import SqlAlchemyControlPlaneCompanyStore
+from .company_store import SqlAlchemyControlPlaneCompanySetupStore
 from .domain.execution_policy import ExecutionDenied
 from .domain.work_item import WorkItem as WorkItemAggregate
 from .domain_records import work_item_record
 from .execution_models import ExecutionLeaseTable
 from .goal_store import SqlAlchemyControlPlaneGoalStore
-from .models import AuditEvent, CompanyContext, Goal, WorkItem, WorkItemStatus
+from .models import Goal, WorkItem, WorkItemStatus
 from .store_utils import model_values, now_utc
 from .tables import CompanyContextTable, WorkItemTable
 from .work_item_ports import ControlPlaneWorkItemStore
 
 
-class SqlAlchemyControlPlaneWorkItemStore(ControlPlaneWorkItemStore):
+class SqlAlchemyControlPlaneWorkItemStore(
+    SqlAlchemyControlPlaneCompanySetupStore, ControlPlaneWorkItemStore
+):
     """Session-scoped control-plane work-item store."""
 
     def __init__(self, session: AsyncSession):
-        self._session = session
-        self._companies = SqlAlchemyControlPlaneCompanyStore(session)
+        super().__init__(session)
         self._goals = SqlAlchemyControlPlaneGoalStore(session)
-
-    async def insert_default_company_if_absent(self, company: CompanyContext) -> None:
-        await self._companies.insert_default_company_if_absent(company)
-
-    async def create_company(self, company: CompanyContext) -> CompanyContext:
-        return await self._companies.create_company(company)
-
-    async def get_company(self, company_id: CompanyId) -> CompanyContext | None:
-        return await self._companies.get_company(company_id)
 
     async def get_goal(self, goal_id: GoalId) -> Goal | None:
         return await self._goals.get_goal(goal_id)
@@ -206,6 +198,3 @@ class SqlAlchemyControlPlaneWorkItemStore(ControlPlaneWorkItemStore):
         row.updated_at = now_utc()
         await self._session.flush()
         return work_item_record(row)
-
-    async def append_audit_event(self, event: AuditEvent) -> AuditEvent:
-        return await self._companies.append_audit_event(event)

@@ -6,38 +6,24 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import or_, select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.core.identifiers import AgentRoleId, CompanyId
 
 from .agent_registry_ports import AgentRoleChangedError, ControlPlaneAgentRegistryStore
 from .approval_store import SqlAlchemyControlPlaneApprovalStore
-from .audit_event_store import SqlAlchemyControlPlaneAuditEventStore
-from .company_store import SqlAlchemyControlPlaneCompanyStore
+from .company_store import SqlAlchemyControlPlaneCompanySetupStore
 from .domain.agent_role import validate_agent_role_contract_update
 from .domain.execution_policy import intent_hash
 from .domain_records import agent_role_record
-from .models import AgentRole, ApprovalStatus, AuditEvent, CompanyContext
+from .models import AgentRole, ApprovalStatus
 from .store_utils import model_values, now_utc, to_db_value
 from .tables import AgentRoleTable
 
 
-class SqlAlchemyControlPlaneAgentRegistryStore(ControlPlaneAgentRegistryStore):
+class SqlAlchemyControlPlaneAgentRegistryStore(
+    SqlAlchemyControlPlaneCompanySetupStore, ControlPlaneAgentRegistryStore
+):
     """Session-scoped control-plane agent registry store."""
-
-    def __init__(self, session: AsyncSession):
-        self._session = session
-        self._companies = SqlAlchemyControlPlaneCompanyStore(session)
-        self._audits = SqlAlchemyControlPlaneAuditEventStore(session)
-
-    async def insert_default_company_if_absent(self, company: CompanyContext) -> None:
-        await self._companies.insert_default_company_if_absent(company)
-
-    async def create_company(self, company: CompanyContext) -> CompanyContext:
-        return await self._companies.create_company(company)
-
-    async def get_company(self, company_id: CompanyId) -> CompanyContext | None:
-        return await self._companies.get_company(company_id)
 
     async def create_agent_role(self, role: AgentRole) -> AgentRole:
         row = AgentRoleTable(**model_values(role))
@@ -170,6 +156,3 @@ class SqlAlchemyControlPlaneAgentRegistryStore(ControlPlaneAgentRegistryStore):
             values={"status": status},
             expected_updated_at=expected_updated_at,
         )
-
-    async def append_audit_event(self, event: AuditEvent) -> AuditEvent:
-        return await self._audits.append_audit_event(event)

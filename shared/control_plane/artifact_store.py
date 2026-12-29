@@ -8,33 +8,25 @@ from shared.core.identifiers import AgentRunId, ArtifactId, CompanyId, GoalId, W
 
 from .agent_run_store import SqlAlchemyControlPlaneAgentRunStore
 from .artifact_ports import ControlPlaneArtifactStore
-from .company_store import SqlAlchemyControlPlaneCompanyStore
+from .company_store import SqlAlchemyControlPlaneCompanySetupStore
 from .domain_records import artifact_record
 from .goal_store import SqlAlchemyControlPlaneGoalStore
-from .models import AgentRun, Artifact, AuditEvent, CompanyContext, Goal, WorkItem
+from .models import AgentRun, Artifact, Goal, WorkItem
 from .store_utils import model_values
 from .tables import ArtifactTable
 from .work_item_store import SqlAlchemyControlPlaneWorkItemStore
 
 
-class SqlAlchemyControlPlaneArtifactStore(ControlPlaneArtifactStore):
+class SqlAlchemyControlPlaneArtifactStore(
+    SqlAlchemyControlPlaneCompanySetupStore, ControlPlaneArtifactStore
+):
     """Session-scoped control-plane artifact store."""
 
     def __init__(self, session: AsyncSession):
-        self._session = session
-        self._companies = SqlAlchemyControlPlaneCompanyStore(session)
+        super().__init__(session)
         self._runs = SqlAlchemyControlPlaneAgentRunStore(session)
         self._goals = SqlAlchemyControlPlaneGoalStore(session)
         self._work_items = SqlAlchemyControlPlaneWorkItemStore(session)
-
-    async def insert_default_company_if_absent(self, company: CompanyContext) -> None:
-        await self._companies.insert_default_company_if_absent(company)
-
-    async def create_company(self, company: CompanyContext) -> CompanyContext:
-        return await self._companies.create_company(company)
-
-    async def get_company(self, company_id: CompanyId) -> CompanyContext | None:
-        return await self._companies.get_company(company_id)
 
     async def get_agent_run(self, run_id: AgentRunId) -> AgentRun | None:
         return await self._runs.get_agent_run(run_id)
@@ -87,6 +79,3 @@ class SqlAlchemyControlPlaneArtifactStore(ControlPlaneArtifactStore):
             query.order_by(ArtifactTable.created_at.desc()).limit(limit)
         )
         return [artifact_record(row) for row in result.scalars().all()]
-
-    async def append_audit_event(self, event: AuditEvent) -> AuditEvent:
-        return await self._companies.append_audit_event(event)

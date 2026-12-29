@@ -18,8 +18,8 @@ from .store_utils import model_values, now_utc, to_db_value
 from .tables import CompanyContextTable
 
 
-class SqlAlchemyControlPlaneCompanyStore(ControlPlaneCompanyStore):
-    """Session-scoped control-plane company store."""
+class SqlAlchemyControlPlaneCompanySetupStore:
+    """Session-scoped persistence for company setup and audit events."""
 
     def __init__(self, session: AsyncSession):
         self._session = session
@@ -64,6 +64,15 @@ class SqlAlchemyControlPlaneCompanyStore(ControlPlaneCompanyStore):
         )
         return result.scalar_one_or_none()
 
+    async def append_audit_event(self, event: AuditEvent) -> AuditEvent:
+        return await self._audits.append_audit_event(event)
+
+
+class SqlAlchemyControlPlaneCompanyStore(
+    SqlAlchemyControlPlaneCompanySetupStore, ControlPlaneCompanyStore
+):
+    """Session-scoped control-plane company store."""
+
     async def list_companies(
         self,
         *,
@@ -105,6 +114,3 @@ class SqlAlchemyControlPlaneCompanyStore(ControlPlaneCompanyStore):
         row.updated_at = now_utc()
         await self._session.flush()
         return company_record(row)
-
-    async def append_audit_event(self, event: AuditEvent) -> AuditEvent:
-        return await self._audits.append_audit_event(event)

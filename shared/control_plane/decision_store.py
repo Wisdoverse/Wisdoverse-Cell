@@ -7,34 +7,26 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from shared.core.identifiers import AgentRunId, CompanyId, DecisionId, GoalId, WorkItemId
 
 from .agent_run_store import SqlAlchemyControlPlaneAgentRunStore
-from .company_store import SqlAlchemyControlPlaneCompanyStore
+from .company_store import SqlAlchemyControlPlaneCompanySetupStore
 from .decision_ports import ControlPlaneDecisionStore
 from .domain_records import decision_record
 from .goal_store import SqlAlchemyControlPlaneGoalStore
-from .models import AgentRun, AuditEvent, CompanyContext, Decision, Goal, WorkItem
+from .models import AgentRun, Decision, Goal, WorkItem
 from .store_utils import model_values, now_utc
 from .tables import DecisionTable
 from .work_item_store import SqlAlchemyControlPlaneWorkItemStore
 
 
-class SqlAlchemyControlPlaneDecisionStore(ControlPlaneDecisionStore):
+class SqlAlchemyControlPlaneDecisionStore(
+    SqlAlchemyControlPlaneCompanySetupStore, ControlPlaneDecisionStore
+):
     """Session-scoped control-plane decision store."""
 
     def __init__(self, session: AsyncSession):
-        self._session = session
-        self._companies = SqlAlchemyControlPlaneCompanyStore(session)
+        super().__init__(session)
         self._runs = SqlAlchemyControlPlaneAgentRunStore(session)
         self._goals = SqlAlchemyControlPlaneGoalStore(session)
         self._work_items = SqlAlchemyControlPlaneWorkItemStore(session)
-
-    async def insert_default_company_if_absent(self, company: CompanyContext) -> None:
-        await self._companies.insert_default_company_if_absent(company)
-
-    async def create_company(self, company: CompanyContext) -> CompanyContext:
-        return await self._companies.create_company(company)
-
-    async def get_company(self, company_id: CompanyId) -> CompanyContext | None:
-        return await self._companies.get_company(company_id)
 
     async def get_agent_run(self, run_id: AgentRunId) -> AgentRun | None:
         return await self._runs.get_agent_run(run_id)
@@ -107,6 +99,3 @@ class SqlAlchemyControlPlaneDecisionStore(ControlPlaneDecisionStore):
         row.updated_at = now_utc()
         await self._session.flush()
         return decision_record(row)
-
-    async def append_audit_event(self, event: AuditEvent) -> AuditEvent:
-        return await self._companies.append_audit_event(event)
