@@ -109,7 +109,8 @@ The count measures source size only.
 
 Seven Control Plane use cases share one default name, mission and lookup rule.
 Their stores already provide the same two operations.
-The change removes 105 implementation lines across 16 files.
+Sharing the lookup removed 105 implementation lines across 16 files.
+With the first-use conflict handling below, the net reduction is 68 lines across 24 files.
 Explicit company creation, template import, role bootstrap and budget locking keep their own rules.
 
 A PostgreSQL check created a default through the goal store and rolled back the transaction.
