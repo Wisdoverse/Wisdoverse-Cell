@@ -41,7 +41,6 @@ from shared.control_plane.tables import (
     control_plane_metadata,
 )
 from shared.core.identifiers import AgentRunId, BudgetPolicyId, CompanyId
-from shared.infra.event_publisher import EventBusEventPublisher
 from shared.infra.llm_gateway import LLMGateway
 from shared.infra.tool_registry import ToolContext, ToolRegistry, ToolResult, build_tool
 from shared.schemas.event import Event, EventTypes
@@ -147,6 +146,8 @@ async def _wait_for_blocked_admission(
 async def test_postgres_paid_dispatch_commits_hold_before_mixed_competitor(
     postgres_sessions, monkeypatch: pytest.MonkeyPatch, first_call: str, competing_call: str
 ) -> None:
+    from shared.infra.event_bus import event_bus
+
     monkeypatch.setattr(control_plane_db_manager, "async_session", postgres_sessions)
     monkeypatch.setattr(control_plane_db_manager, "session", postgres_sessions.begin)
     monkeypatch.setattr(settings, "control_plane_llm_budget_enforced", True)
@@ -198,14 +199,14 @@ async def test_postgres_paid_dispatch_commits_hold_before_mixed_competitor(
 
     published = []
 
-    async def record_publish(_publisher: EventBusEventPublisher, event: Event) -> bool:
+    async def record_publish(event: Event) -> bool:
         async with postgres_sessions() as reader:
             stores = ControlPlaneStores(reader)
             committed = await stores.budgets.list_budget_usage(company_id=COMPANY)
         published.append((event, [usage.usage_id for usage in committed]))
         return True
 
-    monkeypatch.setattr(EventBusEventPublisher, "publish", record_publish)
+    monkeypatch.setattr(event_bus, "publish", record_publish)
     scope = dict(
         company_id=COMPANY, run_id=run.run_id, budget_scope="company", budget_period=PERIOD.value
     )
