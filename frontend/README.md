@@ -141,6 +141,11 @@ Their peer declarations do not yet include ESLint 10.
 Remove the adapter and overrides after all three plugins declare ESLint 10 in their peer dependencies.
 Run the full frontend checks after each change.
 
+After `npm ci`, run `npm test -- src/test/dependency-overrides.test.ts src/test/sentry-sourcemaps.test.ts` to check package overrides.
+The tests compare both root dependency lists and check each scoped override against the locked parent's dependencies or peers.
+The Sentry test follows Next.js to its installed plugin and checks the glob version and matching files.
+When updating Sentry, check this path even if the old plugin still appears at the lockfile root.
+
 Use the narrowest useful check while iterating, then run the broader gates before
 handing off frontend changes.
 

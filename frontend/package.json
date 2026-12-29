@@ -74,9 +74,6 @@
     "eslint-plugin-jsx-a11y": {
       "eslint": "$eslint"
     },
-    "@opentelemetry/otlp-transformer": {
-      "protobufjs": "8.0.2"
-    },
     "picomatch": "^4.0.4",
     "postcss": "^8.5.28",
     "rollup": "^4.59.0",
