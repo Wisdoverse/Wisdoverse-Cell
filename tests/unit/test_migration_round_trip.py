@@ -26,12 +26,16 @@ def test_migration_target_decodes_credentials_and_pins_the_port(monkeypatch):
     "", "postgresql://op@db/receipts_test", "postgresql+asyncpg://host/db_test",
     "postgresql+asyncpg://op:bad%00pw@db/receipts_test",
     "postgresql+asyncpg://%ff@db/receipts_test",
-    *[f"postgresql+asyncpg://op:private@{part}" for part in (
-        "db/prod", "db/test", "db/receipts_test?", "db/receipts_test?host=other",
-        "db/receipts_test#other", "host/other@db/receipts_test", "db,other/receipts_test",
-        "db:0/receipts_test", "db:65536/receipts_test", "db/" + "a" * 59 + "_test",
-        "[invalid]/receipts_test", "[::1:2:3:4:5:6:7:8]/receipts_test",
-    )],
+    *[
+        f"postgresql+asyncpg://{credentials}@{part}"
+        for credentials in ("op", "op:private")
+        for part in (
+            "db/prod", "db/test", "db/receipts_test?", "db/receipts_test?host=other",
+            "db/receipts_test#other", "host/other@db/receipts_test", "db,other/receipts_test",
+            "db:0/receipts_test", "db:65536/receipts_test", "db/" + "a" * 59 + "_test",
+            "[invalid]/receipts_test", "[::1:2:3:4:5:6:7:8]/receipts_test",
+        )
+    ],
 ])
 async def test_migration_rejects_ambiguous_targets_before_connecting(target, monkeypatch, capsys):
     monkeypatch.setenv("TEST_DATABASE_URL", target)
@@ -40,7 +44,9 @@ async def test_migration_rejects_ambiguous_targets_before_connecting(target, mon
     assert await runner.main() == 1
     create.assert_not_called()
     out, err = capsys.readouterr()
-    assert "private" not in out + err
+    output = out + err
+    assert not target or target not in output
+    assert "private" not in output
 
 
 def test_alembic_refuses_to_commit_a_callers_open_transaction(monkeypatch):
