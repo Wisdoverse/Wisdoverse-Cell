@@ -51,14 +51,17 @@ image also delivered two approved reports within the local pilot thresholds.
 The December [recurring-work evidence](../evidence/roadmap-engineering-baseline-2026-12-01.md#governed-recurring-work)
 records the measured scheduler scope and remaining pilot gates.
 
-The [frontend source count](../evidence/roadmap-engineering-baseline-2026-12-01.md#private-frontend-components)
-records 959 fewer implementation lines after removing unused private components.
-The overall reduction target remains open.
+Removing [unused private components](../evidence/roadmap-engineering-baseline-2026-12-01.md#private-frontend-components) saved 959 lines.
+Retiring the unserved dashboard saved 1,138 more.
+At #684 the [implementation count](../evidence/roadmap-engineering-baseline-2026-12-01.md#workflow-latency-and-source-size)
+was 159,643 lines, still 85,312 above the half-size target.
 
-The [command comparison](../evidence/control-plane-command-connections.md#comparing-saved-command-reports)
-checks matched batches and reports verified outcomes, timings and costs across all attempts.
-The latest sequential comparison reached 1.30× at the median and 1.15× at p95.
-The four-worker trial completed more work but had a higher p95. The 100× end-to-end target remains open.
+The [matched command comparison](../evidence/control-plane-command-connections.md#matched-product-comparison-on-2026-12-28)
+uses the same calibrated driver on both product revisions.
+Serial median acceptance fell from 220.7 to 209.2 ms. The p95 rose from 294.3 to 303.3 ms.
+With four clients, verified outcomes rose from 19 to 64 in 64 attempts per revision.
+The [transport calibration](../evidence/control-plane-command-connections.md#loopback-calibration-on-2026-12-28) is a separate measurement.
+The 100× end-to-end target remains open.
 
 The synthetic report operator can recover from a failed run, reassign and
 retry, reject evidence, reload and close only after acceptance. The v1
