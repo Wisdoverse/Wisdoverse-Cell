@@ -864,10 +864,18 @@ The matched serial median improved by a factor of 1.055. The p95 ratio was 0.971
 At four clients, 19 of 64 baseline attempts and all 64 candidate attempts passed verification.
 The [driver calibration](control-plane-command-connections.md#loopback-calibration-on-2026-12-28) reports transport effects separately.
 
-At #671 (`af3c2bd61101a771ee28e250116d954e69ae5cb6`), the same filter counted 159,841 implementation lines in 1,371 files.
-That is 11,179 above the starting point and 85,510 above the target of 74,331.
-All tracked text totaled 398,417 lines across 2,339 files.
-These size counts use a later revision than the matched command comparison.
+The [same filter](#source-size) counts fixtures with tests.
+The last two revisions postdate the command comparison.
+
+| Revision | Implementation | Tests | Documentation | Locks | Generated | Other | All text |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `c4f625a5` | 157,624 | 151,774 | 42,611 | 18,983 | 337 | 17,207 | 388,536 |
+| `af3c2bd6` | 159,841 | 158,326 | 43,554 | 18,983 | 337 | 17,376 | 398,417 |
+| `73728f24` | 159,643 | 158,900 | 43,872 | 18,983 | 337 | 17,379 | 399,114 |
+
+At #684, the 1,368 implementation files contained 159,643 lines.
+That leaves 85,312 lines to remove to reach 74,331.
+The 607 test lines removed in #684 do not count toward that target.
 
 The fixture requires a newly launched process to supply its report before
 acceptance. On this shared host, 64 warm CPython 3.12.12 subprocess launches

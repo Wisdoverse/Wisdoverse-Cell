@@ -53,8 +53,8 @@ records the measured scheduler scope and remaining pilot gates.
 
 Removing [unused private components](../evidence/roadmap-engineering-baseline-2026-12-01.md#private-frontend-components) saved 959 lines.
 Retiring the unserved dashboard saved 1,138 more.
-At #671 the [implementation count](../evidence/roadmap-engineering-baseline-2026-12-01.md#workflow-latency-and-source-size)
-was 159,841 lines, still 85,510 above the half-size target.
+At #684 the [implementation count](../evidence/roadmap-engineering-baseline-2026-12-01.md#workflow-latency-and-source-size)
+was 159,643 lines, still 85,312 above the half-size target.
 
 The [matched command comparison](../evidence/control-plane-command-connections.md#matched-product-comparison-on-2026-12-28)
 uses the same calibrated driver on both product revisions.
