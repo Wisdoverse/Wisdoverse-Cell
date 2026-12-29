@@ -27,6 +27,8 @@ from shared.schemas.error import ErrorResponse
 from shared.schemas.event import Event
 from shared.utils.logger import redact_log_event
 
+INTERNAL_ERROR_MESSAGE = "Internal service error. Please try again later."
+
 RUNTIME_APP_MODULES = [
     "agents.qa_agent.app.main",
     "agents.pjm_agent.app.main",
@@ -132,15 +134,47 @@ async def test_create_agent_app_exposes_runtime_prometheus_metrics() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("method", "route", "status", "code", "label"),
+    ("method", "route", "status", "code", "label", "unexpected"),
     [
-        ("GET", "records", 200, None, "/records/{record_id}"),
-        ("GET", "missing", 404, ApiErrorCode.HTTP_ERROR, "unmatched"),
-        ("GET", "records", 401, ApiErrorCode.API_KEY_INVALID_OR_MISSING, "unmatched"),
-        ("FIXTUREMETHOD", "missing", 404, ApiErrorCode.HTTP_ERROR, "unmatched"),
-        ("GET", "failure", 500, ApiErrorCode.INTERNAL_ERROR, "/failure/{record_id}"),
+        pytest.param("GET", "records", 200, None, "/records/{record_id}", None, id="matched"),
+        pytest.param(
+            "GET", "missing", 404, ApiErrorCode.HTTP_ERROR, "unmatched", None, id="missing"
+        ),
+        pytest.param(
+            "GET",
+            "records",
+            401,
+            ApiErrorCode.API_KEY_INVALID_OR_MISSING,
+            "unmatched",
+            None,
+            id="auth-rejected",
+        ),
+        pytest.param(
+            "FIXTUREMETHOD", "missing", 404, ApiErrorCode.HTTP_ERROR, "unmatched", None,
+            id="unknown-method",
+        ),
+        *[
+            pytest.param(
+                method,
+                "failure",
+                500,
+                ApiErrorCode.INTERNAL_ERROR,
+                "/failure/{record_id}",
+                (exception_type, message),
+                id=(
+                    "unhandled"
+                    if (method, exception_type, form) == ("GET", RuntimeError, "plain")
+                    else f"unhandled-{method}-{exception_type.__name__}-{form}"
+                ),
+            )
+            for method in ("GET", "POST")
+            for exception_type in (RuntimeError, ValueError, KeyError)
+            for form, message in (
+                ("plain", "FixtureErrorMarker"),
+                ("multiline", "FixtureErrorMarker\nFixtureErrorSecondLineMarker"),
+            )
+        ],
     ],
-    ids=["matched", "missing", "auth-rejected", "unknown-method", "unhandled"],
 )
 async def test_runtime_http_observability(
     monkeypatch: pytest.MonkeyPatch,
@@ -149,6 +183,7 @@ async def test_runtime_http_observability(
     status: int,
     code: ApiErrorCode | None,
     label: str,
+    unexpected: tuple[type[Exception], str] | None,
 ) -> None:
     capture = LogCapture()
     logger = wrap_logger(None, processors=[merge_contextvars, redact_log_event, capture])
@@ -164,9 +199,13 @@ async def test_runtime_http_observability(
         logger.info("runtime_explicit_trace", trace_id=request.state.trace_id)
         return {"request_id": request.state.request_id, "trace_id": request.state.trace_id}
 
-    @app.get("/failure/{record_id}")
-    async def failure(record_id: str):
-        raise RuntimeError("FixtureErrorMarker")
+    if unexpected is not None:
+        exception_type, exception_message = unexpected
+
+        @app.get("/failure/{record_id}")
+        @app.post("/failure/{record_id}")
+        async def failure(record_id: str):
+            raise exception_type(exception_message)
 
     ids = {"request_id": "FixtureRequestMarker", "trace_id": "FixtureTraceMarker"}
     headers = {"X-Request-ID": ids["request_id"], TRACE_ID_HEADER: ids["trace_id"]}
@@ -194,10 +233,21 @@ async def test_runtime_http_observability(
         assert response.headers[ERROR_CODE_HEADER] == code.value
         assert response.json()["trace_id"] == ids["trace_id"]
         assert response.json()["code"] == code.value
+    if unexpected is not None:
+        body = response.json()
+        envelope = _assert_error_body(
+            body,
+            code=ApiErrorCode.INTERNAL_ERROR.value,
+            message=INTERNAL_ERROR_MESSAGE,
+            trace_id=ids["trace_id"],
+            detail=INTERNAL_ERROR_MESSAGE,
+        )
+        assert envelope.details is None
+        assert body == {**envelope.model_dump(), "detail": INTERNAL_ERROR_MESSAGE}
     assert metrics.status_code == 200
 
     events = {entry["event"]: entry for entry in capture.entries}
-    expected_method = method if method == "GET" else "OTHER"
+    expected_method = method if method in ("GET", "POST") else "OTHER"
     labels = {"method": expected_method, "path": label}
     samples = [
         sample
@@ -236,14 +286,26 @@ async def test_runtime_http_observability(
         )
     elif status == 401:
         checks["auth rejection log"] = "api_key_rejected" in events
-    elif status == 500:
-        checks["exception class"] = events["unhandled_exception"].get("error_type") == "RuntimeError"
+    elif unexpected is not None:
+        checks["class-only exception log"] = [
+            entry for entry in capture.entries if entry["event"] == "unhandled_exception"
+        ] == [
+            {
+                "event": "unhandled_exception",
+                "log_level": "error",
+                "error_type": exception_type.__name__,
+                "method": expected_method,
+                "path": label,
+                "trace_id": hash_identifier(ids["trace_id"]),
+            },
+        ]
 
     recorded = repr(capture.entries) + metrics.text
     for description, marker in {
         "path": "FixturePathMarker",
         "query": "FixtureQueryMarker",
         "exception": "FixtureErrorMarker",
+        "exception second line": "FixtureErrorSecondLineMarker",
         "request ID": ids["request_id"],
         "trace ID": ids["trace_id"],
         "unknown method": "FIXTUREMETHOD",
@@ -375,9 +437,9 @@ async def test_create_agent_app_unhandled_errors_are_sanitized() -> None:
     envelope = _assert_error_body(
         body,
         code=ApiErrorCode.INTERNAL_ERROR.value,
-        message="Internal service error. Please try again later.",
+        message=INTERNAL_ERROR_MESSAGE,
         trace_id=trace_id,
-        detail="Internal service error. Please try again later.",
+        detail=INTERNAL_ERROR_MESSAGE,
     )
     assert envelope.details is None
     assert "database password" not in str(body)

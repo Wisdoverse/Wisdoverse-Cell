@@ -188,4 +188,48 @@ describe("OperatingMetricsPanel", () => {
     expect(estimatedCharges).toHaveTextContent(`"amount":"${formatted}"`);
     expect(estimatedCharges).toHaveTextContent(new RegExp(`"count":"?${count}"?[,}]`));
   });
+
+  const chargeAmounts = [
+    ["omitted", {}, "unknown"],
+    ["null", { charged_ceiling_usd_total: null }, "unknown"],
+    ["zero", { charged_ceiling_usd_total: 0 }, "$0.00"],
+    ["below one microdollar", { charged_ceiling_usd_total: 0.00000099 }, "<$0.000001"],
+    ["one microdollar", { charged_ceiling_usd_total: 0.000001 }, "$0.000001"],
+    ["below the rounding midpoint", { charged_ceiling_usd_total: 0.12345649 }, "$0.123456"],
+    ["at the rounding midpoint", { charged_ceiling_usd_total: 0.1234565 }, "$0.123457"],
+    ["rounds to the next dollar", { charged_ceiling_usd_total: 0.9999995 }, "$1.00"],
+  ] as const;
+  const chargeCounts = [
+    ["omitted", {}, "unknown"],
+    ["null", { charged_ceiling_charge_count: null }, "unknown"],
+    ["zero", { charged_ceiling_charge_count: 0 }, "0"],
+    ["positive", { charged_ceiling_charge_count: 2 }, "2"],
+  ] as const;
+
+  it.each(chargeAmounts.flatMap(([amountState, amount, displayedAmount]) =>
+    chargeCounts.map(([countState, count, displayedCount]) => ({
+      amountState, countState, amount, count, displayedAmount, displayedCount,
+    })),
+  ))("shows charges independently for amount $amountState and count $countState (#639)", ({
+    amount, count, displayedAmount, displayedCount,
+  }) => {
+    const response: ControlPlaneOperatingMetrics = {
+      ...metrics,
+      costs: {
+        ...legacyCosts,
+        full_cost_usd_total: 4,
+        full_cost_usd_per_accepted_outcome: 1,
+        deduplicated_budget_usage_usd_total: 4,
+        ...amount,
+        ...count,
+      },
+    };
+    metricsHook.mockReturnValue({ data: response, isLoading: false });
+
+    render(<OperatingMetricsPanel />);
+
+    expect(screen.getByText('allAttemptCost {"cost":"$4.00"}')).toBeInTheDocument();
+    expect(screen.getByText(`estimatedCharges {"amount":"${displayedAmount}","count":"${displayedCount}"}`))
+      .toBeInTheDocument();
+  });
 });
