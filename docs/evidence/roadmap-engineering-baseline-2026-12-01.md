@@ -344,8 +344,8 @@ These finite checks cover one chat turn and two-event publication histories. The
 
 ### Check the public inventory
 
-The [repair map](historical-fixes.tsv) records 205 behaviors across 138 revisions through #623 at `665f5903d4b4e43c8b924bbd6c9dee994ff6083c`.
-The full history contains 489 non-merge commits. Of those, 93 subjects start with `fix` or `bugfix` followed by `(`, `:` or `!`, ignoring case.
+The [repair map](historical-fixes.tsv) records 208 behaviors across 140 revisions through #632 at `dbe52f211d2a7824d4e6a1b0de17edebfdfeae44`.
+The pinned history contains 498 non-merge commits. Of those, 95 subjects start with `fix` or `bugfix` followed by `(`, `:` or `!`, ignoring case.
 Every matching commit has a row. The other 45 mapped revisions cover selected changes with different titles.
 
 Each row names one source reference, the behavior it checks and a limit.
@@ -355,11 +355,20 @@ The map cannot establish how many defects went unreported or whether every impli
 | Evidence | Rows | Interpretation |
 |---|---:|---|
 | `example` | 113 | Selected inputs, including parameterized examples. |
-| `enumeration` | 46 | Finite combinations, generated histories or comparisons with an independent model. |
-| `schedule` | 34 | Specified interleavings, interruptions or competing writes. |
+| `enumeration` | 47 | Finite combinations, generated histories or comparisons with an independent model. |
+| `schedule` | 36 | Specified interleavings, interruptions or competing writes. |
 | `proof` | 4 | A named Lean theorem within the stated model. |
 | `static` | 7 | A configuration, lockfile, checker or fixture path. |
 | `retired` | 1 | The Go gateway was removed. Its replacement cannot verify the old dependency update. |
+
+The [parent delivery cases](../../frontend/src/features/native-requirement-intake/ui/parent-delivery.test.tsx) check eleven completion replies directly and after a 502.
+Only a matching receipt opens evidence. Five more cases change the scope while a read is pending.
+The earlier tests still passed when the reply check ignored the intake run.
+They also missed a component key that omitted either the work item or the parent work package.
+The expanded suite detected all 15 local mutations.
+Ten removed a scope check from the reply or the component key.
+Five relaxed the run, approval, status, artifact ID or artifact hash check.
+The [settlement cases](../../tests/control_plane/test_execution_governance.py) retain a competing report revision after both settlement and operator recovery.
 
 The [gateway cases](../../tests/unit/test_llm_control_plane_budget.py) count reservations, dispatches and charges across eight overload histories.
 Two more cases change the request cap while the gateway awaits a daily budget read or retries a provider.
@@ -371,7 +380,7 @@ Run these commands at the repository root. The second requires a full clone.
 
 ```sh
 python -m pytest -q tests/unit/test_historical_evidence.py
-python tests/unit/test_historical_evidence.py 665f5903d4b4e43c8b924bbd6c9dee994ff6083c
+python tests/unit/test_historical_evidence.py dbe52f211d2a7824d4e6a1b0de17edebfdfeae44
 ```
 
 The [source check](../../tests/unit/test_historical_evidence.py) validates distinct revision and behavior pairs, source paths and selectors.

@@ -5,7 +5,7 @@ import type { ParentDelivery, ParentDeliveryScope } from "@/entities/control-pla
 
 import { ParentDeliveryReview } from "./parent-delivery";
 
-const scope = {
+const scope: ParentDeliveryScope = {
   company_id: "company-a",
   goal_id: "goal-a",
   work_item_id: "work-a",
@@ -33,6 +33,35 @@ const completed: ParentDelivery = {
   evidence_artifact_id: artifactId,
   evidence_artifact_hash: artifactHash,
 };
+
+const otherScope: ParentDeliveryScope = {
+  company_id: "company-b",
+  goal_id: "goal-b",
+  work_item_id: "work-b",
+  intake_run_id: "intake-b",
+  parent_wp_id: 903,
+};
+const scopeChanges = Object.entries(otherScope).map(([field, value]) => ({
+  field,
+  changes: { [field]: value },
+}));
+const completionCases: {
+  label: string;
+  changes: Partial<ParentDelivery>;
+  directAlert?: "unavailable" | "unconfirmed";
+}[] = [
+  { label: "matching receipt", changes: {} },
+  ...scopeChanges.map(({ field, changes }) => ({
+    label: `different ${field}`,
+    changes,
+    directAlert: "unavailable" as const,
+  })),
+  { label: "different run", changes: { delivery_run_id: "delivery-b" }, directAlert: "unconfirmed" },
+  { label: "different approval", changes: { wbs_approval_id: "approval-b" }, directAlert: "unconfirmed" },
+  { label: "unfinished status", changes: { status: "ready_to_complete" }, directAlert: "unconfirmed" },
+  { label: "missing artifact ID", changes: { evidence_artifact_id: null }, directAlert: "unconfirmed" },
+  { label: "missing artifact hash", changes: { evidence_artifact_hash: null }, directAlert: "unconfirmed" },
+];
 
 const fetchMock = vi.fn<typeof fetch>();
 
@@ -140,63 +169,45 @@ describe("ParentDeliveryReview", () => {
     expectRequests([scope, "read"], [scope, "start"], [scope, "read"], [scope, "read"]);
   });
 
-  it("opens the matching run and artifact recovered after a lost complete response", async () => {
-    fetchMock.mockResolvedValueOnce(Response.json(ready))
-      .mockResolvedValueOnce(Response.json({}, { status: 502 }))
-      .mockResolvedValueOnce(Response.json(completed));
-    const onSelectEvidence = vi.fn();
-    render(<ParentDeliveryReview scope={scope} onSelectEvidence={onSelectEvidence} />);
+  describe.each([
+    { source: "direct reply", readback: false },
+    { source: "readback after a 502 reply", readback: true },
+  ])("completion receipt from $source", ({ readback }) => {
+    it.each(completionCases)("binds completion evidence to the reviewed receipt ($label)", async ({ changes, directAlert }) => {
+      fetchMock.mockResolvedValueOnce(Response.json(ready));
+      if (readback) fetchMock.mockResolvedValueOnce(Response.json({}, { status: 502 }));
+      fetchMock.mockResolvedValueOnce(Response.json({ ...completed, ...changes }));
+      const onSelectEvidence = vi.fn();
+      render(<ParentDeliveryReview scope={scope} onSelectEvidence={onSelectEvidence} />);
 
-    fireEvent.click(await loadCommand("complete"));
+      fireEvent.click(await loadCommand("complete"));
 
-    fireEvent.click(await screen.findByRole("button", { name: "openEvidence" }));
-    expect(screen.getByText("completed")).toBeVisible();
-    expect(screen.getByText(artifactId)).toBeVisible();
-    expect(screen.getByText(artifactHash)).toBeVisible();
-    expect(onSelectEvidence).toHaveBeenCalledExactlyOnceWith(ready.delivery_run_id);
-    expectRequests([scope, "read"], [scope, "complete"], [scope, "read"]);
+      if (directAlert) {
+        expect(await screen.findByRole("alert")).toHaveTextContent(readback ? "unconfirmed" : directAlert);
+        expect(screen.queryByRole("status")).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "openEvidence" })).not.toBeInTheDocument();
+        expect(screen.queryByText(artifactId)).not.toBeInTheDocument();
+        expect(screen.queryByText(artifactHash)).not.toBeInTheDocument();
+        expect(onSelectEvidence).not.toHaveBeenCalled();
+      } else {
+        fireEvent.click(await screen.findByRole("button", { name: "openEvidence" }));
+        expect(screen.getByText("completed")).toBeVisible();
+        expect(screen.getByText(artifactId)).toBeVisible();
+        expect(screen.getByText(artifactHash)).toBeVisible();
+        expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+        expect(onSelectEvidence).toHaveBeenCalledExactlyOnceWith(ready.delivery_run_id);
+      }
+      if (readback) {
+        expectRequests([scope, "read"], [scope, "complete"], [scope, "read"]);
+      } else {
+        expectRequests([scope, "read"], [scope, "complete"]);
+      }
+    });
   });
 
-  it.each([
-    { delivery_run_id: "delivery-b" },
-    { wbs_approval_id: "approval-b" },
-  ])("rejects a complete reply for another run or approval (%o)", async (changes) => {
-    fetchMock.mockResolvedValueOnce(Response.json(ready))
-      .mockResolvedValueOnce(Response.json({ ...completed, ...changes }));
-    render(<ParentDeliveryReview scope={scope} onSelectEvidence={vi.fn()} />);
-
-    fireEvent.click(await loadCommand("complete"));
-
-    expect(await screen.findByRole("alert")).toHaveTextContent("unconfirmed");
-    expect(screen.queryByRole("button", { name: "openEvidence" })).not.toBeInTheDocument();
-    expectRequests([scope, "read"], [scope, "complete"]);
-  });
-
-  it.each([
-    { reason: "different run", changes: { delivery_run_id: "delivery-b" } },
-    { reason: "different approval", changes: { wbs_approval_id: "approval-b" } },
-    { reason: "different scope", changes: { company_id: "company-b" } },
-    { reason: "unfinished status", changes: { status: "ready_to_complete" } },
-    { reason: "missing artifact ID", changes: { evidence_artifact_id: null } },
-    { reason: "missing artifact hash", changes: { evidence_artifact_hash: null } },
-  ])("withholds evidence from complete readback with $reason", async ({ changes }) => {
-    fetchMock.mockResolvedValueOnce(Response.json(ready))
-      .mockResolvedValueOnce(Response.json({}, { status: 502 }))
-      .mockResolvedValueOnce(Response.json({ ...completed, ...changes }));
-    render(<ParentDeliveryReview scope={scope} onSelectEvidence={vi.fn()} />);
-
-    fireEvent.click(await loadCommand("complete"));
-
-    expect(await screen.findByRole("alert")).toHaveTextContent("unconfirmed");
-    expect(screen.queryByRole("button", { name: "openEvidence" })).not.toBeInTheDocument();
-    expect(screen.queryByText(artifactId)).not.toBeInTheDocument();
-    expect(screen.queryByText(artifactHash)).not.toBeInTheDocument();
-    expectRequests([scope, "read"], [scope, "complete"], [scope, "read"]);
-  });
-
-  it("ignores a late complete readback after the company scope changes", async () => {
+  it.each(scopeChanges)("ignores a late complete readback after $field changes", async ({ changes }) => {
     const pending = Promise.withResolvers<Response>();
-    const nextScope = { ...scope, company_id: "company-b" };
+    const nextScope = { ...scope, ...changes };
     fetchMock.mockResolvedValueOnce(Response.json(ready))
       .mockResolvedValueOnce(Response.json({}, { status: 502 }))
       .mockReturnValueOnce(pending.promise)
@@ -207,13 +218,17 @@ describe("ParentDeliveryReview", () => {
     fireEvent.click(await loadCommand("complete"));
     await waitFor(() => expectRequests([scope, "read"], [scope, "complete"], [scope, "read"]));
     rerender(<ParentDeliveryReview scope={nextScope} onSelectEvidence={onSelectEvidence} />);
+    expect(button("refresh")).toBeEnabled();
+    fireEvent.click(button("refresh"));
+    expect(await screen.findByText("pending_approval")).toBeVisible();
     await act(async () => pending.resolve(Response.json(completed)));
 
+    expect(screen.getByRole("status")).toHaveTextContent("pending_approval");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "openEvidence" })).not.toBeInTheDocument();
     expect(screen.queryByText(artifactId)).not.toBeInTheDocument();
-    fireEvent.click(button("refresh"));
-
-    expect(await screen.findByText("pending_approval")).toBeVisible();
+    expect(screen.queryByText(artifactHash)).not.toBeInTheDocument();
+    expect(onSelectEvidence).not.toHaveBeenCalled();
     expectRequests([scope, "read"], [scope, "complete"], [scope, "read"], [nextScope, "read"]);
   });
 });
