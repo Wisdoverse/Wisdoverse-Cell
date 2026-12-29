@@ -1742,6 +1742,70 @@ async def test_control_plane_api_denies_external_execution_without_scopes(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["run", "retry"])
+@pytest.mark.parametrize(
+    ("role_status", "owner_agent_id", "executor_id", "detail"),
+    [
+        ("disabled", "current-owner", "runner", "agent_not_runnable"),
+        ("paused", "runner", None, "agent_not_runnable"),
+        ("invalid", "current-owner", "runner", "invalid_agent_status"),
+    ],
+    ids=["disabled-override", "paused-owner", "invalid-stored-status"],
+)
+async def test_control_plane_api_denies_non_runnable_work_dispatch_without_updates(
+    db_session: AsyncSession,
+    endpoint: str,
+    role_status: str,
+    owner_agent_id: str,
+    executor_id: str | None,
+    detail: str,
+):
+    company = {"company_id": "cmp_denied_work_dispatch"}
+    stores = ControlPlaneStores(db_session)
+    await stores.companies.create_company(CompanyContext(**company, name="Denied Work Dispatch"))
+    await stores.agent_registry.create_agent_role(
+        AgentRole(**company, agent_id="runner", display_name="Runner", status=role_status)
+    )
+    await db_session.commit()
+    session_factory = async_sessionmaker(db_session.bind, expire_on_commit=False)
+    app = FastAPI()
+    app.include_router(create_control_plane_router(session_provider=session_factory))
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test/api/v1/control-plane"
+    ) as client:
+        work = await client.post(
+            "/work-items",
+            json={
+                **company,
+                "title": "Keep the current assignment",
+                "status": "ready",
+                "owner_agent_id": owner_agent_id,
+                "owner_user_id": "current-user",
+            },
+        )
+        work.raise_for_status()
+        path = f"/work-items/{work.json()['work_item_id']}"
+        before = await client.get(f"{path}/activity", params=company)
+        request = {**company, "agent_id": executor_id} if executor_id else company
+        denied = await client.post(f"{path}/{endpoint}", json=request)
+        after = await client.get(f"{path}/activity", params=company)
+        runs = await client.get("/runs", params=company)
+        usage = await client.get("/budgets/usage", params=company)
+
+    assert denied.status_code == 409
+    assert denied.json()["detail"] == detail
+    for response in (before, after, runs, usage):
+        response.raise_for_status()
+    assert [entry["data"]["action"] for entry in before.json()["activity"]] == [
+        EventTypes.WORK_ITEM_CREATED,
+    ]
+    assert after.json() == before.json()
+    assert runs.json()["runs"] == []
+    assert usage.json()["usage"] == []
+
+
+@pytest.mark.asyncio
 async def test_control_plane_api_marks_work_item_failed_when_execution_fails(
     db_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
@@ -2125,6 +2189,9 @@ async def test_control_plane_api_terminal_work_item_replay_preserves_current_out
         first = await client.post(f"{path}/run", json=first_request)
         assert first.status_code == 502
         assert first.json()["detail"] == "local_adapter_failed"
+        failed_work = await client.get(path, params=company)
+        failed_work.raise_for_status()
+        assert failed_work.json()["status"] == "failed"
         retry = await client.post(f"{path}/retry", json=retry_request)
         retry.raise_for_status()
         original = retry.json()

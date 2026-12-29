@@ -281,6 +281,8 @@ Earlier records without this link return a null ID on replay.
 
 | HTTP 409 detail | Meaning |
 |---|---|
+| `agent_not_runnable` | The selected agent cannot run in its current state. The request starts no run and leaves the work item unchanged. |
+| `invalid_agent_status` | The stored role status is invalid. The request starts no run and leaves the work item unchanged. |
 | `previous_attempt_failed` | The original execution failed. The response leaves any later result intact. |
 | `idempotency_key_conflict` | The bound intent changed. A review can change the work metadata included in that intent. |
 | `execution_recovery_required` | Recovery is pending or the recorded result cannot be read safely. |
