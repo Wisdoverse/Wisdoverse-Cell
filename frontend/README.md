@@ -86,6 +86,8 @@ The frontend follows strict Feature-Sliced Design.
 - Full operator surfaces live in `src/widgets/<surface>/`.
 - Business-neutral UI primitives, providers, and UI-only hooks live in
   `src/shared/`.
+- The [metric cards](src/shared/ui/metric-summary.tsx) share layout and colors across Activity, Agents, Questions and Messages.
+  Each widget calculates its own values and supplies translated labels and descriptions.
 - `src/components/` is retired. Do not add files there.
 - `src/hooks/`, `src/lib/hooks/`, and `src/lib/registry/` are retired. New code
   imports canonical shared UI hooks from `src/shared/` and domain hooks or
