@@ -66,6 +66,7 @@ class OpenProjectWriteTarget:
     parent_wp_id: WorkPackageId
     operation: OpenProjectWriteOperation
     marker: str
+    assignee_id: int | None
 
 
 @dataclass(frozen=True)
