@@ -258,9 +258,12 @@ describe("EvolutionEvaluationReleasePanel", () => {
     expect(api.requestEvolutionRelease).not.toHaveBeenCalled();
   });
 
-  it("submits a release only after required release identifiers are supplied and surfaces approval denial", async () => {
+  it.each([
+    new ApiClientError(403, "skill_release_approval_required"),
+    new ApiClientError(409, "frozen_release_configuration_changed"),
+  ])("allows another release action after an ordinary denial: %s", async (cause) => {
     api.listEvolutionEvaluations.mockResolvedValue({ evaluations: [report], total: 1, report_kind: "fixed_evaluation_case_comparison" });
-    api.requestEvolutionRelease.mockRejectedValue(new ApiClientError(403, "skill_release_approval_required"));
+    api.requestEvolutionRelease.mockRejectedValue(cause);
     render(<EvolutionEvaluationReleasePanel proposal={proposal} />);
     fillReleaseDraft();
     await waitFor(() => expect(screen.getByRole("button", { name: "shadow" })).toBeEnabled());
@@ -270,7 +273,8 @@ describe("EvolutionEvaluationReleasePanel", () => {
       baseline_version: 1, candidate_version: 2, baseline_config_hash: "a".repeat(64),
       candidate_config_hash: "b".repeat(64), action: "shadow",
     }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("skill_release_approval_required");
+    expect(await screen.findByRole("alert")).toHaveTextContent(cause.message);
+    expect(screen.queryByText("releasePending")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "shadow" })).toBeEnabled();
     expect(screen.getByLabelText("agent_id")).not.toHaveAttribute("readonly");
   });
@@ -280,6 +284,9 @@ describe("EvolutionEvaluationReleasePanel", () => {
     new ApiClientError(408, "Request timeout"),
     new TypeError("Failed to fetch"),
     new ApiClientError(200, "Invalid JSON response"),
+    new ApiClientError(409, "release_command_expired_recovery_required"),
+    new ApiClientError(403, "skill_release_approval_revoked"),
+    new ApiClientError(409, "evolution_release_owner_lost"),
   ])("holds the original request and reconciles an uncertain release: %s", async (cause) => {
     api.listEvolutionEvaluations.mockResolvedValue(sameVersionReports);
     api.requestEvolutionRelease.mockRejectedValue(cause);
@@ -361,6 +368,7 @@ describe("EvolutionEvaluationReleasePanel", () => {
     api.requestEvolutionRelease.mockRejectedValue(new ApiClientError(408, "Request timeout"));
     api.reconcileEvolutionRelease
       .mockRejectedValueOnce(new ApiClientError(409, "release_not_applied_pending_review"))
+      .mockRejectedValueOnce(new ApiClientError(409, "evolution_release_owner_lost"))
       .mockRejectedValueOnce(new ApiClientError(404, "pending_release_not_found"));
     render(<EvolutionEvaluationReleasePanel proposal={proposal} />);
     fillReleaseDraft();
@@ -372,6 +380,12 @@ describe("EvolutionEvaluationReleasePanel", () => {
     fireEvent.click(reconcile);
     expect(await screen.findByRole("alert")).toHaveTextContent("release_not_applied_pending_review");
     expect(screen.getByRole("button", { name: "recoverRelease" })).toBeEnabled();
+    expectReleaseBlocked();
+
+    fireEvent.click(reconcile);
+    expect(await screen.findByRole("alert")).toHaveTextContent("evolution_release_owner_lost");
+    expect(screen.getByLabelText("agent_id")).toHaveAttribute("readonly");
+    expect(screen.getByRole("combobox", { name: "evaluationReport" })).toBeDisabled();
     expectReleaseBlocked();
 
     fireEvent.click(reconcile);
@@ -418,6 +432,21 @@ describe("EvolutionEvaluationReleasePanel", () => {
     { button: "reconcileRelease", post: api.reconcileEvolutionRelease, status: "reconcileCompleted", nextScope: { company_id: "company-2" } },
     { button: "recoverRelease", post: api.recoverEvolutionRelease, status: "recoveryCompleted", nextScope: { proposal_id: "proposal-2" } },
   ])("after $button", ({ button, post, status, nextScope }) => {
+    it("blocks release when the server reports a lost owner before a local request", async () => {
+      api.listEvolutionEvaluations.mockResolvedValue(sameVersionReports);
+      post.mockRejectedValueOnce(new ApiClientError(409, "evolution_release_owner_lost"));
+      render(<EvolutionEvaluationReleasePanel proposal={proposal} />);
+      fillReleaseDraft();
+      await waitFor(() => expect(screen.getByRole("button", { name: "shadow" })).toBeEnabled());
+
+      fireEvent.click(screen.getByRole("button", { name: button }));
+      expect(await screen.findByRole("alert")).toHaveTextContent("evolution_release_owner_lost");
+      expect(screen.getByText("releasePending")).toBeVisible();
+      expectReleaseBlocked();
+      expect(getProposal).not.toHaveBeenCalled();
+      expect(api.requestEvolutionRelease).not.toHaveBeenCalled();
+    });
+
     it("restores the first shadow release after reload for the next explicit request", async () => {
       const detail = Promise.withResolvers<ControlPlaneEvolutionProposal>();
       getProposal.mockReturnValueOnce(detail.promise);
