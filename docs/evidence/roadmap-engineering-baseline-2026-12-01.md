@@ -438,16 +438,21 @@ The map cannot establish how many defects went unreported or whether every impli
 
 The [cost display tests](../../frontend/src/widgets/control-plane-workbench/ui/operating-metrics-panel.test.tsx) vary eight amount states and four count states.
 Each response has the same $4.00 total. An omitted or null estimate must leave a known count visible.
-Hiding that count passed the thirteen earlier cases and failed four new ones.
+With that count hidden, all 20 existing cases passed and four of the 32 new cases failed.
 The cases also detected double counting, truncation and treating a missing amount or count as zero.
 
 The [HTTP tests](../../tests/integration/test_runtime_error_contract.py) vary the method, exception class and message shape.
 They check the public response, trace correlation and bounded metric labels for twelve failures.
 Redis and JetStream each have six publication failure cases.
-Returning a fixed class passed the seven earlier checks. It failed sixteen of the 28 checks after expansion.
-Changing the class when the formatted exception contained a newline caused ten failures.
-Python escapes newlines when formatting a `KeyError` with a string key.
-Checking the original message before formatting caught both remaining cases, for twelve failures.
+With four HTTP controls, these cases total 28 checks. We changed the logged exception class in three separate trials.
+
+| Change to the log | Failed checks |
+|---|---:|
+| Always report `RuntimeError` | 16 of 28 |
+| Report `OtherError` when the formatted exception contains a newline | 10 of 28 |
+| Report `OtherError` when the original message contains a newline | 12 of 28 |
+
+Python escapes newlines when formatting a `KeyError` with a string key. This accounts for the two extra failures in the last trial.
 The [outbound logging checks](../../shared/observability/tests/test_privacy.py) also cover a loopback retry and redirect at two log levels.
 
 All twelve [pagination cases](../../frontend/src/shared/ui/data-table.test.tsx) failed to identify the icon buttons by name before the labels were added.
