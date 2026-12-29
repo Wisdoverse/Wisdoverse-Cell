@@ -31,6 +31,7 @@ import {
   readNativeWbsReview,
   readScheduledWakeupReview,
   ScheduledWakeupReviewCard,
+  selectWorkItemExecutionReview,
   SyntheticOperatingReportCard,
   type ControlPlaneAgentRun,
   type ControlPlaneApproval,
@@ -1234,31 +1235,8 @@ function WorkItemActions({ workbench, openDeliveryEvidence }: { workbench: Workb
   const item = workbench.selectedWorkItem;
   if (!item) return null;
   const busy = workbench.workItemAction === item.work_item_id;
-  const consumedKeys = new Set<string>();
-  const latestReviews = new Map<string, ControlPlaneApproval>();
-  let approvedWithoutKey = false;
-  for (const approval of workbench.approvals) {
-    if (
-      approval.company_id !== item.company_id ||
-      approval.work_item_id !== item.work_item_id ||
-      approval.source_agent_id !== item.owner_agent_id
-    ) continue;
-
-    const key = approval.metadata.execution_key;
-    const consumed = Object.hasOwn(approval.metadata, "consumed_execution_id");
-    if (typeof key !== "string" || !key) {
-      approvedWithoutKey ||= approval.status === "approved" && !consumed;
-      continue;
-    }
-    if (consumed) consumedKeys.add(key);
-    const latest = latestReviews.get(key);
-    if (!latest || Date.parse(approval.created_at) > Date.parse(latest.created_at)) {
-      latestReviews.set(key, approval);
-    }
-  }
-  const approvedExecutionKey = [...latestReviews].find(
-    ([key, review]) => review.status === "approved" && !consumedKeys.has(key),
-  )?.[0];
+  const { approvedExecutionKey, approvedWithoutKey, blockedExecutionKeys } =
+    selectWorkItemExecutionReview(item, workbench.approvals);
   const approvalPending = item.status === "awaiting_approval";
   const canRun = item.status === "ready" || item.status === "queued" || (approvalPending && Boolean(approvedExecutionKey));
   const canRetry = item.status === "failed";
@@ -1302,12 +1280,13 @@ function WorkItemActions({ workbench, openDeliveryEvidence }: { workbench: Workb
         scope={parentScope} onSelectEvidence={openDeliveryEvidence} />}
       {nativeScope && showIntake && (
         <NativeRequirementIntake
-          key={[nativeScope.company_id, nativeScope.goal_id, nativeScope.work_item_id].join(":")}
+          key={JSON.stringify([nativeScope.company_id, nativeScope.goal_id, nativeScope.work_item_id, item.owner_agent_id, item.owner_user_id])}
           scope={nativeScope}
           activeRun={workbench.error ? undefined : workbench.activeRun}
           canRun={canRun || canRetry}
           busy={Boolean(workbench.workItemAction)}
           approvedExecutionKey={approvedExecutionKey}
+          blockedExecutionKeys={blockedExecutionKeys}
           onRun={workbench.runWorkItem}
           onSelectRun={workbench.selectRun}
           onSelectEvidence={openDeliveryEvidence}

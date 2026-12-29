@@ -285,6 +285,22 @@ If the service rejects the transition, neither change takes effect.
 If the reply does not arrive, check the current status and owners before you try again.
 The dialog discards unsaved edits if the company, work item, status or either owner changes.
 
+## Execution approvals after reassignment
+
+Workflow Desk checks up to 50 reviews for the selected work item.
+It matches the executing agent and both owners before it offers an approved request.
+For each request key, a recorded use, an invalid timestamp or a tie for the latest review blocks reuse.
+Changing either owner also clears the requirement intake draft and its retry key.
+
+The desk reads `execution_work_owner` first. Only older records without that field can use the reviewed work item snapshot.
+An incomplete or redacted owner record cannot establish a match.
+For an older key without either snapshot, the desk requires the same agent and no assigned user.
+Only the service can check the complete request, its expiry and any records outside the displayed page.
+
+If work still awaits approval after reassignment, check the handoff first.
+Use Edit to save Ready when the work can proceed. Review the current policy before choosing Run or submitting the requirement again.
+This action requests a new review if the policy requires one. Otherwise, it can start execution immediately.
+
 ## Requirement Intake in Workflow Desk
 
 Use a goal’s work item assigned to `requirement-manager` to submit requirement

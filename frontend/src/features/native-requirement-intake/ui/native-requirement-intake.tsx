@@ -41,13 +41,14 @@ interface NativeIntakeProps {
   canRun: boolean;
   busy: boolean;
   approvedExecutionKey?: string;
+  blockedExecutionKeys: ReadonlySet<string>;
   onRun: (id: string, body: ControlPlaneWorkItemRunRequest) => Promise<ControlPlaneWorkItemRunResult>;
   onSelectRun: (id: string) => void;
   onSelectEvidence: (id: string) => void;
 }
 
 export function NativeRequirementIntake({
-  scope, activeRun, canRun, busy, approvedExecutionKey, onRun, onSelectRun, onSelectEvidence,
+  scope, activeRun, canRun, busy, approvedExecutionKey, blockedExecutionKeys, onRun, onSelectRun, onSelectEvidence,
 }: NativeIntakeProps) {
   const t = useTranslations("nativeRequirementIntake");
   const headingId = useId();
@@ -71,7 +72,7 @@ export function NativeRequirementIntake({
     event.preventDefault();
     const text = content.trim();
     if (!text || !canRun || busy || inFlight.current) return;
-    if (attempt.current?.content !== text) {
+    if (attempt.current?.content !== text || blockedExecutionKeys.has(attempt.current.key)) {
       attempt.current = { content: text, key: globalThis.crypto.randomUUID() };
     }
     inFlight.current = true;

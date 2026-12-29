@@ -1077,6 +1077,103 @@ describe("ControlPlaneWorkbenchPage", () => {
     expect(state.runWorkItem).toHaveBeenCalledWith("work_alpha", { company_id: "company_1", actor_id: "human:operator" }, "approved-execution-key");
   });
 
+  it("requires a review of the new user after a user-only reassignment", async () => {
+    const user = userEvent.setup();
+    const state = buildWorkbenchState();
+    Object.assign(state.selectedWorkItem!, { status: "awaiting_approval", owner_user_id: "new-user" });
+    const [original] = state.approvals;
+    original.status = "approved";
+    original.metadata = {
+      execution_key: "previous-execution-key",
+      execution_work_owner: { owner_agent_id: "dev-agent", owner_user_id: "previous-user" },
+    };
+    useControlPlaneWorkbenchMock.mockReturnValue(state);
+    const { rerender } = render(<ControlPlaneWorkbenchPage />);
+
+    expect(screen.queryByRole("button", { name: "runWork" })).not.toBeInTheDocument();
+    expect(screen.getByText("approvalRequiredState")).toBeVisible();
+
+    state.approvals.push({
+      ...original,
+      approval_id: "approval_current_owner",
+      metadata: {
+        execution_key: "current-execution-key",
+        execution_work_owner: { owner_agent_id: "dev-agent", owner_user_id: "new-user" },
+      },
+    });
+    rerender(<ControlPlaneWorkbenchPage />);
+    expect(screen.getByText("approvedExecutionBound")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "runWork" }));
+    expect(state.runWorkItem).toHaveBeenCalledExactlyOnceWith("work_alpha", {
+      company_id: "company_1", actor_id: "human:operator",
+    }, "current-execution-key");
+  });
+
+  it("keeps the native intake key for an identical failed retry until the owner changes", async () => {
+    const user = userEvent.setup();
+    const state = buildWorkbenchState();
+    Object.assign(state.selectedWorkItem!, {
+      status: "failed", owner_agent_id: "requirement-manager", owner_user_id: "previous-user",
+    });
+    const submit = vi.mocked(state.runWorkItem).mockRejectedValue(new Error("intake failed"));
+    useControlPlaneWorkbenchMock.mockReturnValue(state);
+    const { rerender } = render(<ControlPlaneWorkbenchPage />);
+    const source = "Add an operator export";
+
+    await user.type(screen.getByLabelText("sourceText"), source);
+    await user.click(screen.getByRole("button", { name: "runIntake" }));
+    await screen.findByText("intakeFailed");
+    await user.click(screen.getByRole("button", { name: "runIntake" }));
+    await screen.findByText("intakeFailed");
+    const firstKey = submit.mock.calls[0][1].idempotency_key;
+    expect(firstKey).toBeTruthy();
+    expect(submit.mock.calls[1][1].idempotency_key).toBe(firstKey);
+
+    state.selectedWorkItem!.owner_user_id = "new-user";
+    rerender(<ControlPlaneWorkbenchPage />);
+    expect(screen.getByLabelText("sourceText")).toHaveValue("");
+    await user.type(screen.getByLabelText("sourceText"), source);
+    await user.click(screen.getByRole("button", { name: "runIntake" }));
+    await screen.findByText("intakeFailed");
+    expect(submit.mock.calls[2][1].idempotency_key).not.toBe(firstKey);
+  });
+
+  it.each(["consumed", "superseded"] as const)("replaces a %s native intake fallback key", async (reviewState) => {
+    const user = userEvent.setup();
+    const state = buildWorkbenchState();
+    Object.assign(state.selectedWorkItem!, { status: "failed", owner_agent_id: "requirement-manager" });
+    const submit = vi.mocked(state.runWorkItem).mockRejectedValue(new Error("intake failed"));
+    useControlPlaneWorkbenchMock.mockReturnValue(state);
+    const { rerender } = render(<ControlPlaneWorkbenchPage />);
+
+    await user.type(screen.getByLabelText("sourceText"), "Add an operator export");
+    await user.click(screen.getByRole("button", { name: "runIntake" }));
+    await screen.findByText("intakeFailed");
+    const firstKey = submit.mock.calls[0][1].idempotency_key;
+    expect(firstKey).toBeTruthy();
+    const [original] = state.approvals;
+    state.approvals = [{
+      ...original,
+      source_agent_id: "requirement-manager",
+      status: "approved",
+      metadata: { execution_key: firstKey },
+    }, {
+      ...original,
+      approval_id: "approval_replacement",
+      created_at: "2026-05-01T10:14:00Z",
+      status: reviewState === "consumed" ? "approved" : "pending",
+      metadata: {
+        execution_key: firstKey,
+        ...(reviewState === "consumed" && { consumed_execution_id: "execution-used" }),
+      },
+    }];
+    rerender(<ControlPlaneWorkbenchPage />);
+
+    await user.click(screen.getByRole("button", { name: "runIntake" }));
+    await screen.findByText("intakeFailed");
+    expect(submit.mock.calls[1][1].idempotency_key).not.toBe(firstKey);
+  });
+
   it("does not resubmit an approved item with a new key when its approval has no reusable execution key", () => {
     const state = buildWorkbenchState();
     state.selectedWorkItem!.status = "awaiting_approval";
