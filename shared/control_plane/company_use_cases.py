@@ -27,15 +27,18 @@ async def ensure_default_company(
     company_id: str,
 ) -> None:
     """Create the default company context if it does not exist."""
-    if await store.get_company(CompanyId(company_id)) is not None:
+    lookup_id = CompanyId(company_id)
+    if await store.get_company(lookup_id) is not None:
         return
-    await store.create_company(
-        CompanyContext(
-            company_id=company_id,
-            name="Wisdoverse Cell",
-            mission="AI-native company operations",
-        )
+    company = CompanyContext(
+        company_id=company_id,
+        name="Wisdoverse Cell",
+        mission="AI-native company operations",
     )
+    if company.company_id == lookup_id:
+        await store.insert_default_company_if_absent(company)
+    else:
+        await store.create_company(company)
 
 
 async def list_companies(

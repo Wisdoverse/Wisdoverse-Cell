@@ -116,11 +116,23 @@ A PostgreSQL check created a default through the goal store and rolled back the 
 A fresh session found no company.
 After a commit, repeated setup preserved the default and a custom company, including its metadata.
 
-Sequential replay does not establish concurrent success.
+The original lookup and insert had a race under concurrent first use.
 Hold two transactions after both read the same missing company through the goal and work item stores.
 Release them together and commit each successful insert.
 One transaction committed, and the other received PostgreSQL unique violation `23505`.
 After rollback, the second transaction could reuse the winner.
+
+Default setup now ignores an insert conflict only on the exact company ID.
+The caller still owns the transaction.
+An explicit company keeps its original name, mission, metadata and audit event.
+
+The [PostgreSQL test](../../tests/control_plane/test_company_use_cases.py) observes the second writer waiting before the first transaction finishes.
+The first transaction creates a goal or an explicit company, then commits or rolls back.
+The second creates an independent work item.
+The two commit cases previously failed with `23505`.
+All four cases now reload one company and exactly the committed work and audit records under `READ COMMITTED`.
+Higher isolation can still require a transaction retry.
+SQLite checks cover caller rollback, an unrelated unique constraint and a padded identifier that collides with an existing key.
 
 ## Invariant seed and current evidence
 

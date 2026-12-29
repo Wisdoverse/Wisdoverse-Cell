@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock
 
 import pytest
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.control_plane.agent_prompt_config import ensure_prompt_config_company
@@ -15,9 +17,15 @@ from shared.control_plane.company_use_cases import (
 )
 from shared.control_plane.domain.company_context import InvalidCompanyContextError
 from shared.control_plane.evolution_proposal_use_cases import ensure_evolution_proposal_company
-from shared.control_plane.models import CompanyContext
+from shared.control_plane.goal_use_cases import create_goal_with_audit
+from shared.control_plane.models import CompanyContext, Goal, WorkItem
 from shared.control_plane.store_factory import ControlPlaneStores
+from shared.control_plane.work_item_use_cases import create_work_item_with_audit
 from shared.schemas.event import EventTypes
+from tests.control_plane.test_execution_governance import (
+    _postgres_schema_factory,
+    _wait_for_transaction_lock,
+)
 
 
 @pytest.mark.asyncio
@@ -32,19 +40,20 @@ async def test_default_company_setup_preserves_existing_company(setup, existing:
     await setup(store, company_id=company_id)
 
     store.get_company.assert_awaited_once_with(company_id)
+    store.create_company.assert_not_awaited()
     if existing:
-        store.create_company.assert_not_awaited()
+        store.insert_default_company_if_absent.assert_not_awaited()
         assert (company.name, company.mission) == ("Existing", "Custom")
     else:
-        store.create_company.assert_awaited_once()
-        created = store.create_company.await_args.args[0]
+        store.insert_default_company_if_absent.assert_awaited_once()
+        created = store.insert_default_company_if_absent.await_args.args[0]
         assert created.company_id == company_id
         assert created.name == "Wisdoverse Cell"
         assert created.mission == "AI-native company operations"
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("operation", ["get_company", "create_company"])
+@pytest.mark.parametrize("operation", ["get_company", "insert_default_company_if_absent"])
 async def test_default_company_setup_propagates_failures_once(operation: str) -> None:
     store = AsyncMock(spec=ControlPlaneCompanyStore)
     store.get_company.return_value = None
@@ -56,10 +65,11 @@ async def test_default_company_setup_propagates_failures_once(operation: str) ->
 
     assert raised.value is error
     store.get_company.assert_awaited_once_with("cmp_default_test")
-    if operation == "create_company":
-        store.create_company.assert_awaited_once()
+    store.create_company.assert_not_awaited()
+    if operation == "insert_default_company_if_absent":
+        store.insert_default_company_if_absent.assert_awaited_once()
     else:
-        store.create_company.assert_not_awaited()
+        store.insert_default_company_if_absent.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -143,3 +153,86 @@ async def test_company_create_rejects_missing_name(db_session: AsyncSession) -> 
             metadata={},
             created_by="human:operator",
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("explicit", [False, True], ids=["implicit", "explicit"])
+@pytest.mark.parametrize("first_commits", [True, False], ids=["commit", "rollback"])
+async def test_postgres_concurrent_default_company_first_use(
+    explicit: bool, first_commits: bool,
+) -> None:
+    company_id = "cmp_concurrent_first_use"
+    goal = Goal(company_id=company_id, title="First goal")
+    work = WorkItem(company_id=company_id, title="Independent work item")
+    first_actor = "human:first"
+    second_actor = "human:second"
+    custom_details = ("Custom Company", "Custom mission", {"stage": "pilot"})
+    default_details = ("Wisdoverse Cell", "AI-native company operations", {})
+
+    async with _postgres_schema_factory("test_company_first_use") as factory:
+        async with factory() as first, factory() as second:
+            first_stores = ControlPlaneStores(first)
+            second_stores = ControlPlaneStores(second)
+            first_pid = await first.scalar(text("SELECT pg_backend_pid()"))
+            second_pid = await second.scalar(text("SELECT pg_backend_pid()"))
+            if explicit:
+                name, mission, metadata = custom_details
+                await create_company_with_audit(
+                    first_stores.companies,
+                    company_id=company_id,
+                    name=name,
+                    mission=mission,
+                    metadata=metadata,
+                    created_by=first_actor,
+                )
+                first_target = (EventTypes.COMPANY_CREATED, "company", company_id)
+            else:
+                await create_goal_with_audit(first_stores.goals, goal, created_by=first_actor)
+                first_target = (EventTypes.GOAL_CREATED, "goal", goal.goal_id)
+            (first_audit,) = await first_stores.audit_events.list_audit_events(company_id=company_id)
+
+            pending = asyncio.create_task(
+                create_work_item_with_audit(second_stores.work_items, work, created_by=second_actor)
+            )
+            try:
+                await _wait_for_transaction_lock(first, first_pid, second_pid)
+                if first_commits:
+                    await first.commit()
+                else:
+                    await first.rollback()
+                await asyncio.wait_for(pending, timeout=10)
+            finally:
+                pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
+
+            (work_audit,) = await second_stores.audit_events.list_audit_events(
+                company_id=company_id, target_id=work.work_item_id,
+            )
+            await second.commit()
+
+        async with factory() as fresh:
+            stores = ControlPlaneStores(fresh)
+            (company,) = await stores.companies.list_companies()
+            assert company.company_id == company_id
+            expected_details = custom_details if explicit and first_commits else default_details
+            assert (company.name, company.mission, company.metadata) == expected_details
+            expected_goals = [goal] if first_commits and not explicit else []
+            assert await stores.goals.list_goals(company_id=company_id) == expected_goals
+            assert await stores.work_items.list_work_items(company_id=company_id) == [work]
+
+            expected_audits = {
+                work_audit.audit_event_id: (
+                    EventTypes.WORK_ITEM_CREATED, "work_item", work.work_item_id,
+                    "user", second_actor, work.work_item_id,
+                ),
+            }
+            if first_commits:
+                expected_audits[first_audit.audit_event_id] = (*first_target, "user", first_actor, None)
+            audits = await stores.audit_events.list_audit_events(company_id=company_id)
+            assert {
+                audit.audit_event_id: (
+                    audit.action, audit.target_type, audit.target_id,
+                    audit.actor_type, audit.actor_id, audit.work_item_id,
+                )
+                for audit in audits
+            } == expected_audits

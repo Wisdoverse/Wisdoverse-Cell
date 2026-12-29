@@ -11,6 +11,9 @@ from .models import AuditEvent, CompanyContext
 class ControlPlaneCompanySetupStore(Protocol):
     """Persistence operations required to set up a company context."""
 
+    async def insert_default_company_if_absent(self, company: CompanyContext) -> None:
+        """Insert a default company unless its ID already exists."""
+
     async def create_company(self, company: CompanyContext) -> CompanyContext:
         """Create a company context."""
 

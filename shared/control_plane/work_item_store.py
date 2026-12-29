@@ -29,6 +29,9 @@ class SqlAlchemyControlPlaneWorkItemStore(ControlPlaneWorkItemStore):
         self._companies = SqlAlchemyControlPlaneCompanyStore(session)
         self._goals = SqlAlchemyControlPlaneGoalStore(session)
 
+    async def insert_default_company_if_absent(self, company: CompanyContext) -> None:
+        await self._companies.insert_default_company_if_absent(company)
+
     async def create_company(self, company: CompanyContext) -> CompanyContext:
         return await self._companies.create_company(company)
 
