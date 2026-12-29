@@ -148,6 +148,9 @@ Observed layer behavior:
   `models.py`). Control Plane store ports now return Pydantic domain records
   across the operator-facing aggregates; ORM rows stay inside SQLAlchemy
   store adapters and private row helpers.
+- [Control Plane row mappers](../../shared/control_plane/domain_records.py)
+  read only fields declared by each domain model. Each mapper copies collections
+  and maps renamed fields explicitly. Expired attributes use ORM access.
 
 ### 1.5 Current Data Access
 
