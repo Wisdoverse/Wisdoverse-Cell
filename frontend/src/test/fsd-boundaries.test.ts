@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 
-it("accepts valid layer imports and reports only forbidden slice boundaries", async () => {
+it("accepts valid layer imports and reports only forbidden slice boundaries (#21)", async () => {
   const root = await mkdtemp(join(tmpdir(), "fsd-boundaries-"));
   const checker = fileURLToPath(new URL("../../scripts/check-fsd-boundaries.mjs", import.meta.url));
   const allowed: Record<string, string[]> = {
