@@ -53,6 +53,8 @@ from .dependencies import (
     CompanyResolver,
     StoresDependency,
     UnitOfWorkDependency,
+    clean_optional_string,
+    clean_string,
     clean_string_list,
 )
 
@@ -85,7 +87,7 @@ class AgentDefinitionCreateRequest(BaseModel):
     created_by: str = Field(default="api", min_length=1, max_length=128)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
-    @field_validator(
+    _clean_list = field_validator(
         "capabilities",
         "context_sources",
         "responsibilities",
@@ -93,12 +95,8 @@ class AgentDefinitionCreateRequest(BaseModel):
         "published_events",
         "permissions",
         mode="before",
-    )
-    @classmethod
-    def _clean_list(cls, value: Any) -> list[str]:
-        return clean_string_list(value)
-
-    @field_validator(
+    )(clean_string_list)
+    _clean_string = field_validator(
         "display_name",
         "role",
         "title",
@@ -106,10 +104,7 @@ class AgentDefinitionCreateRequest(BaseModel):
         "adapter_type",
         "created_by",
         mode="before",
-    )
-    @classmethod
-    def _clean_string(cls, value: Any) -> str:
-        return str(value or "").strip()
+    )(clean_string)
 
     def _allows_direct_interaction(self) -> bool:
         return self.agent_kind in {AgentKind.ORGANIZATION_ROLE, AgentKind.INTEGRATION_GATEWAY}
@@ -124,13 +119,9 @@ class AgentDefinitionCreateRequest(BaseModel):
             self.context_sources = ["control_plane"]
         return self
 
-    @field_validator("reports_to_agent_id", mode="before")
-    @classmethod
-    def _clean_optional_string(cls, value: Any) -> str | None:
-        if value is None:
-            return None
-        cleaned = str(value).strip()
-        return cleaned or None
+    _clean_optional_string = field_validator("reports_to_agent_id", mode="before")(
+        clean_optional_string
+    )
 
 
 class AgentDefinitionUpdateRequest(AgentDefinitionCreateRequest):

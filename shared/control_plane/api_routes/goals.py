@@ -22,7 +22,14 @@ from ..goal_use_cases import list_goals as list_goals_from_store
 from ..models import Goal, GoalStatus
 from ..store_factory import ControlPlaneStores
 from ..unit_of_work import ControlPlaneUnitOfWork
-from .dependencies import CompanyResolver, StoresDependency, UnitOfWorkDependency, clean_string_list
+from .dependencies import (
+    CompanyResolver,
+    StoresDependency,
+    UnitOfWorkDependency,
+    clean_optional_string,
+    clean_string,
+    clean_string_list,
+)
 
 
 class GoalCreateRequest(BaseModel):
@@ -41,23 +48,20 @@ class GoalCreateRequest(BaseModel):
     created_by: str = Field(default="api", min_length=1, max_length=128)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
-    @field_validator("title", "description", "success_metric", "created_by", mode="before")
-    @classmethod
-    def _clean_string(cls, value: Any) -> str:
-        return str(value or "").strip()
-
-    @field_validator("parent_goal_id", "owner_agent_id", "owner_user_id", mode="before")
-    @classmethod
-    def _clean_optional_string(cls, value: Any) -> str | None:
-        if value is None:
-            return None
-        cleaned = str(value).strip()
-        return cleaned or None
-
-    @field_validator("tags", mode="before")
-    @classmethod
-    def _clean_tags(cls, value: Any) -> list[str]:
-        return clean_string_list(value)
+    _clean_string = field_validator(
+        "title",
+        "description",
+        "success_metric",
+        "created_by",
+        mode="before",
+    )(clean_string)
+    _clean_optional_string = field_validator(
+        "parent_goal_id",
+        "owner_agent_id",
+        "owner_user_id",
+        mode="before",
+    )(clean_optional_string)
+    _clean_tags = field_validator("tags", mode="before")(clean_string_list)
 
 
 class GoalStatusUpdateRequest(BaseModel):

@@ -31,7 +31,14 @@ from ..models import (
 )
 from ..store_factory import ControlPlaneStores
 from ..unit_of_work import ControlPlaneUnitOfWork
-from .dependencies import CompanyResolver, StoresDependency, UnitOfWorkDependency
+from .dependencies import (
+    CompanyResolver,
+    StoresDependency,
+    UnitOfWorkDependency,
+    clean_actor_id,
+    clean_optional_string,
+    clean_string,
+)
 
 
 class EvolutionProposalCreateRequest(BaseModel):
@@ -46,18 +53,14 @@ class EvolutionProposalCreateRequest(BaseModel):
     proposed_by: str = Field(default="evolution-module", min_length=1, max_length=64)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
-    @field_validator("scope", "expected_benefit", "risk", "proposed_by", mode="before")
-    @classmethod
-    def _clean_string(cls, value: Any) -> str:
-        return str(value or "").strip()
-
-    @field_validator("approval_id", mode="before")
-    @classmethod
-    def _clean_optional_string(cls, value: Any) -> str | None:
-        if value is None:
-            return None
-        cleaned = str(value).strip()
-        return cleaned or None
+    _clean_string = field_validator(
+        "scope",
+        "expected_benefit",
+        "risk",
+        "proposed_by",
+        mode="before",
+    )(clean_string)
+    _clean_optional_string = field_validator("approval_id", mode="before")(clean_optional_string)
 
 
 class EvolutionProposalStatusUpdateRequest(BaseModel):
@@ -66,18 +69,8 @@ class EvolutionProposalStatusUpdateRequest(BaseModel):
     approval_id: str | None = Field(default=None, max_length=48)
     actor_id: str = Field(default="api", min_length=1, max_length=128)
 
-    @field_validator("approval_id", mode="before")
-    @classmethod
-    def _clean_optional_string(cls, value: Any) -> str | None:
-        if value is None:
-            return None
-        cleaned = str(value).strip()
-        return cleaned or None
-
-    @field_validator("actor_id", mode="before")
-    @classmethod
-    def _clean_actor_id(cls, value: Any) -> str:
-        return str(value or "api").strip() or "api"
+    _clean_optional_string = field_validator("approval_id", mode="before")(clean_optional_string)
+    _clean_actor_id = field_validator("actor_id", mode="before")(clean_actor_id)
 
     @model_validator(mode="after")
     def _require_change(self) -> "EvolutionProposalStatusUpdateRequest":

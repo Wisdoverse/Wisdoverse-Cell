@@ -13,6 +13,7 @@ import pytest
 import pytest_asyncio
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
+from pydantic import ValidationError
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm.attributes import flag_modified
@@ -21,6 +22,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from shared.api import ERROR_CODE_HEADER, TRACE_ID_HEADER
 from shared.config import settings
 from shared.control_plane.api import create_control_plane_router
+from shared.control_plane.api_routes.companies import CompanyUpdateRequest
+from shared.control_plane.api_routes.goals import GoalCreateRequest
 from shared.control_plane.approval_gate import ApprovalGate, ApprovalRequiredError
 from shared.control_plane.approval_use_cases import resolve_approval
 from shared.control_plane.bootstrap import ensure_core_runtime_agent_roles
@@ -235,6 +238,25 @@ async def test_resource_authorization_checks_path_owner_before_reads_and_command
     assert read.json()["detail"] == mutation.json()["detail"] == "operator_scope_denied"
     assert missing.status_code == 404
     assert missing.json()["detail"] == "work_item_not_found"
+
+
+@pytest.mark.parametrize("text", ["", " ", "\t\n", " operator "])
+@pytest.mark.parametrize("padding", ["", "  ", "\t"])
+def test_request_text_preserves_field_specific_defaults(text: str, padding: str):
+    value = f"{padding}{text}{padding}"
+    trimmed = text.strip()
+    goal = GoalCreateRequest.model_validate(
+        {"title": f"{padding}Goal{padding}", "owner_agent_id": value, "tags": [" a ", value, "a"]}
+    )
+    assert goal.title == "Goal"
+    assert goal.owner_agent_id == (trimmed or None)
+    assert goal.tags == (["a", trimmed, "a"] if trimmed else ["a", "a"])
+    update = CompanyUpdateRequest.model_validate({"mission": " Test ", "actor_id": value})
+    assert update.actor_id == (trimmed or "api")
+    if not trimmed:
+        with pytest.raises(ValidationError) as error:
+            GoalCreateRequest.model_validate({"title": value})
+        assert error.value.errors()[0]["loc"] == ("title",)
 
 
 @pytest.mark.asyncio
