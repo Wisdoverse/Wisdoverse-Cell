@@ -208,6 +208,9 @@ class SqlAlchemyControlPlaneApprovalStore(ControlPlaneApprovalStore):
             operator.require("approval:resolve", row.company_id)
             return digest
 
+        expiry = row.expires_at
+        if expiry is not None and expiry.replace(tzinfo=expiry.tzinfo or UTC) <= now:
+            raise ApprovalRequiredError("approval_expired")
         if not requires_heartbeat_review_confirmation(metadata):
             reviewed_owner = reviewed_execution_work_owner(metadata)
             if row.work_item_id is not None and reviewed_owner is not None:
@@ -220,9 +223,6 @@ class SqlAlchemyControlPlaneApprovalStore(ControlPlaneApprovalStore):
                 if current_owner is None or tuple(current_owner) != reviewed_owner:
                     raise ApprovalReviewMismatchError("work_item_owner_changed")
             return None
-        expiry = row.expires_at
-        if expiry is not None and expiry.replace(tzinfo=expiry.tzinfo or UTC) <= now:
-            raise ApprovalRequiredError("approval_expired")
         digest = scheduled_http_wakeup_review_hash(row.source_agent_id, metadata)
         if (
             digest is None

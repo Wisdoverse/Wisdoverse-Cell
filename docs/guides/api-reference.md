@@ -384,13 +384,15 @@ The `execution_work_owner` object records the agent and user owners at submissio
 Either value can be null. The requested executor in `source_agent_id` can differ from the agent owner.
 
 Use the existing `POST /approvals/{approval_id}/approve` request.
+The service rechecks expiry after it acquires the locks.
+If the request expired while waiting, the service returns HTTP 404 with `approval_expired` and leaves the request pending.
 The service checks both owners under the same company lock that protects reassignment.
 If the handoff commits first, approval returns HTTP 409 with `work_item_owner_changed`.
 The service records `approval.review_denied` and leaves the approval pending. The operator can still reject it.
 If approval commits first, the service checks the execution request again before dispatch.
 
 The comparison uses owner values. It cannot detect a change that restores both original values before the check.
-Earlier records without the marker, manual wakeups, scheduled heartbeats and native plan reviews keep their existing rules.
+The owner check does not apply to earlier records without the marker, manual wakeups, scheduled heartbeats or native plan reviews.
 
 ### Review a native OpenProject plan
 

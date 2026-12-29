@@ -2278,12 +2278,16 @@ async def test_postgres_late_adapter_preserves_operator_reconciliation(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("approval_first", [False, True], ids=["handoff-first", "approval-first"])
+@pytest.mark.parametrize("first_action", ["handoff-first", "approval-first", "expiry"])
 async def test_postgres_work_execution_review_serializes_owner_handoff(
-    monkeypatch: pytest.MonkeyPatch, approval_first: bool,
+    monkeypatch: pytest.MonkeyPatch, first_action: str,
 ) -> None:
     company_id = CompanyId("cmp_shared_owner_review")
     owner_agent_id = "review-owner"
+    approval_first = first_action == "approval-first"
+    expires_while_waiting = first_action == "expiry"
+    now = datetime.now(UTC)
+    expires_at = now + timedelta(days=1)
     monkeypatch.setattr(settings, "app_env", "test")
     monkeypatch.setattr(settings, "control_plane_operators_json", "")
     monkeypatch.setattr(settings, "control_plane_company_id", company_id)
@@ -2304,6 +2308,10 @@ async def test_postgres_work_execution_review_serializes_owner_handoff(
             review, = (await seed.scalars(select(ApprovalRequestTable))).all()
             approval_id = review.approval_id
             reviewed_metadata = review.metadata_json
+            if expires_while_waiting:
+                review.expires_at = expires_at
+                await seed.commit()
+                monkeypatch.setattr("shared.control_plane.approval_store.now_utc", lambda: now)
 
         async with factory() as first, factory() as second:
             first_pid = await first.scalar(text("SELECT pg_backend_pid()"))
@@ -2329,18 +2337,26 @@ async def test_postgres_work_execution_review_serializes_owner_handoff(
                         json={"owner_user_id": "next-user"},
                     ))
                 else:
-                    reassigned = await reassign_work_item(
-                        ControlPlaneStores(first).work_items, company_id=company_id,
-                        work_item_id=work.work_item_id, owner_agent_id=None,
-                        owner_user_id="next-user", actor_id="handoff-operator",
-                    )
-                    assert reassigned.owner_user_id == "next-user"
+                    if expires_while_waiting:
+                        company = await first.get(
+                            CompanyContextTable, company_id, with_for_update={"key_share": True},
+                        )
+                        assert company is not None
+                    else:
+                        reassigned = await reassign_work_item(
+                            ControlPlaneStores(first).work_items, company_id=company_id,
+                            work_item_id=work.work_item_id, owner_agent_id=None,
+                            owner_user_id="next-user", actor_id="handoff-operator",
+                        )
+                        assert reassigned.owner_user_id == "next-user"
                     competing = asyncio.create_task(client.post(
                         f"{api}/approvals/{approval_id}/approve", json={},
                     ))
 
                 try:
                     await _wait_for_transaction_lock(first, first_pid, second_pid)
+                    if expires_while_waiting:
+                        now = expires_at
                     await first.commit()
                     async with asyncio.timeout(10):
                         response = await competing
@@ -2351,6 +2367,9 @@ async def test_postgres_work_execution_review_serializes_owner_handoff(
 
                 if approval_first:
                     assert response.status_code == 200, response.text
+                elif expires_while_waiting:
+                    assert response.status_code == 404, response.text
+                    assert response.json()["detail"] == "approval_expired"
                 else:
                     assert response.status_code == 409, response.text
                     assert response.json()["detail"] == "work_item_owner_changed"
@@ -2359,20 +2378,26 @@ async def test_postgres_work_execution_review_serializes_owner_handoff(
             current = await reader.get(WorkItemTable, work.work_item_id)
             assert current is not None
             assert (current.owner_agent_id, current.owner_user_id, current.status) == (
-                owner_agent_id, "next-user", WorkItemStatus.AWAITING_APPROVAL,
+                owner_agent_id, None if expires_while_waiting else "next-user",
+                WorkItemStatus.AWAITING_APPROVAL,
             )
             saved = await reader.get(ApprovalRequestTable, approval_id)
             assert saved is not None and saved.metadata_json == reviewed_metadata and saved.run_id is None
             assert saved.status == ("approved" if approval_first else "pending")
-            audit, = await ControlPlaneStores(reader).audit_events.list_audit_events(
+            audits = await ControlPlaneStores(reader).audit_events.list_audit_events(
                 company_id=company_id, target_type="approval", target_id=approval_id,
             )
             if approval_first:
+                audit, = audits
                 assert audit.action == EventTypes.APPROVAL_GRANTED
                 assert saved.resolved_by == "review-operator" and saved.resolved_at is not None
             else:
-                assert audit.action == "approval.review_denied"
-                assert audit.detail == {"reason": "work_item_owner_changed"}
+                if expires_while_waiting:
+                    assert audits == []
+                else:
+                    audit, = audits
+                    assert audit.action == "approval.review_denied"
+                    assert audit.detail == {"reason": "work_item_owner_changed"}
                 assert saved.resolved_by is None and saved.resolved_at is None
             assert await reader.scalar(select(AgentRunTable.run_id)) is None
             assert await reader.scalar(select(ExecutionLeaseTable.execution_id)) is None
