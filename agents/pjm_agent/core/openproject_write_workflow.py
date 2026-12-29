@@ -57,7 +57,7 @@ class _AuthorizedWrite:
     result: dict
 
     @property
-    def delivery_context(self) -> dict:
+    def delivery_context(self) -> object:
         return self.result.get("delivery_context", {})
 
     @property
@@ -172,10 +172,10 @@ class OpenProjectWriteWorkflow:
                 request.project_id,
                 needs_story=request.result.get("type") != "task_refinement",
             )
-            for position, (wp_id, marker) in enumerate(
+            for position, (wp_id, confirmed_marker) in enumerate(
                 zip(progress.confirmed_ids, progress.confirmed_markers, strict=True)
             ):
-                target = request.target(plan, progress, position, marker)
+                target = request.target(plan, progress, position, confirmed_marker)
                 await self._op.verify_receipt(target, WorkPackageId(wp_id))
         except Exception:
             return await self._failed(request, plan, state, "provider_ancestry_unverified")

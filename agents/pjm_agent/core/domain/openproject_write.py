@@ -1,6 +1,7 @@
 """Approved plan ordering and durable OpenProject receipt invariants."""
 
 from dataclasses import dataclass
+from typing import TypeGuard
 
 from shared.core.identifiers import OpenProjectProjectId, WorkPackageId
 
@@ -137,5 +138,5 @@ def _planned_item(data: object, estimate: str, *, limit: int) -> tuple[str, int]
     return subject, value
 
 
-def _nonblank(value: object) -> bool:
+def _nonblank(value: object) -> TypeGuard[str]:
     return isinstance(value, str) and bool(value.strip())
