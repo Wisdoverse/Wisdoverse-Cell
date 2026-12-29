@@ -172,6 +172,9 @@
     "search": "搜索",
     "filter": "筛选",
     "noData": "暂无数据",
+    "previousPage": "上一页",
+    "nextPage": "下一页",
+    "paginationSummary": "共 {total} 项，第 {page}/{totalPages} 页",
     "backToList": "返回列表",
     "toggleTheme": "切换主题",
     "sseDisconnected": "实时更新已断开，请刷新页面重新连接。"

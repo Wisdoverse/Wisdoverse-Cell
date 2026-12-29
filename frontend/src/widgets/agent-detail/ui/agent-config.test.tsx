@@ -1,16 +1,33 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
-import { AGENT_REGISTRY, useAgentPromptConfig, type AgentPromptConfig } from "@/entities/agent";
+import {
+  AGENT_REGISTRY,
+  updateAgentPromptConfig,
+  useAgentPromptConfig,
+  type AgentPromptConfig,
+} from "@/entities/agent";
 import { AgentConfig } from "./agent-config";
 
 vi.mock("@/entities/agent", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/entities/agent")>(),
+  updateAgentPromptConfig: vi.fn(),
   useAgentPromptConfig: vi.fn(),
 }));
 
-it("keeps an unsaved prompt during refresh and resets to the latest saved prompt", async () => {
+it.each([
+  { localPrompt: "Unsaved prompt", refreshedPrompt: "Updated prompt", dirty: true },
+  { localPrompt: "", refreshedPrompt: "", dirty: false },
+  { localPrompt: "", refreshedPrompt: "Remote prompt", dirty: true },
+  { localPrompt: "Local prompt", refreshedPrompt: "", dirty: true },
+  { localPrompt: "Converged prompt", refreshedPrompt: "Converged prompt", dirty: false },
+])("keeps local prompt $localPrompt when refreshed to $refreshedPrompt", async ({
+  localPrompt,
+  refreshedPrompt,
+  dirty,
+}) => {
   const user = userEvent.setup();
+  vi.mocked(updateAgentPromptConfig).mockClear();
   const saved: AgentPromptConfig = {
     company_id: "cmp_wisdoverse_cell",
     agent_id: "requirement-manager",
@@ -34,15 +51,20 @@ it("keeps an unsaved prompt during refresh and resets to the latest saved prompt
   expect(screen.getByRole("button", { name: "promptSave" })).toBeDisabled();
 
   await user.clear(screen.getByLabelText("systemPrompt"));
-  await user.type(screen.getByLabelText("systemPrompt"), "Unsaved prompt");
+  if (localPrompt) await user.type(screen.getByLabelText("systemPrompt"), localPrompt);
   vi.mocked(useAgentPromptConfig).mockReturnValue({
     ...query,
-    data: { ...saved, system_prompt: "Updated prompt" },
+    data: { ...saved, system_prompt: refreshedPrompt },
   });
   rerender(<AgentConfig agentMeta={meta} />);
-  expect(screen.getByLabelText("systemPrompt")).toHaveValue("Unsaved prompt");
-
-  await user.click(screen.getByRole("button", { name: "promptReset" }));
-  expect(screen.getByLabelText("systemPrompt")).toHaveValue("Updated prompt");
-  expect(screen.getByRole("button", { name: "promptSave" })).toBeDisabled();
+  expect(screen.getByLabelText("systemPrompt")).toHaveValue(localPrompt);
+  expect(screen.getByRole("button", { name: "promptSave" })).toHaveProperty("disabled", !dirty);
+  expect(screen.getByRole("button", { name: "promptReset" })).toHaveProperty("disabled", !dirty);
+  if (dirty) {
+    await user.click(screen.getByRole("button", { name: "promptReset" }));
+    expect(screen.getByLabelText("systemPrompt")).toHaveValue(refreshedPrompt);
+    expect(screen.getByRole("button", { name: "promptSave" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "promptReset" })).toBeDisabled();
+  }
+  expect(updateAgentPromptConfig).not.toHaveBeenCalled();
 });

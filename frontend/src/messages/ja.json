@@ -172,6 +172,9 @@
     "search": "検索",
     "filter": "フィルター",
     "noData": "データがありません",
+    "previousPage": "前のページ",
+    "nextPage": "次のページ",
+    "paginationSummary": "全 {total} 件、{page}/{totalPages} ページ",
     "backToList": "一覧に戻る",
     "toggleTheme": "テーマ切替",
     "sseDisconnected": "リアルタイム更新が切断されました。ページを再読み込みしてください。"

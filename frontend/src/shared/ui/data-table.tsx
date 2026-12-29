@@ -122,12 +122,13 @@ export function DataTable<T extends RowData>({
       {totalPages > 1 && onPageChange && (
         <div className="flex items-center justify-between py-4">
           <p className="text-sm text-muted-foreground">
-            {total} items, page {page}/{totalPages}
+            {t("paginationSummary", { total, page, totalPages })}
           </p>
           <div className="flex gap-2">
             <Button
               variant="outline"
               size="sm"
+              aria-label={t("previousPage")}
               disabled={page <= 1}
               onClick={() => onPageChange(page - 1)}
             >
@@ -136,6 +137,7 @@ export function DataTable<T extends RowData>({
             <Button
               variant="outline"
               size="sm"
+              aria-label={t("nextPage")}
               disabled={page >= totalPages}
               onClick={() => onPageChange(page + 1)}
             >
