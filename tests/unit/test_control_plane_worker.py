@@ -1,10 +1,12 @@
 """Tests for the HTTP-only heartbeat scheduler worker."""
 
 import asyncio
+import json
 import os
 import stat
 import subprocess
 import sys
+from itertools import product
 from pathlib import Path
 from textwrap import dedent
 
@@ -173,6 +175,100 @@ def test_worker_targets_configured_topology(monkeypatch, configured):
         monkeypatch.setenv("CONTROL_PLANE_BASE_URL", configured)
     expected = "http://ai-core:8000" if configured else "http://cell:8000"
     assert WorkerConfig.from_env().base_url == expected
+
+
+@pytest.mark.public
+@pytest.mark.parametrize("api_key", [None, "fixture-api-key"])
+@pytest.mark.parametrize(
+    ("configured", "expected_base"),
+    [
+        (None, "http://cell:8000"),
+        ("", "http://cell:8000"),
+        ("https://control-plane.test/proxy/", "https://control-plane.test/proxy"),
+    ],
+    ids=["unset", "empty", "explicit"],
+)
+def test_worker_preserves_topology_and_cursor_across_response_histories(
+    monkeypatch, tmp_path, configured, expected_base, api_key
+):
+    health = tmp_path / "health"
+    monkeypatch.setenv("CONTROL_PLANE_COMPANY_ID", "cmp_test")
+    monkeypatch.setenv("CONTROL_PLANE_WORKER_INTERNAL_KEY", "fixture-internal")
+    monkeypatch.setenv("CONTROL_PLANE_WORKER_OPERATOR_TOKEN", "fixture-operator")
+    monkeypatch.setenv("CONTROL_PLANE_WORKER_HEALTH_FILE", str(health))
+    monkeypatch.setenv("CONTROL_PLANE_WORKER_INTERVAL_SECONDS", "60")
+    monkeypatch.setenv("CONTROL_PLANE_WORKER_TIMEOUT_SECONDS", "30")
+    if configured is None:
+        monkeypatch.delenv("CONTROL_PLANE_BASE_URL", raising=False)
+    else:
+        monkeypatch.setenv("CONTROL_PLANE_BASE_URL", configured)
+    if api_key is None:
+        monkeypatch.delenv("PM_API_KEY", raising=False)
+    else:
+        monkeypatch.setenv("PM_API_KEY", api_key)
+    config = WorkerConfig.from_env()
+    target = f"{expected_base}/api/v1/control-plane/scheduler/heartbeats/run-once"
+    events = ("advance", "terminal", "legacy", "status", "invalid")
+
+    async def scenario():
+        requests = []
+
+        def handler(request):
+            requests.append(request)
+            return response
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            for history in product(events, repeat=3):
+                worker = HeartbeatWorker(config, client)
+                cursor = None
+                health_content = None
+                # The final request observes the last generated transition.
+                for step, event in enumerate((*history, "terminal")):
+                    context = (history, step, event)
+                    candidate = f"role-{step}"
+                    payloads = {
+                        "advance": {"total": 500, "next_cursor": candidate},
+                        "terminal": {"total": 0, "next_cursor": None},
+                        "legacy": {"total": 20},
+                        "status": {"total": 500, "next_cursor": candidate},
+                        "invalid": {"total": 500, "next_cursor": 123},
+                    }
+                    payload = payloads[event]
+                    response = httpx.Response(503 if event == "status" else 200, json=payload)
+                    expected_body = {"company_id": "cmp_test", "limit": 500}
+                    if cursor is not None:
+                        expected_body["cursor"] = cursor
+
+                    error = {"status": httpx.HTTPStatusError, "invalid": RuntimeError}.get(event)
+                    if error is None:
+                        assert await worker.run_once() == payload["total"], context
+                        cursor = candidate if event == "advance" else None
+                        assert health.stat().st_mtime_ns > 0, context
+                        health_content = health.read_bytes()
+                        # A stale timestamp makes each health refresh observable.
+                        os.utime(health, ns=(0, 0))
+                    else:
+                        with pytest.raises(error):
+                            await worker.run_once()
+                        if health_content is None:
+                            assert not health.exists(), context
+                        else:
+                            assert health.stat().st_mtime_ns == 0, context
+                            assert health.read_bytes() == health_content, context
+                    if health_content is not None:
+                        assert stat.S_IMODE(health.stat().st_mode) == 0o600, context
+
+                    assert len(requests) == 1, context
+                    request = requests.pop()
+                    assert request.method == "POST", context
+                    assert str(request.url) == target, context
+                    assert json.loads(request.read()) == expected_body, context
+                    assert request.headers["X-Internal-Key"] == "fixture-internal", context
+                    assert request.headers["X-Control-Plane-Operator-Token"] == "fixture-operator", context
+                    assert request.headers.get("X-API-Key") == (api_key or None), context
+                health.unlink()
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.public
