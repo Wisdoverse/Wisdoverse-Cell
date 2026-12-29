@@ -403,6 +403,32 @@ describe("useControlPlaneWorkbench", () => {
     );
   });
 
+  it("returns reassignment failures to the editor without publishing the server text", async () => {
+    const pending = Promise.withResolvers<never>();
+    const post = vi.mocked(apiClient.post).mockReturnValueOnce(pending.promise);
+    const request = { company_id: companyId, owner_agent_id: "dev-agent", actor_id: "human:operator" };
+    const { result } = renderWorkbench();
+    await waitFor(() => expect(result.current.selectedWorkItem).toEqual(workA));
+
+    let completion!: Promise<unknown>;
+    act(() => {
+      completion = result.current.reassignWorkItem(workA.work_item_id, request).catch((error) => error);
+    });
+    expect(result.current.workItemAction).toBe(workA.work_item_id);
+
+    const error = new ApiClientError(500, "private API error detail");
+    await act(async () => {
+      pending.reject(error);
+      expect(await completion).toBe(error);
+    });
+
+    expect(post).toHaveBeenCalledExactlyOnceWith(
+      `/control-plane/work-items/${workA.work_item_id}/reassign`, request,
+    );
+    expect(result.current.workItemAction).toBeUndefined();
+    expect(result.current.workItemError).toBeUndefined();
+  });
+
   it.each([
     { action: "runWorkItem", endpoint: "run", initialStatus: "ready", status: 409, detail: "work_item_owner_changed", refreshes: true },
     { action: "retryWorkItem", endpoint: "retry", initialStatus: "failed", status: 409, detail: "work_item_owner_changed", refreshes: true },

@@ -885,6 +885,7 @@
     "actionReason": "ブロック理由",
     "blockReasonPlaceholder": "作業がブロックされている理由",
     "workOwnerChanged": "作業項目の割り当てが変更されました。再度実行を依頼する前に、現在の割り当てを確認してください。",
+    "workItemSaveFailed": "保存結果を確認できませんでした。再試行する前に、作業項目の現在の状態と担当者を確認してください。",
     "approvalRequiredState": "この作業は必要な人間の承認を待っています。",
     "approvedExecutionBound": "承認はこの実行意図に紐付いています。再送時は同じ実行キーを使用します。",
     "approvedExecutionKeyMissing": "承認は記録済みですが、再利用できる実行キーがありません。新しいキーで送信しないでください。",

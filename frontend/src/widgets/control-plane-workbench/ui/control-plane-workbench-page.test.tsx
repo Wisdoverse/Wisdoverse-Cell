@@ -1,4 +1,4 @@
-import { fireEvent, render as renderComponent, screen, within } from "@testing-library/react";
+import { act, fireEvent, render as renderComponent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { NextIntlClientProvider } from "next-intl";
 import type { ReactElement } from "react";
@@ -524,6 +524,71 @@ describe("ControlPlaneWorkbenchPage", () => {
       ["work_alpha", { company_id: "company_1", status: "ready" }],
     ]);
     expect(state.reassignWorkItem).not.toHaveBeenCalled();
+  });
+
+  it("saves the status and agent in one update without copying the user owner", async () => {
+    const user = userEvent.setup();
+    const state = buildWorkbenchState();
+    state.selectedWorkItem!.status = "blocked";
+    state.selectedWorkItem!.owner_user_id = "operator_1";
+    useControlPlaneWorkbenchMock.mockReturnValue(state);
+    render(<ControlPlaneWorkbenchPage />);
+
+    await user.click(screen.getByRole("button", { name: "editWorkItem" }));
+    selectReadyWorkStatus();
+    const owner = screen.getByLabelText("ownerAgent");
+    await user.clear(owner);
+    await user.type(owner, " qa-agent ");
+    await user.click(screen.getByRole("button", { name: "save" }));
+
+    expect(vi.mocked(state.updateWorkItemStatus).mock.calls).toStrictEqual([
+      ["work_alpha", { company_id: "company_1", status: "ready", owner_agent_id: "qa-agent" }],
+    ]);
+    expect(state.reassignWorkItem).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it.each([
+    ["a combined edit", true],
+    ["an owner-only edit", false],
+  ] as const)("keeps the draft and allows retry after rejecting %s", async (_label, changeStatus) => {
+    const user = userEvent.setup();
+    const state = buildWorkbenchState();
+    state.selectedWorkItem!.status = "failed";
+    const pending = Promise.withResolvers<never>();
+    const saveRequest = vi.mocked(changeStatus ? state.updateWorkItemStatus : state.reassignWorkItem);
+    saveRequest.mockReturnValueOnce(pending.promise);
+    useControlPlaneWorkbenchMock.mockReturnValue(state);
+    const message = "Check the changes and try again.";
+    render(<ControlPlaneWorkbenchPage />, { controlPlane: { workItemSaveFailed: message } });
+
+    await user.click(screen.getByRole("button", { name: "editWorkItem" }));
+    if (changeStatus) selectReadyWorkStatus();
+    const dialog = within(screen.getByRole("dialog"));
+    const owner = dialog.getByLabelText("ownerAgent");
+    await user.clear(owner);
+    await user.type(owner, "qa-agent");
+    const save = dialog.getByRole<HTMLButtonElement>("button", { name: "save" });
+    await user.click(save);
+    const otherRequest = changeStatus ? state.reassignWorkItem : state.updateWorkItemStatus;
+    expect(otherRequest).not.toHaveBeenCalled();
+    expect(save).toBeDisabled();
+    fireEvent.submit(save.form!);
+    expect(saveRequest).toHaveBeenCalledTimes(1);
+
+    await act(async () => pending.reject(new Error("private API error detail")));
+    expect(dialog.getByRole("alert")).toHaveTextContent(message);
+    expect(document.body).not.toHaveTextContent("private API error detail");
+    expect(owner).toHaveValue("qa-agent");
+    expect(dialog.getByRole("combobox", { name: "workStatus" })).toHaveTextContent(
+      changeStatus ? "statusLabels.ready" : "statusLabels.failed",
+    );
+    expect(save).toBeEnabled();
+
+    await user.click(save);
+    expect(saveRequest).toHaveBeenCalledTimes(2);
+    expect(otherRequest).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it.each([

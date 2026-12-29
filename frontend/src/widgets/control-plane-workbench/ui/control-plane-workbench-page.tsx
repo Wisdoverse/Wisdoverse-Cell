@@ -483,6 +483,7 @@ function CreateWorkItemDialog({ workbench }: { workbench: Workbench }) {
 function UpdateWorkItemDialog({ workbench }: { workbench: Workbench }) {
   const t = useTranslations("controlPlane");
   const [open, setOpen] = useState(false);
+  const [saveState, setSaveState] = useState<"saving" | "failed">();
   const [status, setStatus] = useState<WorkItemStatus>(
     workbench.selectedWorkItem?.status ?? "ready",
   );
@@ -492,11 +493,15 @@ function UpdateWorkItemDialog({ workbench }: { workbench: Workbench }) {
   const selectedWorkItem = workbench.selectedWorkItem;
   const ownerAgent = ownerAgentId.trim();
   const isClearingOwner = Boolean(selectedWorkItem?.owner_agent_id && !ownerAgent);
-  const isSaving =
-    selectedWorkItem != null &&
-    workbench.workItemActionId === selectedWorkItem.work_item_id;
+  const isSaving = saveState === "saving" || (
+    selectedWorkItem != null && (
+      workbench.workItemActionId === selectedWorkItem.work_item_id ||
+      workbench.workItemAction === selectedWorkItem.work_item_id
+    )
+  );
 
   function resetForm(workItem: ControlPlaneWorkItem | undefined) {
+    setSaveState(undefined);
     setStatus(workItem?.status ?? "ready");
     setOwnerAgentId(workItem?.owner_agent_id ?? "");
   }
@@ -504,19 +509,27 @@ function UpdateWorkItemDialog({ workbench }: { workbench: Workbench }) {
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!selectedWorkItem || isSaving || isClearingOwner) return;
-    if (ownerAgent && ownerAgent !== selectedWorkItem.owner_agent_id) {
-      await workbench.reassignWorkItem(selectedWorkItem.work_item_id, {
-        company_id: selectedWorkItem.company_id,
-        owner_agent_id: ownerAgent,
-        actor_id: "human:operator",
-      });
+    const newOwner = ownerAgent !== selectedWorkItem.owner_agent_id ? ownerAgent : "";
+    setSaveState("saving");
+    try {
+      if (status !== selectedWorkItem.status) {
+        await workbench.updateWorkItemStatus(selectedWorkItem.work_item_id, {
+          company_id: selectedWorkItem.company_id,
+          status,
+          ...(newOwner ? { owner_agent_id: newOwner } : {}),
+        });
+      } else if (newOwner) {
+        await workbench.reassignWorkItem(selectedWorkItem.work_item_id, {
+          company_id: selectedWorkItem.company_id,
+          owner_agent_id: newOwner,
+          actor_id: "human:operator",
+        });
+      }
+    } catch {
+      setSaveState("failed");
+      return;
     }
-    if (status !== selectedWorkItem.status) {
-      await workbench.updateWorkItemStatus(selectedWorkItem.work_item_id, {
-        company_id: selectedWorkItem.company_id,
-        status,
-      });
-    }
+    setSaveState(undefined);
     setOpen(false);
   }
 
@@ -560,6 +573,9 @@ function UpdateWorkItemDialog({ workbench }: { workbench: Workbench }) {
               onChange={(event) => setOwnerAgentId(event.target.value)}
             />
           </div>
+          {saveState === "failed" && (
+            <p role="alert" className="text-sm text-destructive">{t("workItemSaveFailed")}</p>
+          )}
           <DialogFooter>
             <Button type="submit" disabled={isSaving || isClearingOwner || !selectedWorkItem}>
               {isSaving ? (

@@ -280,6 +280,9 @@ Check both owners and the current approval before you submit another request.
 The desk does not retry the operation automatically.
 If the work item remains blocked, verify the assignment before you change the status to Ready.
 A status change alone preserves both owners. To reassign the work, enter the new agent ID in Edit.
+If you change the status and the agent together, the desk sends one status request with the new agent ID.
+If the service rejects the transition, neither change takes effect.
+If the reply does not arrive, check the current status and owners before you try again.
 The dialog discards unsaved edits if the company, work item, status or either owner changes.
 
 ## Requirement Intake in Workflow Desk
