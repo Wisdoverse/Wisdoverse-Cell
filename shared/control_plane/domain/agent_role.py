@@ -5,9 +5,38 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import StrEnum
 
+from ..agent_catalog import RUNTIME_MODULE_BY_ID
+from ..models import AgentInteractionMode, AgentKind
 from ..models import AgentRole as AgentRoleRecord
 from .events import ControlPlaneDomainEvent
 from .state_machine import ControlPlaneStateMachine
+
+_BUSINESS_DIRECT_CONTRACT = (AgentKind.BUSINESS_RUNTIME_AGENT, AgentInteractionMode.DIRECT)
+
+
+class InvalidAgentRoleContractError(ValueError):
+    pass
+
+
+def matches_catalog_business_direct_contract(
+    agent_id: str, agent_kind: str, interaction_mode: str
+) -> bool:
+    if (agent_kind, interaction_mode) != _BUSINESS_DIRECT_CONTRACT:
+        return False
+    module = RUNTIME_MODULE_BY_ID.get(agent_id)
+    return (
+        module is not None
+        and (module.agent_kind, module.interaction_mode) == _BUSINESS_DIRECT_CONTRACT
+    )
+
+
+def validate_agent_role_contract_update(
+    agent_id: str, current: tuple[str, str], requested: tuple[str, str]
+) -> None:
+    if requested == _BUSINESS_DIRECT_CONTRACT and (
+        requested != current or not matches_catalog_business_direct_contract(agent_id, *requested)
+    ):
+        raise InvalidAgentRoleContractError("The edit must preserve a catalog business direct contract")
 
 
 class AgentRoleStatus(StrEnum):
@@ -172,6 +201,7 @@ __all__ = [
     "AgentRole",
     "AgentRoleStatus",
     "AgentRoleStatusChanged",
+    "InvalidAgentRoleContractError",
     "InvalidAgentRoleStatusError",
     "InvalidAgentRoleTransitionError",
     "RUNNABLE_STATUSES",
@@ -179,4 +209,6 @@ __all__ = [
     "TERMINAL_STATUSES",
     "VALID_TRANSITIONS",
     "agent_role_status",
+    "matches_catalog_business_direct_contract",
+    "validate_agent_role_contract_update",
 ]
