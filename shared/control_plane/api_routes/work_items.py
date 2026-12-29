@@ -442,6 +442,8 @@ def create_work_item_router(
                 status_code=400,
                 detail="invalid_work_item_transition",
             )
+        except ExecutionDenied as exc:
+            raise_control_plane_api_error(status_code=exc.status_code, detail=exc.reason)
         await uow.commit()
         return row_to_dict(row)
 
@@ -483,6 +485,8 @@ def create_work_item_router(
                 status_code=400,
                 detail="invalid_work_item_transition",
             )
+        except ExecutionDenied as exc:
+            raise_control_plane_api_error(status_code=exc.status_code, detail=exc.reason)
         await uow.commit()
         return row_to_dict(row)
 
