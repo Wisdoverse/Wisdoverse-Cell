@@ -1053,7 +1053,7 @@ A corrected retry with the same key returned the earlier audit and never staged 
 
 The [audit adapter](../../shared/control_plane/audit_event_store.py) now prepares the receipt before adding the audit.
 Both rows flush together. The caller still owns the transaction.
-The [concurrent command test](../../tests/control_plane/test_work_item_use_cases.py) checks the full expected snapshot at that flush.
+The [concurrent command test](../../tests/control_plane/test_work_item_use_cases.py) checks the full snapshot immediately after append with autoflush disabled.
 It then forces a database error and checks rollback and retry after the competing writer commits or rolls back.
 [Regression tests](../../tests/control_plane/test_audit_event_store.py) change the target ID, target type or action.
 They commit after rejection, retry twice and check the receipt link.
@@ -1064,6 +1064,52 @@ The [Lean model](../../proofs/Delivery.lean) covers one initially unused domain 
 It proves that the first valid commit determines both IDs and exhibits a lost retry under the old ordering.
 The [conformance driver](../../tests/lean_conformance.py) compares all 16 two-attempt validation and commit schedules with SQLite.
 The model excludes concurrent transactions and broker delivery.
+
+### Reject either insert on PostgreSQL
+
+The [insert tests](../../tests/control_plane/test_audit_event_store.py) add a transaction-local failing constraint to each table in turn.
+They require SQLSTATE `23514`. After the caller rolls back, a fresh reader must find neither row.
+The caller retries the same event, commits and replays it in a new transaction.
+The replay must preserve the audit, receipt ID, payload, pending state and correlation ID.
+Two local mutations broke the link or replaced the receipt during replay. The earlier cases passed both mutations. These cases caught both.
+
+### Rejected combined audit insert
+
+A PostgreSQL prototype inserted a domain audit and staged its event in one statement.
+It reduced the six-command workflow from 70 to 65 statements. Execution saved four. Close saved one after acceptance.
+The single-client results did not meet the adoption rule below. Both stores retain the common flush.
+
+Use the [command experiment](#reproduction) with A at `bd6d99c0cef79e06844713d7df9d8f63757b6ca5`.
+Start B from A. Apply only the two store changes from the prototype commit in this pull request.
+They affect `shared/control_plane/audit_event_store.py` and `shared/control_plane/event_outbox_store.py`.
+Its subject is `perf(audit): trial one PostgreSQL command per audit and receipt`. The next commit reverts both files.
+The driver SHA-256 was `764810bbe855c91103456e8e71c0e62338a0f8a6cfd59110750a5861f56ee338`.
+Use Python 3.12.12, SQLAlchemy 2.1.10, PostgreSQL 18.7, eight connections, a three-second pool timeout and zero dependencies.
+
+1. Run ABBA with one client, then four. Repeat in BAAB order. Use two warmups per batch.
+   Measure 28 attempts per batch with one client and 16 with four.
+2. Repeat in adjacent pairs. Use two warmups and eight attempts per batch.
+   Run `AB BA BA AB BA AB AB BA AB BA BA AB`. Start with one client on odd pairs and four on even pairs.
+   Run each pair at both loads before continuing.
+3. Use the comparator above to pool raw attempts per arm, client count and trial. Do not average percentiles.
+
+All 736 measured workflows and 128 warmups passed. Each measured outcome used one local process, zero tokens and $0.02 in fixture charges.
+Times are milliseconds. Each pair shows A → B.
+
+| Clients | Trial | Outcomes per arm | Accept median | Accept p95 | Close median | Close p95 | Verified per hour |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 1 | ABBA | 56 | 488.0 → 542.6 | 696.3 → 948.3 | 577.2 → 633.0 | 776.0 → 1049.0 | 5995.5 → 5317.6 |
+| 1 | BAAB | 56 | 542.8 → 488.8 | 862.6 → 602.6 | 628.9 → 569.2 | 961.7 → 687.8 | 5511.5 → 6021.7 |
+| 1 | Both orders | 112 | 513.8 → 508.9 | 706.2 → 783.1 | 599.1 → 595.6 | 850.4 → 940.2 | 5743.3 → 5647.8 |
+| 1 | Adjacent pairs | 96 | 539.8 → 563.5 | 928.0 → 914.0 | 626.0 → 673.2 | 1043.6 → 1053.1 | 5321.0 → 5245.0 |
+| 4 | ABBA | 32 | 1245.5 → 1046.9 | 2119.7 → 1798.2 | 1415.2 → 1182.3 | 2334.7 → 1924.7 | 8971.1 → 10570.0 |
+| 4 | BAAB | 32 | 850.3 → 794.1 | 1821.8 → 1194.4 | 944.1 → 875.9 | 1982.2 → 1272.0 | 12442.8 → 14445.3 |
+| 4 | Both orders | 64 | 1129.3 → 979.6 | 1943.0 → 1656.9 | 1276.9 → 1073.1 | 1986.8 → 1729.3 | 10425.5 → 12207.5 |
+| 4 | Adjacent pairs | 96 | 1584.5 → 1307.0 | 2316.5 → 2255.5 | 1693.6 → 1449.5 | 2529.9 → 2376.1 | 8358.4 → 8960.2 |
+
+The first two trials disagreed on single-client latency. The replication required no regression in acceptance median, p95 or throughput at either load.
+Four clients benefited again. One client had a slower median and lower throughput. Shared host load varied throughout.
+Neither treatment reached the original 5.16 ms median and 7.96 ms p95 targets.
 
 ### Flush measurements
 

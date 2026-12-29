@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.config import settings
 from shared.control_plane.api import create_control_plane_router
+from shared.control_plane.audit_event_store import SqlAlchemyControlPlaneAuditEventStore
 from shared.control_plane.domain.execution_policy import ExecutionDenied
 from shared.control_plane.domain.work_item import InvalidWorkItemTransitionError
 from shared.control_plane.execution_models import ExecutionLeaseTable
@@ -391,18 +392,17 @@ async def _exercise_command(factory, monkeypatch, writer_commits, operation, bod
                     assert preloaded.status == original.status
                     assert preloaded.owner_user_id == original.owner_user_id
                     if fail_at == "audit":
-                        flush = session.flush
+                        append = SqlAlchemyControlPlaneAuditEventStore.append_audit_event
 
-                        async def flush_then_fail(objects=None):
-                            appends_audit = any(
-                                isinstance(row, AuditEventTable) for row in session.new
-                            )
-                            await flush(objects)
-                            if appends_audit:
+                        async def append_then_fail(store, event):
+                            await append(store, event)
+                            with session.no_autoflush:
                                 await assert_update(session)
-                                await session.execute(text("SELECT 1 / 0"))
+                            await session.execute(text("SELECT 1 / 0"))
 
-                        inject.setattr(session, "flush", flush_then_fail)
+                        inject.setattr(
+                            SqlAlchemyControlPlaneAuditEventStore, "append_audit_event", append_then_fail
+                        )
                     elif fail_at == "commit":
                         commit = session.commit
 

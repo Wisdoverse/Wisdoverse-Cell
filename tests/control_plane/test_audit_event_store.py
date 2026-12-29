@@ -2,6 +2,8 @@
 
 import pytest
 from sqlalchemy import event as sql_event
+from sqlalchemy import select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.control_plane.audit_event_store import SqlAlchemyControlPlaneAuditEventStore
@@ -14,6 +16,7 @@ from shared.control_plane.domain_event_audit import (
 from shared.control_plane.event_outbox_store import SqlAlchemyControlPlaneEventOutboxStore
 from shared.control_plane.models import AgentRunStatus, AuditEvent, CompanyContext
 from shared.control_plane.tables import AuditEventTable, ControlPlaneEventOutboxTable
+from tests.control_plane.test_execution_governance import _postgres_schema_factory
 
 
 @pytest.mark.asyncio
@@ -145,3 +148,79 @@ async def test_domain_audit_and_receipt_flush_together_then_roll_back(
     await db_session.rollback()
     assert await store.list_audit_events(company_id=company.company_id) == []
     assert await SqlAlchemyControlPlaneEventOutboxStore(db_session).list_pending() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "table_name",
+    [
+        pytest.param(AuditEventTable.__tablename__, id="audit-insert"),
+        pytest.param(ControlPlaneEventOutboxTable.__tablename__, id="outbox-insert"),
+    ],
+)
+async def test_postgres_audit_and_receipt_retry_after_insert_failure(table_name: str) -> None:
+    async with _postgres_schema_factory("audit_insert_failure") as factory, factory() as caller:
+        company = await SqlAlchemyControlPlaneCompanyStore(caller).create_company(
+            CompanyContext(name="Usage rollback")
+        )
+        await caller.commit()
+        audit = _usage_audit(company.company_id)
+        store = SqlAlchemyControlPlaneAuditEventStore(caller)
+        schema = caller.get_bind().get_execution_options()["schema_translate_map"][None]
+        await caller.execute(
+            text(
+                f'ALTER TABLE "{schema}"."{table_name}" '
+                "ADD CONSTRAINT reject_audit_pair_insert CHECK (false)"
+            )
+        )
+        with pytest.raises(IntegrityError, match="reject_audit_pair_insert") as failure:
+            await store.append_audit_event(audit)
+        assert failure.value.orig.sqlstate == "23514"
+        assert caller.in_transaction()
+        await caller.rollback()
+
+        receipts = select(ControlPlaneEventOutboxTable.__table__)
+        async with factory() as reader:
+            audits = SqlAlchemyControlPlaneAuditEventStore(reader)
+            assert await audits.list_audit_events(company_id=company.company_id) == []
+            assert (await reader.execute(receipts)).first() is None
+
+        first = await store.append_audit_event(audit)
+        await caller.commit()
+        assert first == AuditEvent.model_validate(audit.model_dump())
+        async with factory() as reader:
+            before_replay = (await reader.execute(receipts)).mappings().one()
+
+        async with factory.begin() as replay:
+            replayed = await SqlAlchemyControlPlaneAuditEventStore(replay).append_audit_event(audit)
+            assert replayed == first
+
+        async with factory() as reader:
+            audits = SqlAlchemyControlPlaneAuditEventStore(reader)
+            assert await audits.list_audit_events(company_id=company.company_id) == [first]
+            receipt = (await reader.execute(receipts)).mappings().one()
+
+        usage = {
+            "company_id": company.company_id,
+            "budget_id": "budget",
+            "domain_event": "BudgetUsageRecorded",
+            "usage_id": "usage",
+            "model": "model",
+            "cost_usd": 0.25,
+            "input_tokens": 3,
+            "output_tokens": 5,
+            "trace_id": None,
+        }
+        assert receipt == before_replay
+        assert receipt.correlation_id == first.audit_event_id
+        assert receipt.event_type == "budget.usage-recorded"
+        assert receipt.status == "pending"
+        assert receipt.payload == {
+            **usage,
+            "audit_event_id": first.audit_event_id,
+            "target_type": "budget_usage",
+            "target_id": "usage",
+            "actor_type": "system",
+            "actor_id": "",
+            "detail": {**usage, "run_id": None},
+        }
