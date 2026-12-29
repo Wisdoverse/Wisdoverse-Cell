@@ -91,6 +91,7 @@ async def start_agent_wakeup_run(
         goal_id=goal_id,
         work_item_id=work_item_id,
         trigger_event_id=trigger_event_id,
+        metadata={"adapter_type": agent.adapter_type},
     )
     if run_id is not None:
         run_model.run_id = run_id

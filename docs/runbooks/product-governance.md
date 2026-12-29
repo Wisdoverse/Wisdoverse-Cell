@@ -204,6 +204,18 @@ on the upgraded API. Keep the migrated schema while restoring the previous
 API and worker images. Downgrading the migration drops each role’s review
 pointer, so preserve the approval history for operator reconciliation.
 
+For a running `process` wakeup, select the run in the workbench and enter a control reason.
+Use **Request pause**, **Request resume** or **Request termination**.
+A request receipt confirms that the server recorded the action. Refresh the run to check the outcome.
+Editing the agent definition changes future runs. The current run keeps its starting adapter in `metadata.adapter_type`.
+
+For earlier runs without that field, the [control and recovery API](../../shared/control_plane/api_routes/executions.py)
+can use a single matching start audit. The workbench needs the metadata field to show process controls.
+If the server cannot identify the adapter for a wakeup, it refuses process controls.
+An operator can still reconcile an abandoned run. Its recovery evidence records the adapter as `unknown`.
+Only older records with no wakeup marker, adapter field or matching start audit use the current role.
+If the run and lease belong to different companies, the control API returns `404 execution_not_found` and leaves the lease unchanged.
+
 Local executors use a temporary working directory, a restricted environment, bounded execution time and bounded output.
 The runner starts each process in a dedicated session.
 It reads stdout and stderr while sending the request.

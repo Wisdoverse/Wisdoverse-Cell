@@ -35,6 +35,7 @@ from .unit_of_work import ControlPlaneUnitOfWork
 from .work_item_use_cases import update_work_item_status_with_audit
 
 _DELIVERY_LEASE_DURATION = timedelta(days=7)
+_DELIVERY_ADAPTER_TYPE = "http"
 
 
 class ParentDeliverySelector(BaseModel):
@@ -222,7 +223,7 @@ class ParentDelivery:
             agent is None
             or not url
             or url not in allowlist
-            or agent.adapter_type != "http"
+            or agent.adapter_type != _DELIVERY_ADAPTER_TYPE
             or str(agent.adapter_config.get("base_url", "")).rstrip("/") != url
             or agent.adapter_config.get("action") != DELIVERY_ACTION
         ):
@@ -533,7 +534,7 @@ class ParentDelivery:
         )
         artifact_id = await complete_agent_wakeup_run(
             self.stores.agent_operations,
-            agent,
+            agent.model_copy(update={"adapter_type": _DELIVERY_ADAPTER_TYPE}),
             run_id=claim.run.run_id,
             input_event=claim.run.input_event or {},
             output={
