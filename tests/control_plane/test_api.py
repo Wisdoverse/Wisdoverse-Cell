@@ -1137,8 +1137,18 @@ async def test_control_plane_agent_update_rejects_stale_policy(
 
 
 @pytest.mark.asyncio
-async def test_control_plane_api_edits_bootstrapped_chat_role(db_session: AsyncSession):
+async def test_control_plane_api_edits_bootstrapped_chat_role(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+):
     company = {"company_id": "cmp_seeded_chat"}
+    token = "synthetic-chat-role-editor"
+    grant = {
+        "actor_id": "test-chat-role-editor",
+        "token_sha256": hashlib.sha256(token.encode()).hexdigest(),
+        "companies": [company["company_id"]],
+        "scopes": ["control-plane:read", "agent:write"],
+    }
+    monkeypatch.setattr(settings, "control_plane_operators_json", json.dumps([grant]))
     await ensure_core_runtime_agent_roles(
         SqlAlchemyControlPlaneRoleBootstrapStore(db_session), **company
     )
@@ -1148,7 +1158,10 @@ async def test_control_plane_api_edits_bootstrapped_chat_role(db_session: AsyncS
     app.include_router(create_control_plane_router(session_provider=_session_provider(db_session)))
     path = "/api/v1/control-plane/agents/chat-agent"
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test",
+        headers={"X-Control-Plane-Operator-Token": token},
+    ) as client:
         fetched = await client.get(path, params=company)
         assert fetched.status_code == 200
         initial = fetched.json()
@@ -1180,6 +1193,19 @@ async def test_control_plane_api_edits_bootstrapped_chat_role(db_session: AsyncS
             EventTypes.AGENT_ROLE_CREATED,
         ]
         assert saved_audits[0].detail["role_id"] == initial["role_id"]
+
+        with monkeypatch.context() as scoped:
+            scoped.setattr(settings, "control_plane_operators_json", json.dumps([
+                {**grant, "companies": ["cmp_other_chat"]},
+            ]))
+            denied = await client.put(
+                path,
+                params={"company_id": "cmp_other_chat"},
+                json={**edit, "display_name": "Foreign Chat", "expected_updated_at": updated["updated_at"]},
+            )
+        assert denied.status_code == 403
+        assert denied.json()["detail"] == "operator_scope_denied"
+        assert denied.headers[ERROR_CODE_HEADER] == "control_plane.operator_scope_denied"
 
         stale = await client.put(path, json={**edit, "display_name": "Stale Chat"})
         assert stale.status_code == 409

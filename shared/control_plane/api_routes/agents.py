@@ -45,6 +45,7 @@ from ..domain.agent_role import (
     matches_catalog_business_direct_contract,
 )
 from ..models import AgentInteractionMode, AgentKind, AgentRole
+from ..operator_auth import OperatorPrincipal, require_operator
 from ..scheduler import AgentHeartbeatResult
 from ..store_factory import ControlPlaneStores
 from ..unit_of_work import ControlPlaneUnitOfWork
@@ -284,13 +285,14 @@ def create_agent_router(
         agent_id: str,
         body: AgentDefinitionUpdateRequest,
         uow: ControlPlaneUnitOfWork = Depends(get_uow),
+        principal: OperatorPrincipal = Depends(require_operator),
     ):
         if body.agent_id != agent_id:
             raise_control_plane_api_error(status_code=400, detail="agent_id_mismatch")
 
-        stores = uow.stores
-        store = stores.agent_registry
         company_id = resolve_company(body.company_id)
+        principal.require("agent:write", company_id)
+        store = uow.stores.agent_registry
         try:
             row = await update_agent_role_with_audit(
                 store,

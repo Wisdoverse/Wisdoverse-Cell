@@ -543,6 +543,7 @@ runtime agents include Chat, Requirement Manager, PJM, QA,
 and Dev. Capability modules are support boundaries such as sync, analysis, and
 evolution.
 
+Updating a role requires `agent:write` for the company in the definition or its configured default.
 New roles can use direct interaction only for `organization_role` or `integration_gateway`.
 The [runtime catalog](../../shared/control_plane/agent_catalog.py) registers `chat-agent` as a business runtime with direct interaction.
 A PUT can preserve that pair when the same company already stores it for Chat.
