@@ -166,27 +166,13 @@ describe("agent registry architecture boundary", () => {
     );
   });
 
-  it("exposes operator-friendly role options for built-in runtime agents", () => {
-    expect(AGENT_ROLE_OPTIONS).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          id: "project-management-agent",
-          title: "Project Management Agent",
-          domain: "product",
-        }),
-        expect.objectContaining({
-          id: "development-agent",
-          title: "Development Agent",
-          domain: "engineering",
-        }),
-        expect.objectContaining({
-          id: "quality-agent",
-          title: "QA Agent",
-          domain: "quality",
-        }),
-      ]),
-    );
-    expect(getAgentRoleOption("project-management-agent")?.title).toBe("Project Management Agent");
+  it("keeps built-in agent roles aligned with unique role options", () => {
+    const roleOptionIds = AGENT_ROLE_OPTIONS.map(({ id }) => id);
+    expect(new Set(roleOptionIds).size).toBe(roleOptionIds.length);
+
+    for (const { role, title, domain } of getAllAgents()) {
+      expect(getAgentRoleOption(role ?? "")).toMatchObject({ title, domain });
+    }
   });
 
   it("derives reporting links between control-plane role agents", () => {
