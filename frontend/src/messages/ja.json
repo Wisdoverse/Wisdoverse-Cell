@@ -149,7 +149,7 @@
     "cancelledAndBlocked": "キャンセル {cancelled} 件 · 承認待ち {blocked} 件",
     "acceptedOutcomes": "受け入れ済み成果",
     "allAttemptCost": "全試行の合計費用 {cost}",
-    "estimatedCharges": "上限に基づく推定請求額 {amount} · 件数 {count}",
+    "estimatedCharges": "推定実行費用 {amount} · 件数 {count}",
     "unmeteredCoverage": "コスト計測の不足",
     "unmeteredOfRuns": "実行コストと使用量記録の両方がない実行：{unmetered}/{total}。",
     "meteredSources": "使用量記録のある実行 {usage} 件 · 報告済み実行コスト {reported} 件。",

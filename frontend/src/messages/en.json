@@ -149,7 +149,7 @@
     "cancelledAndBlocked": "Cancelled {cancelled} · Awaiting approval {blocked}",
     "acceptedOutcomes": "Accepted outcomes",
     "allAttemptCost": "All-attempt cost {cost}",
-    "estimatedCharges": "Estimated ceiling charges ({count}) {amount}",
+    "estimatedCharges": "Estimated execution charges ({count}) {amount}",
     "unmeteredCoverage": "Cost coverage gaps",
     "unmeteredOfRuns": "Runs missing both run cost and usage records: {unmetered} of {total}.",
     "meteredSources": "Usage records cover {usage} runs · reported run costs cover {reported} runs.",

@@ -970,6 +970,9 @@ async def test_failed_v1_executor_results_settle_reported_cost(
         costs = (await stores.operating_metrics.get_metrics(company_id))["costs"]
         assert costs["failed_run_reported_cost_usd"] == pytest.approx(settled_cost)
         assert costs["failed_run_budget_charges_usd"] == pytest.approx(settled_cost)
+        assert costs["charged_ceiling_usd_total"] == pytest.approx(
+            settled_cost if charge_estimated else 0.0
+        )
         assert costs["charged_ceiling_charge_count"] == int(charge_estimated)
 
 
