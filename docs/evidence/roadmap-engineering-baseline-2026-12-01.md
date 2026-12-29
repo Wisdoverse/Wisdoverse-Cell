@@ -415,12 +415,12 @@ These finite checks cover one chat turn and two-event publication histories. The
 
 ### Check the public inventory
 
-The [repair map](historical-fixes.tsv) records 272 behaviors across 151 revisions through #645 at `2c37c092a5ce0f25fe8677fad517346e0bd1e85c`.
-The pinned history contains 511 non-merge commits. Of those, 104 subjects start with `fix` or `bugfix` followed by `(`, `:` or `!`, ignoring case.
+The [repair map](historical-fixes.tsv) records 278 behaviors across 152 revisions through #646 at `8082aa3d2d9d6ea2547dc361b771155ffb65ddcc`.
+The pinned history contains 512 non-merge commits. Of those, 105 subjects start with `fix` or `bugfix` followed by `(`, `:` or `!`, ignoring case.
 Every matching commit has a row. The other 47 mapped revisions cover selected changes with different titles.
 
 Count each revision once if any row cites an enumeration, schedule or proof.
-By this measure 137 revisions have at least one such check and 14 have none.
+By this measure 140 revisions have at least one such check and 12 have none.
 This includes existing checks identified during review. A single check may cover only one behavior in a larger change.
 
 Each row names one source reference, the behavior it checks and a limit.
@@ -429,9 +429,9 @@ The map cannot establish how many defects went unreported or whether every impli
 
 | Evidence | Rows | Interpretation |
 |---|---:|---|
-| `example` | 93 | Selected inputs, including parameterized examples. |
-| `enumeration` | 100 | Finite combinations, generated histories or comparisons with an independent model. |
-| `schedule` | 67 | Specified interleavings, interruptions or competing writes. |
+| `example` | 94 | Selected inputs, including parameterized examples. |
+| `enumeration` | 104 | Finite combinations, generated histories or comparisons with an independent model. |
+| `schedule` | 68 | Specified interleavings, interruptions or competing writes. |
 | `proof` | 4 | A named Lean theorem within the stated model. |
 | `static` | 7 | A configuration, lockfile, checker or fixture path. |
 | `retired` | 1 | The Go gateway was removed. Its replacement cannot verify the old dependency update. |
@@ -503,7 +503,7 @@ Run these commands at the repository root. The second requires a full clone.
 
 ```sh
 python -m pytest -q tests/unit/test_historical_evidence.py
-python tests/unit/test_historical_evidence.py 2c37c092a5ce0f25fe8677fad517346e0bd1e85c
+python tests/unit/test_historical_evidence.py 8082aa3d2d9d6ea2547dc361b771155ffb65ddcc
 ```
 
 The [source check](../../tests/unit/test_historical_evidence.py) validates distinct revision and behavior pairs, source paths and selectors.

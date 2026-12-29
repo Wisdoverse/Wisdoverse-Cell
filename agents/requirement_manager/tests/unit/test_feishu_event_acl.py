@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from agents.requirement_manager.integrations.feishu.acl import (
     DEFAULT_BATCH_REJECTION_REASON,
     DEFAULT_REQUIREMENT_REJECTION_REASON,
     UNKNOWN_TIME_LABEL,
+    FeishuBotCommand,
     FeishuBotMessage,
     FeishuCardAction,
     FeishuCardActionResponse,
@@ -78,6 +81,72 @@ def test_bot_message_acl_parses_commands_without_regex_backtracking() -> None:
     assert message.command.name == "0"
     assert message.command.args is None
     assert invalid.command is None
+
+
+@pytest.mark.parametrize(
+    ("name", "expected_name"),
+    [
+        ("lIsT", "list"),
+        ("0", "0"),
+        ("_", "_"),
+        ("ÉTAPE٢", "étape٢"),
+        ("STRAẞE", "straße"),
+        ("需求", "需求"),
+    ],
+)
+@pytest.mark.parametrize("suffix", ["", "_9"])
+@pytest.mark.parametrize(
+    "separator", [" ", "\t", "\r\n", "\u2003", " \t\u00a0", pytest.param(" " * 4096, id="long")]
+)
+def test_bot_message_acl_normalizes_command_names_and_preserves_args(
+    name: str, expected_name: str, suffix: str, separator: str
+) -> None:
+    command = f"/{name}{suffix}"
+    args = "Pending  items\t需求\n/review"
+    for text, expected_args in (
+        (command, None),
+        (f"{separator}{command}{separator}", None),
+        (f"{separator}{command}{separator}{args}{separator}", args),
+    ):
+        message = FeishuBotMessage.from_payload(
+            {"message": {"message_type": "text", "content": json.dumps({"text": text})}}
+        )
+
+        assert message.text == text
+        assert message.is_command is True
+        assert message.command == FeishuBotCommand(expected_name + suffix, expected_args)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        " \t\u2003",
+        "/",
+        " \t/ \u2003",
+        "/ list",
+        "/\tlist",
+        "/\r\nlist",
+        "/\u2003list",
+        pytest.param("/" + " " * 4096 + "list", id="long-gap-after-slash"),
+        "list",
+        "Please /list",
+        "／list",
+        "//list",
+        "/li-st pending",
+        "/list/pending",
+        "/list\u200bpending",
+        "/A\u0301",
+    ],
+)
+def test_bot_message_acl_leaves_invalid_commands_as_ingest_text(text: str) -> None:
+    message = FeishuBotMessage.from_payload(
+        {"message": {"message_type": "text", "content": json.dumps({"text": text})}}
+    )
+
+    assert message.is_command is False
+    assert message.command is None
+    assert message.ingest_kwargs() == {"content": text, "source": "feishu_bot"}
 
 
 def test_bot_message_acl_translates_raw_text_to_ingest_fields() -> None:

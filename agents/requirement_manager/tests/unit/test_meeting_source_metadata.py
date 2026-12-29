@@ -63,6 +63,33 @@ def test_meeting_source_metadata_returns_boundary_copies() -> None:
     }
 
 
+@pytest.mark.parametrize(
+    "source",
+    [None, (), ("Alice",), ("Alice", "Bob"), ("Alice", "Alice"), ("42", "Alice", "Bob")],
+)
+def test_participant_views_copy_inputs_and_remain_isolated(source: tuple[str, ...] | None) -> None:
+    expected = source or ()
+    participants = list(source) if source is not None else None
+    metadata = MeetingSourceMetadata.from_values(source="upload", participants=participants)
+    if participants is not None:
+        participants.append("External mutation")
+    draft = metadata.meeting_draft(raw_content="notes")
+    views = (
+        metadata.participants_list,
+        metadata.participants_for_extraction,
+        lambda: metadata.meeting_kwargs(raw_content="notes")["participants"],
+        lambda: draft.meeting_kwargs()["participants"],
+    )
+    snapshots = [list(expected), list(expected) or None, list(expected), list(expected)]
+    siblings = [read() for read in views]
+    for index, view in enumerate(siblings):
+        assert view == snapshots[index]
+        if view is not None:
+            view.append("Returned-view mutation")
+        assert metadata.participants == draft.participants == expected
+        assert [read() for read in views] == snapshots
+
+
 def test_meeting_source_metadata_preserves_missing_participants_signal() -> None:
     metadata = MeetingSourceMetadata.from_values(source="agent_request")
 
