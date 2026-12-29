@@ -32,7 +32,10 @@ from sqlalchemy.sql import Select, visitors
 
 from shared.config import settings
 from shared.control_plane.agent_registry_ports import AgentRoleChangedError
-from shared.control_plane.agent_registry_use_cases import update_agent_status_with_audit
+from shared.control_plane.agent_registry_use_cases import (
+    update_agent_role_with_audit,
+    update_agent_status_with_audit,
+)
 from shared.control_plane.agent_runner import AgentWakeupError, ControlPlaneAgentRunner
 from shared.control_plane.api import create_control_plane_router
 from shared.control_plane.approval_gate import ApprovalGate
@@ -68,12 +71,14 @@ from shared.control_plane.models import (
     WorkItemStatus,
 )
 from shared.control_plane.operator_auth import OperatorPrincipal, _current_operator
+from shared.control_plane.run_evidence import hash_evidence
 from shared.control_plane.scheduler import ControlPlaneHeartbeatScheduler
 from shared.control_plane.store_factory import ControlPlaneStores
 from shared.control_plane.tables import (
     AgentRoleTable,
     AgentRunTable,
     ApprovalRequestTable,
+    AuditEventTable,
     BudgetHoldTable,
     BudgetPolicyTable,
     BudgetUsageTable,
@@ -1419,6 +1424,201 @@ async def test_postgres_budget_claim_checks_windows_and_denial_order(
 ) -> None:
     async with _postgres_schema_factory("test_budget_windows") as factory:
         await _assert_budget_windows_and_denial_order(factory, monkeypatch, tmp_path, usage_timezones)
+
+
+def _role_with_wakeup_adapter(role: AgentRole, adapter_type: str) -> AgentRole:
+    transport = (
+        {"command": [sys.executable, "-c", "pass"]}
+        if adapter_type == "process"
+        else {"base_url": "http://executor.test"}
+    )
+    return role.model_copy(update={
+        "adapter_type": adapter_type,
+        "adapter_config": {**transport, "max_cost_usd": 0},
+        "permissions": ["work.execute", f"adapter:{adapter_type}", "tool:wakeup"],
+    })
+
+
+async def _checkpoint_wakeup(
+    factory: async_sessionmaker[AsyncSession], adapter_type: str
+) -> tuple[AgentRole, ExecutionTicket]:
+    async with factory() as session:
+        stores = ControlPlaneStores(session)
+        company = await stores.companies.create_company(
+            CompanyContext(company_id="cmp_wakeup_snapshot", name="Wakeup Co")
+        )
+        role = await stores.agent_registry.create_agent_role(_role_with_wakeup_adapter(
+            AgentRole(company_id=company.company_id, agent_id="runner", display_name="Runner"),
+            adapter_type,
+        ))
+        ticket = await stores.executions.claim(
+            role, run_id="run_wakeup_snapshot", payload={"task": "Check the workspace"},
+            work_item_id=None, goal_id=None, actor_id="human:starter", idempotency_key="wakeup",
+        )
+        await start_agent_wakeup_run(
+            stores.agent_operations, role, input_payload={"task": "Check the workspace"},
+            actor_id="human:starter", trace_id="trace-wakeup", goal_id=None, work_item_id=None,
+            trigger="manual_wakeup", run_id=ticket.run_id,
+        )
+        await stores.executions.checkpoint()
+        return role, ticket
+
+
+async def _edit_wakeup_adapter(
+    factory: async_sessionmaker[AsyncSession], role: AgentRole, adapter_type: str
+) -> None:
+    async with factory() as session:
+        updated = await update_agent_role_with_audit(
+            ControlPlaneStores(session).agent_registry,
+            _role_with_wakeup_adapter(role, adapter_type),
+            expected_updated_at=role.updated_at,
+        )
+        assert updated.adapter_type == adapter_type
+        await session.commit()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("adapter_type", ["process", "http"])
+async def test_sqlite_running_wakeup_persists_adapter_type(
+    execution_session_factory: async_sessionmaker[AsyncSession], adapter_type: str
+) -> None:
+    _, ticket = await _checkpoint_wakeup(execution_session_factory, adapter_type)
+    async with execution_session_factory() as session:
+        run = await ControlPlaneStores(session).agent_runs.get_agent_run(AgentRunId(ticket.run_id))
+        assert run is not None
+        assert run.status == AgentRunStatus.RUNNING
+        assert run.metadata == {"adapter_type": adapter_type}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("original, edited", [("process", "http"), ("http", "process")])
+@pytest.mark.parametrize("legacy", [False, True], ids=["snapshot", "start-audit"])
+async def test_sqlite_execution_control_uses_starting_adapter_after_role_edit(
+    execution_session_factory: async_sessionmaker[AsyncSession],
+    original: str,
+    edited: str,
+    legacy: bool,
+) -> None:
+    role, ticket = await _checkpoint_wakeup(execution_session_factory, original)
+    await _edit_wakeup_adapter(execution_session_factory, role, edited)
+    if legacy:
+        async with execution_session_factory() as session:
+            run = await session.get(AgentRunTable, ticket.run_id)
+            assert run is not None
+            run.metadata_json = {}
+            await session.commit()
+
+    async with execution_session_factory() as session:
+        governance = ControlPlaneStores(session).executions
+        request = dict(
+            run_id=ticket.run_id, company_id=role.company_id, action="pause",
+            reason="Inspect the workspace before continuing.", actor_id="human:operator",
+        )
+        if original == "process":
+            assert (await governance.request_control(**request))["state"] == "requested"
+        else:
+            with pytest.raises(ExecutionDenied, match="executor_control_not_supported"):
+                await governance.request_control(**request)
+        await session.commit()
+
+    async with execution_session_factory() as session:
+        stores = ControlPlaneStores(session)
+        assert await stores.executions.control_action(ticket) == (
+            "pause" if original == "process" else "resume"
+        )
+        audits = await stores.audit_events.list_audit_events(company_id=role.company_id)
+        requests = [audit for audit in audits if audit.action == "execution.pause_requested"]
+        assert [audit.detail["run_id"] for audit in requests] == (
+            [ticket.run_id] if original == "process" else []
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("provenance", "expected"),
+    [
+        ("snapshot", "process"),
+        ("start-audit", "process"),
+        ("missing", "unknown"),
+        ("wrong-target", "unknown"),
+        ("conflicting", "unknown"),
+        ("invalid-snapshot", "unknown"),
+        ("invalid-start-audit", "unknown"),
+    ],
+)
+async def test_sqlite_recovery_retains_starting_adapter_in_audit_and_evidence(
+    execution_session_factory: async_sessionmaker[AsyncSession],
+    provenance: str,
+    expected: str,
+) -> None:
+    role, ticket = await _checkpoint_wakeup(execution_session_factory, "process")
+    if expected == "process":
+        await _edit_wakeup_adapter(execution_session_factory, role, "http")
+    audit_scope = dict(company_id=role.company_id, run_id=ticket.run_id, target_type="agent_run")
+    async with execution_session_factory() as session:
+        stores = ControlPlaneStores(session)
+        cached_run = await session.get(AgentRunTable, ticket.run_id)
+        assert cached_run is not None
+        started, = await stores.audit_events.list_audit_events(**audit_scope)
+        assert started.action == EventTypes.AGENT_RUN_STARTED
+        assert started.detail["adapter_type"] == "process"
+        await session.commit()
+
+        if provenance != "snapshot":
+            async with execution_session_factory() as editor:
+                run = await editor.get(AgentRunTable, ticket.run_id)
+                start_audit = await editor.get(AuditEventTable, started.audit_event_id)
+                assert run is not None and start_audit is not None
+                run.metadata_json = {}
+                if provenance == "missing":
+                    await editor.delete(start_audit)
+                elif provenance == "wrong-target":
+                    start_audit.target_id = "other-run"
+                elif provenance == "conflicting":
+                    await ControlPlaneStores(editor).audit_events.append_audit_event(
+                        started.model_copy(update={
+                            "audit_event_id": "audit_other_adapter",
+                            "detail": {"adapter_type": "http"},
+                        })
+                    )
+                elif provenance == "invalid-snapshot":
+                    run.metadata_json = {"adapter_type": ["process"]}
+                elif provenance == "invalid-start-audit":
+                    start_audit.detail = {"adapter_type": ["process"]}
+                await editor.commit()
+
+        if expected == "unknown":
+            assert cached_run.metadata_json["adapter_type"] == "process"
+            with pytest.raises(ExecutionDenied, match="executor_control_not_supported"):
+                await stores.executions.request_control(
+                    run_id=ticket.run_id, company_id=role.company_id, action="pause",
+                    reason="Inspect the workspace.", actor_id="human:operator",
+                )
+            assert await stores.executions.control_action(ticket) == "resume"
+        starts = await stores.audit_events.list_audit_events(**audit_scope)
+        await stores.executions.mark_uncertain(ticket)
+        recovered = await stores.executions.recover(
+            run_id=ticket.run_id, company_id=role.company_id,
+            reason="The operator reviewed the external effects.", actor_id="human:operator",
+        )
+        assert recovered["handoff"] == "operator_reviewed_retry"
+        await session.commit()
+
+    async with execution_session_factory() as session:
+        stores = ControlPlaneStores(session)
+        failed, *saved_starts = await stores.audit_events.list_audit_events(**audit_scope)
+        assert saved_starts == starts
+        assert failed.action == EventTypes.AGENT_RUN_FAILED
+        assert failed.actor_id == "human:operator"
+        artifact, = await stores.artifacts.list_artifacts(
+            company_id=role.company_id, run_id=ticket.run_id,
+        )
+        evidence = artifact.metadata["evidence"]
+        assert artifact.content_hash == hash_evidence(evidence)
+        assert evidence["status"] == "failed"
+        assert evidence["trigger"] == "operator_reconciliation"
+        assert {event.audit_event_id for event in (failed, *starts)} <= set(evidence["audit_events"])
+        assert (failed.detail["adapter_type"], evidence["adapter_type"]) == (expected, expected)
 
 
 @pytest.mark.asyncio

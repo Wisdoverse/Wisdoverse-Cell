@@ -15,6 +15,7 @@ from sqlalchemy.sql.expression import ScalarSelect
 from shared.core.identifiers import CompanyId, WorkItemId
 from shared.schemas.event import EventTypes
 
+from .adapter_registry import DEFAULT_ADAPTER_REGISTRY
 from .approval_store import SqlAlchemyControlPlaneApprovalStore
 from .audit_event_store import SqlAlchemyControlPlaneAuditEventStore
 from .budget_store import (
@@ -62,6 +63,7 @@ from .tables import (
     AgentRoleTable,
     AgentRunTable,
     ApprovalRequestTable,
+    AuditEventTable,
     BudgetPolicyTable,
     BudgetUsageTable,
     CompanyContextTable,
@@ -72,6 +74,12 @@ from .work_item_store import SqlAlchemyControlPlaneWorkItemStore
 
 def _utc(value: datetime) -> datetime:
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+def _known_adapter_type(value: object) -> str:
+    if isinstance(value, str) and DEFAULT_ADAPTER_REGISTRY.is_registered(value):
+        return value
+    return "unknown"
 
 
 def _bound_intent(
@@ -755,6 +763,35 @@ class SqlAlchemyExecutionGovernanceStore:
         )
         await self.checkpoint()
 
+    async def _run_adapter_type(self, run: AgentRunTable, current_adapter_type: str) -> str:
+        metadata = run.metadata_json
+        if not isinstance(metadata, dict):
+            return "unknown"
+        if "adapter_type" in metadata:
+            return _known_adapter_type(metadata["adapter_type"])
+
+        started = (await self._session.scalars(
+            select(AuditEventTable.detail)
+            .where(
+                AuditEventTable.company_id == run.company_id,
+                AuditEventTable.run_id == run.run_id,
+                AuditEventTable.target_id == run.run_id,
+                AuditEventTable.target_type == "agent_run",
+                AuditEventTable.action == EventTypes.AGENT_RUN_STARTED,
+                AuditEventTable.actor_type == "user",
+            )
+            .limit(2)
+        )).all()
+        if started:
+            if len(started) != 1 or not isinstance(started[0], dict):
+                return "unknown"
+            return _known_adapter_type(started[0].get("adapter_type"))
+
+        event = run.input_event
+        if isinstance(event, dict) and event.get("event_type") == EventTypes.AGENT_WAKEUP_REQUESTED:
+            return "unknown"
+        return current_adapter_type
+
     async def request_control(
         self, *, run_id: str, company_id: str, action: str, reason: str, actor_id: str
     ) -> dict[str, Any]:
@@ -766,17 +803,18 @@ class SqlAlchemyExecutionGovernanceStore:
             .with_for_update()
             .execution_options(populate_existing=True)
         )
-        run = await self._session.get(AgentRunTable, run_id)
+        run = await self._session.get(AgentRunTable, run_id, populate_existing=True)
         if lease is None or run is None:
             raise ExecutionDenied("execution_not_found", 404)
         agent = await self._session.scalar(
             select(AgentRoleTable).where(
                 AgentRoleTable.company_id == company_id, AgentRoleTable.agent_id == run.agent_id
-            )
+            ).execution_options(populate_existing=True)
         )
         if agent is None:
             raise ExecutionDenied("agent_not_found", 404)
-        validate_execution_control(agent.adapter_type, action, lease.state)
+        adapter_type = await self._run_adapter_type(run, agent.adapter_type)
+        validate_execution_control(adapter_type, action, lease.state)
         lease.control_action = action
         await self._audit(
             company_id,
@@ -830,13 +868,14 @@ class SqlAlchemyExecutionGovernanceStore:
             agent = await self._session.scalar(
                 select(AgentRoleTable).where(
                     AgentRoleTable.company_id == company_id, AgentRoleTable.agent_id == run.agent_id
-                )
+                ).execution_options(populate_existing=True)
             )
             if agent is None:
                 raise ExecutionDenied("recovery_agent_required")
+            adapter_type = await self._run_adapter_type(run, agent.adapter_type)
             await fail_agent_wakeup_run(
                 SqlAlchemyControlPlaneAgentOperationStore(self._session),
-                agent_role_record(agent),
+                agent_role_record(agent).model_copy(update={"adapter_type": adapter_type}),
                 run_id=run_id,
                 input_event=run.input_event or {},
                 actor_id=actor_id,
