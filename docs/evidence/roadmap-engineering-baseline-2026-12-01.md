@@ -415,12 +415,12 @@ These finite checks cover one chat turn and two-event publication histories. The
 
 ### Check the public inventory
 
-The [repair map](historical-fixes.tsv) records 252 behaviors across 145 revisions through #638 at `bdb5e51c26e9bd7a9aff56f3fb045e46f1d48871`.
+The [repair map](historical-fixes.tsv) records 253 behaviors across 145 revisions through #638 at `bdb5e51c26e9bd7a9aff56f3fb045e46f1d48871`.
 The pinned history contains 504 non-merge commits. Of those, 99 subjects start with `fix` or `bugfix` followed by `(`, `:` or `!`, ignoring case.
 Every matching commit has a row. The other 46 mapped revisions cover selected changes with different titles.
 
 Count each revision once if any row cites an enumeration, schedule or proof.
-By this measure 115 revisions have at least one such check and 30 have none.
+By this measure 118 revisions have at least one such check and 27 have none.
 This includes existing checks identified during review. A single check may cover only one behavior in a larger change.
 
 Each row names one source reference, the behavior it checks and a limit.
@@ -429,12 +429,17 @@ The map cannot establish how many defects went unreported or whether every impli
 
 | Evidence | Rows | Interpretation |
 |---|---:|---|
-| `example` | 101 | Selected inputs, including parameterized examples. |
-| `enumeration` | 79 | Finite combinations, generated histories or comparisons with an independent model. |
+| `example` | 97 | Selected inputs, including parameterized examples. |
+| `enumeration` | 84 | Finite combinations, generated histories or comparisons with an independent model. |
 | `schedule` | 60 | Specified interleavings, interruptions or competing writes. |
 | `proof` | 4 | A named Lean theorem within the stated model. |
 | `static` | 7 | A configuration, lockfile, checker or fixture path. |
 | `retired` | 1 | The Go gateway was removed. Its replacement cannot verify the old dependency update. |
+
+The [requirement tests](../../agents/requirement_manager/README.md) found a difference in all seven populated question lists.
+PostgreSQL returned `2026-12-01T00:00:00Z`. SQLite omitted the zone. A browser in Los Angeles read the second value eight hours later.
+At 03:00 UTC on December 2, the displayed age was zero days instead of one.
+The tests also detected reversed ordering, wrong pagination, an uppercase status, reviewer substitution, early publication and replacement of a valid offset.
 
 The [home cases](../../frontend/src/widgets/home/model/control-plane-home.test.ts) cross four role states with nine work inputs and no runs.
 The [cost cases](../../frontend/src/features/control-plane-operations/model/use-control-plane-workbench.test.ts) permute three charges across eight company, run and execution identity combinations.
