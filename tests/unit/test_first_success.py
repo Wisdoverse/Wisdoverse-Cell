@@ -45,7 +45,7 @@ class FakeControlPlaneApi:
         self.agent: dict[str, Any] | None = None
         self.work_item: dict[str, Any] | None = None
         self.run: dict[str, Any] | None = None
-        self.artifact: dict[str, Any] | None = None
+        self.artifacts: dict[str, dict[str, Any]] = {}
         self.budget_policy: dict[str, Any] | None = None
         self.budget_usage: dict[str, Any] | None = None
         self.other_budget_usage: list[dict[str, Any]] = []
@@ -71,9 +71,10 @@ class FakeControlPlaneApi:
         if path.startswith("/runs/"):
             return self._found(self.run, "run")
         if path == "/artifacts":
-            return {"artifacts": [self.artifact] if self.artifact else []}
+            return {"artifacts": list(self.artifacts.values())}
         if path.startswith("/artifacts/"):
-            return self._found(self.artifact, "artifact")
+            artifact_id = path.removeprefix("/artifacts/")
+            return self._found(self.artifacts.get(artifact_id), "artifact")
         if path == "/budgets/policies":
             return {"budget_policies": [self.budget_policy] if self.budget_policy else []}
         if path.startswith("/budgets/policies/"):
@@ -134,9 +135,15 @@ class FakeControlPlaneApi:
                         "input": body["input"],
                     }
                 },
-                "output_events": [{"payload": {"output": output}}],
+                "output_events": [
+                    {
+                        "event_type": "agent.wakeup-completed",
+                        "payload": {"output": output},
+                        "metadata": {"evidence_artifact_id": "art_1"},
+                    }
+                ],
             }
-            self.artifact = {
+            self.artifacts["art_1"] = {
                 "artifact_id": "art_1",
                 "company_id": body["company_id"],
                 "work_item_id": "work_1",
@@ -172,6 +179,11 @@ class FakeControlPlaneApi:
             self.work_item["status"] = body["status"]
             return self.work_item
         raise AssertionError(f"unexpected POST path: {path}")
+
+    def add_run_attachment(self) -> None:
+        self.artifacts["art_later"] = {
+            **self.artifacts["art_1"], "artifact_id": "art_later", "content_hash": "b" * 64,
+        }
 
     @staticmethod
     def _found(value: dict[str, Any] | None, name: str) -> dict[str, Any]:
@@ -512,9 +524,140 @@ def test_retry_rejects_stale_evidence_ids(tmp_path: Path, record: str) -> None:
     api = FakeControlPlaneApi()
     first_success.run_first_success(_options(tmp_path), api)
     key = "usage_id" if record == "budget_usage" else "artifact_id"
-    getattr(api, record)[key] = "stale_id"
+    evidence = api.budget_usage if record == "budget_usage" else api.artifacts["art_1"]
+    evidence[key] = "stale_id"
 
     _reject_review(_options(tmp_path, review_reason=REVIEW_REASON), api)
+
+
+@pytest.mark.parametrize("attachment_first", (False, True), ids=("proof-first", "attachment-first"))
+def test_missing_checkpoint_recovers_completion_evidence(
+    tmp_path: Path, attachment_first: bool
+) -> None:
+    api = FakeControlPlaneApi()
+    options = _options(tmp_path)
+    initial = first_success.run_first_success(options, api)
+    api.run["output_events"].insert(0, {"event_type": "agent.wakeup-requested", "payload": {}})
+    api.add_run_attachment()
+    if attachment_first:
+        api.artifacts = dict(reversed(api.artifacts.items()))
+    options.checkpoint.unlink()
+    counts = dict(api.post_counts)
+
+    pending = first_success.run_first_success(options, api)
+
+    assert pending["status"] == "awaiting_explicit_review"
+    assert pending["artifact_id"] == initial["artifact_id"]
+    assert api.post_counts == counts
+
+    reviewed = first_success.run_first_success(_options(tmp_path, review_reason=REVIEW_REASON), api)
+
+    assert reviewed["status"] == "completed"
+    assert reviewed["closed"] is True
+    assert reviewed["artifact_id"] == api.work_item["metadata"]["accepted_artifact_id"] == "art_1"
+    assert [api.post_counts[path] for path in (RUN_PATH, ACCEPT_PATH, CLOSE_PATH)] == [1, 1, 1]
+
+
+@pytest.mark.parametrize("already_accepted", (False, True), ids=("review", "close"))
+def test_checkpoint_evidence_conflict_blocks_review_and_close(
+    tmp_path: Path, already_accepted: bool
+) -> None:
+    api = FakeControlPlaneApi()
+    options = _options(tmp_path, review_reason=REVIEW_REASON)
+    first_success.run_first_success(_options(tmp_path), api)
+    api.add_run_attachment()
+    api.run["output_events"][-1]["metadata"]["evidence_artifact_id"] = "art_later"
+    if already_accepted:
+        api.post(ACCEPT_PATH, {"artifact_id": "art_1", "verdict": "accepted"})
+    counts = dict(api.post_counts)
+
+    with pytest.raises(first_success.FirstSuccessError):
+        first_success.run_first_success(options, api)
+
+    assert api.post_counts == counts
+
+
+def test_initial_response_evidence_conflict_blocks_review(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api = FakeControlPlaneApi()
+    post = api.post
+
+    def post_with_conflicting_evidence(path: str, body: dict[str, Any]) -> dict[str, Any]:
+        response = post(path, body)
+        if path == RUN_PATH:
+            api.add_run_attachment()
+            response["evidence_artifact_id"] = "art_later"
+        return response
+
+    monkeypatch.setattr(api, "post", post_with_conflicting_evidence)
+    _reject_review(_options(tmp_path, review_reason=REVIEW_REASON), api)
+    assert api.post_counts[RUN_PATH] == 1
+
+
+@pytest.mark.parametrize("artifact_id", (None, " ", 42, "art_missing"))
+def test_invalid_completion_evidence_id_blocks_review(tmp_path: Path, artifact_id: Any) -> None:
+    api = FakeControlPlaneApi()
+    options = _options(tmp_path, review_reason=REVIEW_REASON)
+    first_success.run_first_success(_options(tmp_path), api)
+    api.run["output_events"][-1]["metadata"]["evidence_artifact_id"] = artifact_id
+    options.checkpoint.unlink()
+
+    _reject_review(options, api)
+    assert api.post_counts[RUN_PATH] == 1
+
+
+def test_missing_checkpoint_blocks_review_for_ambiguous_legacy_evidence(tmp_path: Path) -> None:
+    api = FakeControlPlaneApi()
+    options = _options(tmp_path, review_reason=REVIEW_REASON)
+    first_success.run_first_success(_options(tmp_path), api)
+    del api.run["output_events"][-1]["metadata"]["evidence_artifact_id"]
+    api.add_run_attachment()
+    options.checkpoint.unlink()
+
+    _reject_review(options, api)
+    assert api.post_counts[RUN_PATH] == 1
+
+
+@pytest.mark.parametrize("change", ("wrong type", "untyped ID", "invalid metadata"))
+def test_review_requires_a_completion_for_the_stored_proof(tmp_path: Path, change: str) -> None:
+    api = FakeControlPlaneApi()
+    first_success.run_first_success(_options(tmp_path), api)
+    completion = api.run["output_events"][-1]
+    if change == "wrong type":
+        completion["event_type"] = "agent.wakeup-requested"
+    elif change == "untyped ID":
+        del completion["event_type"]
+    else:
+        completion["metadata"] = []
+
+    _reject_review(_options(tmp_path, review_reason=REVIEW_REASON), api)
+
+
+def test_interrupted_artifact_read_preserves_the_direct_evidence_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api = FakeControlPlaneApi()
+    artifacts = api.artifacts
+    post = api.post
+
+    def legacy_run(path: str, body: dict[str, Any]) -> dict[str, Any]:
+        response = post(path, body)
+        if path == RUN_PATH:
+            event = response["run"]["output_events"][-1]
+            del event["event_type"], event["metadata"]
+            api.artifacts = {}
+        return response
+
+    with monkeypatch.context() as patch:
+        patch.setattr(api, "post", legacy_run)
+        _reject_review(_options(tmp_path, review_reason=REVIEW_REASON), api)
+
+    api.artifacts = artifacts
+    api.add_run_attachment()
+    reviewed = first_success.run_first_success(_options(tmp_path, review_reason=REVIEW_REASON), api)
+    assert reviewed["artifact_id"] == "art_1"
+    assert [api.post_counts[path] for path in (RUN_PATH, ACCEPT_PATH, CLOSE_PATH)] == [1, 1, 1]
 
 
 def test_wrong_artifact_in_acceptance_receipt_cannot_close_work(
@@ -597,12 +740,13 @@ def test_invalid_close_receipt_preserves_acceptance_for_retry(
     assert [api.post_counts[path] for path in (RUN_PATH, ACCEPT_PATH, CLOSE_PATH)] == [1, 1, 2]
 
 
-@pytest.mark.parametrize("recovery", ("missing-start", "prior-acceptance"))
+@pytest.mark.parametrize("recovery", ("legacy-missing-start", "prior-acceptance"))
 def test_recovery_does_not_invent_workflow_duration(tmp_path: Path, recovery: str) -> None:
     api = FakeControlPlaneApi()
     options = _options(tmp_path, review_reason=REVIEW_REASON)
     first_success.run_first_success(_options(tmp_path), api)
-    if recovery == "missing-start":
+    if recovery == "legacy-missing-start":
+        del api.run["output_events"][-1]["metadata"]["evidence_artifact_id"]
         options.checkpoint.unlink()
     else:
         api.post(ACCEPT_PATH, {"artifact_id": "art_1", "verdict": "accepted"})
@@ -610,6 +754,7 @@ def test_recovery_does_not_invent_workflow_duration(tmp_path: Path, recovery: st
     reviewed = first_success.run_first_success(options, api)
 
     assert reviewed["status"] == "completed"
+    assert reviewed["artifact_id"] == "art_1"
     assert "workflow_to_acceptance_seconds" not in reviewed["timings"]
     assert [api.post_counts[path] for path in (RUN_PATH, ACCEPT_PATH, CLOSE_PATH)] == [1, 1, 1]
 

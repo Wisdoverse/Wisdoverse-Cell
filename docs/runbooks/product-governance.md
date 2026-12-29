@@ -793,7 +793,13 @@ python scripts/first_success.py --base-url http://127.0.0.1:8000 \
 Inspect the run, linked artifact and recorded usage.
 Compare the report with the [synthetic fixture](../../scripts/fixtures/operating_report.json).
 Repeat the same command with `--review-reason` and your reason only after approving the report.
+
 The CLI checks report values, evidence identity and zero cost before review or closure.
+The CLI compares the artifact IDs from the final wakeup completion event, checkpoint and execution response.
+All available IDs must agree. A newer attachment cannot replace the recorded evidence.
+Without an ID, the CLI requires exactly one artifact for the company, work item and run.
+If the IDs conflict or multiple attachments prevent recovery, inspect the run before retrying.
+
 Acceptance binds the artifact hash and latest run. A later run invalidates that acceptance.
 The CLI checks the company, work item, accepted artifact and acceptance ID before reporting completion.
 
