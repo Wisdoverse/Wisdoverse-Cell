@@ -1,0 +1,13 @@
+from typing import Protocol
+
+from shared.schemas.event import Event
+
+
+class EventOutboxStore(Protocol):
+    async def add(self, event: Event) -> None: ...
+
+    async def list_pending(self, limit: int = 100) -> list[object]: ...
+
+    async def mark_published(self, event_id: str) -> None: ...
+
+    async def mark_failed(self, event_id: str, error: str) -> None: ...

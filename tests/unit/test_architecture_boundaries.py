@@ -4714,7 +4714,7 @@ def test_pjm_decomposition_api_events_have_durable_outbox_contract() -> None:
     assert "class SqlAlchemyPJMDecompositionStore" in decomposition_store_source
     assert "self._db_manager.async_session()" in decomposition_store_source
     assert "await transaction.rollback()" in decomposition_store_source
-    assert "class PJMEventOutboxStore(Protocol)" in outbox_port_source
+    assert "class PJMEventOutboxStore(EventOutboxStore, Protocol)" in outbox_port_source
     assert "class SqlAlchemyPJMEventOutboxStore" in outbox_store_source
     assert "from ..db." not in orchestrator_source
     assert "DecompositionRepository" not in orchestrator_source
