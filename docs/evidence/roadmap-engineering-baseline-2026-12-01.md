@@ -1285,7 +1285,8 @@ Each row below runs once with an acceptance B and once with a rejection B for th
 | Review B | Rollback | One close linked to A | B returns `work_item_closed` on retry |
 
 A fresh session checks the work, both review pointers, receipts and audit history.
-Replaying the winner at a later clock and retrying the loser must preserve the committed snapshot.
+The test advances the close command's clock by one second.
+Replaying the winning command and retrying the losing command must preserve the committed snapshot.
 These eight schedules cover two writers and one work item.
 Removing the locked row refresh from either command broke two schedules for that command.
 Ignoring the supplied acceptance ID broke four schedules. The earlier duplicate-command test passed all three mutations.
