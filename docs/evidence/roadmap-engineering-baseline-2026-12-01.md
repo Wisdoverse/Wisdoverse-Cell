@@ -703,8 +703,8 @@ starts. Crash recovery and external effects use the process tests above.
 Eight alternating warm pairs per page size ran the production scheduler and
 store against the same PostgreSQL 18.7 fixture on a shared host. The fixture
 had 500 opted-in roles, each with one recently completed run and no leases.
-The base was public trunk `2408351`. The measured scheduler and candidate
-query match the implementation in the links below.
+The base was `2408351`. Revision `d9cd12628` contains the updated scheduler and query.
+The [controlled replay](idle-heartbeat-replay.md) separates fresh tables from tables with PostgreSQL statistics.
 [Scheduler](../../shared/control_plane/scheduler.py) ·
 [PostgreSQL projection](../../shared/control_plane/agent_operation_store.py)
 
@@ -714,6 +714,8 @@ query match the implementation in the links below.
 | 100 | 1,201.37 ms | 42.50 ms | 101 → 1 | 30.11× |
 | 500 | 7,508.13 ms | 65.56 ms | 501 → 1 | 107.93× |
 
+The replay measured 9.56× on fresh tables and 46.66× after `ANALYZE` for 500 roles.
+The original run did not record the state of the planner statistics.
 These timings cover idle page reads and scheduler processing. End-to-end
 operator latency, deep lease history, provider execution and multi-tenant
 contention still need representative measurements.
