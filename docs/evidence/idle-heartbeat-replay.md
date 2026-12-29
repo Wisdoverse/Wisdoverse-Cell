@@ -59,7 +59,7 @@ The report records the local commit before the pull request was merged. A later 
 The [projection](../../shared/control_plane/agent_operation_store.py) now uses a left lateral join.
 For each role, PostgreSQL reads the latest status and time directly, ordered by start time and then run ID.
 A role without a matching run stays on the page. A separate lease lookup still finds abandoned heartbeats.
-SQLite keeps the original query. Both PostgreSQL versions run one statement.
+SQLite keeps the original query. Both query versions run one statement on PostgreSQL.
 
 On fresh tables with 500 roles per page, the new query won 30 of 32 pairs.
 The median paired speedup was 1.60×. Results varied on smaller pages and with deeper history.
