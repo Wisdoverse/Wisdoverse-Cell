@@ -8,38 +8,22 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from shared.core.identifiers import ApprovalRequestId, CompanyId, EvolutionProposalId
 
 from .approval_store import SqlAlchemyControlPlaneApprovalStore
-from .audit_event_store import SqlAlchemyControlPlaneAuditEventStore
-from .company_store import SqlAlchemyControlPlaneCompanyStore
+from .company_store import SqlAlchemyControlPlaneCompanySetupStore
 from .domain_records import evolution_proposal_record
 from .evolution_proposal_ports import ControlPlaneEvolutionProposalStore
-from .models import (
-    ApprovalRequest,
-    ApprovalStatus,
-    AuditEvent,
-    CompanyContext,
-    EvolutionProposal,
-)
+from .models import ApprovalRequest, ApprovalStatus, EvolutionProposal
 from .store_utils import model_values, now_utc
 from .tables import EvolutionProposalTable
 
 
-class SqlAlchemyControlPlaneEvolutionProposalStore(ControlPlaneEvolutionProposalStore):
+class SqlAlchemyControlPlaneEvolutionProposalStore(
+    SqlAlchemyControlPlaneCompanySetupStore, ControlPlaneEvolutionProposalStore
+):
     """Session-scoped evolution proposal store."""
 
     def __init__(self, session: AsyncSession):
-        self._session = session
-        self._companies = SqlAlchemyControlPlaneCompanyStore(session)
+        super().__init__(session)
         self._approvals = SqlAlchemyControlPlaneApprovalStore(session)
-        self._audits = SqlAlchemyControlPlaneAuditEventStore(session)
-
-    async def insert_default_company_if_absent(self, company: CompanyContext) -> None:
-        await self._companies.insert_default_company_if_absent(company)
-
-    async def create_company(self, company: CompanyContext) -> CompanyContext:
-        return await self._companies.create_company(company)
-
-    async def get_company(self, company_id: CompanyId) -> CompanyContext | None:
-        return await self._companies.get_company(company_id)
 
     async def request_approval(self, approval: ApprovalRequest) -> ApprovalRequest:
         return await self._approvals.request_approval(approval)
@@ -146,6 +130,3 @@ class SqlAlchemyControlPlaneEvolutionProposalStore(ControlPlaneEvolutionProposal
         row.updated_at = now_utc()
         await self._session.flush()
         return evolution_proposal_record(row)
-
-    async def append_audit_event(self, event: AuditEvent) -> AuditEvent:
-        return await self._audits.append_audit_event(event)

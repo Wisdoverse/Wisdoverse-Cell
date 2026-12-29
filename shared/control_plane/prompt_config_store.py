@@ -10,32 +10,22 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from shared.core.identifiers import AgentRoleId, CompanyId
 
 from .agent_registry_store import SqlAlchemyControlPlaneAgentRegistryStore
-from .audit_event_store import SqlAlchemyControlPlaneAuditEventStore
-from .company_store import SqlAlchemyControlPlaneCompanyStore
+from .company_store import SqlAlchemyControlPlaneCompanySetupStore
 from .domain_records import agent_prompt_config_record
-from .models import AgentPromptConfig, AgentRole, AuditEvent, CompanyContext
+from .models import AgentPromptConfig, AgentRole
 from .prompt_config_ports import ControlPlanePromptConfigStore
 from .store_utils import now_utc, to_db_value
 from .tables import AgentPromptConfigTable
 
 
-class SqlAlchemyControlPlanePromptConfigStore(ControlPlanePromptConfigStore):
+class SqlAlchemyControlPlanePromptConfigStore(
+    SqlAlchemyControlPlaneCompanySetupStore, ControlPlanePromptConfigStore
+):
     """Session-scoped prompt-configuration store."""
 
     def __init__(self, session: AsyncSession):
-        self._session = session
-        self._companies = SqlAlchemyControlPlaneCompanyStore(session)
+        super().__init__(session)
         self._agents = SqlAlchemyControlPlaneAgentRegistryStore(session)
-        self._audits = SqlAlchemyControlPlaneAuditEventStore(session)
-
-    async def insert_default_company_if_absent(self, company: CompanyContext) -> None:
-        await self._companies.insert_default_company_if_absent(company)
-
-    async def create_company(self, company: CompanyContext) -> CompanyContext:
-        return await self._companies.create_company(company)
-
-    async def get_company(self, company_id: CompanyId) -> CompanyContext | None:
-        return await self._companies.get_company(company_id)
 
     async def get_agent_role(
         self,
@@ -104,6 +94,3 @@ class SqlAlchemyControlPlanePromptConfigStore(ControlPlanePromptConfigStore):
             row.updated_at = now_utc()
         await self._session.flush()
         return agent_prompt_config_record(row)
-
-    async def append_audit_event(self, event: AuditEvent) -> AuditEvent:
-        return await self._audits.append_audit_event(event)

@@ -9,6 +9,7 @@ from shared.control_plane.audit_event_store import SqlAlchemyControlPlaneAuditEv
 from shared.control_plane.company_store import SqlAlchemyControlPlaneCompanyStore
 from shared.control_plane.company_use_cases import ensure_default_company
 from shared.control_plane.models import AuditEvent, CompanyContext
+from shared.control_plane.store_factory import ControlPlaneStores
 from shared.schemas.event import EventTypes
 
 
@@ -139,3 +140,64 @@ async def test_default_company_padded_id_collision_keeps_existing_company(
     assert stored is not None
     assert stored.name == existing.name
     assert stored.mission == existing.mission
+
+
+@pytest.mark.parametrize(
+    "store_name",
+    (
+        "agent_registry",
+        "artifacts",
+        "decisions",
+        "evolution_proposals",
+        "goals",
+        "prompt_configs",
+        "work_items",
+    ),
+)
+@pytest.mark.asyncio
+async def test_company_setup_adapters_preserve_identity_and_caller_rollback(
+    db_session: AsyncSession, store_name: str
+) -> None:
+    stores = ControlPlaneStores(db_session)
+    store = getattr(stores, store_name)
+    default_id = f"cmp_{store_name}_default"
+    explicit_id = f"cmp_{store_name}_explicit"
+
+    await store.insert_default_company_if_absent(
+        CompanyContext(company_id=default_id, name="Original default")
+    )
+    await store.insert_default_company_if_absent(
+        CompanyContext(company_id=default_id, name="Replacement default")
+    )
+    assert (await store.get_company(default_id)).name == "Original default"
+
+    explicit = await store.create_company(
+        CompanyContext(company_id=explicit_id, name="Explicit company")
+    )
+    assert (await store.get_company(explicit_id)).name == explicit.name
+
+    event = AuditEvent(
+        company_id=explicit_id,
+        action=EventTypes.COMPANY_UPDATED,
+        target_type="company",
+        target_id=explicit_id,
+        actor_type="user",
+        actor_id="test",
+        idempotency_key=f"{explicit_id}:updated",
+        detail={"source": "adapter"},
+    )
+    first = await store.append_audit_event(event)
+    duplicate = await store.append_audit_event(
+        event.model_copy(update={"audit_event_id": "audit_replay", "detail": {"source": "retry"}})
+    )
+    assert duplicate.audit_event_id == first.audit_event_id
+    assert duplicate.detail == first.detail == {"source": "adapter"}
+    assert await stores.audit_events.list_audit_events(company_id=explicit_id) == [duplicate]
+    assert not hasattr(store, "list_companies")
+    assert not hasattr(store, "update_company_context")
+
+    await db_session.rollback()
+
+    assert await store.get_company(default_id) is None
+    assert await store.get_company(explicit_id) is None
+    assert await stores.audit_events.list_audit_events(company_id=explicit_id) == []

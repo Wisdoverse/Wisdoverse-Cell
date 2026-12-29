@@ -2,33 +2,21 @@
 from __future__ import annotations
 
 from sqlalchemy import or_, select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.core.identifiers import CompanyId, GoalId
 
-from .company_store import SqlAlchemyControlPlaneCompanyStore
+from .company_store import SqlAlchemyControlPlaneCompanySetupStore
 from .domain_records import goal_record
 from .goal_ports import ControlPlaneGoalStore
-from .models import AuditEvent, CompanyContext, Goal
+from .models import Goal
 from .store_utils import model_values, now_utc
 from .tables import GoalTable
 
 
-class SqlAlchemyControlPlaneGoalStore(ControlPlaneGoalStore):
+class SqlAlchemyControlPlaneGoalStore(
+    SqlAlchemyControlPlaneCompanySetupStore, ControlPlaneGoalStore
+):
     """Session-scoped control-plane goal store."""
-
-    def __init__(self, session: AsyncSession):
-        self._session = session
-        self._companies = SqlAlchemyControlPlaneCompanyStore(session)
-
-    async def insert_default_company_if_absent(self, company: CompanyContext) -> None:
-        await self._companies.insert_default_company_if_absent(company)
-
-    async def create_company(self, company: CompanyContext) -> CompanyContext:
-        return await self._companies.create_company(company)
-
-    async def get_company(self, company_id: CompanyId) -> CompanyContext | None:
-        return await self._companies.get_company(company_id)
 
     async def create_goal(self, goal: Goal) -> Goal:
         row = GoalTable(**model_values(goal))
@@ -93,6 +81,3 @@ class SqlAlchemyControlPlaneGoalStore(ControlPlaneGoalStore):
         row.updated_at = now_utc()
         await self._session.flush()
         return goal_record(row)
-
-    async def append_audit_event(self, event: AuditEvent) -> AuditEvent:
-        return await self._companies.append_audit_event(event)
