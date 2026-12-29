@@ -43,12 +43,14 @@ from shared.control_plane.parent_delivery_gateway import (
 )
 from shared.control_plane.store_factory import ControlPlaneStores
 from shared.control_plane.tables import (
+    AgentRunTable,
     ArtifactTable,
     AuditEventTable,
     BudgetUsageTable,
     control_plane_metadata,
 )
 from shared.core.ids import IDPrefix, generate_id
+from shared.schemas.event import EventTypes
 from shared.schemas.native_delivery import (
     NativeChildProjection,
     NativeChildProjectionResponse,
@@ -305,7 +307,7 @@ async def _review_delivery(factory, client, scoped_url, seeded, artifact_id):
     assert [command for _, _, command in closed_audits - audits] == ["close"]
 
 
-async def _exercise_delivery(factory, monkeypatch, *, concurrent=False):
+async def _exercise_delivery(factory, monkeypatch, *, concurrent=False, legacy_run=False):
     seeded = await _seed(factory)
     scoped_url = f"/api/v1/control-plane/work-items/{seeded.work.work_item_id}/delivery"
     owner_context = dict(seeded.owner_context)
@@ -392,7 +394,19 @@ async def _exercise_delivery(factory, monkeypatch, *, concurrent=False):
         assert result.status_code == 502, result.text
         result = await client.post(f"{scoped_url}/start", json=seeded.selectors)
         assert result.status_code == 200 and result.json()["status"] == "released", result.text
-        assert release_attempts == [result.json()["delivery_run_id"]]
+        delivery_run_id = result.json()["delivery_run_id"]
+        assert release_attempts == [delivery_run_id]
+        agent_url = "/api/v1/control-plane/agents/pjm-agent"
+        updated_role = await client.put(
+            agent_url,
+            json={
+                "company_id": seeded.work.company_id,
+                "agent_id": "pjm-agent",
+                "display_name": "PJM",
+                "adapter_type": "builtin",
+            },
+        )
+        assert updated_role.status_code == 200, updated_role.text
         authority_path = "/api/v1/internal/native-delivery/authorize"
         authority_body = {
             "delivery_context": owner_context,
@@ -410,6 +424,12 @@ async def _exercise_delivery(factory, monkeypatch, *, concurrent=False):
             disabled.setattr(settings, "delivery_handoff_enabled", False)
             assert (await client.post(authority_path, json=authority_body, headers=headers)).status_code == 404
         async with factory() as session:
+            run = await session.get(AgentRunTable, delivery_run_id)
+            metadata = run.metadata_json.copy()
+            assert metadata["adapter_type"] == "http"
+            if legacy_run:
+                del metadata["adapter_type"]
+                run.metadata_json = metadata
             lease = await session.scalar(select(ExecutionLeaseTable))
             original_expiry = lease.expires_at
             lease.expires_at = datetime.now(UTC) - timedelta(seconds=1)
@@ -441,6 +461,7 @@ async def _exercise_delivery(factory, monkeypatch, *, concurrent=False):
         result = results[0]
         assert result.status_code == 200 and result.json()["status"] == "completed", result.text
         assert all(response.json() == result.json() for response in results)
+        assert result.json()["delivery_run_id"] == delivery_run_id
         artifact_id = result.json()["evidence_artifact_id"]
         assert artifact_id and len(result.json()["evidence_artifact_hash"]) == 64
         block_reads = True
@@ -452,6 +473,8 @@ async def _exercise_delivery(factory, monkeypatch, *, concurrent=False):
         assert read.json()["company_id"] == seeded.work.company_id
         assert read.json()["goal_id"] == seeded.work.goal_id
         assert read.json()["work_item_id"] == seeded.work.work_item_id
+        role = await client.get(agent_url, params={"company_id": seeded.work.company_id})
+        assert role.status_code == 200 and role.json()["adapter_type"] == "builtin", role.text
         other_parent = await client.post(
             f"{scoped_url}/start", json={**seeded.selectors, "parent_wp_id": 9}
         )
@@ -463,6 +486,8 @@ async def _exercise_delivery(factory, monkeypatch, *, concurrent=False):
         assert other_run.status_code == 409 and "work_item_bound_to_native_delivery" in other_run.text
         async with factory() as session:
             original = await session.get(ArtifactTable, artifact_id)
+            assert original.run_id == delivery_run_id
+            assert original.metadata_json["evidence"]["adapter_type"] == "http"
             duplicate = await client.post("/api/v1/control-plane/artifacts", json={
                 "company_id": seeded.work.company_id, "artifact_type": "run_walkthrough",
                 "title": original.title, "uri": original.uri, "content_hash": original.content_hash,
@@ -486,6 +511,18 @@ async def _exercise_delivery(factory, monkeypatch, *, concurrent=False):
         assert corrupted.status_code == 409, corrupted.text
 
     async with factory() as session:
+        transitions = (EventTypes.AGENT_RUN_STARTED, EventTypes.AGENT_RUN_SUCCEEDED)
+        audits = (
+            await session.scalars(
+                select(AuditEventTable).where(
+                    AuditEventTable.run_id == delivery_run_id,
+                    AuditEventTable.action.in_(transitions),
+                )
+            )
+        ).all()
+        assert sorted((audit.action, audit.detail["adapter_type"]) for audit in audits) == [
+            (action, "http") for action in transitions
+        ]
         lease = await session.scalar(select(ExecutionLeaseTable))
         reservation = await session.scalar(select(ExecutionReservationTable))
         assert lease.state == "succeeded" and reservation.state == "settled"
@@ -511,7 +548,7 @@ async def test_delivery_recovers_lost_response_and_settles_once(
     native_flags,
     monkeypatch,
 ):
-    await _exercise_delivery(parent_delivery_sessions, monkeypatch)
+    await _exercise_delivery(parent_delivery_sessions, monkeypatch, legacy_run=True)
 
 
 @pytest.mark.asyncio

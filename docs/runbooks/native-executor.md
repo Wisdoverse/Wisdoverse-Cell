@@ -213,6 +213,8 @@ requires the internal key on the review and handoff requests.
    Forge commit authorship and actual provider charges remain unverified.
 7. Choose **Create delivery artifact** when all released children pass.
    `POST /delivery/complete` commits one settlement and one evidence artifact.
+   Parent delivery starts through the HTTP adapter. Its completion audit and
+   evidence keep that adapter even if an operator edits `pjm-agent` after release.
    Unknown spend is charged at the reserved ceiling and identified as an
    estimate. Use **Review delivery artifact** to inspect and accept or reject
    that exact artifact with a reason. Close the parent after acceptance.
