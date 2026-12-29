@@ -694,47 +694,44 @@ describe("ControlPlaneWorkbenchPage", () => {
     expect(screen.getByRole("combobox", { name: "workStatus" })).toHaveTextContent(`statusLabels.${nextItem.status}`);
   });
 
-  it("keeps an unsent blocking reason when refreshed state has the same company and work item", async () => {
-    const user = userEvent.setup();
-    const state = buildWorkbenchState();
-    useControlPlaneWorkbenchMock.mockReturnValue(state);
-    const { rerender } = render(<ControlPlaneWorkbenchPage />, englishMessages);
-    await user.type(screen.getByRole("textbox", { name: "Reason for blocking" }), "Waiting for approval");
-
-    useControlPlaneWorkbenchMock.mockReturnValue(buildWorkbenchState());
-    rerender(<ControlPlaneWorkbenchPage />);
-
-    expect(screen.getByRole("textbox", { name: "Reason for blocking" })).toHaveValue("Waiting for approval");
-    expect(screen.getByRole("button", { name: "Block work" })).toBeEnabled();
-  });
-
   it.each([
-    ["the work item", { work_item_id: "work_beta" }, "work_beta", "company_1"],
-    ["the company", { company_id: "company_2" }, "work_alpha", "company_2"],
-  ] as const)("clears an unsent blocking reason when %s changes", async (_label, scope, workItemId, companyId) => {
+    ["same company and work item", "company_1", "work_alpha", true],
+    ["same company and different work item", "company_1", "work_beta", false],
+    ["different company and same work item", "company_2", "work_alpha", false],
+    ["different company and work item", "company_2", "work_beta", false],
+  ] as const)("scopes an unsent blocking reason to the selected company and work item (%s)", async (_scope, companyId, workItemId, keepsDraft) => {
     const user = userEvent.setup();
     const state = buildWorkbenchState();
     useControlPlaneWorkbenchMock.mockReturnValue(state);
     const { rerender } = render(<ControlPlaneWorkbenchPage />, englishMessages);
-    await user.type(screen.getByRole("textbox", { name: "Reason for blocking" }), "Waiting for approval");
+    const draftReason = "No key";
+    await user.type(screen.getByRole("textbox", { name: "Reason for blocking" }), draftReason);
 
     const nextState = buildWorkbenchState();
-    Object.assign(nextState.selectedWorkItem!, scope);
+    Object.assign(nextState.selectedWorkItem!, { company_id: companyId, work_item_id: workItemId });
+    nextState.activeWorkItemId = workItemId;
     useControlPlaneWorkbenchMock.mockReturnValue(nextState);
     rerender(<ControlPlaneWorkbenchPage />);
 
     const reason = screen.getByRole("textbox", { name: "Reason for blocking" });
     const block = screen.getByRole("button", { name: "Block work" });
-    expect(reason).toHaveValue("");
-    expect(block).toBeDisabled();
+    const submittedReason = keepsDraft ? draftReason : "No doc";
+    expect(reason).toHaveValue(keepsDraft ? draftReason : "");
+    if (!keepsDraft) {
+      expect(block).toBeDisabled();
+      await user.click(block);
+      expect(nextState.blockWorkItem).not.toHaveBeenCalled();
+      await user.type(reason, submittedReason);
+    }
 
-    await user.type(reason, "Scoped reason");
+    expect(block).toBeEnabled();
     await user.click(block);
-    expect(nextState.blockWorkItem).toHaveBeenCalledWith(workItemId, {
+    expect(nextState.blockWorkItem).toHaveBeenCalledExactlyOnceWith(workItemId, {
       company_id: companyId,
-      reason: "Scoped reason",
+      reason: submittedReason,
       actor_id: "human:operator",
     });
+    expect(state.blockWorkItem).not.toHaveBeenCalled();
   });
 
   it("runs ready work and retries failed work with operator attribution", async () => {

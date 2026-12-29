@@ -136,12 +136,43 @@ describe("controlPlaneRuntimeForAgent", () => {
     expect(runtime.health).toBe(0);
   });
 
-  it.each([
+  const lifecycles = [
     ["active", "idle"],
     ["paused", "paused"],
     ["stopped", "stopped"],
     ["failed", "error"],
-  ])(
+  ] as const;
+
+  it("resolves every role without runs across loaded work states", () => {
+    const workStates = [
+      [undefined, 0],
+      ["queued", 1],
+      ["ready", 1],
+      ["running", 1],
+      ["blocked", 1],
+      ["awaiting_approval", 1],
+      ["completed", 0],
+      ["failed", 0],
+      ["cancelled", 0],
+    ] as const;
+    for (const [lifecycle, fallback] of lifecycles) {
+      for (const [workStatus, pending] of workStates) {
+        const failed = workStatus === "failed";
+        const work = workStatus ? [workItem(workStatus)] : [];
+        const runtime = controlPlaneRuntimeForAgent(agent(lifecycle), [], work);
+
+        expect(runtime, `${lifecycle} with ${workStatus ?? "no work"}`).toMatchObject({
+          status: failed ? "error" : fallback,
+          health: !failed && lifecycle === "active" ? 50 : 0,
+          task_count: 0,
+          pending_count: pending,
+          error_count: failed ? 1 : 0,
+        });
+      }
+    }
+  });
+
+  it.each(lifecycles)(
     "uses in-flight evidence across timestamps and encounter order for a %s role",
     (lifecycle, lifecycleStatus) => {
       const inFlightByStatus = {

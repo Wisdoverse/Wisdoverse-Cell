@@ -415,12 +415,12 @@ These finite checks cover one chat turn and two-event publication histories. The
 
 ### Check the public inventory
 
-The [repair map](historical-fixes.tsv) records 224 behaviors across 143 revisions through #635 at `8c2fa961f9d9f9daa015acfcb574abe92812f23b`.
-The pinned history contains 501 non-merge commits. Of those, 97 subjects start with `fix` or `bugfix` followed by `(`, `:` or `!`, ignoring case.
+The [repair map](historical-fixes.tsv) records 252 behaviors across 145 revisions through #638 at `bdb5e51c26e9bd7a9aff56f3fb045e46f1d48871`.
+The pinned history contains 504 non-merge commits. Of those, 99 subjects start with `fix` or `bugfix` followed by `(`, `:` or `!`, ignoring case.
 Every matching commit has a row. The other 46 mapped revisions cover selected changes with different titles.
 
 Count each revision once if any row cites an enumeration, schedule or proof.
-By this measure 82 revisions have at least one such check and 61 have none.
+By this measure 115 revisions have at least one such check and 30 have none.
 This includes existing checks identified during review. A single check may cover only one behavior in a larger change.
 
 Each row names one source reference, the behavior it checks and a limit.
@@ -429,12 +429,19 @@ The map cannot establish how many defects went unreported or whether every impli
 
 | Evidence | Rows | Interpretation |
 |---|---:|---|
-| `example` | 109 | Selected inputs, including parameterized examples. |
-| `enumeration` | 57 | Finite combinations, generated histories or comparisons with an independent model. |
-| `schedule` | 46 | Specified interleavings, interruptions or competing writes. |
+| `example` | 101 | Selected inputs, including parameterized examples. |
+| `enumeration` | 79 | Finite combinations, generated histories or comparisons with an independent model. |
+| `schedule` | 60 | Specified interleavings, interruptions or competing writes. |
 | `proof` | 4 | A named Lean theorem within the stated model. |
 | `static` | 7 | A configuration, lockfile, checker or fixture path. |
 | `retired` | 1 | The Go gateway was removed. Its replacement cannot verify the old dependency update. |
+
+The [home cases](../../frontend/src/widgets/home/model/control-plane-home.test.ts) cross four role states with nine work inputs and no runs.
+The [cost cases](../../frontend/src/features/control-plane-operations/model/use-control-plane-workbench.test.ts) permute three charges across eight company, run and execution identity combinations.
+Earlier tests passed when the pending count used the number of runs or the charge key omitted the company.
+Both changes fail the expanded checks.
+The [draft cases](../../frontend/src/widgets/control-plane-workbench/ui/control-plane-workbench-page.test.tsx) cover all four combinations of retaining or changing the company and work item.
+Only the unchanged pair keeps the unsent reason. The charge and draft suites each detected a missing company key.
 
 The [parent delivery cases](../../frontend/src/features/native-requirement-intake/ui/parent-delivery.test.tsx) check eleven completion replies directly and after a 502.
 Only a matching receipt opens evidence. Ten cases change one of five scope fields while a read is pending.
@@ -456,12 +463,13 @@ Run these commands at the repository root. The second requires a full clone.
 
 ```sh
 python -m pytest -q tests/unit/test_historical_evidence.py
-python tests/unit/test_historical_evidence.py 8c2fa961f9d9f9daa015acfcb574abe92812f23b
+python tests/unit/test_historical_evidence.py bdb5e51c26e9bd7a9aff56f3fb045e46f1d48871
 ```
 
 The [source check](../../tests/unit/test_historical_evidence.py) validates distinct revision and behavior pairs, source paths and selectors.
 It reads Python test definitions, Rust test declarations, frontend title templates and Lean theorem names.
 The full-history command also checks tracked paths and rejects unmapped fix subjects and revisions outside the pin.
+It reports counts by evidence type and counts each mapped revision once when checking for an enumeration, schedule or proof.
 Use `python tests/unit/test_historical_evidence.py "$(git rev-parse main)"` to find missing repairs after updating local `main`.
 
 ### Full Python suite follow-up on 2026-12-01
