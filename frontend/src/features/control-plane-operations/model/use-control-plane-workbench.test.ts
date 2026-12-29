@@ -46,25 +46,43 @@ describe("summarizeControlPlaneWorkbench cost", () => {
     expect(costUsd).toBe("0.02");
   });
 
-  const lowerCharge = usageRow("usage_1", {
-    metadata: { execution_id: "execution_1", charged_ceiling: true },
-  });
-  const higherCharge = usageRow("usage_2", {
-    budget_id: "policy_2",
-    cost_usd: 0.03,
-  });
-  const independentCharge = usageRow("usage_3", {
-    cost_usd: 0.01,
-    metadata: { cost_is_estimate: true },
-  });
-
+  const independentTotal = "9.99999999999999999e-7";
   it.each([
-    { order: "forward", usage: [lowerCharge, higherCharge, independentCharge] },
-    { order: "reverse", usage: [independentCharge, higherCharge, lowerCharge] },
-  ])(
-    "adds the maximum execution charge and the independent charge in $order order",
-    ({ usage }) => {
-      expect(summarize(usage).costUsd).toBe("0.04");
+    ["company_1", "run_1", "execution_1", "8.99999999999999999e-7"],
+    ["company_1", "run_1", "execution_2", independentTotal],
+    ["company_1", "run_2", "execution_1", independentTotal],
+    ["company_1", "run_2", "execution_2", independentTotal],
+    ["company_2", "run_1", "execution_1", independentTotal],
+    ["company_2", "run_1", "execution_2", independentTotal],
+    ["company_2", "run_2", "execution_1", independentTotal],
+    ["company_2", "run_2", "execution_2", independentTotal],
+  ] as const)(
+    "sums every charge order for %s, %s and %s",
+    (companyId, runId, executionId, total) => {
+      const charges = [
+        usageRow("usage_1", {
+          cost_usd: 1e-7,
+          metadata: { execution_id: "execution_1", charged_ceiling: true },
+        }),
+        usageRow("usage_2", {
+          company_id: companyId,
+          budget_id: "policy_2",
+          cost_usd: 8.9e-7,
+          run_id: runId,
+          metadata: { execution_id: executionId },
+        }),
+        usageRow("usage_3", {
+          cost_usd: 9.999999999999999e-9,
+          metadata: { cost_is_estimate: true },
+        }),
+      ];
+      for (const order of [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]) {
+        const usage = order.map((index) => charges[index]);
+        const originalOrder = usage.map(({ usage_id }) => usage_id);
+
+        expect(summarize(usage).costUsd, originalOrder.join(", ")).toBe(total);
+        expect(usage.map(({ usage_id }) => usage_id)).toEqual(originalOrder);
+      }
     },
   );
 
@@ -109,6 +127,10 @@ describe("summarizeControlPlaneWorkbench cost", () => {
     expect(summarize([usageRow("usage_1", { cost_usd: 0 })]).costUsd).toBe("0");
   });
 
+  const higherCharge = usageRow("usage_2", {
+    budget_id: "policy_2",
+    cost_usd: 0.03,
+  });
   it.each([{ charged_ceiling: true }, { cost_is_estimate: true }])("preserves an estimate from any policy row (%j)", (flags) => {
     const estimated = usageRow("usage_2", {
       budget_id: "policy_2",

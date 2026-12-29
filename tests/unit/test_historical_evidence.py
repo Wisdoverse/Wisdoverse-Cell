@@ -42,8 +42,8 @@ def _selectors(path: Path) -> Counter[str]:
     return Counter()
 
 
-def _read_map(root: Path, tracked: set[str] | None = None) -> set[str]:
-    seen = set()
+def _read_map(root: Path, tracked: set[str] | None = None) -> dict[tuple[str, str], str]:
+    seen: dict[tuple[str, str], str] = {}
     with (root / MAP).open(encoding="utf-8", newline="") as stream:
         rows = csv.reader(stream, delimiter="\t", quoting=csv.QUOTE_NONE)
         if next(rows, []) != HEADER:
@@ -55,7 +55,7 @@ def _read_map(root: Path, tracked: set[str] | None = None) -> set[str]:
             revision, behavior, evidence, reference, _, _ = row
             if not SHA.fullmatch(revision) or (revision, behavior) in seen:
                 raise ValueError(f"{location} requires a full revision and a distinct behavior")
-            seen.add((revision, behavior))
+            seen[revision, behavior] = evidence
             source, separator, selector = reference.partition("::")
             path = (root / source).resolve()
             if (
@@ -78,7 +78,7 @@ def _read_map(root: Path, tracked: set[str] | None = None) -> set[str]:
                 )
     if not seen:
         raise ValueError(f"{MAP} is empty")
-    return {revision for revision, _ in seen}
+    return seen
 
 
 def test_historical_evidence_references() -> None:
@@ -97,7 +97,8 @@ if __name__ == "__main__":
         raise SystemExit("Use a full clone for the public history inventory")
     if _git("rev-parse", "--verify", f"{pin}^{{commit}}").strip() != pin:
         raise SystemExit("The pinned revision must identify a commit")
-    mapped = _read_map(ROOT, set(_git("ls-files", "-z").split("\0")))
+    rows = _read_map(ROOT, set(_git("ls-files", "-z").split("\0")))
+    mapped = {revision for revision, _ in rows}
     log = _git("log", "--no-merges", "--format=%H %s", pin)
     history = dict(line.split(" ", 1) for line in log.split("\n") if line)
     fixes = {revision for revision, subject in history.items() if FIX.match(subject)}
@@ -106,3 +107,13 @@ if __name__ == "__main__":
     if missing := fixes - mapped:
         raise SystemExit(f"Unmapped conventional fixes: {sorted(missing)}")
     print(f"{len(fixes)} conventional fixes, {len(mapped - fixes)} supplemental revisions")
+    print(f"{len(history)} non-merge commits, {len(mapped)} mapped revisions, {len(rows)} rows")
+    counts = Counter(rows.values())
+    print("Evidence rows", ", ".join(f"{kind}={count}" for kind, count in sorted(counts.items())))
+    with_checks = {
+        revision for (revision, _), kind in rows.items() if kind in {"enumeration", "schedule", "proof"}
+    }
+    print(
+        f"{len(with_checks)} mapped revisions with an enumeration, schedule or proof, "
+        f"{len(mapped - with_checks)} without"
+    )
