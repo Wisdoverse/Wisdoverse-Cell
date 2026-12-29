@@ -20,6 +20,12 @@ APIStatusError = anthropic.APIStatusError
 RateLimitError = anthropic.RateLimitError
 
 
+@pytest.fixture(autouse=True)
+def disable_redis():
+    with patch.object(LLMGateway, "_get_redis", new_callable=AsyncMock, return_value=None):
+        yield
+
+
 class MockResponse:
     """Mock Anthropic API response."""
 
@@ -43,7 +49,6 @@ class TestLLMGatewayBasic:
             mock_settings.llm_daily_budget_usd = 100.0
             mock_settings.llm_per_request_cost_cap_usd = 5.0
             mock_settings.control_plane_llm_budget_enforced = False
-            mock_settings.redis_url = "redis://localhost:6379"
             gateway = LLMGateway(api_key="test-key")
             yield gateway
 
@@ -121,25 +126,24 @@ class TestLLMGatewayBasic:
         """Conversation-history payloads are sanitized before provider calls."""
         gateway.async_client.messages.create = AsyncMock(return_value=MockResponse("OK"))
 
-        with patch.object(gateway, "_get_redis", new_callable=AsyncMock, return_value=None):
-            await gateway.create_messages(
-                agent_id="test-agent",
-                system=[{"type": "text", "text": "client_secret=raw-secret"}],
-                messages=[
-                    {
-                        "role": "user",
-                        "content": [
-                            {
-                                "type": "text",
-                                "text": (
-                                    "Email admin@example.com and phone 13800138000. "
-                                    "Use Authorization: Bearer ghp_1234567890abcdefghij"
-                                ),
-                            }
-                        ],
-                    }
-                ],
-            )
+        await gateway.create_messages(
+            agent_id="test-agent",
+            system=[{"type": "text", "text": "client_secret=raw-secret"}],
+            messages=[
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": (
+                                "Email admin@example.com and phone 13800138000. "
+                                "Use Authorization: Bearer ghp_1234567890abcdefghij"
+                            ),
+                        }
+                    ],
+                }
+            ],
+        )
 
         payload = json.dumps(
             gateway.async_client.messages.create.call_args.kwargs,

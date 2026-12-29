@@ -221,6 +221,8 @@ Live platform delivery requires separate evidence.
   production package.
 - Mocking the LLM Gateway is allowed; mocking individual provider SDKs
   (`anthropic.*`, `openai.*`) is forbidden — go through the gateway port.
+- In [gateway unit tests](../../shared/tests/test_llm_gateway.py), isolate usage counters from Redis.
+  A simulated model response can still trigger a background counter update.
 
 ### 2.10 Test Data Strategy
 

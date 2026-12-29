@@ -48,10 +48,10 @@ def _make_gateway(**overrides):
         s.summary_model = "claude-haiku-4-5-20251001"
         s.llm_daily_budget_usd = 100.0
         s.llm_per_request_cost_cap_usd = 5.0
-        s.redis_url = "redis://localhost:6379"
         for k, v in overrides.items():
             setattr(s, k, v)
         gw = LLMGateway(api_key="test-key")
+    gw._get_redis = AsyncMock(return_value=None)
     return gw
 
 
@@ -279,7 +279,6 @@ class TestCallWithRecoveryCreateMessages:
     @pytest.mark.asyncio
     async def test_create_messages_retries_on_overload(self):
         gw = _make_gateway()
-        gw._redis = None  # skip Redis
 
         async def fake_downgrade(model):
             return model
@@ -308,7 +307,6 @@ class TestCallWithRecoveryCreateMessages:
     async def test_create_messages_content_size_error(self):
         """create_messages() should raise ContentSizeError for prompt-too-long."""
         gw = _make_gateway()
-        gw._redis = None
 
         async def fake_downgrade(model):
             return model

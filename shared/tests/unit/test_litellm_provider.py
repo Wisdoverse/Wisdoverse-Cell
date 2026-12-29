@@ -1,7 +1,7 @@
 """Tests for the optional LiteLLM provider path."""
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -31,10 +31,8 @@ def _make_litellm_gateway(monkeypatch, fake_acompletion: AsyncMock) -> LLMGatewa
         s.llm_daily_budget_usd = 100.0
         s.llm_per_request_cost_cap_usd = 5.0
         s.control_plane_llm_budget_enforced = False
-        s.redis_url = "redis://localhost:6379"
         gateway = LLMGateway(api_key="test-anthropic-key")
-    gateway._track_usage = Mock()
-    gateway._track_redis_cost = AsyncMock()
+    gateway._get_redis = AsyncMock(return_value=None)
     return gateway
 
 
@@ -105,11 +103,9 @@ async def test_litellm_uses_provider_key_for_openai_model(monkeypatch):
         s.llm_daily_budget_usd = 100.0
         s.llm_per_request_cost_cap_usd = 5.0
         s.control_plane_llm_budget_enforced = False
-        s.redis_url = "redis://localhost:6379"
         gateway = LLMGateway()
 
-    gateway._track_usage = Mock()
-    gateway._track_redis_cost = AsyncMock()
+    gateway._get_redis = AsyncMock(return_value=None)
 
     await gateway.complete(
         prompt="Hello",
