@@ -441,8 +441,10 @@ A final request reveals the cursor after the third response. Each failed page mu
 The cases detected a missing URL prefix, a dropped API key and two incorrect state changes on failure.
 The transport runs in memory. It cannot verify service discovery.
 
-The [SDK test](../../shared/integrations/feishu/tests/test_client.py) interrupts the first import through cancellation or an import error.
-Both schedules require a successful retry and reuse of the client. The test imports the response class before installing the offline stub.
+The [SDK test](../../shared/integrations/feishu/tests/test_client.py) checks an import error and a caller cancellation separately.
+Cancelling the caller leaves the import thread running. The test lets that thread finish before retrying.
+Both schedules require a successful retry and reuse of the client.
+The test imports the SDK resource class before it stubs the token request.
 Four [fresh application imports](../../tests/unit/test_runtime_standalone_startup.py) also check that the SDK stays unloaded at startup.
 These checks do not contact a live tenant.
 

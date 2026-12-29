@@ -132,7 +132,7 @@ class TestGetAccessToken:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("cancel_first", [False, True], ids=["import-error", "cancelled"])
-    async def test_sdk_first_use_retries_failed_import_off_event_loop(
+    async def test_sdk_import_retries_off_loop_after_error_or_caller_cancellation(
         self, client, monkeypatch, cancel_first
     ):
         from lark_oapi.api.auth.v3.resource.tenant_access_token import TenantAccessToken
