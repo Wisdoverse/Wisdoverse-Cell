@@ -277,26 +277,56 @@ def test_docker_smoke_requires_integration_services(docker_smoke_services: dict)
     ), "The Docker test runner must enable integration mode"
 
 
-def test_docker_smoke_make_propagates_runner_failure(tmp_path: Path) -> None:
+@pytest.mark.parametrize("project_name", [None, "explicit-cell"])
+@pytest.mark.parametrize("runner_status", [0, 7, 23])
+def test_docker_smoke_make_propagates_runner_failure(
+    tmp_path: Path, project_name: str | None, runner_status: int
+) -> None:
     make = shutil.which("make")
     assert make
     docker = tmp_path / "docker"
+    calls = tmp_path / "docker-calls"
     docker.write_text(
         "#!/bin/sh\n"
-        'case " $* " in\n'
-        '  *" --exit-code-from test-runner "*|*" --exit-code-from=test-runner "*) exit 7 ;;\n'
-        "esac\n"
+        'printf "CALL\\n" >> "$DOCKER_CALLS"\n'
+        'printf "%s\\n" "$@" >> "$DOCKER_CALLS"\n'
+        'exit "$RUNNER_STATUS"\n'
     )
     docker.chmod(0o755)
 
+    environment = {
+        "PATH": str(tmp_path),
+        "LC_ALL": "C",
+        "DOCKER_CALLS": str(calls),
+        "RUNNER_STATUS": str(runner_status),
+    }
+    if project_name is not None:
+        environment["COMPOSE_PROJECT_NAME"] = project_name
+
     result = subprocess.run(
         [make, "docker-test"],
-        env={"PATH": str(tmp_path), "LC_ALL": "C"},
+        env=environment,
         capture_output=True,
         text=True,
         timeout=5,
     )
-    assert result.returncode != 0 and "Error 7" in result.stderr, result.stdout + result.stderr
+
+    expected_project = f"{project_name or 'wisdoverse-cell'}-smoke"
+    assert calls.read_text().splitlines() == [
+        "CALL",
+        "compose",
+        "-p",
+        expected_project,
+        "-f",
+        "docker-compose.test.yml",
+        "up",
+        "--build",
+        "--exit-code-from",
+        "test-runner",
+    ]
+    assert result.returncode == (0 if runner_status == 0 else 2), result.stdout + result.stderr
+    if runner_status:
+        assert f"Error {runner_status}" in result.stderr, result.stdout + result.stderr
 
 
 def test_default_compose_exposes_cell_runtime_instead_of_split_agents() -> None:
