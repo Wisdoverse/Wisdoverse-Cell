@@ -1,11 +1,17 @@
 """Tests for dedicated control-plane budget stores."""
 
+from decimal import Decimal
+
 import pytest
+from sqlalchemy import Integer, String, column, select, values
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.control_plane.agent_run_store import SqlAlchemyControlPlaneAgentRunStore
 from shared.control_plane.budget_guard_store import SqlAlchemyControlPlaneBudgetGuardStore
-from shared.control_plane.budget_store import SqlAlchemyControlPlaneBudgetStore
+from shared.control_plane.budget_store import (
+    SqlAlchemyControlPlaneBudgetStore,
+    accumulate_budget_groups,
+)
 from shared.control_plane.models import (
     AgentRun,
     AgentRunStatus,
@@ -16,6 +22,33 @@ from shared.control_plane.models import (
     BudgetUsage,
     CompanyContext,
 )
+
+
+@pytest.mark.asyncio
+async def test_budget_groups_preserve_totals_and_invalid_amounts_across_partitions(
+    db_session: AsyncSession,
+) -> None:
+    rows = [
+        *((index, "valid", str(Decimal(index).scaleb(-3)), 2) for index in range(1, 514)),
+        (514, "invalid", "malformed", 1),
+        (515, "invalid", "0.01", 1),
+        (516, "valid", "0.514", 1),
+    ]
+    group_values = values(
+        column("position", Integer),
+        column("budget_id", String),
+        column("amount", String),
+        column("charge_count", Integer),
+    )
+    groups = group_values.data(rows).cte()
+    statement = select(groups.c.budget_id, groups.c.amount, groups.c.charge_count).order_by(
+        groups.c.position
+    )
+    totals: dict[str, Decimal | None] = {"valid": Decimal("0.10"), "invalid": Decimal("1.20")}
+
+    await accumulate_budget_groups(db_session, statement, totals)
+
+    assert totals == {"valid": Decimal("264.296"), "invalid": None}
 
 
 @pytest.mark.asyncio

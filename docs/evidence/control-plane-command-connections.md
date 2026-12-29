@@ -1,5 +1,7 @@
 # Control Plane command connections
 
+See [Budget read cost](budget-group-read-cost.md) for the comparison with 8,192 historical charges and the separate SQL statement trial.
+
 Baseline revision `430bdf8673f5630d43203ca64942362a25304784`. The candidate shares a request-scoped session between authorization and the route. Resource GETs retain their existing shared read session.
 
 The baseline needed two simultaneous connections for one reassign request and returned HTTP 500 with a one-connection pool. PostgreSQL also detected a different failure when concurrent runs acquired implicit foreign-key key-share locks during settlement. Each final work-item status update then tried to take `FOR UPDATE` on the same company row. The candidate uses `FOR NO KEY UPDATE` for that company lock, which permits the key-share locks and still serializes company writers. Work-item locks, transaction boundaries, and company-first ordering remain intact. [PostgreSQL row-level locks](https://www.postgresql.org/docs/18/explicit-locking.html#LOCKING-ROWS)
