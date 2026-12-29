@@ -146,15 +146,33 @@ for (const filePath of collectSourceFiles(srcRoot)) {
   const kind = filePath.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
   const ast = ts.createSourceFile(filePath, text, ts.ScriptTarget.Latest, true, kind);
 
-  for (const statement of ast.statements) {
-    if (
-      (ts.isImportDeclaration(statement) || ts.isExportDeclaration(statement)) &&
-      statement.moduleSpecifier &&
-      ts.isStringLiteral(statement.moduleSpecifier)
-    ) {
-      checkImport(filePath, source, statement.moduleSpecifier.text);
+  function visit(node) {
+    let specifier;
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+      specifier = node.moduleSpecifier;
+    } else if (ts.isExternalModuleReference(node)) {
+      specifier = node.expression;
+    } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+      specifier = node.arguments[0];
+      while (specifier && (
+        ts.isParenthesizedExpression(specifier) ||
+        ts.isAssertionExpression(specifier) ||
+        ts.isSatisfiesExpression(specifier) ||
+        ts.isNonNullExpression(specifier)
+      )) {
+        specifier = specifier.expression;
+      }
+    } else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) {
+      specifier = node.argument.literal;
     }
+
+    if (specifier && ts.isStringLiteralLike(specifier)) {
+      checkImport(filePath, source, specifier.text);
+    }
+    ts.forEachChild(node, visit);
   }
+
+  visit(ast);
 }
 
 if (violations.length > 0) {

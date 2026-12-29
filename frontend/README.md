@@ -111,6 +111,9 @@ own long-lived domain state. `widgets` may compose slices, but should avoid
 duplicating API clients or registry data already owned by entities.
 Cross-slice imports must use the target slice public API, such as
 `@/entities/agent`, not a deep path under `ui/`, `model/`, or `api/`.
+The [FSD checker](scripts/check-fsd-boundaries.mjs) checks literal module paths in declarations, re-exports, dynamic imports and import types.
+For dynamic imports, it also checks literals inside parentheses, type assertions, `satisfies` expressions and non-null assertions.
+It skips test files, direct `require()` calls and computed paths. The [boundary tests](src/test/fsd-boundaries.test.ts) exercise allowed and forbidden imports.
 
 ## Working on a Slice
 
