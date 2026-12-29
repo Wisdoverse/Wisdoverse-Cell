@@ -164,10 +164,13 @@ The [focus tests](e2e/focus.spec.ts) exercise mobile navigation and keyboard dis
 Selecting a destination closes the mobile sidebar, including the current destination.
 Escape returns focus to the sidebar toggle.
 Canceling the requirement confirmation dialog returns focus to the original action when it remains available.
+The [pagination tests](src/shared/ui/data-table.test.tsx) select the previous and next buttons by their accessible names.
+Both names and the item count follow the active locale. A disabled button cannot request another page.
 
 The [requirement checks](e2e/requirements.spec.ts) verify the dashboard link and the first filtered request.
 The list accepts a single `pending`, `confirmed` or `rejected` status and ignores unknown or repeated values.
 Clearing the filter removes it from the URL.
+The tests cover all 21 lists of up to two values drawn from the three recognized statuses and one unknown value.
 Manual replies use the same `user` source label as individual review decisions.
 This label grants no permissions and cannot identify the operator.
 

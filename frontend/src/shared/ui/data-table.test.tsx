@@ -1,11 +1,20 @@
 import { describe, it, expect, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render as renderView, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ColumnDef } from "@tanstack/react-table";
+import { NextIntlClientProvider } from "next-intl";
+import messages from "@/messages/en.json";
 import { dataTableFeatures, DataTable } from "@/shared/ui/data-table";
 
-// next-intl is globally mocked – useTranslations("common") returns key lookup,
-// so the empty state shows the key "noData".
+vi.unmock("next-intl");
+
+function render(table: React.ReactElement) {
+  return renderView(
+    <NextIntlClientProvider locale="en" timeZone="UTC" messages={messages}>
+      {table}
+    </NextIntlClientProvider>,
+  );
+}
 
 interface TestRow {
   id: string;
@@ -46,8 +55,7 @@ describe("DataTable", () => {
   it("shows empty state when data is empty", () => {
     render(<DataTable columns={columns} data={[]} />);
 
-    // The mock translator returns the key itself
-    expect(screen.getByText("noData")).toBeInTheDocument();
+    expect(screen.getByText("No data")).toBeInTheDocument();
   });
 
   it("shows loading skeleton when isLoading is true", () => {
@@ -61,62 +69,37 @@ describe("DataTable", () => {
   });
 
   describe("pagination", () => {
-    it("shows pagination controls when total exceeds pageSize", () => {
-      const onPageChange = vi.fn();
-      render(
-        <DataTable
-          columns={columns}
-          data={sampleData}
-          page={1}
-          pageSize={2}
-          total={6}
-          onPageChange={onPageChange}
-        />,
-      );
+    const moves = [5, 6].flatMap((total) =>
+      [1, 2, 3].flatMap((page) => [
+        { total, page, action: "Previous page", target: page - 1 },
+        { total, page, action: "Next page", target: page + 1 },
+      ]),
+    );
 
-      // Should show page info
-      expect(screen.getByText(/6 items/)).toBeInTheDocument();
-      expect(screen.getByText(/page 1\/3/)).toBeInTheDocument();
-    });
-
-    it("calls onPageChange when next button is clicked", async () => {
+    it.each(moves)("$action from page $page for $total items", async ({ total, page, action, target }) => {
       const user = userEvent.setup();
       const onPageChange = vi.fn();
-
       render(
         <DataTable
           columns={columns}
           data={sampleData}
-          page={1}
+          page={page}
           pageSize={2}
-          total={6}
+          total={total}
           onPageChange={onPageChange}
         />,
       );
 
-      // Find the "next" button (the second button in the pagination controls)
-      const buttons = screen.getAllByRole("button");
-      const nextButton = buttons[buttons.length - 1];
-      await user.click(nextButton);
-
-      expect(onPageChange).toHaveBeenCalledWith(2);
-    });
-
-    it("disables the previous button on the first page", () => {
-      render(
-        <DataTable
-          columns={columns}
-          data={sampleData}
-          page={1}
-          pageSize={2}
-          total={6}
-          onPageChange={vi.fn()}
-        />,
-      );
-
-      const buttons = screen.getAllByRole("button");
-      const prevButton = buttons[buttons.length - 2];
-      expect(prevButton).toBeDisabled();
+      expect(screen.getByText(`${total} items, page ${page}/3`)).toBeInTheDocument();
+      const button = screen.getByRole("button", { name: action });
+      const outside = target < 1 || target > 3;
+      expect(button).toHaveProperty("disabled", outside);
+      await user.click(button);
+      if (outside) {
+        expect(onPageChange).not.toHaveBeenCalled();
+      } else {
+        expect(onPageChange).toHaveBeenCalledExactlyOnceWith(target);
+      }
     });
 
     it("does not show pagination when total fits in one page", () => {

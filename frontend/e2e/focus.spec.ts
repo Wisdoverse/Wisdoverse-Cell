@@ -81,33 +81,36 @@ test("toggles the desktop sidebar with Ctrl+B", async ({ page }) => {
   await expect(link).toBeInViewport();
 });
 
-test("dismisses requirement confirmation and restores the selected action", async ({ page }) => {
-  const writes: string[] = [];
-  page.on("request", (request) => {
-    const { pathname } = new URL(request.url());
-    if (pathname.startsWith("/api/") && !pathname.startsWith("/api/auth/") && request.method() !== "GET") {
-      writes.push(`${request.method()} ${pathname}`);
+const orders = [titles, [...titles].reverse()];
+for (const order of orders) {
+  test(`dismisses requirement confirmations starting with ${order[0]} and restores focus`, async ({ page }) => {
+    const writes: string[] = [];
+    page.on("request", (request) => {
+      const { pathname } = new URL(request.url());
+      if (pathname.startsWith("/api/") && !pathname.startsWith("/api/auth/") && request.method() !== "GET") {
+        writes.push(`${request.method()} ${pathname}`);
+      }
+    });
+    const dialog = page.getByRole("dialog", { name: "Confirm Requirement" });
+    const cancel = dialog.getByRole("button", { name: "Cancel", exact: true });
+
+    for (const [index, title] of order.entries()) {
+      const opener = page.getByRole("button", { name: `Confirm ${title}`, exact: true });
+      const row = page.getByRole("row").filter({ has: opener });
+
+      await opener.press("Enter");
+      await expect(dialog).toBeVisible();
+      await expect(cancel).toBeFocused();
+      if (index === 0) {
+        await cancel.click();
+      } else {
+        await page.keyboard.press("Escape");
+      }
+      await expect(dialog).toBeHidden();
+      await expect(opener).toBeFocused();
+      await expect(page).toHaveURL(requirementsPath);
+      await expect(row.getByText("Pending", { exact: true })).toBeVisible();
+      expect(writes).toEqual([]);
     }
   });
-  const dialog = page.getByRole("dialog", { name: "Confirm Requirement" });
-  const cancel = dialog.getByRole("button", { name: "Cancel", exact: true });
-
-  for (const [title, dismissal] of [[titles[1], "Cancel"], [titles[0], "Escape"]]) {
-    const opener = page.getByRole("button", { name: `Confirm ${title}`, exact: true });
-    const row = page.getByRole("row").filter({ has: opener });
-
-    await opener.press("Enter");
-    await expect(dialog).toBeVisible();
-    await expect(cancel).toBeFocused();
-    if (dismissal === "Cancel") {
-      await cancel.click();
-    } else {
-      await page.keyboard.press("Escape");
-    }
-    await expect(dialog).toBeHidden();
-    await expect(page).toHaveURL(requirementsPath);
-    await expect(row.getByText("Pending", { exact: true })).toBeVisible();
-    await expect.soft(opener).toBeFocused();
-  }
-  expect(writes).toEqual([]);
-});
+}

@@ -29,39 +29,61 @@ test.describe("Requirements page", () => {
   });
 });
 
-test("applies and clears the requirement status from a localized link", async ({ page }) => {
+test.describe("Requirement status links", () => {
+  const pagePath = "/en/requirements";
   const listPath = /\/api\/v1\/requirements(?:\?.*)?$/;
-  await page.route(listPath, (route) => route.fulfill({
-    json: { items: [], total: 0, page: 1, page_size: 20 },
-  }));
-  await loginAsAdmin(page, "/en/dashboard");
+  const statusLabels = { pending: "Pending", confirmed: "Confirmed", rejected: "Rejected" };
+  const statuses = ["pending", "confirmed", "rejected", "unknown"] as const;
+  const statusLists = [
+    [],
+    ...statuses.map((status) => [status]),
+    ...statuses.flatMap((first) => statuses.map((second) => [first, second])),
+  ];
 
-  const filters = page.getByRole("main").getByRole("combobox");
-  const pending = filters.filter({ hasText: /^Pending$/ });
-  const allStatuses = filters.filter({ hasText: /^All Status$/ });
-  const [firstRequest] = await Promise.all([
-    page.waitForRequest(listPath),
-    page.getByRole("button", { name: "Review Requirements", exact: true }).click(),
-  ]);
-  expect(new URL(firstRequest.url()).searchParams.get("status"), "First list request status").toBe("pending");
-  await expect(pending).toBeVisible();
+  test.beforeEach(async ({ page }) => {
+    await page.route(listPath, (route) => route.fulfill({
+      json: { items: [], total: 0, page: 1, page_size: 20 },
+    }));
+    await loginAsAdmin(page, "/en/dashboard");
+  });
 
-  await pending.click();
-  const [clearedRequest] = await Promise.all([
-    page.waitForRequest(listPath),
-    page.getByRole("option", { name: "All Status", exact: true }).click(),
-  ]);
-  expect(new URL(clearedRequest.url()).searchParams.has("status"), "Cleared list request status").toBe(false);
-  await expect(allStatuses).toBeVisible();
-
-  await expect(page).toHaveURL("/en/requirements");
-  for (const query of ["status=unknown", "status=pending&status=confirmed"]) {
-    const [request] = await Promise.all([
+  test("opens the localized pending list from the dashboard", async ({ page }) => {
+    const [firstRequest] = await Promise.all([
       page.waitForRequest(listPath),
-      page.goto(`/en/requirements?${query}`),
+      page.getByRole("button", { name: "Review Requirements", exact: true }).click(),
     ]);
-    expect(new URL(request.url()).searchParams.has("status"), query).toBe(false);
-    await expect(allStatuses).toBeVisible();
+    expect(new URL(firstRequest.url()).searchParams.getAll("status"), "First list request status").toEqual(["pending"]);
+    await expect(page).toHaveURL(`${pagePath}?status=pending`);
+    await expect(page.getByRole("main").getByRole("combobox").filter({ hasText: /^Pending$/ })).toBeVisible();
+  });
+
+  for (const values of statusLists) {
+    const statusList = values.join(", ") || "no status";
+    test(`applies the requirement status from a localized link with ${statusList}`, async ({ page }) => {
+      const expectedStatus = values.length === 1 && values[0] !== "unknown" ? values[0] : undefined;
+      const query = new URLSearchParams(values.map((value) => ["status", value])).toString();
+      const url = query ? `${pagePath}?${query}` : pagePath;
+      const [firstRequest] = await Promise.all([page.waitForRequest(listPath), page.goto(url)]);
+      expect(new URL(firstRequest.url()).searchParams.getAll("status"), "First list request status")
+        .toEqual(expectedStatus ? [expectedStatus] : []);
+
+      const filters = page.getByRole("main").getByRole("combobox");
+      const allStatuses = filters.filter({ hasText: /^All Status$/ });
+      const label = expectedStatus ? statusLabels[expectedStatus] : "All Status";
+      const statusFilter = filters.filter({ hasText: new RegExp(`^${label}$`) });
+      await expect(statusFilter).toBeVisible();
+
+      if (expectedStatus) {
+        await statusFilter.click();
+        const [clearedRequest] = await Promise.all([
+          page.waitForRequest(listPath),
+          page.getByRole("option", { name: "All Status", exact: true }).click(),
+        ]);
+        expect(new URL(clearedRequest.url()).searchParams.getAll("status"), "Cleared list request status").toEqual([]);
+        await expect(allStatuses).toBeVisible();
+        await expect(page).toHaveURL(pagePath);
+      }
+    });
   }
 });
 

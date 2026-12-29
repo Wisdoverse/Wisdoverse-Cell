@@ -172,6 +172,9 @@
     "search": "Search",
     "filter": "Filter",
     "noData": "No data",
+    "previousPage": "Previous page",
+    "nextPage": "Next page",
+    "paginationSummary": "{total} items, page {page}/{totalPages}",
     "backToList": "Back to list",
     "toggleTheme": "Toggle theme",
     "sseDisconnected": "Real-time updates disconnected. Reload the page to reconnect."
