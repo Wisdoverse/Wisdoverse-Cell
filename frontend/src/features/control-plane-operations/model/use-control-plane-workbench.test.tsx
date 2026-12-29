@@ -380,6 +380,53 @@ describe("useControlPlaneWorkbench", () => {
     );
   });
 
+  it.each([
+    { action: "runWorkItem", endpoint: "run", initialStatus: "ready", failure: "a network error", error: new TypeError("Failed to fetch") },
+    { action: "runWorkItem", endpoint: "run", initialStatus: "ready", failure: "a gateway error", error: new ApiClientError(502, "Bad Gateway") },
+    { action: "retryWorkItem", endpoint: "retry", initialStatus: "failed", failure: "a timeout", error: new ApiClientError(408, "Request timeout") },
+    { action: "retryWorkItem", endpoint: "retry", initialStatus: "failed", failure: "an invalid success body", error: new ApiClientError(200, "Invalid JSON response") },
+  ] as const)("reuses the $endpoint request after $failure until it receives a receipt", async ({
+    action, endpoint, initialStatus, error,
+  }) => {
+    const workItem = { ...workA, status: initialStatus } satisfies ControlPlaneWorkItem;
+    const get = vi.mocked(apiClient.get);
+    const defaultGet = get.getMockImplementation()!;
+    get.mockImplementation((path, filters) => path === "/control-plane/work-items"
+      ? Promise.resolve({ work_items: [workItem, workB], total: 2 })
+      : defaultGet(path, filters));
+    const receipt = { work_item: workA, run: runA };
+    const nextReceipt = { work_item: workA, run: { ...runA, run_id: "run_a_next" } };
+    const post = vi.mocked(apiClient.post)
+      .mockRejectedValueOnce(error)
+      .mockResolvedValueOnce(receipt)
+      .mockResolvedValueOnce(nextReceipt);
+    const { result } = renderWorkbench();
+    await waitFor(() => expect(result.current.selectedWorkItem).toEqual(workItem));
+
+    const path = `/control-plane/work-items/${workItem.work_item_id}/${endpoint}`;
+    const payload = { company_id: workItem.company_id, actor_id: "human:operator" };
+    const submit = () => result.current[action](workItem.work_item_id, { ...payload });
+    await act(async () => {
+      await expect(submit()).rejects.toBe(error);
+    });
+    const requestWithKey = { ...payload, idempotency_key: expect.any(String) };
+    expect(post).toHaveBeenCalledExactlyOnceWith(path, requestWithKey);
+    const [, originalBody] = post.mock.calls[0];
+
+    await act(async () => {
+      await expect(submit()).resolves.toEqual(receipt);
+    });
+    expect(post).toHaveBeenCalledTimes(2);
+    expect(post).toHaveBeenNthCalledWith(2, path, originalBody);
+
+    await act(async () => {
+      await expect(submit()).resolves.toEqual(nextReceipt);
+    });
+    expect(post).toHaveBeenCalledTimes(3);
+    expect(post).toHaveBeenNthCalledWith(3, path, requestWithKey);
+    expect(post).not.toHaveBeenNthCalledWith(3, path, originalBody);
+  });
+
   it("keeps a dependency denial without refreshing approvals", async () => {
     const error = new ApiClientError(403, "work_item_dependency_not_accepted");
     const post = vi.mocked(apiClient.post).mockRejectedValue(error);
