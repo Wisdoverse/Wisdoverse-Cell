@@ -278,6 +278,10 @@ The name check ignores surrounding whitespace and case. Neither conflict replace
 | `GET` | `/operating-metrics?company_id=...` | Read company-scoped operating metrics with `control-plane:read` |
 | `GET` | `/operating-metrics/prometheus?company_id=...` | Render company-scoped Prometheus text exposition; omit high-cardinality identifiers as labels |
 
+The `block` and `reassign` commands return HTTP 409 with `execution_control_or_recovery_required`
+while an execution is running or awaiting recovery. The status and assignment stay unchanged.
+[Check the run before retrying](../runbooks/product-governance.md#check-a-previous-work-item-execution).
+
 Use the same `idempotency_key` to check a work item execution after losing a response.
 Keep the actor and execution inputs unchanged.
 For a matching terminal claim, `/run` and `/retry` preserve the current work item and its review history.

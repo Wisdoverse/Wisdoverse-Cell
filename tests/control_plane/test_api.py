@@ -16,8 +16,9 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm.attributes import flag_modified
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from shared.api import ERROR_CODE_HEADER
+from shared.api import ERROR_CODE_HEADER, TRACE_ID_HEADER
 from shared.config import settings
 from shared.control_plane.api import create_control_plane_router
 from shared.control_plane.approval_gate import ApprovalGate, ApprovalRequiredError
@@ -63,6 +64,7 @@ from shared.control_plane.tables import (
     WorkItemTable,
 )
 from shared.middleware import internal_auth as _internal_auth_mod
+from shared.middleware.error_handler import global_exception_handler, http_exception_handler
 from shared.schemas.event import EventTypes, event_from_outbox_row
 
 
@@ -2358,6 +2360,64 @@ async def test_control_plane_api_rejects_invalid_work_item_operations(
     assert unreviewed_close.status_code == 409
     assert unreviewed_close.json()["detail"] == "accepted_artifact_required"
     assert fetched.json()["status"] == "queued"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lease_state", ["running", "recovery_required"])
+@pytest.mark.parametrize(
+    ("command", "body"),
+    [("reassign", {"owner_agent_id": "next-owner"}), ("block", {"reason": "Review needed"})],
+)
+async def test_control_plane_api_rejects_locked_work_item_operations(
+    db_session: AsyncSession, lease_state: str, command: str, body: dict[str, str],
+):
+    app = FastAPI()
+    app.add_exception_handler(StarletteHTTPException, http_exception_handler)
+    app.add_exception_handler(Exception, global_exception_handler)
+    app.include_router(create_control_plane_router(session_provider=_session_provider(db_session)))
+    trace_id = "trace-locked-work"
+    async with AsyncClient(
+        transport=ASGITransport(app=app, raise_app_exceptions=False),
+        base_url="http://test/api/v1/control-plane/", headers={TRACE_ID_HEADER: trace_id},
+    ) as client:
+        created = await client.post("work-items", json={
+            "title": "Locked work", "status": "running", "owner_agent_id": "current-owner",
+        })
+        assert created.status_code == 201
+        work_item_id = created.json()["work_item_id"]
+        now = datetime.now(UTC)
+        db_session.add(ExecutionLeaseTable(
+            execution_id="e" * 64, company_id=created.json()["company_id"],
+            resource_id=f"work:{work_item_id}", intent_hash="a" * 64, run_id=work_item_id,
+            owner_id="lease-owner", state=lease_state, created_at=now,
+            expires_at=now + timedelta(minutes=5),
+        ))
+        await db_session.commit()
+        lease_query = select(ExecutionLeaseTable.__table__)
+        before_lease = (await db_session.execute(lease_query)).one()
+        path = f"work-items/{work_item_id}"
+        audit_params = {"work_item_id": work_item_id}
+        before_work = (await client.get(path)).json()
+        before_audit = (await client.get("audit-events", params=audit_params)).json()
+        assert before_work["status"] == "running"
+        assert before_work["owner_agent_id"] == "current-owner"
+        assert [event["action"] for event in before_audit["audit_events"]] == [EventTypes.WORK_ITEM_CREATED]
+
+        denied = await client.post(f"{path}/{command}", json=body)
+
+        reason = "execution_control_or_recovery_required"
+        code = f"control_plane.{reason}"
+        assert denied.status_code == 409, denied.text
+        assert denied.headers[ERROR_CODE_HEADER] == code
+        assert denied.headers[TRACE_ID_HEADER] == trace_id
+        error = denied.json()
+        assert error.pop("timestamp")
+        assert error == {
+            "detail": reason, "code": code, "message": reason, "trace_id": trace_id, "details": None,
+        }
+        assert (await client.get(path)).json() == before_work
+        assert (await client.get("audit-events", params=audit_params)).json() == before_audit
+        assert (await db_session.execute(lease_query)).one() == before_lease
 
 
 @pytest.mark.asyncio

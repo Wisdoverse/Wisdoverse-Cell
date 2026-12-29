@@ -42,6 +42,10 @@ from ..work_item_use_cases import get_work_item as get_work_item_from_store
 from ..work_item_use_cases import list_work_items as list_work_items_from_store
 from .dependencies import CompanyResolver, StoresDependency, UnitOfWorkDependency, clean_string_list
 
+_EXECUTION_CONFLICT = (
+    "A running execution or one awaiting recovery returns execution_control_or_recovery_required."
+)
+
 
 class WorkItemCreateRequest(BaseModel):
     company_id: str | None = Field(default=None, min_length=1, max_length=48)
@@ -416,7 +420,10 @@ def create_work_item_router(
             "evidence_artifact_id": result.agent_wakeup.wakeup.evidence_artifact_id,
         }
 
-    @router.post("/work-items/{work_item_id}/reassign")
+    @router.post(
+        "/work-items/{work_item_id}/reassign",
+        responses={409: {"description": _EXECUTION_CONFLICT}},
+    )
     async def reassign_work_item_route(
         work_item_id: str,
         body: WorkItemReassignRequest,
@@ -442,6 +449,8 @@ def create_work_item_router(
                 status_code=400,
                 detail="invalid_work_item_transition",
             )
+        except ExecutionDenied as exc:
+            raise_control_plane_api_error(status_code=exc.status_code, detail=exc.reason)
         await uow.commit()
         return row_to_dict(row)
 
@@ -461,7 +470,10 @@ def create_work_item_router(
         await uow.commit()
         return result
 
-    @router.post("/work-items/{work_item_id}/block")
+    @router.post(
+        "/work-items/{work_item_id}/block",
+        responses={409: {"description": _EXECUTION_CONFLICT}},
+    )
     async def block_work_item_route(
         work_item_id: str,
         body: WorkItemBlockRequest,
@@ -483,6 +495,8 @@ def create_work_item_router(
                 status_code=400,
                 detail="invalid_work_item_transition",
             )
+        except ExecutionDenied as exc:
+            raise_control_plane_api_error(status_code=exc.status_code, detail=exc.reason)
         await uow.commit()
         return row_to_dict(row)
 

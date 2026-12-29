@@ -62,6 +62,11 @@ If a run or retry returns `work_item_owner_changed`, reload the work item and ch
 The denied request did not start an executor or use the approval.
 Confirm the current agent and user before requesting another run. Review any new approval separately.
 
+If blocking or reassigning work returns HTTP 409 with `execution_control_or_recovery_required`,
+the work item still has a running execution or one that needs recovery.
+The command leaves the status and assignment unchanged.
+Check the run before trying again. Reconcile any uncertain effects before recording recovery.
+
 Before blocking work, check the selected item. Enter a reason for that item.
 Refreshing the same item preserves the draft. Changing the company or work item clears it.
 
