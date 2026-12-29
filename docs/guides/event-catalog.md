@@ -792,15 +792,16 @@ Dev records the accepted result and stages any resulting terminal event in
 A replay against a terminal task stages no additional event.
 A temporary Dev database failure leaves the QA input pending for redelivery.
 
-After commit, Dev attempts to publish the staged event and sends a best-effort
-Feishu notification. A failed publish leaves the event pending for the
-dispatcher. The [PostgreSQL acceptance tests](../../tests/integration/test_dev_qa_delivery.py)
-cover competing callbacks, rollback on insert failure, and replay with the same
-event ID after broker rejection.
+After commit, Dev attempts publication and sends a best-effort Feishu notification.
+Interruption can skip the notification. A repeated callback preserves the committed verdict.
+The [PostgreSQL tests](../../tests/integration/test_dev_qa_delivery.py) cover competing callbacks, rollback, cancellation and lost commit acknowledgements.
 
-The Dev outbox dispatcher checks pending rows every 30 seconds by default.
-It retries failed publishes with the same event ID. Consumers deduplicate
-redeliveries by that ID.
+The Dev dispatcher checks pending rows every 30 seconds by default.
+A broker can accept an event before Dev records its receipt.
+If the receipt is missing, the dispatcher publishes the same event ID again.
+Consumers must deduplicate by event ID. The dispatcher does not resend notifications.
+
+The [delivery rules](../architecture/event-guidelines.md) define how Dev records broker failures and reports receipt errors.
 
 ## 9. Reserved Events
 

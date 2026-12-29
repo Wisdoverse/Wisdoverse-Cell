@@ -241,6 +241,8 @@ company operations as well as software delivery.
   A failed evidence copy leaves the run available for retry.
 - Dev leaves a task in review when a QA pass conflicts with failure counts or blocking findings.
   The [PostgreSQL callback cases](../../tests/integration/test_dev_qa_delivery.py) check correction and replay for the same trigger.
+  Cancellation and lost acknowledgements preserve the committed verdict.
+  A missing [publication receipt](../guides/event-catalog.md#8-dev-agent-events) can cause redelivery with the same event ID.
 - The [native evidence tests](../../tests/control_plane/test_parent_delivery.py) check all 24 type and creator combinations on SQLite and PostgreSQL.
   Delivery lookup, review, review replay and closure require the same PJM walkthrough.
 - Dev rejects conflicting intake records or plans when their timestamps cannot establish the selection.
