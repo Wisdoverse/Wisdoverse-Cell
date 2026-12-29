@@ -117,10 +117,14 @@ class ControlPlaneAgentRunner:
             raise AgentWakeupError(
                 "invalid_agent_status",
                 status_code=409,
-                error_category="invalid_agent_status",
+                error_category="execution_denied",
             ) from exc
         if not is_runnable:
-            raise AgentWakeupError("agent_not_runnable", status_code=409)
+            raise AgentWakeupError(
+                "agent_not_runnable",
+                status_code=409,
+                error_category="execution_denied",
+            )
 
         run_id = generate_id(IDPrefix.AGENT_RUN)
         if (
