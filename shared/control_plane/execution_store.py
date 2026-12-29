@@ -804,7 +804,7 @@ class SqlAlchemyExecutionGovernanceStore:
             .execution_options(populate_existing=True)
         )
         run = await self._session.get(AgentRunTable, run_id, populate_existing=True)
-        if lease is None or run is None:
+        if lease is None or run is None or run.company_id != lease.company_id:
             raise ExecutionDenied("execution_not_found", 404)
         agent = await self._session.scalar(
             select(AgentRoleTable).where(

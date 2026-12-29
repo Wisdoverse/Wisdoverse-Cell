@@ -1534,6 +1534,42 @@ async def test_sqlite_execution_control_uses_starting_adapter_after_role_edit(
 
 
 @pytest.mark.asyncio
+async def test_sqlite_execution_control_rejects_run_from_another_company(
+    execution_session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    role, ticket = await _checkpoint_wakeup(execution_session_factory, "process")
+    async with execution_session_factory() as session:
+        foreign_company = "cmp_foreign_run"
+        session.add(CompanyContextTable(company_id=foreign_company, name="Foreign company"))
+        await session.flush()
+        run = await session.get(AgentRunTable, ticket.run_id)
+        assert run is not None
+        run.company_id = foreign_company
+        await session.commit()
+
+    async with execution_session_factory() as session:
+        with pytest.raises(ExecutionDenied, match="execution_not_found") as denied:
+            await ControlPlaneStores(session).executions.request_control(
+                run_id=ticket.run_id,
+                company_id=role.company_id,
+                action="pause",
+                reason="Inspect the workspace before continuing.",
+                actor_id="human:operator",
+            )
+        assert denied.value.status_code == 404
+        await session.commit()
+
+    async with execution_session_factory() as session:
+        stores = ControlPlaneStores(session)
+        assert await stores.executions.control_action(ticket) == "resume"
+        audits = await stores.audit_events.list_audit_events(
+            company_id=role.company_id,
+            target_type="execution",
+        )
+        assert [audit.action for audit in audits] == ["execution.claimed"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("provenance", "expected"),
     [

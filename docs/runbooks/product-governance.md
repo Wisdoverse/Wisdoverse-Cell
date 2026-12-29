@@ -214,6 +214,7 @@ can use a single matching start audit. The workbench needs the metadata field to
 If the server cannot identify the adapter for a wakeup, it refuses process controls.
 An operator can still reconcile an abandoned run. Its recovery evidence records the adapter as `unknown`.
 Only older records with no wakeup marker, adapter field or matching start audit use the current role.
+If the run and lease belong to different companies, the control API returns `404 execution_not_found` and leaves the lease unchanged.
 
 Local executors use a temporary working directory, a restricted environment, bounded execution time and bounded output.
 The runner starts each process in a dedicated session.
