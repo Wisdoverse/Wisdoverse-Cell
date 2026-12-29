@@ -33,6 +33,7 @@ surfaces that currently exist.
 | Product vocabulary | [Product Model](./overview/product-model.md) | Defines goals, work items, agent roles, runs, decisions, artifacts, budgets, approvals, and audit trails |
 | Governance runbook | [Product Governance](./runbooks/product-governance.md) | Operator identity, company and knowledge access, execution recovery, evolution release gates, audit export, and R0 owner evidence |
 | Control Plane metrics runbook | [Control Plane Metrics](./runbooks/control-plane-metrics.md) | Opt-in authenticated Prometheus scrape, low-cardinality metrics, and alert-rule validation |
+| Budget performance | [Budget read cost](./evidence/budget-group-read-cost.md) | Compare the cost of reading repeated and distinct charges during a work item run |
 | Reviewed delivery and retention | [Runbook](./runbooks/roadmap-delivery-retention.md) | Default-off reviewed requirement mapping, physical audit/knowledge cleanup, replay safeguards and schema rollback |
 | Roadmap closure evidence | [Delivery Closure Receipt](./evidence/roadmap-delivery-closure-2026-10-01.md) | Real PostgreSQL integrated fixtures and authenticated browser proof; live pilots and staging acceptance remain open |
 | Native executor runbook | [Native Executor](./runbooks/native-executor.md) | Default-off owner-local HTTP receiver, durable receipts, replay/reconciliation, and rollback |
