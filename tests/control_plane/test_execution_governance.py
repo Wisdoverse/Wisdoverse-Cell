@@ -2277,6 +2277,146 @@ async def test_postgres_late_adapter_preserves_operator_reconciliation(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("endpoint", "explicit_agent_id", "next_user"),
+    [
+        pytest.param("run", None, None, id="run"),
+        pytest.param("retry", None, None, id="retry"),
+        pytest.param("retry", "next-owner", None, id="retry-explicit-agent"),
+        pytest.param("run", None, "next-user", id="run-user-owner"),
+    ],
+)
+async def test_postgres_approved_work_item_execution_rejects_reassigned_owner(
+    monkeypatch: pytest.MonkeyPatch, endpoint: str, explicit_agent_id: str | None, next_user: str | None,
+) -> None:
+    company_id = CompanyId("cmp_owner_claim")
+    original_owner = "original-owner"
+    next_owner = original_owner if next_user else "next-owner"
+    idempotency_key = "reviewed-owner-claim"
+    execution_id = execution_identifier(company_id, idempotency_key)
+    monkeypatch.setattr(settings, "app_env", "test")
+    monkeypatch.setattr(settings, "control_plane_operators_json", "")
+    monkeypatch.setattr(settings, "control_plane_company_id", company_id)
+
+    async with _postgres_schema_factory("test_owner_claim") as factory:
+        async with factory.begin() as session:
+            for agent_id in (original_owner, "next-owner"):
+                await _seed_agent(
+                    session, company_id=company_id, agent_id=agent_id, command=[], ceiling=0.3,
+                )
+            stores = ControlPlaneStores(session)
+            work = await stores.work_items.create_work_item(WorkItem(
+                company_id=company_id, title="Review work execution", status=WorkItemStatus.READY,
+                owner_agent_id=original_owner, approval_required=True,
+            ))
+            policy = await stores.budgets.create_budget_policy(BudgetPolicy(
+                company_id=company_id, scope=BudgetScope.COMPANY, period=BudgetPeriod.TOTAL, limit_usd=1,
+            ))
+
+        app = FastAPI()
+        app.include_router(create_control_plane_router(session_provider=factory))
+        api = "/api/v1/control-plane"
+        work_path = f"{api}/work-items/{work.work_item_id}"
+        request = {"company_id": company_id, "idempotency_key": idempotency_key}
+        original_request = {**request, "agent_id": explicit_agent_id}
+        effects = []
+
+        async def execute(_runner, agent, *, input_payload, **_kwargs):
+            snapshot = input_payload["work_item"]
+            effects.append((agent.agent_id, snapshot["owner_agent_id"], snapshot["owner_user_id"]))
+            return {"summary": "Work executed", "cost_usd": "0.10"}
+
+        monkeypatch.setattr(ControlPlaneAgentRunner, "_execute_adapter", execute)
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test",
+        ) as client, asyncio.timeout(10):
+            async def request_approval(body, *, owner, agent_id, user=None):
+                response = await client.post(f"{work_path}/{endpoint}", json=body)
+                assert response.status_code == 403
+                assert response.json()["detail"] == "execution_approval_required"
+                listed = await client.get(f"{api}/approvals", params={"status": "pending"})
+                assert listed.status_code == 200
+                review, = listed.json()["approvals"]
+                assert review["source_agent_id"] == agent_id
+                assert review["metadata"]["execution_work_owner"] == {
+                    "owner_agent_id": owner, "owner_user_id": user,
+                }
+                approved = await client.post(f"{api}/approvals/{review['approval_id']}/approve", json={})
+                assert approved.status_code == 200
+                assert approved.json()["status"] == "approved"
+                return review
+
+            original_approval = await request_approval(
+                original_request, owner=original_owner, agent_id=explicit_agent_id or original_owner,
+            )
+            claim = SqlAlchemyExecutionGovernanceStore.claim
+            reassigned_work = None
+
+            async def reassign_then_claim(store, agent, **kwargs):
+                nonlocal reassigned_work
+                snapshot = kwargs["payload"]["work_item"]
+                assert (snapshot["owner_agent_id"], snapshot["owner_user_id"]) == (original_owner, None)
+                change = {"owner_user_id": next_user} if next_user else {"owner_agent_id": next_owner}
+                reassigned = await client.post(f"{work_path}/reassign", json={
+                    "company_id": company_id, "reason": "Transfer work", **change,
+                })
+                assert reassigned.status_code == 200
+                reassigned_work = reassigned.json()
+                assert reassigned_work["owner_agent_id"] == next_owner
+                assert reassigned_work["owner_user_id"] == next_user
+                assert reassigned_work["status"] == "awaiting_approval"
+                return await claim(store, agent, **kwargs)
+
+            with monkeypatch.context() as inject:
+                inject.setattr(SqlAlchemyExecutionGovernanceStore, "claim", reassign_then_claim)
+                stale = await client.post(f"{work_path}/{endpoint}", json=original_request)
+
+            assert stale.status_code == 409, (stale.text, effects)
+            assert stale.json()["detail"] == "work_item_owner_changed"
+            assert stale.headers["X-Error-Code"] == "control_plane.work_item_owner_changed"
+            assert effects == []
+            current = await client.get(work_path, params={"company_id": company_id})
+            assert current.status_code == 200
+            assert current.json() == reassigned_work
+            async with factory() as reader:
+                approval, = (await reader.scalars(select(ApprovalRequestTable))).all()
+                assert approval.approval_id == original_approval["approval_id"]
+                assert approval.status == ApprovalStatus.APPROVED and approval.run_id is None
+                assert "consumed_execution_id" not in approval.metadata_json
+                assert await reader.scalar(select(AgentRunTable.run_id)) is None
+                assert await reader.scalar(select(ExecutionLeaseTable.execution_id)) is None
+                assert await reader.scalar(select(ExecutionReservationTable.execution_id)) is None
+                assert await reader.scalar(select(BudgetUsageTable.usage_id)) is None
+                audits = await ControlPlaneStores(reader).audit_events.list_audit_events(
+                    company_id=company_id, target_type="execution", target_id=f"work:{work.work_item_id}",
+                )
+                conflict, = [audit for audit in audits if audit.detail.get("reason") == "work_item_owner_changed"]
+                assert conflict.action == "execution.denied"
+                assert conflict.detail["external_dispatch"] is False
+
+            next_approval = await request_approval(request, owner=next_owner, agent_id=next_owner, user=next_user)
+            assert next_approval["approval_id"] != original_approval["approval_id"]
+            assert effects == []
+            executed = await client.post(f"{work_path}/{endpoint}", json=request)
+
+        assert executed.status_code == 200
+        result = executed.json()
+        assert result["work_item"]["owner_agent_id"] == next_owner
+        assert result["work_item"]["owner_user_id"] == next_user
+        assert result["work_item"]["status"] == "blocked"
+        assert result["run"]["status"] == "succeeded"
+        assert effects == [(next_owner, next_owner, next_user)]
+        async with factory() as reader:
+            approval = await reader.get(ApprovalRequestTable, next_approval["approval_id"])
+            assert approval is not None and approval.run_id == result["run"]["run_id"]
+            assert approval.metadata_json["consumed_execution_id"] == execution_id
+            reservation, = (await reader.scalars(select(ExecutionReservationTable))).all()
+            assert (reservation.execution_id, reservation.budget_id, reservation.state) == (
+                execution_id, policy.budget_id, "settled",
+            )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("denied", [True, False], ids=["denied", "storage-error"])
 async def test_failed_settlement_never_retries_or_commits_a_partial_charge(
     execution_session_factory: async_sessionmaker[AsyncSession],

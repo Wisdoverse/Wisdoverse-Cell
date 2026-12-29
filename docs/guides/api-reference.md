@@ -284,6 +284,12 @@ Earlier records without this link return a null ID on replay.
 | `previous_attempt_failed` | The original execution failed. The response leaves any later result intact. |
 | `idempotency_key_conflict` | The bound intent changed. A review can change the work metadata included in that intent. |
 | `execution_recovery_required` | Recovery is pending or the recorded result cannot be read safely. |
+| `work_item_owner_changed` | The agent or user owner changed between the initial read and the execution claim. Reload the work item before submitting a new request. |
+
+For a new dispatch, the service checks both owners under the company lock.
+This check also applies when the caller selects a different executor.
+An owner conflict leaves the approval unused and creates no lease, reservation or run.
+The [PostgreSQL cases](../../tests/control_plane/test_execution_governance.py) exercise reassignment during both run and retry requests.
 
 Send `expected_acceptance_id` to `POST /work-items/{work_item_id}/close` to bind the request to a specific acceptance.
 Use the `acceptance.acceptance_id` returned by the successful review.
