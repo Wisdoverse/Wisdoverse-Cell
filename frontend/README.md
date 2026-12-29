@@ -148,6 +148,10 @@ When updating Sentry, check this path even if the old plugin still appears at th
 After a minimatch update, run `npm ls minimatch` to check each nested copy.
 ESLint can resolve a different copy under `@eslint/config-array`.
 
+The locked OpenTelemetry Node SDK requires `@opentelemetry/api` below 1.10.0 and `@opentelemetry/resources` at 2.11.0.
+Review both constraints with `npm ls @opentelemetry/api @opentelemetry/resources` when updating the SDK.
+Run `npx playwright install chromium` after a Playwright update to install the matching browser.
+
 Use the narrowest useful check while iterating, then run the broader gates before
 handing off frontend changes.
 
