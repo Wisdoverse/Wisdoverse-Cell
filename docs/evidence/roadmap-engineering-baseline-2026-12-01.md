@@ -362,7 +362,8 @@ The map cannot establish how many defects went unreported or whether every impli
 | `retired` | 1 | The Go gateway was removed. Its replacement cannot verify the old dependency update. |
 
 The [parent delivery cases](../../frontend/src/features/native-requirement-intake/ui/parent-delivery.test.tsx) check eleven completion replies directly and after a 502.
-Only a matching receipt opens evidence. Five more cases change the scope while a read is pending.
+Only a matching receipt opens evidence. Ten cases change one of five scope fields while a read is pending.
+The old reply arrives either before the next refresh or after it succeeds.
 The earlier tests still passed when the reply check ignored the intake run.
 They also missed a component key that omitted either the work item or the parent work package.
 The expanded suite detected all 15 local mutations.

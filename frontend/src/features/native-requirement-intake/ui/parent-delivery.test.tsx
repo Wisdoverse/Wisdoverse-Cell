@@ -205,30 +205,43 @@ describe("ParentDeliveryReview", () => {
     });
   });
 
-  it.each(scopeChanges)("ignores a late complete readback after $field changes", async ({ changes }) => {
-    const pending = Promise.withResolvers<Response>();
-    const nextScope = { ...scope, ...changes };
-    fetchMock.mockResolvedValueOnce(Response.json(ready))
-      .mockResolvedValueOnce(Response.json({}, { status: 502 }))
-      .mockReturnValueOnce(pending.promise)
-      .mockResolvedValueOnce(Response.json({ ...approved, ...nextScope, status: "pending_approval" }));
-    const onSelectEvidence = vi.fn();
-    const { rerender } = render(<ParentDeliveryReview scope={scope} onSelectEvidence={onSelectEvidence} />);
+  describe.each([
+    { order: "before", refreshFirst: false },
+    { order: "after", refreshFirst: true },
+  ])("old readback arrives $order the new refresh succeeds", ({ refreshFirst }) => {
+    it.each(scopeChanges)("ignores a late complete readback after $field changes", async ({ changes }) => {
+      const pending = Promise.withResolvers<Response>();
+      const nextScope = { ...scope, ...changes };
+      fetchMock.mockResolvedValueOnce(Response.json(ready))
+        .mockResolvedValueOnce(Response.json({}, { status: 502 }))
+        .mockReturnValueOnce(pending.promise)
+        .mockResolvedValueOnce(Response.json({ ...approved, ...nextScope, status: "pending_approval" }));
+      const onSelectEvidence = vi.fn();
+      const { rerender } = render(<ParentDeliveryReview scope={scope} onSelectEvidence={onSelectEvidence} />);
 
-    fireEvent.click(await loadCommand("complete"));
-    await waitFor(() => expectRequests([scope, "read"], [scope, "complete"], [scope, "read"]));
-    rerender(<ParentDeliveryReview scope={nextScope} onSelectEvidence={onSelectEvidence} />);
-    expect(button("refresh")).toBeEnabled();
-    fireEvent.click(button("refresh"));
-    expect(await screen.findByText("pending_approval")).toBeVisible();
-    await act(async () => pending.resolve(Response.json(completed)));
+      fireEvent.click(await loadCommand("complete"));
+      await waitFor(() => expectRequests([scope, "read"], [scope, "complete"], [scope, "read"]));
+      rerender(<ParentDeliveryReview scope={nextScope} onSelectEvidence={onSelectEvidence} />);
+      expect(button("refresh")).toBeEnabled();
 
-    expect(screen.getByRole("status")).toHaveTextContent("pending_approval");
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "openEvidence" })).not.toBeInTheDocument();
-    expect(screen.queryByText(artifactId)).not.toBeInTheDocument();
-    expect(screen.queryByText(artifactHash)).not.toBeInTheDocument();
-    expect(onSelectEvidence).not.toHaveBeenCalled();
-    expectRequests([scope, "read"], [scope, "complete"], [scope, "read"], [nextScope, "read"]);
+      async function refresh() {
+        fireEvent.click(button("refresh"));
+        expect(await screen.findByText("pending_approval")).toBeVisible();
+      }
+
+      if (refreshFirst) await refresh();
+      await act(async () => pending.resolve(Response.json(completed)));
+
+      if (!refreshFirst) expect(screen.queryByRole("status")).not.toBeInTheDocument();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "openEvidence" })).not.toBeInTheDocument();
+      expect(screen.queryByText(artifactId)).not.toBeInTheDocument();
+      expect(screen.queryByText(artifactHash)).not.toBeInTheDocument();
+      if (!refreshFirst) await refresh();
+
+      expect(screen.getByRole("status")).toHaveTextContent("pending_approval");
+      expect(onSelectEvidence).not.toHaveBeenCalled();
+      expectRequests([scope, "read"], [scope, "complete"], [scope, "read"], [nextScope, "read"]);
+    });
   });
 });
