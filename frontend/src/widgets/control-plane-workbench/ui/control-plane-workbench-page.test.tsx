@@ -1,8 +1,8 @@
-import { render as renderComponent, screen, within } from "@testing-library/react";
+import { act, fireEvent, render as renderComponent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { NextIntlClientProvider } from "next-intl";
 import type { ReactElement } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ControlPlaneAgentRun, ControlPlaneArtifact } from "@/entities/control-plane";
 import type { ControlPlaneWorkbenchState } from "@/features/control-plane-operations";
@@ -10,6 +10,10 @@ import englishMessages from "@/messages/en.json";
 import { ControlPlaneWorkbenchPage } from "./control-plane-workbench-page";
 
 vi.unmock("next-intl");
+
+beforeAll(() => {
+  Element.prototype.scrollIntoView ??= () => {};
+});
 
 const useControlPlaneWorkbenchMock = vi.fn<() => ControlPlaneWorkbenchState>();
 
@@ -55,6 +59,11 @@ function render(ui: ReactElement, messages = {}) {
       </NextIntlClientProvider>
     ),
   });
+}
+
+function selectReadyWorkStatus() {
+  fireEvent.keyDown(screen.getByRole("combobox", { name: "workStatus" }), { key: "Enter" });
+  fireEvent.keyDown(screen.getByRole("option", { name: "statusLabels.ready" }), { key: "Enter" });
 }
 
 function buildWorkbenchState(): ControlPlaneWorkbenchState {
@@ -478,7 +487,7 @@ describe("ControlPlaneWorkbenchPage", () => {
     expect(screen.getByRole("checkbox", { name: label })).not.toBeChecked();
   });
 
-  it("lets operators update work item status and ownership", async () => {
+  it("keeps Save disabled when an existing agent is cleared", async () => {
     const user = userEvent.setup();
     const state = buildWorkbenchState();
     useControlPlaneWorkbenchMock.mockReturnValue(state);
@@ -486,16 +495,141 @@ describe("ControlPlaneWorkbenchPage", () => {
     render(<ControlPlaneWorkbenchPage />);
 
     await user.click(screen.getByRole("button", { name: "editWorkItem" }));
-    await user.clear(screen.getByLabelText("ownerAgent"));
-    await user.type(screen.getByLabelText("ownerAgent"), "qa-agent");
+    const agent = screen.getByLabelText("ownerAgent");
+    const save = screen.getByRole("button", { name: "save" });
+    await user.clear(agent);
+    expect(save).toBeDisabled();
+    await user.type(agent, "  {Enter}");
+    expect(save).toBeDisabled();
+    expect(state.reassignWorkItem).not.toHaveBeenCalled();
+    expect(state.updateWorkItemStatus).not.toHaveBeenCalled();
+    await user.type(agent, "qa-agent");
+    expect(save).toBeEnabled();
+  });
+
+  it.each(["dev-agent", null])("sends only the status for a status edit with agent %s", async (owner) => {
+    const user = userEvent.setup();
+    const state = buildWorkbenchState();
+    state.selectedWorkItem!.status = "blocked";
+    state.selectedWorkItem!.owner_agent_id = owner;
+    state.selectedWorkItem!.owner_user_id = "operator_1";
+    useControlPlaneWorkbenchMock.mockReturnValue(state);
+    render(<ControlPlaneWorkbenchPage />);
+
+    await user.click(screen.getByRole("button", { name: "editWorkItem" }));
+    selectReadyWorkStatus();
     await user.click(screen.getByRole("button", { name: "save" }));
 
-    expect(state.reassignWorkItem).toHaveBeenCalledWith("work_alpha", {
-      company_id: "company_1",
-      owner_agent_id: "qa-agent",
-      owner_user_id: undefined,
-      actor_id: "human:operator",
+    expect(vi.mocked(state.updateWorkItemStatus).mock.calls).toStrictEqual([
+      ["work_alpha", { company_id: "company_1", status: "ready" }],
+    ]);
+    expect(state.reassignWorkItem).not.toHaveBeenCalled();
+  });
+
+  it("saves the status and agent in one update without copying the user owner", async () => {
+    const user = userEvent.setup();
+    const state = buildWorkbenchState();
+    state.selectedWorkItem!.status = "blocked";
+    state.selectedWorkItem!.owner_user_id = "operator_1";
+    useControlPlaneWorkbenchMock.mockReturnValue(state);
+    render(<ControlPlaneWorkbenchPage />);
+
+    await user.click(screen.getByRole("button", { name: "editWorkItem" }));
+    selectReadyWorkStatus();
+    const owner = screen.getByLabelText("ownerAgent");
+    await user.clear(owner);
+    await user.type(owner, " qa-agent ");
+    await user.click(screen.getByRole("button", { name: "save" }));
+
+    expect(vi.mocked(state.updateWorkItemStatus).mock.calls).toStrictEqual([
+      ["work_alpha", { company_id: "company_1", status: "ready", owner_agent_id: "qa-agent" }],
+    ]);
+    expect(state.reassignWorkItem).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it.each([
+    ["a combined edit", true],
+    ["an owner-only edit", false],
+  ] as const)("keeps the draft and allows retry after rejecting %s", async (_label, changeStatus) => {
+    const user = userEvent.setup();
+    const state = buildWorkbenchState();
+    state.selectedWorkItem!.status = "failed";
+    const pending = Promise.withResolvers<never>();
+    const saveRequest = vi.mocked(changeStatus ? state.updateWorkItemStatus : state.reassignWorkItem);
+    saveRequest.mockReturnValueOnce(pending.promise);
+    useControlPlaneWorkbenchMock.mockReturnValue(state);
+    const message = "Check the changes and try again.";
+    render(<ControlPlaneWorkbenchPage />, { controlPlane: { workItemSaveFailed: message } });
+
+    await user.click(screen.getByRole("button", { name: "editWorkItem" }));
+    if (changeStatus) selectReadyWorkStatus();
+    const dialog = within(screen.getByRole("dialog"));
+    const owner = dialog.getByLabelText("ownerAgent");
+    await user.clear(owner);
+    await user.type(owner, "qa-agent");
+    const save = dialog.getByRole<HTMLButtonElement>("button", { name: "save" });
+    await user.click(save);
+    const otherRequest = changeStatus ? state.reassignWorkItem : state.updateWorkItemStatus;
+    expect(otherRequest).not.toHaveBeenCalled();
+    expect(save).toBeDisabled();
+    fireEvent.submit(save.form!);
+    expect(saveRequest).toHaveBeenCalledTimes(1);
+
+    await act(async () => pending.reject(new Error("private API error detail")));
+    expect(dialog.getByRole("alert")).toHaveTextContent(message);
+    expect(document.body).not.toHaveTextContent("private API error detail");
+    expect(owner).toHaveValue("qa-agent");
+    expect(dialog.getByRole("combobox", { name: "workStatus" })).toHaveTextContent(
+      changeStatus ? "statusLabels.ready" : "statusLabels.failed",
+    );
+    expect(save).toBeEnabled();
+
+    await user.click(save);
+    expect(saveRequest).toHaveBeenCalledTimes(2);
+    expect(otherRequest).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it.each([
+    ["the agent owner", { owner_agent_id: "new-agent" }],
+    ["the user owner", { owner_user_id: "operator_2" }],
+    ["the status", { status: "failed" }],
+    ["the work item", { work_item_id: "work_beta" }],
+    ["the company", { company_id: "company_2" }],
+  ] as const)("discards the open Edit draft when %s changes", async (_label, change) => {
+    const user = userEvent.setup();
+    const state = buildWorkbenchState();
+    state.selectedWorkItem!.status = "blocked";
+    useControlPlaneWorkbenchMock.mockReturnValue(state);
+    const { rerender } = render(<ControlPlaneWorkbenchPage />);
+
+    await user.click(screen.getByRole("button", { name: "editWorkItem" }));
+    selectReadyWorkStatus();
+    await user.clear(screen.getByLabelText("ownerAgent"));
+    await user.type(screen.getByLabelText("ownerAgent"), "draft-agent");
+
+    const nextItem = { ...state.selectedWorkItem!, ...change };
+    useControlPlaneWorkbenchMock.mockReturnValue({
+      ...state,
+      selectedWorkItem: nextItem,
+      workItems: [nextItem],
+      activeWorkItemId: nextItem.work_item_id,
     });
+    rerender(<ControlPlaneWorkbenchPage />);
+
+    const dialog = screen.queryByRole("dialog");
+    if (dialog) {
+      await user.click(within(dialog).getByRole("button", { name: "save" }));
+    }
+    expect(state.reassignWorkItem).not.toHaveBeenCalled();
+    expect(state.updateWorkItemStatus).not.toHaveBeenCalled();
+
+    if (!screen.queryByRole("dialog")) {
+      await user.click(screen.getByRole("button", { name: "editWorkItem" }));
+    }
+    expect(screen.getByLabelText("ownerAgent")).toHaveValue(nextItem.owner_agent_id);
+    expect(screen.getByRole("combobox", { name: "workStatus" })).toHaveTextContent(`statusLabels.${nextItem.status}`);
   });
 
   it("keeps an unsent blocking reason when refreshed state has the same company and work item", async () => {
@@ -554,6 +688,17 @@ describe("ControlPlaneWorkbenchPage", () => {
     render(<ControlPlaneWorkbenchPage />);
     await user.click(screen.getByRole("button", { name: "retryWork" }));
     expect(state.retryWorkItem).toHaveBeenCalledWith("work_alpha", { company_id: "company_1", actor_id: "human:operator" });
+  });
+
+  it("shows a translated message when ownership changes during execution", () => {
+    const state = buildWorkbenchState();
+    state.workItemError = "work_item_owner_changed";
+    useControlPlaneWorkbenchMock.mockReturnValue(state);
+    const message = "Work ownership changed. Review the current owner.";
+    render(<ControlPlaneWorkbenchPage />, { controlPlane: { workOwnerChanged: message } });
+
+    expect(screen.getByRole("alert")).toHaveTextContent(message);
+    expect(screen.getByRole("alert")).not.toHaveTextContent("work_item_owner_changed");
   });
 
   it("hides Close without usable acceptance metadata and shows action errors", () => {
@@ -1047,21 +1192,22 @@ describe("ControlPlaneWorkbenchPage", () => {
     }, executionKey);
   });
 
-  it("routes reassignment through the reassignment action", async () => {
+  it("reassigns to the selected agent without copying the user owner", async () => {
     const user = userEvent.setup();
     const state = buildWorkbenchState();
+    state.selectedWorkItem!.owner_agent_id = null;
+    state.selectedWorkItem!.owner_user_id = "operator_1";
     useControlPlaneWorkbenchMock.mockReturnValue(state);
     render(<ControlPlaneWorkbenchPage />);
     await user.click(screen.getByRole("button", { name: "editWorkItem" }));
     await user.clear(screen.getByLabelText("ownerAgent"));
     await user.type(screen.getByLabelText("ownerAgent"), "qa-agent");
     await user.click(screen.getByRole("button", { name: "save" }));
-    expect(state.reassignWorkItem).toHaveBeenCalledWith("work_alpha", {
-      company_id: "company_1",
-      owner_agent_id: "qa-agent",
-      owner_user_id: undefined,
-      actor_id: "human:operator",
-    });
+    expect(vi.mocked(state.reassignWorkItem).mock.calls).toStrictEqual([[
+      "work_alpha",
+      { company_id: "company_1", owner_agent_id: "qa-agent", actor_id: "human:operator" },
+    ]]);
+    expect(state.updateWorkItemStatus).not.toHaveBeenCalled();
   });
 
   it("lets operators manage budget policies from the workbench", async () => {

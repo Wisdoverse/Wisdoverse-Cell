@@ -403,6 +403,103 @@ describe("useControlPlaneWorkbench", () => {
     );
   });
 
+  it("returns reassignment failures to the editor without publishing the server text", async () => {
+    const pending = Promise.withResolvers<never>();
+    const post = vi.mocked(apiClient.post).mockReturnValueOnce(pending.promise);
+    const request = { company_id: companyId, owner_agent_id: "dev-agent", actor_id: "human:operator" };
+    const { result } = renderWorkbench();
+    await waitFor(() => expect(result.current.selectedWorkItem).toEqual(workA));
+
+    let completion!: Promise<unknown>;
+    act(() => {
+      completion = result.current.reassignWorkItem(workA.work_item_id, request).catch((error) => error);
+    });
+    expect(result.current.workItemAction).toBe(workA.work_item_id);
+
+    const error = new ApiClientError(500, "private API error detail");
+    await act(async () => {
+      pending.reject(error);
+      expect(await completion).toBe(error);
+    });
+
+    expect(post).toHaveBeenCalledExactlyOnceWith(
+      `/control-plane/work-items/${workA.work_item_id}/reassign`, request,
+    );
+    expect(result.current.workItemAction).toBeUndefined();
+    expect(result.current.workItemError).toBeUndefined();
+  });
+
+  it.each([
+    { action: "runWorkItem", endpoint: "run", initialStatus: "ready", status: 409, detail: "work_item_owner_changed", refreshes: true },
+    { action: "retryWorkItem", endpoint: "retry", initialStatus: "failed", status: 409, detail: "work_item_owner_changed", refreshes: true },
+    { action: "runWorkItem", endpoint: "run", initialStatus: "ready", status: 409, detail: "invalid_work_item_transition", refreshes: false },
+    { action: "retryWorkItem", endpoint: "retry", initialStatus: "failed", status: 403, detail: "work_item_owner_changed", refreshes: false },
+  ] as const)("$action refreshes ownership data for $status $detail: $refreshes", async ({
+    action, endpoint, initialStatus, status, detail, refreshes,
+  }) => {
+    const workItem = { ...workB, status: initialStatus };
+    const reassigned = { ...workItem, owner_agent_id: "dev-agent" };
+    const activityPath = `/control-plane/work-items/${workItem.work_item_id}/activity`;
+    const originalActivity = activityFor(workItem);
+    const updatedActivity = activityFor(reassigned, "work_item.reassigned");
+    const originalApproval = {
+      approval_id: "approval_work_b",
+      company_id: companyId,
+      work_item_id: workItem.work_item_id,
+      source_agent_id: workItem.owner_agent_id,
+      status: "pending",
+    };
+    let currentWorkItem: ControlPlaneWorkItem = workItem;
+    readActivity.mockImplementation(async (path) => {
+      if (path !== activityPath) return activityFor(workA);
+      return currentWorkItem === workItem ? originalActivity : updatedActivity;
+    });
+    const get = vi.mocked(apiClient.get);
+    const defaultGet = get.getMockImplementation()!;
+    get.mockImplementation(async (path, filters) => {
+      if (path === "/control-plane/work-items") return { work_items: [workA, currentWorkItem], total: 2 };
+      if (path === "/control-plane/approvals" && (filters as { work_item_id?: string } | undefined)?.work_item_id === workItem.work_item_id) {
+        return { approvals: currentWorkItem === workItem ? [originalApproval] : [] };
+      }
+      return defaultGet(path, filters);
+    });
+    const error = new ApiClientError(status, detail);
+    const post = vi.mocked(apiClient.post).mockRejectedValue(error);
+
+    const { result } = renderWorkbench(true);
+    await waitFor(() => expect(result.current.selectedWorkItem).toEqual(workA));
+    act(() => result.current.selectWorkItem(workItem.work_item_id));
+    await waitFor(() => expect(result.current.activeRunId).toBe(latestRunB.run_id));
+    act(() => result.current.selectRun(runB.run_id));
+    await waitFor(() => {
+      expect(result.current.isEvidenceLoading).toBe(false);
+      expect(result.current.artifacts).toEqual([artifactB]);
+      expect(result.current.workActivity).toEqual(originalActivity.activity);
+      expect(result.current.approvals).toEqual([originalApproval]);
+    });
+    get.mockClear();
+    currentWorkItem = reassigned;
+
+    const request = { ...executionRequest, idempotency_key: "work_b_execution" };
+    await act(async () => {
+      await expect(result.current[action](workItem.work_item_id, request)).rejects.toBe(error);
+    });
+
+    expect(result.current.workItemError).toBe(detail);
+    expect(result.current.workItemAction).toBeUndefined();
+    expect(result.current.activeWorkItemId).toBe(workItem.work_item_id);
+    expect(result.current.activeRunId).toBe(runB.run_id);
+    expect(post).toHaveBeenCalledExactlyOnceWith(
+      `/control-plane/work-items/${workItem.work_item_id}/${endpoint}`, request,
+    );
+    expect(get.mock.calls.map(([path]) => path).sort()).toEqual(refreshes
+      ? ["/control-plane/approvals", "/control-plane/work-items", activityPath]
+      : []);
+    expect(result.current.selectedWorkItem).toEqual(refreshes ? reassigned : workItem);
+    expect(result.current.approvals).toEqual(refreshes ? [] : [originalApproval]);
+    expect(result.current.workActivity).toEqual(refreshes ? updatedActivity.activity : originalActivity.activity);
+  });
+
   it("keeps the budget summary scoped to the selected run", async () => {
     const usagePath = "/control-plane/budgets/usage";
     const previous = Promise.withResolvers<ControlPlaneBudgetUsageListResponse>();

@@ -397,7 +397,9 @@ export function useControlPlaneWorkbench(showWorkActivity = false) {
     [refreshAll],
   );
 
-  const withWorkItemAction = useCallback(async <T,>(id: string, action: () => Promise<T>) => {
+  const withWorkItemAction = useCallback(async <T,>(
+    id: string, action: () => Promise<T>, showError = true,
+  ) => {
     setWorkItemActions((actions) =>
       new Map(actions).set(id, { pending: (actions.get(id)?.pending ?? 0) + 1 }),
     );
@@ -407,11 +409,12 @@ export function useControlPlaneWorkbench(showWorkActivity = false) {
       await refreshAll();
       return result;
     } catch (error) {
-      errorMessage = error instanceof Error ? error.message : String(error);
+      if (showError) errorMessage = error instanceof Error ? error.message : String(error);
       if (
-        error instanceof ApiClientError &&
-        error.status === 403 &&
-        error.detail === "execution_approval_required"
+        error instanceof ApiClientError && (
+          (error.status === 403 && error.detail === "execution_approval_required") ||
+          (error.status === 409 && error.detail === "work_item_owner_changed")
+        )
       ) {
         await Promise.allSettled([refreshWorkItems(), refreshApprovals(), refreshWorkActivity()]);
       }
@@ -443,7 +446,7 @@ export function useControlPlaneWorkbench(showWorkActivity = false) {
     return withWorkItemAction(id, () => retryControlPlaneWorkItem(id, request));
   }, [withWorkItemAction]);
   const reassignWorkItem = useCallback((id: string, payload: ControlPlaneWorkItemReassignRequest) =>
-    withWorkItemAction(id, () => reassignControlPlaneWorkItem(id, payload)), [withWorkItemAction]);
+    withWorkItemAction(id, () => reassignControlPlaneWorkItem(id, payload), false), [withWorkItemAction]);
   const blockWorkItem = useCallback((id: string, payload: ControlPlaneWorkItemBlockRequest) =>
     withWorkItemAction(id, () => blockControlPlaneWorkItem(id, payload)), [withWorkItemAction]);
   const closeWorkItem = useCallback((id: string, payload: ControlPlaneWorkItemCloseRequest) =>

@@ -483,6 +483,7 @@ function CreateWorkItemDialog({ workbench }: { workbench: Workbench }) {
 function UpdateWorkItemDialog({ workbench }: { workbench: Workbench }) {
   const t = useTranslations("controlPlane");
   const [open, setOpen] = useState(false);
+  const [saveState, setSaveState] = useState<"saving" | "failed">();
   const [status, setStatus] = useState<WorkItemStatus>(
     workbench.selectedWorkItem?.status ?? "ready",
   );
@@ -490,34 +491,45 @@ function UpdateWorkItemDialog({ workbench }: { workbench: Workbench }) {
     workbench.selectedWorkItem?.owner_agent_id ?? "",
   );
   const selectedWorkItem = workbench.selectedWorkItem;
-  const isSaving =
-    selectedWorkItem != null &&
-    workbench.workItemActionId === selectedWorkItem.work_item_id;
+  const ownerAgent = ownerAgentId.trim();
+  const isClearingOwner = Boolean(selectedWorkItem?.owner_agent_id && !ownerAgent);
+  const isSaving = saveState === "saving" || (
+    selectedWorkItem != null && (
+      workbench.workItemActionId === selectedWorkItem.work_item_id ||
+      workbench.workItemAction === selectedWorkItem.work_item_id
+    )
+  );
 
   function resetForm(workItem: ControlPlaneWorkItem | undefined) {
+    setSaveState(undefined);
     setStatus(workItem?.status ?? "ready");
     setOwnerAgentId(workItem?.owner_agent_id ?? "");
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!selectedWorkItem) return;
-    if (ownerAgentId.trim() !== (selectedWorkItem.owner_agent_id ?? "")) {
-      await workbench.reassignWorkItem(selectedWorkItem.work_item_id, {
-        company_id: selectedWorkItem.company_id,
-        owner_agent_id: ownerAgentId.trim() || undefined,
-        owner_user_id: selectedWorkItem.owner_user_id ?? undefined,
-        actor_id: "human:operator",
-      });
+    if (!selectedWorkItem || isSaving || isClearingOwner) return;
+    const newOwner = ownerAgent !== selectedWorkItem.owner_agent_id ? ownerAgent : "";
+    setSaveState("saving");
+    try {
+      if (status !== selectedWorkItem.status) {
+        await workbench.updateWorkItemStatus(selectedWorkItem.work_item_id, {
+          company_id: selectedWorkItem.company_id,
+          status,
+          ...(newOwner ? { owner_agent_id: newOwner } : {}),
+        });
+      } else if (newOwner) {
+        await workbench.reassignWorkItem(selectedWorkItem.work_item_id, {
+          company_id: selectedWorkItem.company_id,
+          owner_agent_id: newOwner,
+          actor_id: "human:operator",
+        });
+      }
+    } catch {
+      setSaveState("failed");
+      return;
     }
-    if (status !== selectedWorkItem.status) {
-      await workbench.updateWorkItemStatus(selectedWorkItem.work_item_id, {
-        company_id: selectedWorkItem.company_id,
-        status,
-        owner_agent_id: ownerAgentId.trim() || undefined,
-        owner_user_id: selectedWorkItem.owner_user_id ?? undefined,
-      });
-    }
+    setSaveState(undefined);
     setOpen(false);
   }
 
@@ -557,11 +569,15 @@ function UpdateWorkItemDialog({ workbench }: { workbench: Workbench }) {
             <Input
               id="control-plane-work-update-owner"
               value={ownerAgentId}
+              required={Boolean(selectedWorkItem?.owner_agent_id)}
               onChange={(event) => setOwnerAgentId(event.target.value)}
             />
           </div>
+          {saveState === "failed" && (
+            <p role="alert" className="text-sm text-destructive">{t("workItemSaveFailed")}</p>
+          )}
           <DialogFooter>
-            <Button type="submit" disabled={isSaving || !selectedWorkItem}>
+            <Button type="submit" disabled={isSaving || isClearingOwner || !selectedWorkItem}>
               {isSaving ? (
                 <Loader2 className="size-4 animate-spin" />
               ) : (
@@ -1263,7 +1279,11 @@ function WorkItemActions({ workbench, openDeliveryEvidence }: { workbench: Workb
 
   return (
     <div className="mt-3 space-y-2 rounded-lg border p-3">
-      {actionError && <p role="alert" className="text-sm text-destructive">{actionError}</p>}
+      {actionError && (
+        <p role="alert" className="text-sm text-destructive">
+          {actionError === "work_item_owner_changed" ? t("workOwnerChanged") : actionError}
+        </p>
+      )}
       {workbench.activeRun?.metadata?.adapter_type === "builtin" && <p className="text-xs text-muted-foreground">{t("builtinRecordedOnly")}</p>}
       <div className="flex flex-wrap gap-2">
         {!showIntake && !parentScope && (canRun || canRetry) && <Button size="sm" disabled={busy} onClick={() => void (canRetry ? workbench.retryWorkItem(item.work_item_id, { company_id: item.company_id, actor_id: "human:operator" }) : workbench.runWorkItem(item.work_item_id, { company_id: item.company_id, actor_id: "human:operator" }, approvedExecutionKey)).catch(() => undefined)}>{busy ? <Loader2 className="size-4 animate-spin" /> : <Play className="size-4" />}{canRetry ? t("retryWork") : t("runWork")}</Button>}
@@ -1903,6 +1923,7 @@ export function ControlPlaneWorkbenchPage() {
   const [evidenceTab, setEvidenceTab] = useState("timeline");
   const t = useTranslations("controlPlane");
   const workbench = useControlPlaneWorkbench(evidenceTab === "activity");
+  const selectedWorkItem = workbench.selectedWorkItem;
 
   const summary = useMemo(
     () => [
@@ -2007,7 +2028,16 @@ export function ControlPlaneWorkbenchPage() {
             icon={GitBranch}
             action={
               <div className="flex items-center gap-2">
-                <UpdateWorkItemDialog workbench={workbench} />
+                <UpdateWorkItemDialog
+                  key={JSON.stringify([
+                    selectedWorkItem?.company_id,
+                    selectedWorkItem?.work_item_id,
+                    selectedWorkItem?.owner_agent_id,
+                    selectedWorkItem?.owner_user_id,
+                    selectedWorkItem?.status,
+                  ])}
+                  workbench={workbench}
+                />
                 <CreateWorkItemDialog workbench={workbench} />
               </div>
             }
