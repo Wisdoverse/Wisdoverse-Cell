@@ -69,18 +69,19 @@ async def accumulate_budget_groups(
     result = await session.stream(statement.execution_options(yield_per=512))
     try:
         with localcontext(BUDGET_AMOUNT_CONTEXT):
-            async for budget_id, amount, count in result:
-                total = totals[budget_id]
-                if total is None:
-                    continue
-                try:
-                    value = Decimal(str(amount))
-                except InvalidOperation:
-                    totals[budget_id] = None
-                    continue
-                totals[budget_id] = (
-                    total + value * count if value.is_finite() and value >= 0 else None
-                )
+            async for batch in result.partitions():
+                for budget_id, amount, count in batch:
+                    total = totals[budget_id]
+                    if total is None:
+                        continue
+                    try:
+                        value = Decimal(str(amount))
+                    except InvalidOperation:
+                        totals[budget_id] = None
+                        continue
+                    totals[budget_id] = (
+                        total + value * count if value.is_finite() and value >= 0 else None
+                    )
     finally:
         await result.close()
 
