@@ -344,7 +344,7 @@ These finite checks cover one chat turn and two-event publication histories. The
 
 ### Check the public inventory
 
-The [repair map](historical-fixes.tsv) records 203 behaviors across 138 revisions through #623 at `665f5903d4b4e43c8b924bbd6c9dee994ff6083c`.
+The [repair map](historical-fixes.tsv) records 205 behaviors across 138 revisions through #623 at `665f5903d4b4e43c8b924bbd6c9dee994ff6083c`.
 The full history contains 489 non-merge commits. Of those, 93 subjects start with `fix` or `bugfix` followed by `(`, `:` or `!`, ignoring case.
 Every matching commit has a row. The other 45 mapped revisions cover selected changes with different titles.
 
@@ -354,9 +354,9 @@ The map cannot establish how many defects went unreported or whether every impli
 
 | Evidence | Rows | Interpretation |
 |---|---:|---|
-| `example` | 112 | Selected inputs, including parameterized examples. |
+| `example` | 113 | Selected inputs, including parameterized examples. |
 | `enumeration` | 46 | Finite combinations, generated histories or comparisons with an independent model. |
-| `schedule` | 33 | Specified interleavings, interruptions or competing writes. |
+| `schedule` | 34 | Specified interleavings, interruptions or competing writes. |
 | `proof` | 4 | A named Lean theorem within the stated model. |
 | `static` | 7 | A configuration, lockfile, checker or fixture path. |
 | `retired` | 1 | The Go gateway was removed. Its replacement cannot verify the old dependency update. |
