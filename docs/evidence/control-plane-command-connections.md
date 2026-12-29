@@ -1043,9 +1043,15 @@ The [settlement test](../../tests/control_plane/test_execution_governance.py) co
 The completion event and the response must identify the same stored artifact.
 The test retains these checks after removal of the prototype.
 
-To reproduce, fetch the pull request head that added this section.
+The timings below come from the December 28 experiment.
+The pull request replays the same store and execution changes on a later base that includes assignment checks.
+A PostgreSQL replay on that base confirmed three run reads before the change and one in the prototype for both policy counts.
+It checked the final evidence again after removing the prototype. The replay did not repeat the timing trial.
+
+To repeat the comparison, fetch the pull request head that added this section.
 Find `perf(execution): trial reuse of the PostgreSQL settlement row and update result` in its commit history.
 Use that commit for B and its second ancestor along the first-parent chain (`B~2`) for A.
+Replace the fixed baseline in the reproduction script with A and set `CANDIDATE_REVISION` to B. Use the batch orders below.
 Both revisions contain the [calibrated driver](#loopback-calibration-on-2026-12-28) with SHA-256 `f8af35b04e7961e270caa2d6b2cab54421f24588f8d3e62b6ffee9b44924e59e`.
 Run the [reproduction](#reproduction) on PostgreSQL 18.7 with CPython 3.12.12 and SQLAlchemy 2.1.10.
 Use eight connections, a three-second pool timeout and zero dependencies.
