@@ -10,6 +10,16 @@ when they apply.
 
 ## [Unreleased]
 
+### Breaking
+
+- Removed four unused Python modules from `shared.infra`. Code that imported
+  `agent_memory`, `redis_scratchpad`, `summary_template` or `task_output`
+  from that package must drop those imports before upgrading. No service
+  registered these prototypes. The runtime still uses
+  `shared.evolution.agent_memory`, `shared.infra.scratchpad` and
+  `shared.infra.context_compressor`. The removal leaves existing files
+  and Redis data untouched.
+
 ### Added
 
 - (no entries yet)
