@@ -57,6 +57,9 @@ async def test_record_evolution_proposal_with_audit_preserves_agent_context(
     )
 
     assert company is not None
+    assert company.name == "Wisdoverse Cell"
+    assert company.mission == "AI-native company operations"
+    assert not await audits.list_audit_events(company_id=company.company_id, target_type="company")
     assert proposal is not None
     assert proposal.approval_state == ApprovalStatus.PENDING.value
     assert proposal.scope == "agent:requirement-manager"

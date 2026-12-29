@@ -5,10 +5,11 @@ from typing import Protocol
 
 from shared.core.identifiers import CompanyId, GoalId
 
-from .models import AuditEvent, CompanyContext, Goal
+from .company_ports import ControlPlaneCompanySetupStore
+from .models import AuditEvent, Goal
 
 
-class ControlPlaneGoalStore(Protocol):
+class ControlPlaneGoalStore(ControlPlaneCompanySetupStore, Protocol):
     """Persistence operations required by goal use cases.
 
     `goal_id` parameters use the `GoalId` `NewType` from
@@ -17,12 +18,6 @@ class ControlPlaneGoalStore(Protocol):
     distinct type so a `WorkItemId` or raw `str` cannot be passed
     where a `GoalId` is expected.
     """
-
-    async def create_company(self, company: CompanyContext) -> CompanyContext:
-        """Create a control-plane company context."""
-
-    async def get_company(self, company_id: CompanyId) -> CompanyContext | None:
-        """Return a company context if it exists."""
 
     async def create_goal(self, goal: Goal) -> Goal:
         """Create a goal."""

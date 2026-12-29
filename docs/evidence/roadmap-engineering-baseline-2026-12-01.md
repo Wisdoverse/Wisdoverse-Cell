@@ -105,6 +105,36 @@ This comparison isolates the deletion from concurrent work.
 It leaves 85,518 implementation lines above the original target.
 The count measures source size only.
 
+### Default company setup
+
+Seven Control Plane use cases share one default name, mission and lookup rule.
+Their stores already provide the same two operations.
+Sharing the lookup removed 105 implementation lines across 16 files.
+With the first-use conflict handling below, the net reduction is 68 lines across 24 files.
+Explicit company creation, template import, role bootstrap and budget locking keep their own rules.
+
+A PostgreSQL check created a default through the goal store and rolled back the transaction.
+A fresh session found no company.
+After a commit, repeated setup preserved the default and a custom company, including its metadata.
+
+The original lookup and insert had a race under concurrent first use.
+Hold two transactions after both read the same missing company through the goal and work item stores.
+Release them together and commit each successful insert.
+One transaction committed, and the other received PostgreSQL unique violation `23505`.
+After rollback, the second transaction could reuse the winner.
+
+Default setup now ignores an insert conflict only on the exact company ID.
+The caller still owns the transaction.
+An explicit company keeps its original name, mission, metadata and audit event.
+
+The [PostgreSQL test](../../tests/control_plane/test_company_use_cases.py) observes the second writer waiting before the first transaction finishes.
+The first transaction creates a goal or an explicit company, then commits or rolls back.
+The second creates an independent work item.
+The two commit cases previously failed with `23505`.
+All four cases now reload one company and exactly the committed work and audit records under `READ COMMITTED`.
+Higher isolation can still require a transaction retry.
+SQLite checks cover caller rollback, an unrelated unique constraint and a padded identifier that collides with an existing key.
+
 ## Invariant seed and current evidence
 
 The table identifies five invariants with existing regression cases. Each row describes the inputs those cases cover.

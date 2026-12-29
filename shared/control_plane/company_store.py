@@ -4,6 +4,8 @@ from __future__ import annotations
 from typing import Any
 
 from sqlalchemy import or_, select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.core.identifiers import CompanyId
@@ -22,6 +24,14 @@ class SqlAlchemyControlPlaneCompanyStore(ControlPlaneCompanyStore):
     def __init__(self, session: AsyncSession):
         self._session = session
         self._audits = SqlAlchemyControlPlaneAuditEventStore(session)
+
+    async def insert_default_company_if_absent(self, company: CompanyContext) -> None:
+        insert_company = sqlite_insert if self._session.get_bind().dialect.name == "sqlite" else insert
+        await self._session.execute(
+            insert_company(CompanyContextTable)
+            .values(**model_values(company))
+            .on_conflict_do_nothing(index_elements=[CompanyContextTable.company_id])
+        )
 
     async def create_company(self, company: CompanyContext) -> CompanyContext:
         if (company.metadata or {}).get("template_import") is True:

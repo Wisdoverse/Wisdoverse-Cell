@@ -139,6 +139,9 @@ async def test_operator_use_cases_return_domain_records(
 
     assert isinstance(company, CompanyContext)
     assert isinstance(companies[0], CompanyContext)
+    assert companies[0].name == "Domain Records Inc."
+    assert companies[0].mission == "Keep application use cases free of ORM rows"
+    assert companies[0].metadata == {"layer": "application"}
     assert isinstance(goals[0], Goal)
     assert isinstance(work_items[0], WorkItem)
     assert isinstance(decisions[0], Decision)

@@ -1,10 +1,13 @@
 """Tests for the dedicated control-plane company store."""
 
 import pytest
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.control_plane.audit_event_store import SqlAlchemyControlPlaneAuditEventStore
 from shared.control_plane.company_store import SqlAlchemyControlPlaneCompanyStore
+from shared.control_plane.company_use_cases import ensure_default_company
 from shared.control_plane.models import AuditEvent, CompanyContext
 from shared.schemas.event import EventTypes
 
@@ -73,3 +76,66 @@ async def test_company_store_records_audit_events(db_session: AsyncSession) -> N
     assert duplicate.audit_event_id == event.audit_event_id
     assert len(rows) == 1
     assert rows[0].detail["source"] == "company-store"
+
+
+@pytest.mark.asyncio
+async def test_default_company_setup_is_rolled_back_by_caller(
+    db_session: AsyncSession,
+) -> None:
+    store = SqlAlchemyControlPlaneCompanyStore(db_session)
+
+    await ensure_default_company(store, "cmp_default_rollback")
+    assert await store.get_company("cmp_default_rollback") is not None
+
+    await db_session.rollback()
+
+    assert await store.get_company("cmp_default_rollback") is None
+
+
+@pytest.mark.asyncio
+async def test_default_company_setup_propagates_other_unique_constraint(
+    db_session: AsyncSession,
+) -> None:
+    store = SqlAlchemyControlPlaneCompanyStore(db_session)
+    await db_session.execute(
+        text(
+            "CREATE UNIQUE INDEX uq_test_control_plane_company_name "
+            "ON control_plane_companies (name)"
+        )
+    )
+    existing = await store.create_company(
+        CompanyContext(company_id="cmp_default_name_collision", name="Wisdoverse Cell")
+    )
+    await db_session.commit()
+
+    with pytest.raises(IntegrityError):
+        await ensure_default_company(store, "cmp_default_name_collision_other")
+
+    await db_session.rollback()
+    stored = await store.get_company(existing.company_id)
+    assert stored is not None
+    assert stored.name == "Wisdoverse Cell"
+
+
+@pytest.mark.asyncio
+async def test_default_company_padded_id_collision_keeps_existing_company(
+    db_session: AsyncSession,
+) -> None:
+    store = SqlAlchemyControlPlaneCompanyStore(db_session)
+    existing = await store.create_company(
+        CompanyContext(
+            company_id="cmp_default_padded_id",
+            name="Existing company",
+            mission="Keep this record",
+        )
+    )
+    await db_session.commit()
+
+    with pytest.raises(IntegrityError):
+        await ensure_default_company(store, " cmp_default_padded_id ")
+
+    await db_session.rollback()
+    stored = await store.get_company(existing.company_id)
+    assert stored is not None
+    assert stored.name == existing.name
+    assert stored.mission == existing.mission
