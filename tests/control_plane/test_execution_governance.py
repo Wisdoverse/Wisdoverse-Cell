@@ -137,10 +137,10 @@ async def _wait_for_transaction_lock(
     blocked_pid: int,
 ) -> None:
     async with asyncio.timeout(10):
-        while True:
-            blockers = await writer.scalar(text("SELECT pg_blocking_pids(:pid)"), {"pid": blocked_pid})
-            if writer_pid in blockers:
-                return
+        while writer_pid not in await writer.scalar(
+            text("SELECT pg_blocking_pids(:pid)"), {"pid": blocked_pid}
+        ):
+            await asyncio.sleep(0.01)
 
 
 @pytest.mark.asyncio
