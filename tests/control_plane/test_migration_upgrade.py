@@ -201,10 +201,11 @@ def test_budget_holds_migration_preserves_ledger_and_matches_metadata(ledger_con
     ledger_rows = _ledger_rows(connection)
     connection.commit()
 
-    steps = [(migration.upgrade, True)]
-    if not states:
-        steps.extend(((migration.downgrade, False), (migration.upgrade, True)))
-    for apply, table_exists in steps:
+    for apply, table_exists in (
+        (migration.upgrade, True),
+        (migration.downgrade, False),
+        (migration.upgrade, True),
+    ):
         with patch.object(migration, "op", operations):
             apply()
         assert (holds.name in inspect(connection).get_table_names()) is table_exists
@@ -254,7 +255,7 @@ def test_budget_holds_migration_preserves_ledger_and_matches_metadata(ledger_con
                 "estimated_cost_usd": 1,
                 "model": "model",
                 "source_agent_id": "agent",
-                "run_id": "r1",
+                "run_id": None if states == ("open",) else "r1",
                 "state": state,
                 "created_at": created_at,
                 **terminal_fields[state],
@@ -266,10 +267,10 @@ def test_budget_holds_migration_preserves_ledger_and_matches_metadata(ledger_con
 
     with (
         pytest.raises(RuntimeError, match="Cannot remove the populated budget hold ledger"),
-        connection.begin(),
         patch.object(migration, "op", operations),
     ):
         migration.downgrade()
+    # A rollback here would hide writes before the refusal.
     assert connection.execute(hold_query).all() == hold_rows
     assert _ledger_rows(connection) == ledger_rows
     _assert_sqlite_run_evidence_indexes(connection)
