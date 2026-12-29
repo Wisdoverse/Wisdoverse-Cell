@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent, { PointerEventsCheckLevel } from "@testing-library/user-event";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -130,5 +130,85 @@ describe("AgentCreateDialog", () => {
     open();
     expect(screen.getByLabelText("agentName")).toHaveValue("");
     expect(screen.getByRole("button", { name: "save" })).toBeDisabled();
+  });
+
+  it.each(
+    ["automatic", "custom"].flatMap((identity) =>
+      [0, 2].flatMap((reopens) =>
+        ["accepted", "rejected"].map((firstSave) => ({ identity, reopens, firstSave })),
+      ),
+    ),
+  )("keeps $identity IDs after $reopens reopens with first save $firstSave", async ({
+    identity,
+    reopens,
+    firstSave,
+  }) => {
+    const fetchMock = vi.fn<typeof fetch>();
+    if (firstSave === "rejected") {
+      fetchMock.mockResolvedValueOnce(Response.json({}, { status: 503 }));
+    }
+    fetchMock.mockResolvedValueOnce(Response.json({}));
+    vi.stubGlobal("fetch", fetchMock);
+    const onCreated = vi.fn();
+    render(<AgentCreateDialog availableAgents={[]} onCreated={onCreated} />);
+
+    const getButton = (name: string) => screen.getByText(name, { selector: "button" });
+    const click = (name: string) => fireEvent.click(getButton(name));
+    const getField = (label: string) => {
+      const field = screen.getByText<HTMLLabelElement>(label, { selector: "label" }).control;
+      if (!field) throw new Error(`Missing control for ${label}`);
+      return field;
+    };
+    const change = (label: string, value: string) =>
+      fireEvent.change(getField(label), { target: { value } });
+    const save = () =>
+      act(async () => {
+        click("save");
+      });
+    const expectDraft = (name: string, id: string) => {
+      expect(getField("agentName")).toHaveValue(name);
+      expect(getField("agentId")).toHaveValue(id);
+    };
+    const expectSubmission = (attempt: number, name: string, id: string) => {
+      expect(fetchMock).toHaveBeenCalledTimes(attempt);
+      expect(JSON.parse(String(fetchMock.mock.calls[attempt - 1][1]?.body))).toMatchObject({
+        display_name: name,
+        agent_id: id,
+      });
+    };
+
+    click("createAgent");
+    change("agentName", "Initial agent");
+    click("showAdvanced");
+    const customId = identity === "custom" ? "ops_17" : undefined;
+    if (customId) change("agentId", "OPS_17");
+    change("maxCostLabel", "0");
+
+    for (let reopen = 0; reopen < reopens; reopen += 1) {
+      click("cancel");
+      click("createAgent");
+      expectDraft("Initial agent", customId ?? "initial-agent");
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    change("agentName", "Renamed agent");
+    await save();
+    expectSubmission(1, "Renamed agent", customId ?? "renamed-agent");
+
+    if (firstSave === "rejected") {
+      expect(onCreated).not.toHaveBeenCalled();
+      expectDraft("Renamed agent", customId ?? "renamed-agent");
+      change("agentName", "Retried agent");
+      await save();
+      expectSubmission(2, "Retried agent", customId ?? "retried-agent");
+    }
+    expect(onCreated).toHaveBeenCalledOnce();
+
+    click("createAgent");
+    expect(getButton("save")).toBeDisabled();
+    click("showAdvanced");
+    expectDraft("", "");
+    change("agentName", "Fresh agent");
+    expectDraft("Fresh agent", "fresh-agent");
   });
 });

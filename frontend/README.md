@@ -123,6 +123,8 @@ Cross-slice imports must use the target slice public API, such as
 
 The `agent-definition` feature shares form fields across the create and edit dialogs.
 The create dialog offers role templates and an editable ID.
+The [draft tests](src/features/agent-definition/ui/agent-create-dialog.test.tsx) cover automatic and custom IDs.
+Canceling or failing to save preserves the draft within the session. A successful save clears it.
 The edit dialog checks the definition version on save and can reload after a conflict.
 
 ## Testing and Quality Gates
