@@ -1,5 +1,6 @@
 "use client";
 
+import type { ReactNode } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import type { ApprovalRequest } from "@/lib/api/types";
 import { AgentDisplayAvatar, AGENT_REGISTRY, DomainBadge } from "@/entities/agent";
@@ -21,6 +22,8 @@ interface ApprovalCardProps {
   onReject?: () => void;
   onAsk?: () => void;
   preview?: boolean;
+  details?: ReactNode;
+  disabled?: boolean;
   className?: string;
 }
 
@@ -62,6 +65,8 @@ export function ApprovalCard({
   onReject,
   onAsk,
   preview = false,
+  details,
+  disabled,
   className,
 }: ApprovalCardProps) {
   const t = useTranslations("approvals");
@@ -126,6 +131,8 @@ export function ApprovalCard({
         ) : null}
       </div>
 
+      {details}
+
       {approval.context_link ? (
         <a
           href={approval.context_link}
@@ -138,7 +145,7 @@ export function ApprovalCard({
 
       {!preview && (
         <div className="flex flex-wrap items-center gap-2">
-          <Button size="sm" onClick={onApprove} className="gap-1" aria-label={t("approve")}>
+          <Button size="sm" onClick={onApprove} disabled={disabled} className="gap-1" aria-label={t("approve")}>
             <Check className="h-3.5 w-3.5" />
             {t("approve")}
           </Button>
@@ -146,6 +153,7 @@ export function ApprovalCard({
             size="sm"
             variant="outline"
             onClick={onReject}
+            disabled={disabled}
             className="gap-1 text-red-600 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950"
             aria-label={t("reject")}
           >

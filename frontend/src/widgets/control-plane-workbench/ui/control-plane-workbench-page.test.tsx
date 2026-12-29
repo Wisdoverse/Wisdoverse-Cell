@@ -2,10 +2,12 @@ import { act, fireEvent, render as renderComponent, screen, within } from "@test
 import userEvent from "@testing-library/user-event";
 import { NextIntlClientProvider } from "next-intl";
 import type { ReactElement } from "react";
+import { toast } from "sonner";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ControlPlaneAgentRun, ControlPlaneArtifact } from "@/entities/control-plane";
 import type { ControlPlaneWorkbenchState } from "@/features/control-plane-operations";
+import { ApiClientError } from "@/lib/api/client";
 import englishMessages from "@/messages/en.json";
 import { ControlPlaneWorkbenchPage } from "./control-plane-workbench-page";
 
@@ -432,6 +434,65 @@ describe("ControlPlaneWorkbenchPage", () => {
     await user.click(screen.getByRole("button", { name: "approve" }));
 
     expect(state.approveApproval).toHaveBeenCalledWith("approval_alpha");
+  });
+
+  it.each(["approve", "reject"] as const)("shows an error when the API denies a manual %s decision", async (action) => {
+    const user = userEvent.setup();
+    const state = buildWorkbenchState();
+    const decide = action === "approve" ? state.approveApproval : state.rejectApproval;
+    vi.mocked(decide).mockRejectedValue(new ApiClientError(403, "approval_denied"));
+    vi.mocked(toast.error).mockClear();
+    useControlPlaneWorkbenchMock.mockReturnValue(state);
+    render(<ControlPlaneWorkbenchPage />, englishMessages);
+    await user.click(screen.getByRole("tab", { name: "Approvals" }));
+    const panel = within(screen.getByRole("tabpanel", { name: "Approvals" }));
+
+    await user.click(panel.getByRole("button", { name: englishMessages.controlPlane[action] }));
+
+    expect(decide).toHaveBeenCalledExactlyOnceWith(state.approvals[0].approval_id);
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith(englishMessages.common.error);
+  });
+
+  it("shows the reviewed assignment in the Approvals tab and keeps a stale approval rejectable", async () => {
+    const user = userEvent.setup();
+    const state = buildWorkbenchState();
+    const approval = {
+      ...state.approvals[0],
+      expires_at: "2030-07-15T14:00:41+00:00",
+      metadata: {
+        execution_namespace: "work_item_run",
+        execution_work_owner: { owner_agent_id: "reviewed-agent", owner_user_id: "reviewed-user" },
+        reviewed_adapter_type: "process",
+        cost_ceiling_usd: "42.123456",
+        reviewed_parameters: { secret: "private runtime input" },
+      },
+    };
+    state.approvals = [approval];
+    vi.mocked(state.approveApproval).mockRejectedValue(new ApiClientError(409, "work_item_owner_changed"));
+    useControlPlaneWorkbenchMock.mockReturnValue(state);
+    render(<ControlPlaneWorkbenchPage />, englishMessages);
+    await user.click(screen.getByRole("tab", { name: "Approvals" }));
+    const panel = within(screen.getByRole("tabpanel", { name: "Approvals" }));
+
+    expect(panel.getByText("Reviewed agent owner ID").nextElementSibling).toHaveTextContent("reviewed-agent");
+    expect(panel.getByText("Reviewed human owner ID").nextElementSibling).toHaveTextContent("reviewed-user");
+    expect(panel.getByText("Executing agent ID").nextElementSibling).toHaveTextContent(approval.source_agent_id);
+    expect(panel.getByText(approval.approval_id)).toBeVisible();
+    expect(panel.getByText(approval.company_id)).toBeVisible();
+    expect(panel.getByText(approval.work_item_id!)).toBeVisible();
+    expect(panel.getByText("process")).toBeVisible();
+    expect(panel.getByText("42.123456 (USD)")).toBeVisible();
+    expect(panel.getByText("Approval expires").nextElementSibling?.firstChild).toHaveAttribute("datetime", approval.expires_at);
+    expect(panel.queryByText("private runtime input")).not.toBeInTheDocument();
+    expect(state.approveApproval).not.toHaveBeenCalled();
+
+    await user.click(panel.getByRole("button", { name: "Approve" }));
+    expect(state.approveApproval).toHaveBeenCalledExactlyOnceWith(approval.approval_id);
+    expect(toast.error).toHaveBeenCalledWith(
+      "The work item assignment changed. This approval remains pending. Check the current assignment before you request a new review.",
+    );
+    await user.click(panel.getByRole("button", { name: "Reject" }));
+    expect(state.rejectApproval).toHaveBeenCalledExactlyOnceWith(approval.approval_id);
   });
 
   it("lets operators create goals and work items from the workbench", async () => {

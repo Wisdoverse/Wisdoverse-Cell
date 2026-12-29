@@ -118,6 +118,10 @@ test("recovers a failed run and closes work only after a persisted artifact acce
     const [approval] = approvals;
     expect(approval).toMatchObject({
       ...runScope, source_agent_id: agentId, status: "pending", requested_by: "browser-operator", run_id: null,
+      metadata: {
+        execution_namespace: "work_item_run",
+        execution_work_owner: { owner_agent_id: agentId, owner_user_id: null },
+      },
     });
     const {
       approval_id: approvalId,
@@ -140,8 +144,12 @@ test("recovers a failed run and closes work only after a persisted artifact acce
     });
 
     await page.getByRole("tab", { name: "Approvals" }).click();
-    const approveButton = page.getByRole("tabpanel", { name: "Approvals" })
-      .getByRole("button", { name: "Approve", exact: true });
+    const panel = page.getByRole("tabpanel", { name: "Approvals" });
+    const details = panel.locator("dl").filter({ hasText: approvalId });
+    for (const value of [companyId, workItemId, agentId, `${approval.metadata.cost_ceiling_usd} (USD)`]) {
+      await expect(details).toContainText(value);
+    }
+    const approveButton = panel.getByRole("button", { name: "Approve", exact: true });
     const decision = await clickAndWaitForPost(approveButton, `${approvalsPath}/${approvalId}/approve`);
     expect(decision.status(), await decision.text()).toBe(200);
     const approved = await page.request.get(`${workApprovalsPath}&status=approved`);

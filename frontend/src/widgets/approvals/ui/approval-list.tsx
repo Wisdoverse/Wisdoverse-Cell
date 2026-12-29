@@ -4,8 +4,10 @@ import { useTranslations } from "next-intl";
 import type { ApprovalRequest } from "@/lib/api/types";
 import { ApprovalCard } from "@/entities/approval";
 import {
+  isPendingWorkItemApproval,
   NativeWbsReviewCard,
   ScheduledWakeupReviewCard,
+  WorkItemApprovalDetails,
   type ControlPlaneApproval,
   type NativeWbsReview,
   type ScheduledWakeupReview,
@@ -97,10 +99,13 @@ export function ApprovalList({
                     />
                   );
                 }
+                const workItemReview = isPendingWorkItemApproval(approval.record);
                 return (
                   <ApprovalCard
                     key={approval.id}
                     approval={approval}
+                    details={workItemReview && <WorkItemApprovalDetails approval={approval.record} />}
+                    disabled={workItemReview && decision.disabled}
                     onApprove={() => onApprove(approval.id)}
                     onReject={decision.onReject}
                   />
