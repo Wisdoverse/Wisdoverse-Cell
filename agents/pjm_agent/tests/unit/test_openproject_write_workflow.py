@@ -165,14 +165,28 @@ async def run(store, provider, *, writer_types=None, **overrides):
     )
 
 
-@pytest.mark.parametrize("direct", [False, True])
-async def test_release_uses_real_provider_ids_and_original_trace(direct):
+@pytest.mark.parametrize(
+    ("direct", "assignee_id"),
+    [
+        pytest.param(False, 42, id="False"),
+        pytest.param(True, 42, id="True"),
+        pytest.param(False, None, id="unassigned"),
+    ],
+)
+async def test_release_uses_real_provider_ids_and_original_trace(direct, assignee_id):
     store = Store(proposal(direct=direct))
+    store.row.assignee_id = assignee_id
     provider = OpenProject(store)
     provider.type_ids = frozenset({1} if direct else {1, 6})
     writer_types = {"user_story_type_id": 6, "task_type_id": 1}
 
-    result, events = await run(store, provider, writer_types=writer_types)
+    async def assign_provider_default(wp_id):
+        provider.packages[wp_id]["_links"].setdefault(
+            "assignee", {"href": "/api/v3/users/43"}
+        )
+
+    provider.on_create = assign_provider_default
+    result, events = await run(store, provider, writer_types=writer_types, assignee_id=assignee_id)
 
     assert result == {
         "status": "approved",
@@ -185,7 +199,9 @@ async def test_release_uses_real_provider_ids_and_original_trace(direct):
     assert [post["_links"]["type"]["href"] for post in provider.posts] == (
         ["/api/v3/types/1"] * 2 if direct else ["/api/v3/types/6", "/api/v3/types/1", "/api/v3/types/1"]
     )
-    assert provider.posts[0]["_links"]["assignee"] == {"href": "/api/v3/users/42"}
+    assert provider.posts[0]["_links"].get("assignee") == (
+        {"href": "/api/v3/users/42"} if assignee_id is not None else None
+    )
     assert provider.posts[-1]["_links"]["parent"] == {
         "href": f"/api/v3/work_packages/{7 if direct else 101}"
     }
@@ -203,7 +219,9 @@ async def test_release_uses_real_provider_ids_and_original_trace(direct):
     assert store.row.decompose_result["openproject_write"]["dev_event_id"] == dev.event_id
     assert store.events == list(events)
 
-    replay, extra_events = await run(store, provider, writer_types=writer_types)
+    replay, extra_events = await run(
+        store, provider, writer_types=writer_types, assignee_id=assignee_id
+    )
     assert replay == result
     assert extra_events == ()
     assert len(store.events) == 2
@@ -546,7 +564,9 @@ async def test_historical_oversized_id_never_restarts_a_write(status):
     assert (store.row, events, provider.posts) == (before, (), [])
 
 
-@pytest.mark.parametrize("field", ["subject", "marker", "project", "parent", "type"])
+@pytest.mark.parametrize(
+    "field", ["subject", "marker", "project", "parent", "type", "assignee", "missing_assignee"]
+)
 async def test_mismatched_canonical_provider_receipt_preserves_reservation(field):
     store = Store(proposal(direct=True))
     provider = OpenProject(store)
@@ -557,6 +577,8 @@ async def test_mismatched_canonical_provider_receipt_preserves_reservation(field
             package["subject"] += " changed"
         elif field == "marker":
             package["description"]["raw"] = "wrong-marker"
+        elif field == "missing_assignee":
+            del package["_links"]["assignee"]
         else:
             package["_links"][field]["href"] += "0"
 
@@ -571,6 +593,48 @@ async def test_mismatched_canonical_provider_receipt_preserves_reservation(field
     result, events = await run(store, provider)
     assert result["status"] == "write_failed"
     assert events == ()
+    assert len(provider.posts) == 1
+
+
+@pytest.mark.parametrize("posted_assignee", [None, "/api/v3/users/43"])
+async def test_create_receipt_uses_approved_assignee(posted_assignee):
+    plan = proposal(direct=True)
+    plan["subtasks"].pop()
+    store = Store(plan)
+    provider = OpenProject(store)
+
+    def create_response(wp_id):
+        response = deepcopy(provider.packages[wp_id])
+        if posted_assignee is None:
+            del response["_links"]["assignee"]
+        else:
+            response["_links"]["assignee"]["href"] = posted_assignee
+        return response
+
+    provider.create_response = create_response
+    if posted_assignee is None:
+        async def change_canonical_assignee(wp_id):
+            provider.packages[wp_id]["_links"]["assignee"]["href"] = "/api/v3/users/43"
+
+        provider.on_create = change_canonical_assignee
+
+    result, failure_events = await run(store, provider)
+
+    assert result["status"] == "write_failed"
+    assert [event.event_type for event in failure_events] == [EventTypes.PM_DECOMPOSE_COMPLETED]
+    journal = store.row.decompose_result["openproject_write"]
+    assert journal["confirmed_ids"] == []
+    assert journal["dev_event_id"] is None
+    assert journal["pending_marker"] == provider.posts[0]["description"]["raw"]
+    assert store.events == list(failure_events)
+
+    provider.packages[101]["_links"]["assignee"]["href"] = "/api/v3/users/42"
+    recovered, events = await run(store, provider)
+
+    assert recovered["status"] == "approved"
+    assert events[-1].event_type == EventTypes.PM_TASKS_READY_FOR_DEV
+    assert events[-1].payload["tasks"][0]["id"] == 101
+    assert store.events == [*failure_events, *events]
     assert len(provider.posts) == 1
 
 
@@ -613,7 +677,11 @@ async def test_invalid_refinement_plan_fails_before_provider_io(invalid):
     assert provider.posts == []
 
 
-async def test_abbreviated_collection_is_resolved_by_id():
+@pytest.mark.parametrize(
+    "assignee_href", ["/api/v3/users/42", "/api/v3/users/43", None],
+    ids=["matching", "wrong", "missing"],
+)
+async def test_abbreviated_collection_is_resolved_by_id(assignee_href):
     store = Store(proposal(direct=True))
     provider = OpenProject(store)
 
@@ -622,12 +690,31 @@ async def test_abbreviated_collection_is_resolved_by_id():
             raise TimeoutError
 
     provider.on_create = lose_first_ack
-    assert (await run(store, provider))[0]["status"] == "write_failed"
+    failed, failure_events = await run(store, provider)
+    assert failed["status"] == "write_failed"
+    assert [event.event_type for event in failure_events] == [EventTypes.PM_DECOMPOSE_COMPLETED]
 
     provider.list_projection = lambda packages: [{"id": package["id"]} for package in packages]
-    result, _ = await run(store, provider)
+    links = provider.packages[101]["_links"]
+    approved_assignee = links.pop("assignee")
+    if assignee_href is not None:
+        links["assignee"] = {"href": assignee_href}
+    if links.get("assignee") != approved_assignee:
+        before = deepcopy(store.row)
+        result, events = await run(store, provider)
+        assert result["status"] == "write_failed"
+        assert events == ()
+        assert store.row == before
+        assert store.events == list(failure_events)
+        assert len(provider.posts) == 1
+
+    links["assignee"] = approved_assignee
+    result, events = await run(store, provider)
 
     assert result["success"] is True
+    assert events[-1].event_type == EventTypes.PM_TASKS_READY_FOR_DEV
+    assert [entry["id"] for entry in events[-1].payload["tasks"]] == [101, 102]
+    assert store.events == [*failure_events, *events]
     assert len(provider.posts) == 2
 
 
@@ -649,7 +736,8 @@ async def test_recovery_refuses_duplicate_exact_marker():
     assert len(provider.posts) == 1
 
 
-async def test_changed_confirmed_ancestor_blocks_recovery():
+@pytest.mark.parametrize("field", ["marker", "assignee", "missing_assignee"])
+async def test_changed_confirmed_ancestor_blocks_recovery(field):
     store = Store(proposal())
     provider = OpenProject(store)
 
@@ -658,14 +746,35 @@ async def test_changed_confirmed_ancestor_blocks_recovery():
             raise TimeoutError
 
     provider.on_create = lose_ack
-    await run(store, provider)
-    provider.packages[101]["description"]["raw"] = "changed-marker"
+    failed, failure_events = await run(store, provider)
+    assert failed["status"] == "write_failed"
+    assert [event.event_type for event in failure_events] == [EventTypes.PM_DECOMPOSE_COMPLETED]
+    before = deepcopy(store.row)
+    assert before.decompose_result["openproject_write"]["confirmed_ids"] == [101]
+    original_receipt = deepcopy(provider.packages[101])
+    if field == "marker":
+        provider.packages[101]["description"]["raw"] = "changed-marker"
+    elif field == "assignee":
+        provider.packages[101]["_links"]["assignee"]["href"] = "/api/v3/users/43"
+    else:
+        del provider.packages[101]["_links"]["assignee"]
 
     result, events = await run(store, provider)
 
     assert result["status"] == "write_failed"
     assert events == ()
+    assert store.row == before
+    assert store.events == list(failure_events)
     assert len(provider.posts) == 2
+
+    provider.packages[101] = original_receipt
+    result, events = await run(store, provider)
+
+    assert result["status"] == "approved"
+    assert events[-1].event_type == EventTypes.PM_TASKS_READY_FOR_DEV
+    assert [entry["id"] for entry in events[-1].payload["tasks"]] == [102, 103]
+    assert store.events == [*failure_events, *events]
+    assert len(provider.posts) == 3
 
 
 async def test_retry_can_resume_after_zero_match_before_sender_reply():
@@ -734,6 +843,7 @@ async def test_retry_after_reservation_fences_sender_only_on_confirmed_receipt(p
                     "project": provider.project_link,
                     "parent": {"href": "/api/v3/work_packages/7"},
                     "type": {"href": "/api/v3/types/267"},
+                    "assignee": {"href": "/api/v3/users/42"},
                 },
             }
         retried, retry_events = await asyncio.wait_for(run(store, provider), 2)

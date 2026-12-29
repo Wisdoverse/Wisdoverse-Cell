@@ -2410,6 +2410,19 @@ async def test_postgres_legacy_pjm_openproject_recovery(monkeypatch, fault):
                     await _assert_no_legacy_dev(sessions, bus)
                     assert len(delivery.creates) == 2
                     delivery.packages[8814] = receipt
+                    story = delivery.packages[7712]
+                    assert story["_links"]["assignee"]["href"] == "/api/v3/users/28"
+                    for href in ("/api/v3/users/67", None):
+                        delivery.packages[7712] = {
+                            **story,
+                            "_links": {**story["_links"], "assignee": {"href": href}},
+                        }
+                        blocked = await pm.post(retry_url)
+                        assert blocked.status_code == 200 and blocked.json()["success"] is False
+                        saved = await _assert_no_legacy_dev(sessions, bus)
+                        assert saved.decompose_result["openproject_write"] == journal
+                        assert len(delivery.creates) == 2
+                    delivery.packages[7712] = story
                     for wp_id in range(1000, 1100):
                         delivery.packages[wp_id] = {
                             **_PJM_PARENT, "id": wp_id, "description": {"raw": None},

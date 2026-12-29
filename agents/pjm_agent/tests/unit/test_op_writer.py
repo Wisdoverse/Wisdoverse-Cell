@@ -102,11 +102,15 @@ class TestWriteWbs:
             ],
         }
 
-        await writer.write_wbs(parent_wp_id=1, project_id=10, wbs_result=wbs, assignee_id=42)
+        result = await writer.write_wbs(parent_wp_id=1, project_id=10, wbs_result=wbs, assignee_id=42)
 
         # First call creates the user story
         first_call_data = op_client.create_work_package_once.call_args_list[0][0][1]
         assert first_call_data["_links"]["assignee"]["href"] == "/api/v3/users/42"
+        assert "assignee" not in op_client.create_work_package_once.await_args_list[1].args[1]["_links"]
+        assert result["story_ids"] == [101]
+        assert result["tasks_created"] == 1
+        assert result["errors"] == []
 
     @pytest.mark.asyncio
     async def test_assignee_not_passed(self, writer, op_client):
@@ -269,8 +273,18 @@ async def test_missing_project_type_prevents_native_writes(writer, op_client):
     op_client.create_work_package_once.assert_not_awaited()
 
 
-@pytest.mark.parametrize("substituted_type", [False, True])
-async def test_native_configured_types_verify_abbreviated_receipts(op_client, substituted_type):
+@pytest.mark.parametrize(
+    ("substituted_type", "story_assignee"),
+    [
+        pytest.param(False, "/api/v3/users/42", id="False"),
+        pytest.param(True, "/api/v3/users/42", id="True"),
+        pytest.param(False, "/api/v3/users/43", id="wrong-assignee"),
+        pytest.param(False, None, id="missing-assignee"),
+    ],
+)
+async def test_native_configured_types_verify_abbreviated_receipts(
+    op_client, substituted_type, story_assignee
+):
     writer = OPWriterService(op_client, user_story_type_id=6, task_type_id=1)
     op_client.get_project_type_ids.return_value = frozenset({6, 1})
     parent = op_client.get_work_package.return_value
@@ -279,6 +293,11 @@ async def test_native_configured_types_verify_abbreviated_receipts(op_client, su
     async def create(project_id, data):
         wp_id = 100 + len(receipts)
         receipt = _receipt(wp_id, project_id, data)
+        if wp_id == 101:
+            if story_assignee is None:
+                del receipt["_links"]["assignee"]
+            else:
+                receipt["_links"]["assignee"] = {"href": story_assignee}
         if substituted_type and wp_id == 102:
             receipt["_links"]["type"] = {"href": "/api/v3/types/6"}
         receipts[wp_id] = receipt
@@ -291,8 +310,14 @@ async def test_native_configured_types_verify_abbreviated_receipts(op_client, su
         "subtasks": [{"subject": "Story", "children": [{"subject": "Task"}]}],
     }
 
-    result = await writer.write_wbs(parent_wp_id=1, project_id=10, wbs_result=wbs)
+    result = await writer.write_wbs(parent_wp_id=1, project_id=10, wbs_result=wbs, assignee_id=42)
 
+    if story_assignee != "/api/v3/users/42":
+        op_client.create_work_package_once.assert_awaited_once()
+        assert result["story_ids"] == []
+        assert result["tasks_created"] == 0
+        assert result["errors"] == ["native_story_create_uncertain"]
+        return
     assert [
         call.args[1]["_links"]["type"]["href"]
         for call in op_client.create_work_package_once.await_args_list
