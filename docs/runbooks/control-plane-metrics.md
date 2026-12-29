@@ -101,7 +101,12 @@ The approval count checks scope, expiry and the reviewed owner or native intake 
 It excludes consumed and scheduled heartbeat approvals.
 The approval endpoint still validates the full evidence before any decision.
 These counts can overlap. Do not sum them to derive attempts.
-The cost denominator retains current acceptances without a goal.
+The cost denominator requires the latest run to have succeeded.
+The acceptance pointer must identify an accepted review for that run.
+If the work also has a last review pointer, both pointers must identify the same receipt.
+This count includes work without a goal.
+A new run for the same work item displaces the prior acceptance even if an event handler left the old receipt in place.
+Closing work as failed or cancelled preserves the review and the charges but removes that acceptance from both cost ratios.
 
 Work execution can use an agent other than the owner.
 New execution approvals for work store both owner IDs under `metadata.execution_work_owner`.
@@ -120,6 +125,8 @@ Older manual inputs and truncated summaries can misattribute a blocker. Check th
 The [operator workbench](../../frontend/src/widgets/control-plane-workbench/ui/operating-metrics-panel.tsx) shows the current accepted outcome count and the cost of all attempts in USD.
 Each run contributes the larger of its recorded cost and its deduplicated usage.
 The total also includes charges without a matching run.
+Usage coverage counts a run only when both the run ID and the company match.
+A charge that points to another company's run stays in the paying company's total and adds no coverage.
 
 The second line identifies the amount and count of charges recorded at the configured ceiling.
 Those estimates already contribute to the total. Planned reservations do not count as charges.
@@ -129,7 +136,9 @@ Check the coverage card for runs missing cost evidence.
 
 ## Read related values together
 
-Each row below describes one database query for the selected company.
+Each JSON response and each Prometheus scrape reads one snapshot for the selected company.
+PostgreSQL uses Repeatable Read. SQLite starts the transaction before the first query.
+Each row below describes one query in that transaction.
 
 | Group | Values read together |
 |-------|----------------------|
@@ -142,8 +151,8 @@ A zero reservation counts as an estimate. A lease without a reservation has no e
 Each work item contributes at most one current acceptance.
 The [cost ratios](../evidence/control-plane-command-connections.md#cost-per-accepted-outcome) use the acceptance count from the same statement as both totals.
 Both ratios are null when no work item has a current acceptance.
-Separate queries can observe different commits during one request.
-Recheck the ledger before acting on changes across groups.
+Prometheus reports the full cost per outcome as `NaN` when the denominator is zero.
+Separate requests can see different commits. Direct store callers choose their own transaction isolation.
 
 ## Validate alert rules
 

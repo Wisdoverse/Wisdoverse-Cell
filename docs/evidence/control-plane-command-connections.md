@@ -854,7 +854,8 @@ Empty inputs produce a single aggregate row. Combining the summaries preserves t
 The same test returned the first row above and a $0.02 gauge.
 Another trial reran an accepted work item. The claim removed the previous acceptance and reserved the third amount together.
 Version C returned the same invalid ratios. Version D returned the original committed values.
-The whole report uses six statements. Other metric groups still have independent snapshots.
+Version D used six statements. At that point, other metric groups still read independent snapshots.
+The [current HTTP endpoints](../runbooks/control-plane-metrics.md#read-related-values-together) share a snapshot across queries within each request.
 
 The local comparison used version C and version D with store digest `041dfa3441fc38fd4e435ec1180de297995f21a0a3a840e7dae4a05fb606c4e3`.
 It reused the lease dataset above and added one work item per run.

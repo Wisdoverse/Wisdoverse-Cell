@@ -1,24 +1,38 @@
+import asyncio
 from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from itertools import product
+from math import isfinite
+from pathlib import Path
 from typing import Any
 
 import pytest
 import pytest_asyncio
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy.ext.asyncio import AsyncSession
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import Select, text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from shared.config import settings
+from shared.control_plane.api import create_control_plane_router
 from shared.control_plane.api_routes.operating_metrics import (
     OperatingMetricsReader,
     create_operating_metrics_router,
 )
 from shared.control_plane.execution_models import ExecutionLeaseTable, ExecutionReservationTable
-from shared.control_plane.models import AgentRunStatus
-from shared.control_plane.operating_metrics_store import SqlAlchemyOperatingMetricsStore
+from shared.control_plane.models import AgentRunStatus, WorkItemStatus
+from shared.control_plane.operating_metrics_store import (
+    SqlAlchemyOperatingMetricsStore,
+    render_prometheus_metrics,
+)
 from shared.control_plane.operator_auth import OperatorPrincipal, require_operator
 from shared.control_plane.outcome_models import OutcomeAcceptanceTable
 from shared.control_plane.outcome_store import SqlAlchemyOutcomeStore
+from shared.control_plane.runtime_plugin_store import SqlAlchemyControlPlaneRuntimePluginStore
+from shared.control_plane.runtime_plugin_use_cases import start_event_run
+from shared.control_plane.store_factory import ControlPlaneStores
 from shared.control_plane.tables import (
     AgentRunTable,
     ApprovalRequestTable,
@@ -29,7 +43,10 @@ from shared.control_plane.tables import (
     ControlPlaneEventOutboxTable,
     GoalTable,
     WorkItemTable,
+    control_plane_metadata,
 )
+from shared.control_plane.work_item_operation_use_cases import close_work_item
+from shared.schemas.event import Event
 from tests.control_plane.test_execution_governance import _postgres_schema_factory
 from tests.control_plane.test_outcome_acceptance import _seed_reviewable, _versioned_output
 
@@ -233,10 +250,14 @@ async def test_outcome_rate_counts_current_reviews_on_the_latest_run(
     latest = work_row.metadata_json
     work_row.metadata_json = {**latest, "last_outcome_review_id": "unrelated"}
     await cost_session.flush()
-    assert (await store.get_metrics(COMPANY))["work_items"]["accepted"] == 0
+    conflicting = await store.get_metrics(COMPANY)
+    assert conflicting["work_items"]["accepted"] == 0
+    assert conflicting["costs"]["accepted_outcome_count"] == 0
     work_row.metadata_json = {key: value for key, value in latest.items() if key != "last_outcome_review_id"}
     await cost_session.flush()
-    assert (await store.get_metrics(COMPANY))["work_items"] == accepted
+    fallback = await store.get_metrics(COMPANY)
+    assert fallback["work_items"] == accepted
+    assert fallback["costs"]["accepted_outcome_count"] == 1
     work_row.metadata_json = latest
     work_row.status = "failed"
     await cost_session.flush()
@@ -640,16 +661,17 @@ async def test_distinct_usage_rows_with_same_trace_are_both_counted(
 ) -> None:
     now = datetime(2025, 1, 1, 12, tzinfo=UTC)
     await _add_company(cost_session, COMPANY)
-    cost_session.add_all(
-        [
-            _run(COMPANY, "run-a", now - timedelta(minutes=1), cost=0),
-            WorkItemTable(
-                work_item_id="work-a",
-                company_id=COMPANY,
-                title="Accepted",
-                metadata_json={"acceptance_id": "accept-a"},
-            ),
-        ]
+    cost_session.add(
+        WorkItemTable(
+            work_item_id="work-a",
+            company_id=COMPANY,
+            title="Accepted",
+            metadata_json={"acceptance_id": "accept-a"},
+        )
+    )
+    await cost_session.flush()
+    cost_session.add(
+        _run(COMPANY, "run-a", now - timedelta(minutes=1), cost=0, work_item_id="work-a")
     )
     await cost_session.flush()
     cost_session.add_all(
@@ -834,6 +856,175 @@ async def test_postgres_metrics_keep_related_values_consistent_during_commits(
         assert second["approvals"] == {"pending": 1, "oldest_pending_age_seconds": 30}
 
 
+@pytest_asyncio.fixture(params=["postgres", "sqlite"])
+async def metrics_snapshot_sessions(
+    request: pytest.FixtureRequest, tmp_path: Path,
+) -> AsyncGenerator[async_sessionmaker[AsyncSession], None]:
+    if request.param == "postgres":
+        async with _postgres_schema_factory(
+            "metrics_route_snapshot", isolation_level="READ COMMITTED",
+        ) as factory:
+            yield factory
+        return
+
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/metrics.db")
+    try:
+        async with engine.begin() as connection:
+            assert (await connection.execute(text("PRAGMA journal_mode=WAL"))).scalar_one() == "wal"
+            await connection.run_sync(control_plane_metadata.create_all)
+        yield async_sessionmaker(engine)
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("response_format", ["json", "prometheus"])
+async def test_metrics_endpoint_reads_one_committed_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+    metrics_snapshot_sessions: async_sessionmaker[AsyncSession],
+    response_format: str,
+) -> None:
+    monkeypatch.setattr(settings, "app_env", "test")
+    monkeypatch.setattr(settings, "control_plane_operators_json", "")
+    sessions = metrics_snapshot_sessions
+    started_at = datetime.now(UTC) - timedelta(minutes=1)
+    async with sessions() as writer:
+        await _add_company(writer, COMPANY)
+        writer.add(_run(COMPANY, "run-original", started_at, cost=0))
+        await writer.commit()
+
+    committed = False
+
+    @asynccontextmanager
+    async def session_provider() -> AsyncGenerator[AsyncSession, None]:
+        async with sessions() as reader:
+            execute = reader.execute
+
+            async def execute_then_commit(statement, *args, **kwargs):
+                nonlocal committed
+                result = await execute(statement, *args, **kwargs)
+                if (
+                    not committed
+                    and isinstance(statement, Select)
+                    and statement.get_final_froms() == [AgentRunTable.__table__]
+                ):
+                    async with asyncio.timeout(10), sessions() as writer:
+                        writer.add_all([
+                            _run(
+                                COMPANY, "run-later", started_at, cost=0,
+                                status="failed", error_category="process_failed",
+                            ),
+                            _pending_approval(started_at),
+                        ])
+                        await writer.commit()
+                    committed = True
+                return result
+
+            reader.execute = execute_then_commit
+            yield reader
+
+    app = FastAPI()
+    app.include_router(create_control_plane_router(session_provider=session_provider))
+    endpoint = "/api/v1/control-plane/operating-metrics"
+    if response_format == "prometheus":
+        endpoint += "/prometheus"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        original = await client.get(endpoint, params={"company_id": COMPANY})
+        assert committed
+        latest = await client.get(endpoint, params={"company_id": COMPANY})
+
+    for response, failed_runs in ((original, 0), (latest, 1)):
+        assert response.status_code == 200
+        success_rate = 1 / (1 + failed_runs)
+        if response_format == "prometheus":
+            samples = dict(line.split() for line in response.text.splitlines() if not line.startswith("#"))
+            assert float(samples["control_plane_run_success_rate"]) == success_rate
+            assert float(samples["control_plane_adapter_errors_total"]) == failed_runs
+            approval_age = float(samples["control_plane_pending_approval_oldest_age_seconds"])
+            assert int(isfinite(approval_age)) == failed_runs
+        else:
+            metrics = response.json()
+            assert metrics["runs"]["total"] == 1 + failed_runs
+            assert metrics["runs"]["success_rate"] == success_rate
+            assert metrics["runs"]["adapter_errors"] == failed_runs
+            assert metrics["approvals"]["pending"] == failed_runs
+            assert metrics["costs"]["unmetered_run_count"] == 1 + failed_runs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [
+    WorkItemStatus.FAILED, WorkItemStatus.CANCELLED, pytest.param(None, id="new-event-run"),
+])
+async def test_cost_denominator_excludes_stale_acceptance(
+    metrics_snapshot_sessions: async_sessionmaker[AsyncSession], status: WorkItemStatus | None,
+) -> None:
+    sessions = metrics_snapshot_sessions
+    async with sessions.begin() as writer:
+        work, run, artifact = await _seed_reviewable(
+            writer, company_id=COMPANY,
+            output=_versioned_output("process", cost_usd=2, response={"report": "ready"}),
+        )
+        assert work.goal_id is None
+        await ControlPlaneStores(writer).agent_runs.add_agent_run_usage(run.run_id, cost_usd=2)
+        scope = {"company_id": COMPANY, "work_item_id": work.work_item_id}
+        review = await SqlAlchemyOutcomeStore(writer).review(
+            **scope, artifact_id=artifact.artifact_id, actor_id="reviewer",
+            verdict="accepted", reason="Reviewed the report.",
+        )
+        assert review["work_item"]["status"] == WorkItemStatus.BLOCKED
+        acceptance_id = review["acceptance"]["acceptance_id"]
+
+    async with sessions() as reader:
+        metrics = await SqlAlchemyOperatingMetricsStore(reader).get_metrics(COMPANY)
+        assert metrics["work_items"]["accepted"] == 0
+        assert metrics["costs"]["accepted_outcome_count"] == 1
+        assert metrics["costs"]["full_cost_usd_per_accepted_outcome"] == 2
+        assert metrics["costs"]["estimated_ceiling_usd_per_accepted_outcome"] == 0
+
+    async with sessions.begin() as writer:
+        if status is None:
+            await start_event_run(
+                SqlAlchemyControlPlaneRuntimePluginStore(writer),
+                agent_id=run.agent_id,
+                event=Event.create(event_type="work.execute", source_agent="test", payload=scope),
+                default_company_id=COMPANY,
+                default_company_name="Outcome Co",
+            )
+        else:
+            await close_work_item(
+                ControlPlaneStores(writer).work_items, **scope, status=status,
+                actor_id="reviewer", reason="Closed after review.",
+                expected_acceptance_id=acceptance_id,
+            )
+
+    async with sessions() as reader:
+        receipt = await reader.get(OutcomeAcceptanceTable, acceptance_id)
+        assert receipt is not None
+        assert (receipt.verdict, receipt.run_id, receipt.artifact_id) == (
+            "accepted", run.run_id, artifact.artifact_id,
+        )
+        if status is None:
+            persisted = await reader.get(WorkItemTable, work.work_item_id)
+            assert persisted is not None
+            assert persisted.metadata_json["acceptance_id"] == acceptance_id
+        metrics = await SqlAlchemyOperatingMetricsStore(reader).get_metrics(COMPANY)
+
+    if status is None:
+        assert metrics["runs"]["by_status"] == {"running": 1, "succeeded": 1}
+    else:
+        assert metrics["work_items"][status.value] == 1
+    costs = metrics["costs"]
+    assert costs["full_cost_usd_total"] == 2
+    assert (
+        costs["accepted_outcome_count"],
+        costs["full_cost_usd_per_accepted_outcome"],
+        costs["estimated_ceiling_usd_per_accepted_outcome"],
+    ) == (0, None, None)
+    assert "control_plane_full_cost_usd_per_accepted_outcome NaN" in (
+        render_prometheus_metrics(metrics).splitlines()
+    )
+
+
 @pytest.mark.asyncio
 async def test_metrics_include_old_approval_and_unresolved_delivery_ages(
     db_session: AsyncSession,
@@ -946,16 +1137,19 @@ async def test_full_cost_sums_disjoint_run_and_usage_ledger_costs(
 ) -> None:
     now = datetime(2025, 1, 1, 12, tzinfo=UTC)
     await _add_company(cost_session, COMPANY)
+    cost_session.add(
+        WorkItemTable(
+            work_item_id="work-b",
+            company_id=COMPANY,
+            title="Accepted",
+            metadata_json={"acceptance_id": "accept-b"},
+        )
+    )
+    await cost_session.flush()
     cost_session.add_all(
         [
             _run(COMPANY, "run-a", now - timedelta(minutes=2), cost=2),
-            _run(COMPANY, "run-b", now - timedelta(minutes=1), cost=0),
-            WorkItemTable(
-                work_item_id="work-b",
-                company_id=COMPANY,
-                title="Accepted",
-                metadata_json={"acceptance_id": "accept-b"},
-            ),
+            _run(COMPANY, "run-b", now - timedelta(minutes=1), cost=0, work_item_id="work-b"),
         ]
     )
     await cost_session.flush()
@@ -1042,15 +1236,17 @@ async def test_cost_reconciliation_preserves_coverage_and_company_scope(
     await cost_session.flush()
 
     store = SqlAlchemyOperatingMetricsStore(cost_session)
-    costs = (await store.get_metrics(COMPANY, now=now))["costs"]
+    metrics = await store.get_metrics(COMPANY, now=now)
+    costs = metrics["costs"]
     assert costs["full_cost_usd_total"] == 8 + 6 + 8 + 16
     assert costs["run_reported_cost_usd_total"] == 9
     assert costs["deduplicated_budget_usage_usd_total"] == 32
     assert costs["failed_run_reported_cost_usd"] == 8
     assert costs["failed_run_budget_charges_usd"] == 2
-    assert costs["budget_usage_run_coverage"] == 4
+    assert costs["budget_usage_run_coverage"] == 3
     assert costs["run_cost_coverage"] == 2
     assert costs["unmetered_run_count"] == 1
+    assert costs["budget_usage_run_coverage"] + costs["unmetered_run_count"] <= metrics["runs"]["total"]
 
     foreign_costs = (await store.get_metrics(OTHER_COMPANY, now=now))["costs"]
     assert foreign_costs["full_cost_usd_total"] == 64

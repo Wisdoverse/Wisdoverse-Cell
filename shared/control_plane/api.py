@@ -120,8 +120,9 @@ def create_control_plane_router(
     async def get_evaluation_store(uow: ControlPlaneUnitOfWork = Depends(get_uow)):
         yield uow.stores.evolution_evaluations
 
-    async def get_operating_metrics_store(stores: ControlPlaneStores = Depends(get_stores)):
-        yield stores.operating_metrics
+    async def get_operating_metrics_store(uow: ControlPlaneUnitOfWork = Depends(get_uow)):
+        await uow.begin_read_snapshot()
+        yield uow.stores.operating_metrics
 
     router.include_router(create_company_template_router(get_uow=get_uow))
     router.include_router(create_audit_export_router(get_stores=get_stores))
