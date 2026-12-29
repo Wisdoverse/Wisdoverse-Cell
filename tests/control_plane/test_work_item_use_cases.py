@@ -15,7 +15,11 @@ from shared.config import settings
 from shared.control_plane.api import create_control_plane_router
 from shared.control_plane.audit_event_store import SqlAlchemyControlPlaneAuditEventStore
 from shared.control_plane.domain.execution_policy import ExecutionDenied
-from shared.control_plane.domain.work_item import InvalidWorkItemTransitionError
+from shared.control_plane.domain.work_item import (
+    InvalidWorkItemTransitionError,
+    WorkItemStatusChanged,
+)
+from shared.control_plane.domain.work_item import WorkItem as WorkItemAggregate
 from shared.control_plane.execution_models import ExecutionLeaseTable
 from shared.control_plane.models import WorkItem, WorkItemStatus
 from shared.control_plane.tables import (
@@ -137,28 +141,81 @@ async def _create_work(session, work):
 
 
 @pytest.mark.asyncio
-async def test_work_item_status_use_case_routes_through_aggregate(
+@pytest.mark.parametrize(
+    ("initial_status", "target_status"),
+    [
+        (WorkItemStatus.QUEUED, WorkItemStatus.RUNNING),
+        (WorkItemStatus.RUNNING, WorkItemStatus.BLOCKED),
+        (WorkItemStatus.BLOCKED, WorkItemStatus.AWAITING_APPROVAL),
+        (WorkItemStatus.RUNNING, WorkItemStatus.RUNNING),
+    ],
+)
+async def test_work_item_status_use_case_drains_events_before_audit(
     db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    initial_status: WorkItemStatus,
+    target_status: WorkItemStatus,
 ) -> None:
     store = SqlAlchemyControlPlaneWorkItemStore(db_session)
     original = WorkItem(
-        company_id="cmp_command", title="Execute delivery task", status=WorkItemStatus.QUEUED
+        company_id="cmp_command", title="Execute delivery task", status=initial_status
     )
     before = await _create_work(db_session, original)
     original = WorkItem.model_validate(dict(before[0]))
-    expected = original.model_copy(update={"status": "running", "owner_agent_id": "dev-agent"})
+    expected_events = []
+    if initial_status != target_status:
+        expected_events.append(
+            WorkItemStatusChanged(
+                work_item_id=original.work_item_id,
+                company_id=original.company_id,
+                from_status=initial_status,
+                to_status=target_status,
+            )
+        )
+
+    handoff = None
+    drains = []
+    change_status = store.change_work_item_status
+    pull_events = WorkItemAggregate.pull_events
+    append_audit = store.append_audit_event
+
+    async def record_handoff(*args, **kwargs):
+        nonlocal handoff
+        result = await change_status(*args, **kwargs)
+        assert result is not None
+        _, handoff = result
+        assert isinstance(handoff, WorkItemAggregate)
+        return result
+
+    def record_drain(aggregate):
+        assert aggregate is handoff
+        events = pull_events(aggregate)
+        drains.append(events)
+        return events
+
+    async def check_drain_before_audit(event):
+        assert drains == [expected_events]
+        return await append_audit(event)
+
+    monkeypatch.setattr(store, "change_work_item_status", record_handoff)
+    monkeypatch.setattr(WorkItemAggregate, "pull_events", record_drain)
+    monkeypatch.setattr(store, "append_audit_event", check_drain_before_audit)
 
     updated = await update_work_item_status_with_audit(
         store,
         company_id=original.company_id,
         work_item_id=original.work_item_id,
-        status=WorkItemStatus.RUNNING,
+        status=target_status,
         owner_agent_id="dev-agent",
         owner_user_id=None,
         actor_id="operator",
     )
     await db_session.commit()
 
+    expected = original.model_copy(update={"status": target_status, "owner_agent_id": "dev-agent"})
+    assert drains == [expected_events]
+    assert handoff is not None
+    assert pull_events(handoff) == []
     snapshot = await _snapshot(db_session, original)
     _assert_work_record(updated.model_dump(), expected)
     assert dict(snapshot[0]) == updated.model_dump() | {
@@ -401,7 +458,9 @@ async def _exercise_command(factory, monkeypatch, writer_commits, operation, bod
                             await session.execute(text("SELECT 1 / 0"))
 
                         inject.setattr(
-                            SqlAlchemyControlPlaneAuditEventStore, "append_audit_event", append_then_fail
+                            SqlAlchemyControlPlaneAuditEventStore,
+                            "append_audit_event",
+                            append_then_fail,
                         )
                     elif fail_at == "commit":
                         commit = session.commit
