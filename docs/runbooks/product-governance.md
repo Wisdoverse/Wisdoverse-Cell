@@ -51,6 +51,10 @@ An executor configuration change can require a replacement review for the same k
 Check the latest request before resubmitting.
 The workbench excludes approvals already used by an execution.
 
+If a run or retry returns `work_item_owner_changed`, reload the work item and check its reassignment history.
+The denied request did not start an executor or use the approval.
+Confirm the current agent and user before requesting another run. Review any new approval separately.
+
 Before blocking work, check the selected item. Enter a reason for that item.
 Refreshing the same item preserves the draft. Changing the company or work item clears it.
 

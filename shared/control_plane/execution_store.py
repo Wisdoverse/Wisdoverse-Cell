@@ -466,6 +466,12 @@ class SqlAlchemyExecutionGovernanceStore:
                 )
                 await self.checkpoint()
                 raise ExecutionDenied("execution_approval_required", 403)
+        if (
+            work_owner is not None
+            and work is not None
+            and work_owner != (work.owner_agent_id, work.owner_user_id)
+        ):
+            raise ExecutionDenied("work_item_owner_changed")
         lease = ExecutionLeaseTable(
             execution_id=execution_id,
             company_id=agent.company_id,
