@@ -1908,13 +1908,15 @@
           }
         ],
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
+          "307": {
+            "description": "Temporary Redirect",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
               }
-            },
-            "description": "Successful Response"
+            }
           },
           "422": {
             "content": {
@@ -1945,13 +1947,15 @@
           }
         ],
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
+          "307": {
+            "description": "Temporary Redirect",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
               }
-            },
-            "description": "Successful Response"
+            }
           },
           "422": {
             "content": {
@@ -1982,13 +1986,15 @@
           }
         ],
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
+          "307": {
+            "description": "Temporary Redirect",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
               }
-            },
-            "description": "Successful Response"
+            }
           },
           "422": {
             "content": {
@@ -2019,13 +2025,15 @@
           }
         ],
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
+          "307": {
+            "description": "Temporary Redirect",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
               }
-            },
-            "description": "Successful Response"
+            }
           },
           "422": {
             "content": {
@@ -2056,13 +2064,15 @@
           }
         ],
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
+          "307": {
+            "description": "Temporary Redirect",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
               }
-            },
-            "description": "Successful Response"
+            }
           },
           "422": {
             "content": {
@@ -2095,13 +2105,15 @@
           }
         ],
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
+          "307": {
+            "description": "Temporary Redirect",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
               }
-            },
-            "description": "Successful Response"
+            }
           },
           "422": {
             "content": {
@@ -2132,13 +2144,15 @@
           }
         ],
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
+          "307": {
+            "description": "Temporary Redirect",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
               }
-            },
-            "description": "Successful Response"
+            }
           },
           "422": {
             "content": {
@@ -2169,13 +2183,15 @@
           }
         ],
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
+          "307": {
+            "description": "Temporary Redirect",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
               }
-            },
-            "description": "Successful Response"
+            }
           },
           "422": {
             "content": {
@@ -2206,13 +2222,15 @@
           }
         ],
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
+          "307": {
+            "description": "Temporary Redirect",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
               }
-            },
-            "description": "Successful Response"
+            }
           },
           "422": {
             "content": {
@@ -2243,13 +2261,15 @@
           }
         ],
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
+          "307": {
+            "description": "Temporary Redirect",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
               }
-            },
-            "description": "Successful Response"
+            }
           },
           "422": {
             "content": {
@@ -5142,13 +5162,15 @@
           }
         ],
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
+          "307": {
+            "description": "Temporary Redirect",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
               }
-            },
-            "description": "Successful Response"
+            }
           },
           "422": {
             "content": {
@@ -5178,13 +5200,15 @@
           }
         ],
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
+          "307": {
+            "description": "Temporary Redirect",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
               }
-            },
-            "description": "Successful Response"
+            }
           },
           "422": {
             "content": {
@@ -5214,13 +5238,15 @@
           }
         ],
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
+          "307": {
+            "description": "Temporary Redirect",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
               }
-            },
-            "description": "Successful Response"
+            }
           },
           "422": {
             "content": {
@@ -5250,13 +5276,15 @@
           }
         ],
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
+          "307": {
+            "description": "Temporary Redirect",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
               }
-            },
-            "description": "Successful Response"
+            }
           },
           "422": {
             "content": {
@@ -5286,13 +5314,15 @@
           }
         ],
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
+          "307": {
+            "description": "Temporary Redirect",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
               }
-            },
-            "description": "Successful Response"
+            }
           },
           "422": {
             "content": {
