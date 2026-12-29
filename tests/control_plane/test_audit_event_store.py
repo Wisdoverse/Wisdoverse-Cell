@@ -179,15 +179,15 @@ async def test_postgres_audit_and_receipt_retry_after_insert_failure(table_name:
         assert caller.in_transaction()
         await caller.rollback()
 
+        receipts = select(ControlPlaneEventOutboxTable.__table__)
         async with factory() as reader:
             audits = SqlAlchemyControlPlaneAuditEventStore(reader)
             assert await audits.list_audit_events(company_id=company.company_id) == []
-            assert await SqlAlchemyControlPlaneEventOutboxStore(reader).list_pending() == []
+            assert (await reader.execute(receipts)).first() is None
 
         first = await store.append_audit_event(audit)
         await caller.commit()
         assert first == AuditEvent.model_validate(audit.model_dump())
-        receipts = select(ControlPlaneEventOutboxTable.__table__)
         async with factory() as reader:
             before_replay = (await reader.execute(receipts)).mappings().one()
 
