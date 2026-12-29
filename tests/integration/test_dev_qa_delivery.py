@@ -385,11 +385,13 @@ async def test_postgres_qa_result_survives_lost_acknowledgement(
 
     assert interrupted
     status, (row,) = await _read_state(database)
-    assert status == TERMINAL_RESULTS[gate][0]
+    expected_status, _, notification = TERMINAL_RESULTS[gate]
+    assert status == expected_status
     assert row.status == ("published" if published else "pending")
     assert row.attempts == int(published)
     assert row.last_error is None
     assert publisher.publish.await_count == int(not task_only)
+    assert getattr(notifier, notification).await_count == int(not task_only)
     replay = await _replay_terminal_qa_result(database, notifier, gate, event, row)
     if interruption == "receipt_missing":
         immediate = publisher.publish.await_args.args[0]
