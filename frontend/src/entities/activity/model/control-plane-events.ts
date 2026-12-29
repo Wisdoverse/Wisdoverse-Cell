@@ -1,5 +1,5 @@
 import type { ActivityEvent } from "@/lib/api/types";
-import type { ControlPlaneAgentRun } from "@/entities/control-plane";
+import type { ControlPlaneAgentRun } from "@/entities/control-plane/@x/activity";
 
 function eventTimestamp(run: ControlPlaneAgentRun): string {
   return run.completed_at ?? run.started_at;

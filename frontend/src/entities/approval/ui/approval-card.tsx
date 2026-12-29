@@ -3,7 +3,7 @@
 import type { ReactNode } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import type { ApprovalRequest } from "@/lib/api/types";
-import { AgentDisplayAvatar, AGENT_REGISTRY, DomainBadge } from "@/entities/agent";
+import { AgentDisplayAvatar, AGENT_REGISTRY, DomainBadge } from "@/entities/agent/@x/approval";
 import { Badge } from "@/shared/ui/badge";
 import { Button } from "@/shared/ui/button";
 import {

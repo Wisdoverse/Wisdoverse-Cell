@@ -22,7 +22,7 @@ import {
   type AgentMeta,
   type ControlPlaneAgentDefinition,
 } from "@/entities/agent";
-import { AgentExecutionPolicyFields } from "@/features/agent-execution-policy";
+import { AgentExecutionPolicyFields } from "./agent-execution-policy-fields";
 import { ApiClientError } from "@/lib/api/client";
 import { Button } from "@/shared/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/shared/ui/collapsible";

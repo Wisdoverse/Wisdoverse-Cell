@@ -109,8 +109,10 @@ src/app -> src/widgets -> src/features -> src/entities -> src/shared and src/lib
 `entities` must not import from `features` or `widgets`. `features` should not
 own long-lived domain state. `widgets` may compose slices, but should avoid
 duplicating API clients or registry data already owned by entities.
-Cross-slice imports must use the target slice public API, such as
-`@/entities/agent`, not a deep path under `ui/`, `model/`, or `api/`.
+Use the public API when importing from a lower layer, for example `@/entities/agent`.
+Features and widgets cannot import sibling slices. Entities can expose a narrow entry point for another entity.
+For example, the activity entity imports agent display components through `@/entities/agent/@x/activity`.
+Keep each entry point specific to its consumer.
 The [FSD checker](scripts/check-fsd-boundaries.mjs) checks literal module paths in declarations, re-exports, dynamic imports and import types.
 For dynamic imports, it also checks literals inside parentheses, type assertions, `satisfies` expressions and non-null assertions.
 It skips test files, direct `require()` calls and computed paths. The [boundary tests](src/test/fsd-boundaries.test.ts) exercise allowed and forbidden imports.

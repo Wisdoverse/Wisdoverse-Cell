@@ -94,10 +94,6 @@ function resolveInternalImport(specifier, sourceFile) {
   return null;
 }
 
-function importIsSlicePublic(specifier, target) {
-  return specifier === `@/${target.layer}/${target.slice}`;
-}
-
 function report(filePath, message) {
   violations.push(`${rel(filePath)}: ${message}`);
 }
@@ -123,12 +119,18 @@ function checkImport(sourceFile, source, specifier) {
 
   if (!slicedLayers.has(target.layer) || !target.slice) return;
 
-  const sameSlice = source.layer === target.layer && source.slice === target.slice;
-  if (!sameSlice && !importIsSlicePublic(specifier, target)) {
-    report(
-      sourceFile,
-      `cross-slice import must use public API @/${target.layer}/${target.slice} (${specifier})`,
-    );
+  const sameLayer = source.layer === target.layer;
+  if (sameLayer && source.slice === target.slice) return;
+  if (sameLayer && target.layer !== "entities") {
+    report(sourceFile, `cannot import a sibling slice (${specifier})`);
+    return;
+  }
+
+  const entry = sameLayer
+    ? `@/entities/${target.slice}/@x/${source.slice}`
+    : `@/${target.layer}/${target.slice}`;
+  if (specifier !== entry) {
+    report(sourceFile, `cross-slice import must use public API ${entry} (${specifier})`);
   }
 }
 

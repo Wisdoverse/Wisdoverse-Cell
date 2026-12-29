@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import type { ControlPlaneWorkItemRunResult } from "@/entities/control-plane";
+import type { ControlPlaneWorkItemRunResult } from "@/entities/control-plane/@x/requirement";
 import { apiClient } from "@/lib/api/client";
 
 const scopeId = z.string().regex(/^[a-zA-Z0-9_-]{1,48}$/);

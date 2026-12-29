@@ -34,6 +34,12 @@ it("accepts valid layer imports and reports only forbidden slice boundaries (#21
     "shared/computed.ts": 'const widget = "home"; const load = () => import(`@/widgets/${widget}`);',
     "shared/wrapped-computed.ts": 'const widget = "home"; const load = () => import((`@/widgets/${widget}` as const) satisfies string);',
     "widgets/home/lazy.ts": 'const load = () => import("@/features/search");',
+    "entities/order/agent.ts": 'import "@/entities/agent/@x/order";',
+    "entities/order/wrong.ts": 'import "@/entities/agent/@x/activity";',
+    "entities/order/deep.ts": 'import "@/entities/agent/@x/order/private";',
+    "entities/order/relative.ts": 'import "../agent/@x/order";',
+    "widgets/home/agent.ts": 'import "@/entities/agent/@x/home";',
+    "features/search/cross.ts": 'import "@/features/results/@x/search";',
   };
   const forbidden = [
     "src/widgets/home/ui/item.tsx",
@@ -46,7 +52,17 @@ it("accepts valid layer imports and reports only forbidden slice boundaries (#21
     "src/entities/item/non-null.ts",
     "src/shared/types.ts",
     "src/shared/import-assignment.ts",
+    "src/entities/order/wrong.ts",
+    "src/entities/order/deep.ts",
+    "src/entities/order/relative.ts",
+    "src/widgets/home/agent.ts",
+    "src/features/search/cross.ts",
   ];
+  for (const layer of ["entities", "features", "widgets"]) {
+    const file = `${layer}/sample/sibling.ts`;
+    files[file] = `export * from "@/${layer}/other";`;
+    forbidden.push(`src/${file}`);
+  }
   for (const [source, targets] of Object.entries(allowed)) {
     for (const target of Object.keys(allowed)) {
       const file = `${source}/sample/to-${target}.ts`;
