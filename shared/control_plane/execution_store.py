@@ -381,6 +381,8 @@ class SqlAlchemyExecutionGovernanceStore:
                 for dependency_id in dependency_ids
             ):
                 raise ExecutionDenied("work_item_dependency_not_accepted", 403)
+        if work and work.goal_id is not None and goal_id is not None and goal_id != work.goal_id:
+            raise ExecutionDenied("link_mismatch", 400)
         # Approval binds the reviewed configuration and concrete input, not a label.
         requires_approval = (
             bool(work and work.approval_required)

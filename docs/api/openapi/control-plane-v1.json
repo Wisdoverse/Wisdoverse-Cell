@@ -3443,6 +3443,9 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "description": "A goal conflict with the work item returns `link_mismatch`."
+          },
           "422": {
             "content": {
               "application/json": {

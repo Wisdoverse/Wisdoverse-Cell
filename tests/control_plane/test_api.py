@@ -60,6 +60,7 @@ from shared.control_plane.store_factory import ControlPlaneStores
 from shared.control_plane.tables import (
     AgentRunTable,
     ApprovalRequestTable,
+    ArtifactTable,
     BudgetUsageTable,
     WorkItemTable,
 )
@@ -2789,16 +2790,18 @@ async def test_approval_blocked_tracks_reviewed_user_owner(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("redacted", [False, True])
+@pytest.mark.parametrize("goal_link", ["null", "omitted", "matched"])
 async def test_approval_blocked_excludes_unlinked_manual_review(
-    approval_review_client: AsyncClient, redacted: bool,
+    approval_review_client: AsyncClient, goal_link: str,
 ):
     client = approval_review_client
+    redacted = goal_link == "matched"
     user = "password=synthetic-fixture" if redacted else "current-user"
     work = await _work_for_approval(client, None, user)
-    denied = await client.post(f"agents/{_HEARTBEAT_REVIEW_AGENT}/wake", json={
-        "work_item_id": work["work_item_id"], "goal_id": work["goal_id"] if redacted else None,
-    })
+    request = {"work_item_id": work["work_item_id"]}
+    if goal_link != "omitted":
+        request["goal_id"] = work["goal_id"] if redacted else None
+    denied = await client.post(f"agents/{_HEARTBEAT_REVIEW_AGENT}/wake", json=request)
     assert denied.status_code == 403
     assert denied.json()["detail"] == "execution_approval_required"
     listed = await client.get("approvals", params={"status": "pending"})
@@ -2808,11 +2811,60 @@ async def test_approval_blocked_excludes_unlinked_manual_review(
     if redacted:
         assert user not in listed.text
         assert owner["owner_user_id"] == "[REDACTED]"
+        assert review["goal_id"] == work["goal_id"]
     else:
         assert owner["owner_user_id"] == user
         assert review["goal_id"] is None and work["goal_id"] is not None
     metrics = await client.get("operating-metrics")
     assert metrics.json()["work_items"]["approval_blocked"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("approval_required", [True, False], ids=["approval-required", "direct"])
+async def test_manual_wake_rejects_conflicting_work_item_goal(
+    approval_review_client: AsyncClient, db_session: AsyncSession, approval_required: bool,
+) -> None:
+    client = approval_review_client
+    agent_id = "goal-reviewer"
+    (await client.post("agents", json={
+        "agent_id": agent_id, "display_name": "Goal reviewer", "adapter_type": "builtin",
+    })).raise_for_status()
+    goal = (await client.post("goals", json={"title": "Work goal"})).raise_for_status().json()
+    other_goal = (await client.post("goals", json={"title": "Other goal"})).raise_for_status().json()
+    stores = ControlPlaneStores(db_session)
+    await stores.budgets.create_budget_policy(BudgetPolicy(
+        company_id=_REVIEW_COMPANY, scope=BudgetScope.GOAL, scope_id=other_goal["goal_id"],
+        period=BudgetPeriod.TOTAL, limit_usd=1,
+    ))
+    work = (await client.post("work-items", json={
+        "title": "Goal review", "goal_id": goal["goal_id"], "status": "ready",
+        "owner_agent_id": agent_id, "approval_required": approval_required,
+    })).raise_for_status().json()
+    work_item_id = work["work_item_id"]
+    work_path = f"work-items/{work_item_id}"
+    before_work = (await client.get(work_path)).raise_for_status().json()
+    before_audits = (await client.get("audit-events")).raise_for_status().json()["audit_events"]
+
+    denied = await client.post(f"agents/{agent_id}/wake", json={
+        "work_item_id": work_item_id, "goal_id": other_goal["goal_id"],
+    })
+
+    assert denied.status_code == 400
+    assert denied.json()["detail"] == "link_mismatch"
+    assert denied.headers[ERROR_CODE_HEADER] == "control_plane.link_mismatch"
+    assert (await client.get(work_path)).raise_for_status().json() == before_work
+    for column in (
+        ApprovalRequestTable.approval_id, AgentRunTable.run_id, ExecutionLeaseTable.execution_id,
+        BudgetUsageTable.usage_id, ExecutionReservationTable.execution_id, ArtifactTable.artifact_id,
+    ):
+        assert await db_session.scalar(select(column)) is None
+    audit, *remaining = (await client.get("audit-events")).raise_for_status().json()["audit_events"]
+    assert remaining == before_audits
+    assert audit["action"] == "execution.denied"
+    assert audit["actor_id"] == _REVIEW_ACTOR
+    assert audit["target_type"] == "execution"
+    assert audit["target_id"] == f"work:{work_item_id}"
+    assert audit["detail"] == {"reason": "link_mismatch", "external_dispatch": False}
 
 
 @pytest.mark.asyncio
