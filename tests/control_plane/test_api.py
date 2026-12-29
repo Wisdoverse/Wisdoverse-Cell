@@ -13,7 +13,7 @@ import pytest
 import pytest_asyncio
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -36,6 +36,7 @@ from shared.control_plane.evolution_proposal_use_cases import (
     apply_approval_resolution_event_to_linked_proposal,
     record_evolution_proposal_with_audit,
 )
+from shared.control_plane.execution_models import ExecutionLeaseTable, ExecutionReservationTable
 from shared.control_plane.execution_store import SqlAlchemyExecutionGovernanceStore
 from shared.control_plane.models import (
     AgentRole,
@@ -55,7 +56,12 @@ from shared.control_plane.models import (
     WorkItem,
 )
 from shared.control_plane.store_factory import ControlPlaneStores
-from shared.control_plane.tables import AgentRunTable, ApprovalRequestTable, WorkItemTable
+from shared.control_plane.tables import (
+    AgentRunTable,
+    ApprovalRequestTable,
+    BudgetUsageTable,
+    WorkItemTable,
+)
 from shared.middleware import internal_auth as _internal_auth_mod
 from shared.schemas.event import EventTypes, event_from_outbox_row
 
@@ -2751,6 +2757,115 @@ async def _approval_audits(client: AsyncClient, approval_id: str) -> list[dict]:
     return response.json()["audit_events"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("endpoint", "owner_agent_id", "owner_user_id", "change"),
+    [
+        ("run", None, "original-user", {"owner_agent_id": "other-owner"}),
+        ("retry", "other-owner", None, {"owner_user_id": "next-user"}),
+    ],
+)
+async def test_work_execution_review_rejects_stale_owner(
+    approval_review_client: AsyncClient, db_session: AsyncSession,
+    endpoint: str, owner_agent_id: str | None, owner_user_id: str | None, change: dict,
+) -> None:
+    client = approval_review_client
+    work = await _work_for_approval(client, owner_agent_id, owner_user_id)
+    work_path = f"work-items/{work['work_item_id']}"
+    request = {
+        "agent_id": _HEARTBEAT_REVIEW_AGENT,
+        "input": {f"k{i:03d}": i for i in range(MAX_DETAIL_ITEMS)},
+    }
+    attempt = await client.post(f"{work_path}/{endpoint}", json=request)
+    assert attempt.status_code == 403
+    pending = {"status": "pending"}
+    review, = (await client.get("approvals", params=pending)).json()["approvals"]
+    approval_path = f"approvals/{review['approval_id']}"
+    reassigned = await client.post(f"{work_path}/reassign", json=change)
+    assert reassigned.status_code == 200
+    before_decision = await client.get(work_path)
+    assert before_decision.status_code == 200
+
+    decision = await client.post(f"{approval_path}/approve", json={})
+    assert decision.status_code == 409, decision.text
+    assert decision.json()["detail"] == "work_item_owner_changed"
+    assert decision.headers[ERROR_CODE_HEADER] == "control_plane.work_item_owner_changed"
+    assert review["metadata"]["execution_namespace"] == "work_item_run"
+    assert "work_item" not in review["metadata"]["reviewed_parameters"]
+    assert (await client.get("approvals", params=pending)).json()["approvals"] == [review]
+    assert (await client.get(work_path)).json() == before_decision.json()
+    assert await db_session.scalar(select(AgentRunTable.run_id)) is None
+    assert await db_session.scalar(select(ExecutionLeaseTable.execution_id)) is None
+    assert await db_session.scalar(select(ExecutionReservationTable.execution_id)) is None
+    assert await db_session.scalar(select(BudgetUsageTable.usage_id)) is None
+    audit, = await _approval_audits(client, review["approval_id"])
+    assert audit["action"] == "approval.review_denied"
+    assert audit["actor_id"] == _REVIEW_ACTOR
+    assert audit["detail"] == {"reason": "work_item_owner_changed"}
+
+    fresh_attempt = await client.post(f"{work_path}/{endpoint}", json=request)
+    assert fresh_attempt.status_code == 403
+    reviews = (await client.get("approvals", params=pending)).json()["approvals"]
+    assert review in reviews
+    fresh, = [item for item in reviews if item["approval_id"] != review["approval_id"]]
+    assert fresh["metadata"]["execution_work_owner"] == {
+        field: reassigned.json()[field] for field in ("owner_agent_id", "owner_user_id")
+    }
+    accepted = await client.post(f"approvals/{fresh['approval_id']}/approve", json={})
+    assert accepted.status_code == 200
+    assert accepted.json()["status"] == "approved"
+    rejected = await client.post(f"{approval_path}/reject", json={})
+    assert rejected.status_code == 200
+    assert rejected.json()["status"] == "rejected"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["legacy", "partial", "redacted", "manual-linked", "manual-unscoped"])
+async def test_owner_handoff_preserves_other_execution_review_decisions(
+    approval_review_client: AsyncClient, db_session: AsyncSession, source: str,
+) -> None:
+    client = approval_review_client
+    owner_user_id = "original password=synthetic-fixture" if source == "redacted" else "original-user"
+    work = await _work_for_approval(client, "other-owner", owner_user_id)
+    work_path = f"work-items/{work['work_item_id']}"
+    if source.startswith("manual"):
+        linked = source == "manual-linked"
+        executor = _HEARTBEAT_REVIEW_AGENT
+        if not linked:
+            executor = "unscoped-reviewer"
+            created = await client.post("agents", json={**_HEARTBEAT_REVIEW_ROLE, "agent_id": executor})
+            assert created.status_code == 201
+        attempted = await client.post(f"agents/{executor}/wake", json={
+            "work_item_id": work["work_item_id"] if linked else None,
+            "goal_id": work["goal_id"] if linked else None,
+            "trigger": "work_item_run",
+            "input": {"work_item": {"owner_agent_id": "other-owner", "owner_user_id": owner_user_id}},
+        })
+    else:
+        attempted = await client.post(f"{work_path}/run", json={"agent_id": _HEARTBEAT_REVIEW_AGENT})
+    assert attempted.status_code == 403
+    assert attempted.json()["detail"] == "execution_approval_required"
+    review, = (await client.get("approvals", params={"status": "pending"})).json()["approvals"]
+    if source.startswith("manual"):
+        assert review["metadata"].get("execution_namespace") != "work_item_run"
+    if source == "redacted":
+        assert owner_user_id not in json.dumps(review["metadata"])
+    if source in {"legacy", "partial"}:
+        row = await db_session.get(ApprovalRequestTable, review["approval_id"])
+        metadata = dict(row.metadata_json)
+        if source == "legacy":
+            metadata.pop("execution_namespace", None)
+        else:
+            metadata["execution_work_owner"] = {"owner_agent_id": "other-owner"}
+        row.metadata_json = metadata
+        await db_session.commit()
+    changed = await client.post(f"{work_path}/reassign", json={"owner_user_id": "next-user"})
+    assert changed.status_code == 200
+    accepted = await client.post(f"approvals/{review['approval_id']}/approve", json={})
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["status"] == "approved"
+
+
 async def _set_heartbeat_review_metadata(
     db_session: AsyncSession, approval_id: str, **overrides: object,
 ) -> None:
@@ -3010,6 +3125,7 @@ def test_approval_openapi_documents_review_conflict_details() -> None:
     description = operation["responses"]["409"]["description"]
     assert "heartbeat_review_mismatch" in description
     assert "native_wbs_review_mismatch" in description
+    assert "work_item_owner_changed" in description
 
 
 @pytest.mark.asyncio

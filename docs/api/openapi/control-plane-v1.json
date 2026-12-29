@@ -3617,7 +3617,7 @@
             "description": "Successful Response"
           },
           "409": {
-            "description": "Review confirmation failed with `heartbeat_review_mismatch` or `native_wbs_review_mismatch`."
+            "description": "Review confirmation failed with `heartbeat_review_mismatch`, `native_wbs_review_mismatch`, or `work_item_owner_changed`."
           },
           "422": {
             "content": {

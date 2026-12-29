@@ -60,8 +60,8 @@ def create_approval_router(
         responses={
             409: {
                 "description": (
-                    "Review confirmation failed with `heartbeat_review_mismatch` "
-                    "or `native_wbs_review_mismatch`."
+                    "Review confirmation failed with `heartbeat_review_mismatch`, "
+                    "`native_wbs_review_mismatch`, or `work_item_owner_changed`."
                 ),
             },
         },

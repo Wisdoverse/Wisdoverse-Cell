@@ -34,6 +34,7 @@ from .domain.agent_wakeup_adapter import (
     requires_heartbeat_review_confirmation,
     scheduled_http_wakeup_review_hash,
 )
+from .domain.approval_request import WORK_ITEM_EXECUTION_REVIEW
 from .domain.audit_retention import audit_detail_for_storage
 from .domain.budget_amount import BUDGET_AMOUNT_CONTEXT
 from .domain.execution_policy import (
@@ -422,10 +423,13 @@ class SqlAlchemyExecutionGovernanceStore:
                             if work_owner is not None
                             else (work.owner_agent_id, work.owner_user_id)
                         )
-                        metadata["execution_work_owner"] = audit_detail_for_storage({
+                        owner = {
                             "owner_agent_id": owner_agent_id,
                             "owner_user_id": owner_user_id,
-                        })
+                        }
+                        metadata["execution_work_owner"] = audit_detail_for_storage(owner)
+                        if work_owner is not None and metadata["execution_work_owner"] == owner:
+                            metadata["execution_namespace"] = WORK_ITEM_EXECUTION_REVIEW
                     if scheduled_heartbeat:
                         metadata["execution_namespace"] = SCHEDULED_HEARTBEAT
                         if http_wakeup_ceiling is not None:
