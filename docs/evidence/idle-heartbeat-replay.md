@@ -17,6 +17,7 @@ This experiment measures the scheduler before dispatch. It does not measure work
 Use the [raw nanosecond samples](idle-heartbeat-samples-2026-12-29.json) to check the table.
 Divide the base time by the updated time in each pair, then take the median of those eight ratios.
 The two time columns use separate medians. All 48 measured pairs favored the updated version on this shared host.
+Fresh tables ran first. Changes in host load could also contribute to the difference between conditions.
 
 ## Repeat the comparison
 
@@ -39,7 +40,7 @@ Only the second condition runs `ANALYZE` on those tables after loading the rows.
 The driver drops each schema on exit. A forced stop can leave a `measure_idle_heartbeats_*` schema in the disposable database.
 
 Each checkout runs in its own Python process and reuses a connection.
-Both read the same 500 enabled roles in the same order. Each role has a 60-second interval,
+Both use the same 500 enabled roles and return the same ordered page. Each role has a 60-second interval,
 one success completed one second before the fixed scheduler time and no lease.
 For each page size, the driver records one warmup per checkout and excludes it from the medians.
 It then alternates which checkout runs first in eight adjacent pairs.
