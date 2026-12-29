@@ -515,8 +515,16 @@ async def test_postgres_transient_qa_write_failure_rolls_back_and_replays(dev_da
     notifier.notify_task_completed.assert_awaited_once()
 
 
-@pytest.mark.parametrize("conflict", ["count", "l0", "blocking"])
-async def test_postgres_inconsistent_qa_pass_can_be_corrected(dev_database, conflict):
+@pytest.mark.parametrize(
+    "conflicts",
+    [
+        pytest.param(("count",), id="count"),
+        pytest.param(("l0",), id="l0"),
+        pytest.param(("blocking",), id="blocking"),
+        pytest.param(("count", "count", "l0", "blocking"), id="history"),
+    ],
+)
+async def test_postgres_inconsistent_qa_pass_can_be_corrected(dev_database, conflicts):
     database, _ = dev_database
     await _seed_reviewing_task(database, retry_count=1)
     notifier = AsyncMock(spec=DevNotifier)
@@ -540,47 +548,48 @@ async def test_postgres_inconsistent_qa_pass_can_be_corrected(dev_database, conf
         )
 
     warning = {"level": "L1", "status": "WARN", "category": "style", "check": "lint"}
-    failures, findings = {
+    contradictions = {
         "count": (1, [warning]),
         "l0": (0, [warning, {**warning, "level": "L0", "status": "FAIL"}]),
         "blocking": (0, [{**warning, "is_blocking": True}]),
-    }[conflict]
-    inconsistent = callback(failures, findings)
+    }
+    inconsistent_events = {name: callback(*contradictions[name]) for name in dict.fromkeys(conflicts)}
+    corrected = callback(0, [warning])
+    fresh_events = [*inconsistent_events.values(), corrected]
+    assert len({event.event_id for event in fresh_events}) == len(fresh_events)
+    assert {event.payload["run_id"] for event in fresh_events} == {base.payload["run_id"]}
+
     async with database.async_session() as session:
         task = await session.get(DevAgentTask, "qa-delivery-task")
         original_handoff, original_updated_at = task.qa_handoff, task.updated_at
 
-    assert await agent.handle_event(inconsistent) == []
-    assert await _read_state(database) == ("reviewing", [])
-    async with database.async_session() as session:
-        task = await session.get(DevAgentTask, "qa-delivery-task")
-        assert (task.qa_handoff, task.retry_count, task.updated_at) == (
-            original_handoff, 1, original_updated_at,
-        )
-    assert not bus.method_calls
-    assert not notifier.method_calls
+    for conflict in conflicts:
+        assert await agent.handle_event(inconsistent_events[conflict]) == []
+        assert await _read_state(database) == ("reviewing", [])
+        async with database.async_session() as session:
+            task = await session.get(DevAgentTask, "qa-delivery-task")
+            assert (task.qa_handoff, task.retry_count, task.updated_at) == (
+                original_handoff, 1, original_updated_at,
+            )
+        assert not bus.method_calls
+        assert not notifier.method_calls
 
-    corrected = callback(0, [warning])
-    assert corrected.event_id != inconsistent.event_id
-    assert await agent.handle_event(corrected) == []
-    status, (completion,) = await _read_state(database)
-    assert status == "completed"
-    assert completion.event_type == EventTypes.DEV_TASK_COMPLETED
-    assert completion.status == "published"
-
-    assert await agent.handle_event(corrected) == []
-    status, (replayed_completion,) = await _read_state(database)
-    assert status == "completed" and replayed_completion.event_id == completion.event_id
-    async with database.async_session() as session:
-        task = await session.get(DevAgentTask, "qa-delivery-task")
-        assert task.retry_count == 1
-        assert task.qa_handoff["qa_trigger_event_id"] == original_handoff["qa_trigger_event_id"]
-        accepted = task.qa_handoff["accepted_result"]
-        assert accepted["run_id"] == corrected.payload["run_id"] and accepted["verdict"] == "PASS"
-    bus.publish.assert_awaited_once()
-    assert bus.publish.await_args.args[0].event_id == completion.event_id
-    notifier.notify_task_completed.assert_awaited_once()
-    assert len(notifier.method_calls) == 1
+    for _ in range(2):
+        assert await agent.handle_event(corrected) == []
+        status, (completion,) = await _read_state(database)
+        assert status == "completed"
+        assert completion.event_type == EventTypes.DEV_TASK_COMPLETED
+        assert completion.status == "published"
+        async with database.async_session() as session:
+            task = await session.get(DevAgentTask, "qa-delivery-task")
+            assert task.retry_count == 1
+            assert task.qa_handoff["qa_trigger_event_id"] == original_handoff["qa_trigger_event_id"]
+            accepted = task.qa_handoff["accepted_result"]
+            assert accepted["run_id"] == corrected.payload["run_id"] and accepted["verdict"] == "PASS"
+        bus.publish.assert_awaited_once()
+        assert bus.publish.await_args.args[0].event_id == completion.event_id
+        notifier.notify_task_completed.assert_awaited_once()
+        assert len(notifier.method_calls) == 1
 
 
 @pytest.fixture
