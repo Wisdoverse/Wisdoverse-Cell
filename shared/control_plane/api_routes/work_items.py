@@ -40,7 +40,15 @@ from ..work_item_use_cases import (
 )
 from ..work_item_use_cases import get_work_item as get_work_item_from_store
 from ..work_item_use_cases import list_work_items as list_work_items_from_store
-from .dependencies import CompanyResolver, StoresDependency, UnitOfWorkDependency, clean_string_list
+from .dependencies import (
+    CompanyResolver,
+    StoresDependency,
+    UnitOfWorkDependency,
+    clean_actor_id,
+    clean_optional_string,
+    clean_string,
+    clean_string_list,
+)
 
 _EXECUTION_CONFLICT = (
     "A running execution or one awaiting recovery returns execution_control_or_recovery_required."
@@ -72,29 +80,17 @@ class WorkItemCreateRequest(BaseModel):
             raise ValueError("Work-item delivery and acceptance metadata is server-managed")
         return value
 
-    @field_validator("title", "description", "source", "created_by", mode="before")
-    @classmethod
-    def _clean_string(cls, value: Any) -> str:
-        return str(value or "").strip()
-
-    @field_validator(
+    _clean_string = field_validator("title", "description", "source", "created_by", mode="before")(
+        clean_string
+    )
+    _clean_optional_string = field_validator(
         "goal_id",
         "owner_agent_id",
         "owner_user_id",
         "external_ref",
         mode="before",
-    )
-    @classmethod
-    def _clean_optional_string(cls, value: Any) -> str | None:
-        if value is None:
-            return None
-        cleaned = str(value).strip()
-        return cleaned or None
-
-    @field_validator("dependencies", mode="before")
-    @classmethod
-    def _clean_dependencies(cls, value: Any) -> list[str]:
-        return clean_string_list(value)
+    )(clean_optional_string)
+    _clean_dependencies = field_validator("dependencies", mode="before")(clean_string_list)
 
 
 class WorkItemStatusUpdateRequest(BaseModel):
@@ -112,18 +108,10 @@ class WorkItemRunRequest(BaseModel):
     trace_id: str | None = Field(default=None, max_length=96)
     idempotency_key: str | None = Field(default=None, min_length=1, max_length=128)
 
-    @field_validator("company_id", "agent_id", "trace_id", mode="before")
-    @classmethod
-    def _clean_optional_string(cls, value: Any) -> str | None:
-        if value is None:
-            return None
-        cleaned = str(value).strip()
-        return cleaned or None
-
-    @field_validator("actor_id", mode="before")
-    @classmethod
-    def _clean_actor_id(cls, value: Any) -> str:
-        return str(value or "api").strip() or "api"
+    _clean_optional_string = field_validator("company_id", "agent_id", "trace_id", mode="before")(
+        clean_optional_string
+    )
+    _clean_actor_id = field_validator("actor_id", mode="before")(clean_actor_id)
 
 
 class WorkItemRetryRequest(WorkItemRunRequest):
@@ -145,18 +133,14 @@ class WorkItemReassignRequest(BaseModel):
     actor_id: str = Field(default="api", min_length=1, max_length=128)
     reason: str | None = Field(default=None, max_length=2_000)
 
-    @field_validator("company_id", "owner_agent_id", "owner_user_id", "reason", mode="before")
-    @classmethod
-    def _clean_optional_string(cls, value: Any) -> str | None:
-        if value is None:
-            return None
-        cleaned = str(value).strip()
-        return cleaned or None
-
-    @field_validator("actor_id", mode="before")
-    @classmethod
-    def _clean_actor_id(cls, value: Any) -> str:
-        return str(value or "api").strip() or "api"
+    _clean_optional_string = field_validator(
+        "company_id",
+        "owner_agent_id",
+        "owner_user_id",
+        "reason",
+        mode="before",
+    )(clean_optional_string)
+    _clean_actor_id = field_validator("actor_id", mode="before")(clean_actor_id)
 
 
 class WorkItemBlockRequest(BaseModel):
@@ -164,18 +148,8 @@ class WorkItemBlockRequest(BaseModel):
     reason: str = Field(min_length=1, max_length=2_000)
     actor_id: str = Field(default="api", min_length=1, max_length=128)
 
-    @field_validator("company_id", mode="before")
-    @classmethod
-    def _clean_optional_string(cls, value: Any) -> str | None:
-        if value is None:
-            return None
-        cleaned = str(value).strip()
-        return cleaned or None
-
-    @field_validator("reason", "actor_id", mode="before")
-    @classmethod
-    def _clean_string(cls, value: Any) -> str:
-        return str(value or "").strip()
+    _clean_optional_string = field_validator("company_id", mode="before")(clean_optional_string)
+    _clean_string = field_validator("reason", "actor_id", mode="before")(clean_string)
 
 
 class WorkItemCloseRequest(BaseModel):
@@ -189,18 +163,10 @@ class WorkItemCloseRequest(BaseModel):
         default=None, strict=True, min_length=1, max_length=48, pattern=r"^\S+$"
     )
 
-    @field_validator("company_id", "reason", mode="before")
-    @classmethod
-    def _clean_optional_string(cls, value: Any) -> str | None:
-        if value is None:
-            return None
-        cleaned = str(value).strip()
-        return cleaned or None
-
-    @field_validator("actor_id", mode="before")
-    @classmethod
-    def _clean_actor_id(cls, value: Any) -> str:
-        return str(value or "api").strip() or "api"
+    _clean_optional_string = field_validator("company_id", "reason", mode="before")(
+        clean_optional_string
+    )
+    _clean_actor_id = field_validator("actor_id", mode="before")(clean_actor_id)
 
 
 def create_work_item_router(

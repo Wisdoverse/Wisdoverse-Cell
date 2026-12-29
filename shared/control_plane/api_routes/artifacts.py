@@ -22,7 +22,13 @@ from ..artifact_use_cases import list_artifacts as list_artifacts_from_store
 from ..models import Artifact, ArtifactType
 from ..store_factory import ControlPlaneStores
 from ..unit_of_work import ControlPlaneUnitOfWork
-from .dependencies import CompanyResolver, StoresDependency, UnitOfWorkDependency
+from .dependencies import (
+    CompanyResolver,
+    StoresDependency,
+    UnitOfWorkDependency,
+    clean_optional_string,
+    clean_string,
+)
 
 
 class ArtifactCreateRequest(BaseModel):
@@ -38,25 +44,15 @@ class ArtifactCreateRequest(BaseModel):
     created_by: str = Field(default="api", min_length=1, max_length=128)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
-    @field_validator("title", "uri", "created_by", mode="before")
-    @classmethod
-    def _clean_string(cls, value: Any) -> str:
-        return str(value or "").strip()
-
-    @field_validator(
+    _clean_string = field_validator("title", "uri", "created_by", mode="before")(clean_string)
+    _clean_optional_string = field_validator(
         "content_hash",
         "run_id",
         "work_item_id",
         "goal_id",
         "created_by_agent_id",
         mode="before",
-    )
-    @classmethod
-    def _clean_optional_string(cls, value: Any) -> str | None:
-        if value is None:
-            return None
-        cleaned = str(value).strip()
-        return cleaned or None
+    )(clean_optional_string)
 
 
 def create_artifact_router(

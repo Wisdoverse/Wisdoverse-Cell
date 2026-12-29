@@ -343,6 +343,10 @@ Legacy requests without `expected_version` still target the current record.
 Creation endpoints validate that referenced company, goal, work item, and run
 IDs belong to the same company context.
 
+Goal creation trims the title and rejects a blank result.
+A blank owner reference becomes absent. Tags keep their order and duplicates after the service removes blank entries.
+When updating a company, a blank actor label defaults to `api`. The label grants no permissions.
+
 Acceptance and completion require reviewable evidence for successful v1 HTTP and process results.
 A nonblank summary, nonempty output object or nonblank artifact reference qualifies for review.
 An empty result returns HTTP 400 with `recorded_run_is_not_business_output`.

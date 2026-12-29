@@ -39,6 +39,8 @@ from .dependencies import (
     CompanyResolver,
     StoresDependency,
     UnitOfWorkDependency,
+    clean_actor_id,
+    clean_optional_string,
     clean_string_list,
 )
 
@@ -55,23 +57,14 @@ class BudgetPolicyCreateRequest(BaseModel):
     created_by: str = Field(default="api", min_length=1, max_length=128)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
-    @field_validator("scope_id", mode="before")
-    @classmethod
-    def _clean_optional_string(cls, value: Any) -> str | None:
-        if value is None:
-            return None
-        cleaned = str(value).strip()
-        return cleaned or None
+    _clean_optional_string = field_validator("scope_id", mode="before")(clean_optional_string)
 
     @field_validator("status", mode="before")
     @classmethod
     def _clean_status(cls, value: Any) -> str:
         return normalize_budget_policy_status(str(value or ""))
 
-    @field_validator("created_by", mode="before")
-    @classmethod
-    def _clean_created_by(cls, value: Any) -> str:
-        return str(value or "api").strip() or "api"
+    _clean_created_by = field_validator("created_by", mode="before")(clean_actor_id)
 
     @field_validator("status")
     @classmethod
@@ -80,10 +73,7 @@ class BudgetPolicyCreateRequest(BaseModel):
             raise ValueError("budget policy status must be active, paused, or archived")
         return value
 
-    @field_validator("model_allowlist", mode="before")
-    @classmethod
-    def _clean_model_allowlist(cls, value: Any) -> list[str]:
-        return clean_string_list(value)
+    _clean_model_allowlist = field_validator("model_allowlist", mode="before")(clean_string_list)
 
     @model_validator(mode="after")
     def _validate_scope_id(self) -> "BudgetPolicyCreateRequest":
@@ -117,10 +107,7 @@ class BudgetPolicyUpdateRequest(BaseModel):
             raise ValueError("budget policy status must be active, paused, or archived")
         return value
 
-    @field_validator("actor_id", mode="before")
-    @classmethod
-    def _clean_actor_id(cls, value: Any) -> str:
-        return str(value or "api").strip() or "api"
+    _clean_actor_id = field_validator("actor_id", mode="before")(clean_actor_id)
 
     @field_validator("model_allowlist", mode="before")
     @classmethod

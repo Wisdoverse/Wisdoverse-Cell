@@ -24,7 +24,13 @@ from ..domain.decision import InvalidDecisionTransitionError
 from ..models import Decision, DecisionStatus
 from ..store_factory import ControlPlaneStores
 from ..unit_of_work import ControlPlaneUnitOfWork
-from .dependencies import CompanyResolver, StoresDependency, UnitOfWorkDependency
+from .dependencies import (
+    CompanyResolver,
+    StoresDependency,
+    UnitOfWorkDependency,
+    clean_optional_string,
+    clean_string,
+)
 
 
 class DecisionCreateRequest(BaseModel):
@@ -41,25 +47,15 @@ class DecisionCreateRequest(BaseModel):
     created_by: str = Field(default="api", min_length=1, max_length=128)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
-    @field_validator("title", "rationale", "created_by", mode="before")
-    @classmethod
-    def _clean_string(cls, value: Any) -> str:
-        return str(value or "").strip()
-
-    @field_validator(
+    _clean_string = field_validator("title", "rationale", "created_by", mode="before")(clean_string)
+    _clean_optional_string = field_validator(
         "run_id",
         "work_item_id",
         "goal_id",
         "selected_option",
         "decided_by",
         mode="before",
-    )
-    @classmethod
-    def _clean_optional_string(cls, value: Any) -> str | None:
-        if value is None:
-            return None
-        cleaned = str(value).strip()
-        return cleaned or None
+    )(clean_optional_string)
 
 
 class DecisionStatusUpdateRequest(BaseModel):
