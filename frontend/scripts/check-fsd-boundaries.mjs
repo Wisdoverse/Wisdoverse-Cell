@@ -154,6 +154,14 @@ for (const filePath of collectSourceFiles(srcRoot)) {
       specifier = node.expression;
     } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
       specifier = node.arguments[0];
+      while (specifier && (
+        ts.isParenthesizedExpression(specifier) ||
+        ts.isAssertionExpression(specifier) ||
+        ts.isSatisfiesExpression(specifier) ||
+        ts.isNonNullExpression(specifier)
+      )) {
+        specifier = specifier.expression;
+      }
     } else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) {
       specifier = node.argument.literal;
     }

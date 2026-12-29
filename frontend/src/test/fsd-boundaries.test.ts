@@ -23,11 +23,16 @@ it("accepts valid layer imports and reports only forbidden slice boundaries", as
     "features/other/index.ts": 'export { search } from "../search/model/search";',
     "entities/item/load.ts": 'const load = () => import("@/widgets/home");',
     "entities/item/lazy.ts": 'const lazy = () => import(`@/features/search`);',
+    "entities/item/parenthesized.ts": 'const load = () => import(("@/widgets/home"));',
+    "entities/item/satisfies.ts": 'const load = () => import(("@/widgets/home" as const) satisfies string);',
+    "entities/item/asserted.ts": 'const load = () => import(<string>"@/widgets/home");',
+    "entities/item/non-null.ts": 'const load = () => import(`@/widgets/home`!);',
     "shared/types.ts": 'type Item = import("@/entities/item").Item;',
     "shared/import-assignment.ts": 'import type Home = require("@/widgets/home");',
     "shared/copy.ts": 'label("@/entities/item");',
     "shared/require.ts": 'const home = require("@/widgets/home");',
     "shared/computed.ts": 'const widget = "home"; const load = () => import(`@/widgets/${widget}`);',
+    "shared/wrapped-computed.ts": 'const widget = "home"; const load = () => import((`@/widgets/${widget}` as const) satisfies string);',
     "widgets/home/lazy.ts": 'const load = () => import("@/features/search");',
   };
   const forbidden = [
@@ -35,6 +40,10 @@ it("accepts valid layer imports and reports only forbidden slice boundaries", as
     "src/features/other/index.ts",
     "src/entities/item/load.ts",
     "src/entities/item/lazy.ts",
+    "src/entities/item/parenthesized.ts",
+    "src/entities/item/satisfies.ts",
+    "src/entities/item/asserted.ts",
+    "src/entities/item/non-null.ts",
     "src/shared/types.ts",
     "src/shared/import-assignment.ts",
   ];
