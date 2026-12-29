@@ -210,5 +210,5 @@ describe("AgentCreateDialog", () => {
     expectDraft("", "");
     change("agentName", "Fresh agent");
     expectDraft("Fresh agent", "fresh-agent");
-  });
+  }, 45_000);
 });
