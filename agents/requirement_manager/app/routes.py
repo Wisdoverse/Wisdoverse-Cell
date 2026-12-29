@@ -1,13 +1,30 @@
 """Route endpoints for the requirement manager agent."""
+
+from urllib.parse import quote
+
 from fastapi import APIRouter, Request
+from fastapi.routing import APIRoute
 from starlette.responses import RedirectResponse
+from starlette.routing import Match
+from starlette.types import Scope
+
+
+class _LegacyAPIRoute(APIRoute):
+    def matches(self, scope: Scope) -> tuple[Match, Scope]:
+        match, child_scope = super().matches(scope)
+        if match is not Match.NONE:
+            first_segment = child_scope["path_params"].get("path", "").partition("/")[0]
+            if first_segment == "v1":
+                return Match.NONE, {}
+        return match, child_scope
+
 
 api_info_router = APIRouter()
-api_v1_redirect_router = APIRouter()
+api_v1_redirect_router = APIRouter(route_class=_LegacyAPIRoute)
 
 
-@api_info_router.get("/api/v1")
-async def api_info():
+@api_info_router.get("/api/v1", response_model=None)
+async def api_info() -> dict[str, str | dict[str, str]]:
     """API information endpoint."""
     return {
         "name": "Requirement Manager Agent",
@@ -30,16 +47,17 @@ async def api_info():
 @api_v1_redirect_router.api_route(
     "/api/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH"]
 )
-async def api_v1_redirect(request: Request, path: str = ""):
+async def api_v1_redirect(request: Request, path: str = "") -> RedirectResponse:
     """Redirect unversioned /api/* to /api/v1/* for backward compatibility."""
-    normalized_path = (path or "").lstrip("/")
+    captured_path = request.path_params.get("path", "")
+    normalized_path = captured_path.lstrip("/")
 
-    if normalized_path in {"", "/"}:
+    if not normalized_path:
         target_path = "/api/v1"
     elif normalized_path == "v1" or normalized_path.startswith("v1/"):
         target_path = f"/api/{normalized_path}"
     else:
         target_path = f"/api/v1/{normalized_path}"
 
-    new_url = request.url.replace(path=target_path)
+    new_url = request.url.replace(path=quote(target_path, safe="/:@!$&'()*+,;="))
     return RedirectResponse(url=str(new_url), status_code=307)
