@@ -13,8 +13,11 @@ from agents.requirement_manager.core.delivery_handoff import DeliveryHandoffUseC
 from agents.requirement_manager.core.domain.delivery_handoff import (
     ConfirmedRequirementSnapshot,
     DeliveryHandoffCommand,
+    DeliveryHandoffReceipt,
 )
 from shared.control_plane.models import WorkItemStatus
+
+_MISSING = object()
 
 
 def _snapshot(
@@ -168,12 +171,15 @@ async def test_http_verifier_uses_only_bounded_gets_and_sends_internal_key() -> 
     async def respond(request: httpx.Request) -> httpx.Response:
         requests.append(request)
         if request.url.path.endswith("goal_reviewed"):
-            return httpx.Response(200, json={"company_id": "cmp_delivery_unit"})
+            return httpx.Response(
+                200, json={"company_id": "cmp_delivery_unit", "goal_id": "goal_reviewed"}
+            )
         return httpx.Response(
             200,
             json={
                 "company_id": "cmp_delivery_unit",
                 "goal_id": "goal_reviewed",
+                "work_item_id": "work_reviewed",
                 "status": "ready",
             },
         )
@@ -227,6 +233,39 @@ async def test_http_verifier_redacts_invalid_or_unavailable_responses(failure: s
     assert all(request.method == "GET" for request in requests)
 
 
+async def _execute_with_delivery_context(
+    store: _MemoryStore,
+    requirement_id: str,
+    command: DeliveryHandoffCommand,
+    *,
+    goal: object,
+    work: object,
+) -> DeliveryHandoffReceipt:
+    payloads = {
+        f"/api/v1/control-plane/goals/{command.goal_id}": goal,
+        f"/api/v1/control-plane/work-items/{command.work_item_id}": work,
+    }
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=payloads[request.url.path])
+
+    verifier = HttpDeliveryContextVerifier(
+        "http://control-plane.test",
+        authorization="operator-token",
+        transport=httpx.MockTransport(respond),
+    )
+    use_case = DeliveryHandoffUseCase(
+        store, company_id=command.company_id, context_verifier=verifier
+    )
+    return await use_case.execute(
+        requirement_id,
+        command,
+        reviewed_by="reviewer",
+        idempotency_key=f"requirement-delivery:{requirement_id}",
+        trace_id="trace-unit",
+    )
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("goal_company_matches", "work_company_matches", "work_goal_matches"),
@@ -242,45 +281,34 @@ async def test_delivery_context_gates_receipt_and_event(
     snapshot = _snapshot()
     command = _command(snapshot)
     store = _MemoryStore({snapshot.requirement_id: snapshot})
-
-    async def respond(request: httpx.Request) -> httpx.Response:
-        if request.url.path.endswith("goal_reviewed"):
-            return httpx.Response(
-                200,
-                json={
-                    "company_id": command.company_id if goal_company_matches else "cmp_foreign",
-                },
-            )
-        return httpx.Response(
-            200,
-            json={
-                "company_id": command.company_id if work_company_matches else "cmp_foreign",
-                "goal_id": command.goal_id if work_goal_matches else "goal_other",
-                "status": status,
-            },
-        )
-
-    verifier = HttpDeliveryContextVerifier(
-        "http://control-plane.test",
-        authorization="operator-token",
-        transport=httpx.MockTransport(respond),
-    )
-    use_case = DeliveryHandoffUseCase(
-        store, company_id=command.company_id, context_verifier=verifier
-    )
-    execution = use_case.execute(
+    execution = _execute_with_delivery_context(
+        store,
         snapshot.requirement_id,
         command,
-        reviewed_by="reviewer",
-        idempotency_key=f"requirement-delivery:{snapshot.requirement_id}",
-        trace_id="trace-unit",
+        goal={
+            "company_id": command.company_id if goal_company_matches else "cmp_foreign",
+            "goal_id": command.goal_id,
+        },
+        work={
+            "company_id": command.company_id if work_company_matches else "cmp_foreign",
+            "goal_id": command.goal_id if work_goal_matches else "goal_other",
+            "work_item_id": command.work_item_id,
+            "status": status,
+        },
     )
 
     if (
         goal_company_matches
         and work_company_matches
         and work_goal_matches
-        and status not in {"done", "cancelled", "completed"}
+        and status in {
+            WorkItemStatus.QUEUED,
+            WorkItemStatus.READY,
+            WorkItemStatus.RUNNING,
+            WorkItemStatus.BLOCKED,
+            WorkItemStatus.AWAITING_APPROVAL,
+            WorkItemStatus.FAILED,
+        }
     ):
         receipt = await execution
         assert store.receipts == {snapshot.requirement_id: receipt}
@@ -293,3 +321,58 @@ async def test_delivery_context_gates_receipt_and_event(
             await execution
         assert store.receipts == {}
         assert store.events == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("resource", "field", "value", "error"),
+    [
+        pytest.param("goals", "goal_id", "goal_other", "mismatch", id="wrong-goal-id"),
+        pytest.param("goals", "goal_id", _MISSING, "mismatch", id="missing-goal-id"),
+        pytest.param("work-items", "work_item_id", "work_other", "mismatch", id="wrong-work-id"),
+        pytest.param("work-items", "work_item_id", _MISSING, "mismatch", id="missing-work-id"),
+        pytest.param("work-items", "status", _MISSING, "mismatch", id="missing-status"),
+        pytest.param("work-items", "status", "unknown", "mismatch", id="unknown-status"),
+        pytest.param("work-items", "status", "READY", "mismatch", id="uppercase-status"),
+        pytest.param("work-items", "status", None, "mismatch", id="null-status"),
+        pytest.param("work-items", "status", 1, "mismatch", id="numeric-status"),
+        pytest.param("work-items", "status", True, "mismatch", id="boolean-status"),
+        pytest.param("work-items", "status", ["ready"], "unavailable", id="list-status"),
+        pytest.param("work-items", "status", {"value": "ready"}, "unavailable", id="object-status"),
+        pytest.param("goals", None, [], "unavailable", id="non-object-goal"),
+        pytest.param("work-items", None, "ready", "unavailable", id="non-object-work-item"),
+    ],
+)
+async def test_delivery_context_488_rejects_invalid_response_without_queueing(
+    resource: str, field: str | None, value: object, error: str
+) -> None:
+    snapshot = _snapshot()
+    command = _command(snapshot)
+    store = _MemoryStore({snapshot.requirement_id: snapshot})
+    goal: dict[str, object] = {"company_id": command.company_id, "goal_id": command.goal_id}
+    work: dict[str, object] = {
+        "company_id": command.company_id,
+        "goal_id": command.goal_id,
+        "work_item_id": command.work_item_id,
+        "status": "ready",
+    }
+    changed_payload = value
+    if field is not None:
+        fields = goal if resource == "goals" else work
+        if value is _MISSING:
+            del fields[field]
+        else:
+            fields[field] = value
+        changed_payload = fields
+
+    with pytest.raises(ValueError, match=f"^delivery_context_{error}$"):
+        await _execute_with_delivery_context(
+            store,
+            snapshot.requirement_id,
+            command,
+            goal=changed_payload if resource == "goals" else goal,
+            work=changed_payload if resource == "work-items" else work,
+        )
+
+    assert store.receipts == {}
+    assert store.events == []
