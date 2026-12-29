@@ -312,109 +312,46 @@ function ColumnShell({
   );
 }
 
-function CreateGoalDialog({ workbench }: { workbench: Workbench }) {
-  const t = useTranslations("controlPlane");
-  const [open, setOpen] = useState(false);
-  const [title, setTitle] = useState("");
-  const [description, setDescription] = useState("");
-  const [ownerAgentId, setOwnerAgentId] = useState("pjm-agent");
-  const isCreating = workbench.goalActionId === "create";
-
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const cleanedTitle = title.trim();
-    if (!cleanedTitle) return;
-    await workbench.createGoal({
-      title: cleanedTitle,
-      description: description.trim(),
-      owner_agent_id: ownerAgentId.trim() || undefined,
-    });
-    setTitle("");
-    setDescription("");
-    setOwnerAgentId("pjm-agent");
-    setOpen(false);
-  }
-
-  return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
-        <Button variant="outline" size="xs">
-          <Plus className="size-3.5" />
-          {t("newGoal")}
-        </Button>
-      </DialogTrigger>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>{t("newGoal")}</DialogTitle>
-        </DialogHeader>
-        <form className="space-y-4" onSubmit={(event) => void submit(event)}>
-          <div className="space-y-2">
-            <Label htmlFor="control-plane-goal-title">{t("goalTitle")}</Label>
-            <Input
-              id="control-plane-goal-title"
-              value={title}
-              onChange={(event) => setTitle(event.target.value)}
-              required
-            />
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="control-plane-goal-description">
-              {t("description")}
-            </Label>
-            <Textarea
-              id="control-plane-goal-description"
-              value={description}
-              onChange={(event) => setDescription(event.target.value)}
-              rows={3}
-            />
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="control-plane-goal-owner">{t("ownerAgent")}</Label>
-            <Input
-              id="control-plane-goal-owner"
-              value={ownerAgentId}
-              onChange={(event) => setOwnerAgentId(event.target.value)}
-            />
-          </div>
-          <DialogFooter>
-            <Button type="submit" disabled={isCreating || !title.trim()}>
-              {isCreating ? (
-                <Loader2 className="size-4 animate-spin" />
-              ) : (
-                <Plus className="size-4" />
-              )}
-              {isCreating ? t("creating") : t("create")}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-function CreateWorkItemDialog({ workbench }: { workbench: Workbench }) {
+function CreateGoalOrWorkItemDialog({
+  workbench,
+  kind,
+}: {
+  workbench: Workbench;
+  kind: "goal" | "work";
+}) {
   const t = useTranslations("controlPlane");
   const tExecutionPolicy = useTranslations("executionPolicy");
+  const isWorkItem = kind === "work";
+  const defaultOwner = isWorkItem ? "dev-agent" : "pjm-agent";
+  const dialogTitle = t(isWorkItem ? "newWorkItem" : "newGoal");
+  const fieldPrefix = `control-plane-${kind}`;
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
-  const [ownerAgentId, setOwnerAgentId] = useState("dev-agent");
+  const [ownerAgentId, setOwnerAgentId] = useState(defaultOwner);
   const [approvalRequired, setApprovalRequired] = useState(false);
-  const isCreating = workbench.workItemActionId === "create";
+  const isCreating = (isWorkItem ? workbench.workItemActionId : workbench.goalActionId) === "create";
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const cleanedTitle = title.trim();
     if (!cleanedTitle) return;
-    await workbench.createWorkItem({
+    const payload = {
       title: cleanedTitle,
       description: description.trim(),
       owner_agent_id: ownerAgentId.trim() || undefined,
-      ...(approvalRequired && { approval_required: true }),
-    });
+    };
+    if (isWorkItem) {
+      await workbench.createWorkItem({
+        ...payload,
+        ...(approvalRequired && { approval_required: true }),
+      });
+    } else {
+      await workbench.createGoal(payload);
+    }
     setTitle("");
     setDescription("");
-    setOwnerAgentId("dev-agent");
+    setOwnerAgentId(defaultOwner);
     setApprovalRequired(false);
     setOpen(false);
   }
@@ -422,53 +359,57 @@ function CreateWorkItemDialog({ workbench }: { workbench: Workbench }) {
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
-        <Button variant="outline" size="xs" disabled={!workbench.activeGoalId}>
+        <Button variant="outline" size="xs" disabled={isWorkItem && !workbench.activeGoalId}>
           <Plus className="size-3.5" />
-          {t("newWorkItem")}
+          {dialogTitle}
         </Button>
       </DialogTrigger>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>{t("newWorkItem")}</DialogTitle>
+          <DialogTitle>{dialogTitle}</DialogTitle>
         </DialogHeader>
         <form className="space-y-4" onSubmit={(event) => void submit(event)}>
           <div className="space-y-2">
-            <Label htmlFor="control-plane-work-title">{t("workItemTitle")}</Label>
+            <Label htmlFor={`${fieldPrefix}-title`}>
+              {t(isWorkItem ? "workItemTitle" : "goalTitle")}
+            </Label>
             <Input
-              id="control-plane-work-title"
+              id={`${fieldPrefix}-title`}
               value={title}
               onChange={(event) => setTitle(event.target.value)}
               required
             />
           </div>
           <div className="space-y-2">
-            <Label htmlFor="control-plane-work-description">
+            <Label htmlFor={`${fieldPrefix}-description`}>
               {t("description")}
             </Label>
             <Textarea
-              id="control-plane-work-description"
+              id={`${fieldPrefix}-description`}
               value={description}
               onChange={(event) => setDescription(event.target.value)}
               rows={3}
             />
           </div>
           <div className="space-y-2">
-            <Label htmlFor="control-plane-work-owner">{t("ownerAgent")}</Label>
+            <Label htmlFor={`${fieldPrefix}-owner`}>{t("ownerAgent")}</Label>
             <Input
-              id="control-plane-work-owner"
+              id={`${fieldPrefix}-owner`}
               value={ownerAgentId}
               onChange={(event) => setOwnerAgentId(event.target.value)}
             />
           </div>
-          <label className="flex items-start gap-2 text-sm font-medium">
-            <input
-              className="mt-0.5"
-              type="checkbox"
-              checked={approvalRequired}
-              onChange={(event) => setApprovalRequired(event.target.checked)}
-            />
-            {tExecutionPolicy("approvalRequired")}
-          </label>
+          {isWorkItem && (
+            <label className="flex items-start gap-2 text-sm font-medium">
+              <input
+                className="mt-0.5"
+                type="checkbox"
+                checked={approvalRequired}
+                onChange={(event) => setApprovalRequired(event.target.checked)}
+              />
+              {tExecutionPolicy("approvalRequired")}
+            </label>
+          )}
           <DialogFooter>
             <Button type="submit" disabled={isCreating || !title.trim()}>
               {isCreating ? (
@@ -628,18 +569,27 @@ function PolicySelect<T extends string>({
   );
 }
 
-function CreateBudgetPolicyDialog({ workbench }: { workbench: Workbench }) {
+function BudgetPolicyDialog({
+  workbench,
+  policy,
+}: {
+  workbench: Workbench;
+  policy?: ControlPlaneBudgetPolicy;
+}) {
   const t = useTranslations("controlPlane");
+  const dialogTitle = t(policy ? "editBudgetPolicy" : "newBudgetPolicy");
+  const TriggerIcon = policy ? Pencil : Plus;
+  const SubmitIcon = policy ? Check : Plus;
   const [open, setOpen] = useState(false);
   const [scope, setScope] = useState<BudgetScope>("agent");
   const [scopeId, setScopeId] = useState("dev-agent");
   const [period, setPeriod] = useState<BudgetPeriod>("daily");
-  const [status, setStatus] = useState<BudgetPolicyStatus>("active");
-  const [limitUsd, setLimitUsd] = useState("10");
-  const [warningThreshold, setWarningThreshold] = useState("0.8");
-  const [modelAllowlist, setModelAllowlist] = useState("");
-  const isCreating = workbench.budgetPolicyActionId === "create";
-  const scopeNeedsId = scope !== "company";
+  const [status, setStatus] = useState<BudgetPolicyStatus>(policy?.status ?? "active");
+  const [limitUsd, setLimitUsd] = useState(policy ? String(policy.limit_usd) : "10");
+  const [warningThreshold, setWarningThreshold] = useState(policy ? String(policy.warning_threshold) : "0.8");
+  const [modelAllowlist, setModelAllowlist] = useState(policy?.model_allowlist.join(", ") ?? "");
+  const isSubmitting = workbench.budgetPolicyActionId === (policy?.budget_id ?? "create");
+  const scopeNeedsId = !policy && scope !== "company";
   const parsedLimit = Number(limitUsd);
   const parsedThreshold = Number(warningThreshold);
   const isInvalid =
@@ -663,84 +613,116 @@ function CreateBudgetPolicyDialog({ workbench }: { workbench: Workbench }) {
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (isInvalid) return;
-    await workbench.createBudgetPolicy({
-      scope,
-      scope_id: scopeNeedsId ? scopeId.trim() : undefined,
-      period,
+    const payload = {
       status,
       limit_usd: parsedLimit,
       warning_threshold: parsedThreshold,
       model_allowlist: parseModelAllowlist(modelAllowlist),
-    });
-    resetForm();
+    };
+    if (policy) {
+      await workbench.updateBudgetPolicy(policy.budget_id, payload);
+    } else {
+      await workbench.createBudgetPolicy({
+        scope,
+        scope_id: scopeNeedsId ? scopeId.trim() : undefined,
+        period,
+        ...payload,
+      });
+      resetForm();
+    }
     setOpen(false);
   }
+
+  function fieldId(field: string) {
+    return policy
+      ? `control-plane-budget-edit-${field}-${policy.budget_id}`
+      : `control-plane-budget-${field}`;
+  }
+
+  const modelsField = (
+    <div className="space-y-2">
+      <Label htmlFor={fieldId("models")}>
+        {t("modelAllowlist")}
+      </Label>
+      <Input
+        id={fieldId("models")}
+        value={modelAllowlist}
+        onChange={(event) => setModelAllowlist(event.target.value)}
+      />
+    </div>
+  );
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
         <Button variant="outline" size="xs">
-          <Plus className="size-3.5" />
-          {t("newBudgetPolicy")}
+          <TriggerIcon className={policy ? "size-3" : "size-3.5"} />
+          {policy ? t("edit") : dialogTitle}
         </Button>
       </DialogTrigger>
       <DialogContent className="sm:max-w-xl">
         <DialogHeader>
-          <DialogTitle>{t("newBudgetPolicy")}</DialogTitle>
+          <DialogTitle>{dialogTitle}</DialogTitle>
         </DialogHeader>
         <form className="space-y-4" onSubmit={(event) => void submit(event)}>
           <div className="grid gap-4 sm:grid-cols-2">
+            {!policy && (
+              <>
+                <div className="space-y-2">
+                  <Label htmlFor="control-plane-budget-scope">{t("scope")}</Label>
+                  <PolicySelect
+                    id="control-plane-budget-scope"
+                    value={scope}
+                    values={budgetScopes}
+                    onChange={(value) => {
+                      setScope(value);
+                      setScopeId(value === "company" ? "" : scopeId || "dev-agent");
+                    }}
+                    labelForValue={(value) => t(`scopeLabels.${value}`)}
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="control-plane-budget-period">{t("period")}</Label>
+                  <PolicySelect
+                    id="control-plane-budget-period"
+                    value={period}
+                    values={budgetPeriods}
+                    onChange={setPeriod}
+                    labelForValue={(value) => t(`periodLabels.${value}`)}
+                  />
+                </div>
+              </>
+            )}
             <div className="space-y-2">
-              <Label htmlFor="control-plane-budget-scope">{t("scope")}</Label>
+              <Label htmlFor={fieldId("status")}>{t("status")}</Label>
               <PolicySelect
-                id="control-plane-budget-scope"
-                value={scope}
-                values={budgetScopes}
-                onChange={(value) => {
-                  setScope(value);
-                  setScopeId(value === "company" ? "" : scopeId || "dev-agent");
-                }}
-                labelForValue={(value) => t(`scopeLabels.${value}`)}
-              />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="control-plane-budget-period">{t("period")}</Label>
-              <PolicySelect
-                id="control-plane-budget-period"
-                value={period}
-                values={budgetPeriods}
-                onChange={setPeriod}
-                labelForValue={(value) => t(`periodLabels.${value}`)}
-              />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="control-plane-budget-status">{t("status")}</Label>
-              <PolicySelect
-                id="control-plane-budget-status"
+                id={fieldId("status")}
                 value={status}
                 values={budgetStatuses}
                 onChange={setStatus}
                 labelForValue={(value) => t(`statusLabels.${value}`)}
               />
             </div>
+            {!policy && (
+              <div className="space-y-2">
+                <Label htmlFor="control-plane-budget-scope-id">
+                  {t("scopeId")}
+                </Label>
+                <Input
+                  id="control-plane-budget-scope-id"
+                  value={scopeId}
+                  onChange={(event) => setScopeId(event.target.value)}
+                  disabled={!scopeNeedsId}
+                  required={scopeNeedsId}
+                />
+              </div>
+            )}
             <div className="space-y-2">
-              <Label htmlFor="control-plane-budget-scope-id">
-                {t("scopeId")}
-              </Label>
-              <Input
-                id="control-plane-budget-scope-id"
-                value={scopeId}
-                onChange={(event) => setScopeId(event.target.value)}
-                disabled={!scopeNeedsId}
-                required={scopeNeedsId}
-              />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="control-plane-budget-limit">
+              <Label htmlFor={fieldId("limit")}>
                 {t("budgetLimit")}
               </Label>
               <Input
-                id="control-plane-budget-limit"
+                id={fieldId("limit")}
                 type="number"
                 min="0.01"
                 step="0.01"
@@ -750,11 +732,11 @@ function CreateBudgetPolicyDialog({ workbench }: { workbench: Workbench }) {
               />
             </div>
             <div className="space-y-2">
-              <Label htmlFor="control-plane-budget-threshold">
+              <Label htmlFor={fieldId("threshold")}>
                 {t("warningThreshold")}
               </Label>
               <Input
-                id="control-plane-budget-threshold"
+                id={fieldId("threshold")}
                 type="number"
                 min="0.01"
                 max="1"
@@ -764,148 +746,17 @@ function CreateBudgetPolicyDialog({ workbench }: { workbench: Workbench }) {
                 required
               />
             </div>
+            {policy && modelsField}
           </div>
-          <div className="space-y-2">
-            <Label htmlFor="control-plane-budget-models">
-              {t("modelAllowlist")}
-            </Label>
-            <Input
-              id="control-plane-budget-models"
-              value={modelAllowlist}
-              onChange={(event) => setModelAllowlist(event.target.value)}
-            />
-          </div>
+          {!policy && modelsField}
           <DialogFooter>
-            <Button type="submit" disabled={isCreating || isInvalid}>
-              {isCreating ? (
+            <Button type="submit" disabled={isSubmitting || isInvalid}>
+              {isSubmitting ? (
                 <Loader2 className="size-4 animate-spin" />
               ) : (
-                <Plus className="size-4" />
+                <SubmitIcon className="size-4" />
               )}
-              {isCreating ? t("creating") : t("create")}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-function EditBudgetPolicyDialog({
-  policy,
-  workbench,
-}: {
-  policy: ControlPlaneBudgetPolicy;
-  workbench: Workbench;
-}) {
-  const t = useTranslations("controlPlane");
-  const [open, setOpen] = useState(false);
-  const [status, setStatus] = useState<BudgetPolicyStatus>(policy.status);
-  const [limitUsd, setLimitUsd] = useState(String(policy.limit_usd));
-  const [warningThreshold, setWarningThreshold] = useState(
-    String(policy.warning_threshold),
-  );
-  const [modelAllowlist, setModelAllowlist] = useState(
-    policy.model_allowlist.join(", "),
-  );
-  const isSaving = workbench.budgetPolicyActionId === policy.budget_id;
-  const parsedLimit = Number(limitUsd);
-  const parsedThreshold = Number(warningThreshold);
-  const isInvalid =
-    !Number.isFinite(parsedLimit) ||
-    parsedLimit <= 0 ||
-    !Number.isFinite(parsedThreshold) ||
-    parsedThreshold <= 0 ||
-    parsedThreshold > 1;
-
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (isInvalid) return;
-    await workbench.updateBudgetPolicy(policy.budget_id, {
-      status,
-      limit_usd: parsedLimit,
-      warning_threshold: parsedThreshold,
-      model_allowlist: parseModelAllowlist(modelAllowlist),
-    });
-    setOpen(false);
-  }
-
-  return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
-        <Button variant="outline" size="xs">
-          <Pencil className="size-3" />
-          {t("edit")}
-        </Button>
-      </DialogTrigger>
-      <DialogContent className="sm:max-w-xl">
-        <DialogHeader>
-          <DialogTitle>{t("editBudgetPolicy")}</DialogTitle>
-        </DialogHeader>
-        <form className="space-y-4" onSubmit={(event) => void submit(event)}>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <div className="space-y-2">
-              <Label htmlFor={`control-plane-budget-edit-status-${policy.budget_id}`}>
-                {t("status")}
-              </Label>
-              <PolicySelect
-                id={`control-plane-budget-edit-status-${policy.budget_id}`}
-                value={status}
-                values={budgetStatuses}
-                onChange={setStatus}
-                labelForValue={(value) => t(`statusLabels.${value}`)}
-              />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor={`control-plane-budget-edit-limit-${policy.budget_id}`}>
-                {t("budgetLimit")}
-              </Label>
-              <Input
-                id={`control-plane-budget-edit-limit-${policy.budget_id}`}
-                type="number"
-                min="0.01"
-                step="0.01"
-                value={limitUsd}
-                onChange={(event) => setLimitUsd(event.target.value)}
-                required
-              />
-            </div>
-            <div className="space-y-2">
-              <Label
-                htmlFor={`control-plane-budget-edit-threshold-${policy.budget_id}`}
-              >
-                {t("warningThreshold")}
-              </Label>
-              <Input
-                id={`control-plane-budget-edit-threshold-${policy.budget_id}`}
-                type="number"
-                min="0.01"
-                max="1"
-                step="0.01"
-                value={warningThreshold}
-                onChange={(event) => setWarningThreshold(event.target.value)}
-                required
-              />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor={`control-plane-budget-edit-models-${policy.budget_id}`}>
-                {t("modelAllowlist")}
-              </Label>
-              <Input
-                id={`control-plane-budget-edit-models-${policy.budget_id}`}
-                value={modelAllowlist}
-                onChange={(event) => setModelAllowlist(event.target.value)}
-              />
-            </div>
-          </div>
-          <DialogFooter>
-            <Button type="submit" disabled={isSaving || isInvalid}>
-              {isSaving ? (
-                <Loader2 className="size-4 animate-spin" />
-              ) : (
-                <Check className="size-4" />
-              )}
-              {isSaving ? t("saving") : t("save")}
+              {isSubmitting ? t(policy ? "saving" : "creating") : t(policy ? "save" : "create")}
             </Button>
           </DialogFooter>
         </form>
@@ -933,7 +784,7 @@ function BudgetPolicyPanel({ workbench }: { workbench: Workbench }) {
           <Badge variant="outline" className="h-6 rounded-md px-2 text-[11px]">
             {workbench.budgetPolicies.length}
           </Badge>
-          <CreateBudgetPolicyDialog workbench={workbench} />
+          <BudgetPolicyDialog workbench={workbench} />
         </div>
       </div>
 
@@ -1038,7 +889,7 @@ function BudgetPolicyItem({
             {policy.status === "active" ? t("pause") : t("activate")}
           </Button>
         )}
-        <EditBudgetPolicyDialog policy={policy} workbench={workbench} />
+        <BudgetPolicyDialog policy={policy} workbench={workbench} />
         {policy.status !== "archived" && (
           <Button
             variant="outline"
@@ -2045,7 +1896,7 @@ export function ControlPlaneWorkbenchPage() {
           <ColumnShell
             title={t("goals")}
             icon={CheckCircle2}
-            action={<CreateGoalDialog workbench={workbench} />}
+            action={<CreateGoalOrWorkItemDialog kind="goal" workbench={workbench} />}
           >
             <GoalList workbench={workbench} />
           </ColumnShell>
@@ -2065,7 +1916,7 @@ export function ControlPlaneWorkbenchPage() {
                   ])}
                   workbench={workbench}
                 />
-                <CreateWorkItemDialog workbench={workbench} />
+                <CreateGoalOrWorkItemDialog kind="work" workbench={workbench} />
               </div>
             }
           >
