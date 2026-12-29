@@ -118,7 +118,7 @@ def test_bot_message_acl_normalizes_command_names_and_preserves_args(
 
 
 @pytest.mark.parametrize(
-    "text",
+    "raw_text",
     [
         "",
         " \t\u2003",
@@ -139,7 +139,11 @@ def test_bot_message_acl_normalizes_command_names_and_preserves_args(
         "/A\u0301",
     ],
 )
-def test_bot_message_acl_leaves_invalid_commands_as_ingest_text(text: str) -> None:
+@pytest.mark.parametrize(
+    "padding", [pytest.param("", id="as-is"), pytest.param(" \t\u2003", id="padded")]
+)
+def test_bot_message_acl_leaves_invalid_commands_as_ingest_text(raw_text: str, padding: str) -> None:
+    text = f"{padding}{raw_text}{padding}"
     message = FeishuBotMessage.from_payload(
         {"message": {"message_type": "text", "content": json.dumps({"text": text})}}
     )
