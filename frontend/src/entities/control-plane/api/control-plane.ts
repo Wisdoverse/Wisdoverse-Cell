@@ -7,6 +7,7 @@ import type {
   ControlPlaneBudgetPolicyListResponse,
   ControlPlaneBudgetUsageListResponse,
   ControlPlaneDecisionListResponse,
+  ControlPlaneEvolutionProposal,
   ControlPlaneEvolutionProposalListResponse,
   ControlPlaneGoalListResponse,
   ControlPlaneOperatingMetrics,
@@ -341,6 +342,13 @@ export function listControlPlaneEvolutionProposals(
   return apiClient.get<ControlPlaneEvolutionProposalListResponse>(
     "/control-plane/evolution-proposals",
     filters,
+  );
+}
+
+export function getControlPlaneEvolutionProposal(proposalId: string, companyId: string) {
+  return apiClient.get<ControlPlaneEvolutionProposal>(
+    `/control-plane/evolution-proposals/${encodeURIComponent(proposalId)}`,
+    { company_id: companyId },
   );
 }
 
