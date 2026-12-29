@@ -12,10 +12,12 @@ from math import isfinite, lcm
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from agents.chat_agent.core.domain.conversation import ConversationTranscript
 from agents.qa_agent.tests.unit import test_acceptance_run_aggregate as qa
+from agents.requirement_manager.adapters.delivery_context import HttpDeliveryContextVerifier
 from shared.control_plane.budget_guard import BudgetExceededError, BudgetGuard, BudgetHoldConflict
 from shared.control_plane.budget_guard_store import SqlAlchemyControlPlaneBudgetGuardStore
 from shared.control_plane.budget_store import SqlAlchemyControlPlaneBudgetStore
@@ -46,6 +48,7 @@ from shared.evolution.trace_collector import trace_input_owned_by
 from shared.integrations.feishu.client import _response_succeeded
 from tests.control_plane import test_audit_event_store as audit
 from tests.control_plane import test_outcome_acceptance as outcome
+from tests.unit.test_delivery_handoff import _command
 
 PROOFS = Path(__file__).resolve().parents[1] / "proofs"
 
@@ -84,6 +87,52 @@ def feishu_response_cases():
         yield f"example : Cell.Delivery.feishuResponseSucceeded {lean_status} {lean_code} = {observed} := rfl"
     observed = str(_response_succeeded(SimpleNamespace(code=0))).lower()
     yield f"example : Cell.Delivery.feishuResponseSucceeded none (some 0) = {observed} := rfl"
+
+
+async def delivery_context_cases():
+    command = _command()
+    companies = (command.company_id, "cmp_other")
+    goals = (command.goal_id, "goal_other")
+    work_items = (command.work_item_id, "work_other")
+    statuses = (*WorkItemStatus, "done", "unknown")
+    requested = ", ".join(map(json.dumps, (command.company_id, command.goal_id, command.work_item_id)))
+    cases = []
+    for goal_company, goal_id, work_company, work_goal, work_id, status in product(
+        companies, goals, companies, goals, work_items, statuses
+    ):
+        replies = {
+            f"/api/v1/control-plane/goals/{command.goal_id}": {
+                "company_id": goal_company,
+                "goal_id": goal_id,
+            },
+            f"/api/v1/control-plane/work-items/{command.work_item_id}": {
+                "company_id": work_company,
+                "goal_id": work_goal,
+                "work_item_id": work_id,
+                "status": status,
+            },
+        }
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json=replies[request.url.path])
+
+        verifier = HttpDeliveryContextVerifier(
+            "http://control-plane.test", authorization="test", transport=httpx.MockTransport(respond)
+        )
+        try:
+            await verifier.verify(command)
+        except ValueError as exc:
+            assert str(exc) == "delivery_context_mismatch"
+            observed = "false"
+        else:
+            observed = "true"
+        goal = ", ".join(map(json.dumps, (goal_company, goal_id)))
+        work = ", ".join(map(json.dumps, (work_company, work_goal, work_id)))
+        cases.append(
+            f"example : decide (Cell.DeliveryContext.resolve ⟨{goal}⟩ "
+            f"⟨⟨{work}⟩, {json.dumps(status)}⟩ = some ⟨{requested}⟩) = {observed} := by decide"
+        )
+    return cases
 
 
 def review_cases():
@@ -627,6 +676,7 @@ if __name__ == "__main__":
     pages, receipts = asyncio.run(ledger_cases())
     check("Evidence", pages)
     check("Delivery", [*receipts, *feishu_response_cases()])
+    check("DeliveryContext", asyncio.run(delivery_context_cases()))
     check("Transcript", list(transcript_cases()))
     check("Evaluation", [*ownership_cases(), *asyncio.run(budget_cases())])
     check("Review", list(review_cases()))
