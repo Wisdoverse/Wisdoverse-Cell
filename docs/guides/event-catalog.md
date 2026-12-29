@@ -726,7 +726,12 @@ attempt fails.
 | `evolution.skill-proposed` | evolution capability | human review | Skill optimization proposal; include `control_plane_proposal_id` when the control-plane ledger is enabled |
 | `evolution.human-feedback` | gateway/admin UI | evolution capability | Human feedback on proposal; include `user_id` or `resolved_by` when an approval id is present |
 | `evolution.pattern-proposed` | evolution capability | human review | Collaboration pattern proposal; include `control_plane_proposal_id` when the control-plane ledger is enabled |
-| `evolution.pattern-approved` | gateway/admin UI | evolution capability | Pattern approved; include `user_id` when an approval id is present |
+| `evolution.pattern-approved` | gateway/admin UI | evolution capability | Review a collaboration pattern. Include `pattern_id` and supply `user_id` when an approval ID is present. |
+
+For `evolution.human-feedback` and `evolution.pattern-approved`, send `approved` as a JSON boolean.
+The [version 1 payloads](../../shared/schemas/event_payloads.py) default to rejection when the field is absent.
+The [consumer](../../shared/capabilities/evolution/core/event_use_cases.py) ignores invalid payloads before resolving an approval or changing a pattern.
+The [event tests](../../shared/capabilities/evolution/tests/test_event_use_cases.py) cover strings, numbers, nulls and containers.
 
 ## 7. QA Events
 

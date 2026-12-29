@@ -1,8 +1,9 @@
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
+from shared.capabilities.evolution.core import event_use_cases
 from shared.capabilities.evolution.core.event_use_cases import EvolutionEventUseCase
 from shared.schemas.event import Event, EventTypes
 
@@ -135,63 +136,144 @@ async def test_feedback_requires_resolver_for_control_plane_approval() -> None:
 
 
 @pytest.mark.asyncio
-async def test_feedback_records_human_resolver_for_control_plane_approval() -> None:
-    approval_service = AsyncMock()
-    approval_service.approve_for_sensitive_action = AsyncMock()
-    approval_service.reject_for_sensitive_action = AsyncMock()
+@pytest.mark.parametrize(
+    "event_type",
+    [EventTypes.EVOLUTION_HUMAN_FEEDBACK, EventTypes.EVOLUTION_PATTERN_APPROVED],
+)
+@pytest.mark.parametrize(
+    "decision, approved",
+    [
+        pytest.param({"approved": True}, True, id="approve"),
+        pytest.param({"approved": False}, False, id="reject"),
+        pytest.param({}, False, id="omitted"),
+    ],
+)
+async def test_applies_boolean_decision_in_port_order(event_type, decision, approved) -> None:
+    ports = Mock()
+    ports.service.approve_for_sensitive_action = AsyncMock()
+    ports.service.reject_for_sensitive_action = AsyncMock()
+    ports.gateway.process_approval = AsyncMock(return_value=True)
 
-    result = await _use_case(approval_service=approval_service).handle(
+    result = await _use_case(
+        approval_service=ports.service,
+        approval_gateway=ports.gateway,
+    ).handle(
         Event.create(
-            event_type=EventTypes.EVOLUTION_HUMAN_FEEDBACK,
+            event_type=event_type,
             source_agent="user",
             payload={
-                "approved": True,
+                "pattern_id": "pat_1",
                 "control_plane_approval_id": "appr_evo_1",
+                "approval_id": "appr_legacy",
                 "user_id": "human:cto",
+                "resolved_by": "human:delegate",
+                **decision,
             },
         )
     )
 
     assert result == []
-    approval_service.approve_for_sensitive_action.assert_awaited_once_with(
-        "appr_evo_1",
-        resolved_by="human:cto",
-    )
+    if approved:
+        ports.service.approve_for_sensitive_action.assert_awaited_once()
+        expected_calls = [
+            call.service.approve_for_sensitive_action("appr_evo_1", resolved_by="human:cto")
+        ]
+    else:
+        ports.service.reject_for_sensitive_action.assert_awaited_once()
+        expected_calls = [
+            call.service.reject_for_sensitive_action("appr_evo_1", resolved_by="human:cto")
+        ]
+    if event_type == EventTypes.EVOLUTION_PATTERN_APPROVED:
+        ports.gateway.process_approval.assert_awaited_once()
+        expected_calls.append(
+            call.gateway.process_approval(
+                pattern_id="pat_1", user_id="human:cto", approved=approved
+            )
+        )
+    assert ports.mock_calls == expected_calls
 
 
 @pytest.mark.asyncio
-async def test_pattern_approval_processes_gateway_after_control_plane_approval() -> None:
+@pytest.mark.parametrize(
+    "event_type",
+    [EventTypes.EVOLUTION_HUMAN_FEEDBACK, EventTypes.EVOLUTION_PATTERN_APPROVED],
+)
+@pytest.mark.parametrize(
+    "malformed",
+    [
+        pytest.param({"approved": "false"}, id="string"),
+        pytest.param({"approved": 0}, id="zero"),
+        pytest.param({"approved": 1}, id="one"),
+        pytest.param({"approved": None}, id="null"),
+        pytest.param({"approved": []}, id="list"),
+        pytest.param({"approved": {"value": False}}, id="object"),
+        pytest.param({"user_id": ["human:cto"]}, id="invalid-user"),
+        pytest.param({"control_plane_approval_id": 1}, id="invalid-approval-id"),
+    ],
+)
+async def test_malformed_decision_has_no_effect_121(event_type, malformed, monkeypatch) -> None:
     approval_service = AsyncMock()
-    approval_service.approve_for_sensitive_action = AsyncMock()
     approval_gateway = AsyncMock()
-    approval_gateway.process_approval = AsyncMock(return_value=True)
+    logger = Mock()
+    monkeypatch.setattr(event_use_cases, "logger", logger)
 
     result = await _use_case(
         approval_service=approval_service,
         approval_gateway=approval_gateway,
     ).handle(
         Event.create(
-            event_type=EventTypes.EVOLUTION_PATTERN_APPROVED,
+            event_type=event_type,
             source_agent="user",
             payload={
                 "pattern_id": "pat_1",
                 "approved": True,
                 "control_plane_approval_id": "appr_evo_1",
                 "user_id": "human:cto",
+                **malformed,
             },
         )
     )
 
     assert result == []
-    approval_service.approve_for_sensitive_action.assert_awaited_once_with(
-        "appr_evo_1",
-        resolved_by="human:cto",
+    assert approval_service.mock_calls == []
+    assert approval_gateway.mock_calls == []
+    assert logger.mock_calls == [
+        call.warning("invalid_evolution_decision_payload", event_type=event_type)
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "event_type, payload",
+    [
+        pytest.param(
+            EventTypes.EVOLUTION_PATTERN_APPROVED, {}, id="missing-pattern-id"
+        ),
+        pytest.param(
+            EventTypes.EVOLUTION_HUMAN_FEEDBACK,
+            {"resolved_by": True},
+            id="invalid-resolved-by",
+        ),
+    ],
+)
+async def test_malformed_event_fields_have_no_effect_121(event_type, payload) -> None:
+    approval_service = AsyncMock()
+    approval_gateway = AsyncMock()
+
+    result = await _use_case(
+        approval_service=approval_service,
+        approval_gateway=approval_gateway,
+    ).handle(
+        Event.create(
+            event_type=event_type,
+            source_agent="user",
+            payload={"approved": True, **payload},
+        )
     )
-    approval_gateway.process_approval.assert_awaited_once_with(
-        pattern_id="pat_1",
-        user_id="human:cto",
-        approved=True,
-    )
+
+    assert result == []
+    assert approval_service.mock_calls == []
+    assert approval_gateway.mock_calls == []
 
 
 @pytest.mark.asyncio

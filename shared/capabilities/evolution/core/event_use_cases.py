@@ -4,10 +4,16 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any, Protocol
 
+from pydantic import ValidationError
+
 from shared.control_plane import ApprovalRequiredError, EvolutionTier
 from shared.evolution.collaboration.seeds import COLLABORATION_SEEDS
 from shared.evolution.config import evolution_settings
 from shared.schemas.event import Event, EventTypes
+from shared.schemas.event_payloads import (
+    EvolutionHumanFeedbackPayload,
+    EvolutionPatternApprovedPayload,
+)
 from shared.utils.logger import get_logger
 
 from .request_use_cases import EvolutionAnalyzerPort
@@ -158,18 +164,21 @@ class EvolutionEventUseCase:
         return events
 
     async def _process_feedback(self, event: Event) -> list[Event]:
+        try:
+            payload = EvolutionHumanFeedbackPayload.model_validate(event.payload)
+        except ValidationError:
+            logger.warning("invalid_evolution_decision_payload", event_type=event.event_type)
+            return []
+
         logger.info(
             "human_feedback_received",
             event_id=event.event_id,
             trace_id=_trace_id(event),
-            approved=bool(event.payload.get("approved", False)),
+            approved=payload.approved,
             payload_keys=sorted(event.payload.keys()),
         )
-        approval_id = event.payload.get("control_plane_approval_id") or event.payload.get(
-            "approval_id"
-        )
-        approved = bool(event.payload.get("approved", False))
-        resolved_by = event.payload.get("user_id") or event.payload.get("resolved_by")
+        approval_id = payload.control_plane_approval_id or payload.approval_id
+        resolved_by = payload.user_id or payload.resolved_by
         if approval_id and not resolved_by:
             logger.warning(
                 "evolution_feedback_resolver_required",
@@ -178,16 +187,9 @@ class EvolutionEventUseCase:
             )
             return []
         try:
-            if approved:
-                await self._approval_service.approve_for_sensitive_action(
-                    approval_id,
-                    resolved_by=resolved_by or "api",
-                )
-            else:
-                await self._approval_service.reject_for_sensitive_action(
-                    approval_id,
-                    resolved_by=resolved_by or "api",
-                )
+            await self._resolve_control_plane_approval(
+                approval_id, approved=payload.approved, resolved_by=resolved_by
+            )
         except ApprovalRequiredError as exc:
             logger.warning(
                 "evolution_feedback_control_plane_approval_required",
@@ -197,14 +199,15 @@ class EvolutionEventUseCase:
         return []
 
     async def _process_pattern_approval(self, event: Event) -> list[Event]:
-        pattern_id = event.payload.get("pattern_id", "")
-        user_id = event.payload.get("user_id", "")
-        approved = event.payload.get("approved", False)
-        approval_id = event.payload.get("control_plane_approval_id") or event.payload.get(
-            "approval_id"
-        )
-        resolved_by = user_id
+        try:
+            payload = EvolutionPatternApprovedPayload.model_validate(event.payload)
+        except ValidationError:
+            logger.warning("invalid_evolution_decision_payload", event_type=event.event_type)
+            return []
 
+        pattern_id = payload.pattern_id
+        approval_id = payload.control_plane_approval_id or payload.approval_id
+        resolved_by = payload.user_id
         if approval_id and not resolved_by:
             logger.warning(
                 "pattern_control_plane_resolver_required",
@@ -215,16 +218,9 @@ class EvolutionEventUseCase:
             return []
 
         try:
-            if approved:
-                await self._approval_service.approve_for_sensitive_action(
-                    approval_id,
-                    resolved_by=resolved_by or "api",
-                )
-            else:
-                await self._approval_service.reject_for_sensitive_action(
-                    approval_id,
-                    resolved_by=resolved_by or "api",
-                )
+            await self._resolve_control_plane_approval(
+                approval_id, approved=payload.approved, resolved_by=resolved_by
+            )
         except ApprovalRequiredError as exc:
             logger.warning(
                 "pattern_control_plane_approval_required",
@@ -241,17 +237,31 @@ class EvolutionEventUseCase:
         success = await self._approval_gateway.process_approval(
             pattern_id=pattern_id,
             user_id=resolved_by or "",
-            approved=approved,
+            approved=payload.approved,
         )
 
         if success:
             logger.info(
                 "pattern_approval_processed",
                 pattern_id=pattern_id,
-                approved=approved,
+                approved=payload.approved,
             )
 
         return []
+
+    async def _resolve_control_plane_approval(
+        self,
+        approval_id: str | None,
+        *,
+        approved: bool,
+        resolved_by: str | None,
+    ) -> None:
+        resolve = (
+            self._approval_service.approve_for_sensitive_action
+            if approved
+            else self._approval_service.reject_for_sensitive_action
+        )
+        await resolve(approval_id, resolved_by=resolved_by or "api")
 
 
 def _trace_id(event: Event) -> str | None:
