@@ -415,12 +415,12 @@ These finite checks cover one chat turn and two-event publication histories. The
 
 ### Check the public inventory
 
-The [repair map](historical-fixes.tsv) records 263 behaviors across 147 revisions through #641 at `8faefaced1de6f722d62ff02c9a449f8106b36a4`.
-The pinned history contains 507 non-merge commits. Of those, 101 subjects start with `fix` or `bugfix` followed by `(`, `:` or `!`, ignoring case.
+The [repair map](historical-fixes.tsv) records 266 behaviors across 148 revisions through #642 at `e24fed54e5c9aaa0583bf3d0a45c34cc55f51e29`.
+The pinned history contains 508 non-merge commits. Of those, 102 subjects start with `fix` or `bugfix` followed by `(`, `:` or `!`, ignoring case.
 Every matching commit has a row. The other 46 mapped revisions cover selected changes with different titles.
 
 Count each revision once if any row cites an enumeration, schedule or proof.
-By this measure 129 revisions have at least one such check and 18 have none.
+By this measure 132 revisions have at least one such check and 16 have none.
 This includes existing checks identified during review. A single check may cover only one behavior in a larger change.
 
 Each row names one source reference, the behavior it checks and a limit.
@@ -430,11 +430,23 @@ The map cannot establish how many defects went unreported or whether every impli
 | Evidence | Rows | Interpretation |
 |---|---:|---|
 | `example` | 95 | Selected inputs, including parameterized examples. |
-| `enumeration` | 94 | Finite combinations, generated histories or comparisons with an independent model. |
-| `schedule` | 62 | Specified interleavings, interruptions or competing writes. |
+| `enumeration` | 95 | Finite combinations, generated histories or comparisons with an independent model. |
+| `schedule` | 64 | Specified interleavings, interruptions or competing writes. |
 | `proof` | 4 | A named Lean theorem within the stated model. |
 | `static` | 7 | A configuration, lockfile, checker or fixture path. |
 | `retired` | 1 | The Go gateway was removed. Its replacement cannot verify the old dependency update. |
+
+The [heartbeat test](../../tests/unit/test_control_plane_worker.py) crosses three base URL settings and two API key settings with 125 response histories.
+A final request reveals the cursor after the third response. Each failed page must preserve the previous health record.
+The cases detected a missing URL prefix, a dropped API key and two incorrect state changes on failure.
+The transport runs in memory. It cannot verify service discovery.
+
+The [SDK test](../../shared/integrations/feishu/tests/test_client.py) checks an import error and a caller cancellation separately.
+Cancelling the caller leaves the import thread running. The test lets that thread finish before retrying.
+Both schedules require a successful retry and reuse of the client.
+The test imports the SDK resource class before it stubs the token request.
+Four [fresh application imports](../../tests/unit/test_runtime_standalone_startup.py) also check that the SDK stays unloaded at startup.
+These checks do not contact a live tenant.
 
 The [cost display tests](../../frontend/src/widgets/control-plane-workbench/ui/operating-metrics-panel.test.tsx) vary eight amount states and four count states.
 Each response has the same $4.00 total. An omitted or null estimate must leave a known count visible.
@@ -491,7 +503,7 @@ Run these commands at the repository root. The second requires a full clone.
 
 ```sh
 python -m pytest -q tests/unit/test_historical_evidence.py
-python tests/unit/test_historical_evidence.py 8faefaced1de6f722d62ff02c9a449f8106b36a4
+python tests/unit/test_historical_evidence.py e24fed54e5c9aaa0583bf3d0a45c34cc55f51e29
 ```
 
 The [source check](../../tests/unit/test_historical_evidence.py) validates distinct revision and behavior pairs, source paths and selectors.

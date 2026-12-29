@@ -3,9 +3,10 @@
 Covers: verify_signature, get_access_token, send_card, send_message,
         update_card, reply_message, get_user_info, get_feishu_client.
 """
+import asyncio
 import hashlib
 import json
-from threading import get_ident
+from threading import Event, get_ident
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch, sentinel
 
@@ -130,12 +131,19 @@ class TestGetAccessToken:
     """get_access_token: SDK auth API call."""
 
     @pytest.mark.asyncio
-    async def test_sdk_first_use_retries_failed_import_off_event_loop(self, client, monkeypatch):
+    @pytest.mark.parametrize("cancel_first", [False, True], ids=["import-error", "cancelled"])
+    async def test_sdk_import_retries_off_loop_after_error_or_caller_cancellation(
+        self, client, monkeypatch, cancel_first
+    ):
         from lark_oapi.api.auth.v3.resource.tenant_access_token import TenantAccessToken
 
         from shared.integrations.feishu import client as client_module
 
+        loop = asyncio.get_running_loop()
         loop_thread = get_ident()
+        started = asyncio.Event()
+        finished = asyncio.Event()
+        release = Event()
         import_sdk = client_module.import_module
         import_attempts = []
         token_response = _sdk_response()
@@ -148,15 +156,41 @@ class TestGetAccessToken:
         def load_sdk(name):
             assert get_ident() != loop_thread
             import_attempts.append(name)
-            if len(import_attempts) == 1:
-                raise ImportError("test SDK import failure")
-            return import_sdk(name)
+            if len(import_attempts) > 1:
+                return import_sdk(name)
+            loop.call_soon_threadsafe(started.set)
+            try:
+                assert release.wait(timeout=15)
+                if not cancel_first:
+                    raise ImportError("test SDK import failure")
+                return import_sdk(name)
+            finally:
+                loop.call_soon_threadsafe(finished.set)
 
         monkeypatch.setattr(TenantAccessToken, "ainternal", offline_token_request)
         monkeypatch.setattr(client_module, "_sdk_imported", False)
         monkeypatch.setattr(client_module, "import_module", load_sdk)
-        with pytest.raises(ImportError, match="test SDK import failure"):
-            await client.get_access_token()
+        first = asyncio.create_task(client.get_access_token())
+        first.add_done_callback(lambda _: started.set())
+        try:
+            await asyncio.wait_for(started.wait(), timeout=5)
+            assert not first.done(), first.exception()
+            if cancel_first:
+                first.cancel()
+                done, _ = await asyncio.wait({first}, timeout=5)
+                assert first in done
+                with pytest.raises(asyncio.CancelledError):
+                    await first
+            else:
+                release.set()
+                with pytest.raises(ImportError, match="test SDK import failure"):
+                    await first
+        finally:
+            release.set()
+            first.cancel()
+            await asyncio.gather(first, return_exceptions=True)
+            if import_attempts:
+                await asyncio.wait_for(finished.wait(), timeout=5)
 
         assert "_sdk" not in vars(client)
         assert await client.get_access_token() == "offline-token"
