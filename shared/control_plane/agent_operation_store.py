@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import and_, func, literal, or_, select
+from sqlalchemy import and_, func, literal, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.core.identifiers import AgentRoleId, AgentRunId, CompanyId
@@ -63,7 +63,8 @@ class SqlAlchemyControlPlaneAgentOperationStore(
         self, *, company_id: CompanyId, cursor: str | None, limit: int
     ) -> list[HeartbeatCandidate]:
         config = AgentRoleTable.adapter_config
-        if self._session.get_bind().dialect.name == "postgresql":
+        postgresql = self._session.get_bind().dialect.name == "postgresql"
+        if postgresql:
             enabled = config["heartbeat_enabled"]
             opted_in = (func.json_typeof(enabled) == "boolean") & (enabled.as_string() == "true")
         else:
@@ -79,13 +80,12 @@ class SqlAlchemyControlPlaneAgentOperationStore(
         if cursor is not None:
             roles = roles.where(AgentRoleTable.agent_id > cursor)
         page = roles.order_by(AgentRoleTable.agent_id).limit(limit).subquery()
-        latest_run_id = (
+        latest_run = (
             select(AgentRunTable.run_id)
             .where(AgentRunTable.company_id == company_id, AgentRunTable.agent_id == page.c.agent_id)
             .order_by(AgentRunTable.started_at.desc(), AgentRunTable.run_id.desc())
             .limit(1)
             .correlate(page)
-            .scalar_subquery()
         )
         # A newer work-linked run can hide an abandoned role heartbeat in the run history.
         lease = ExecutionLeaseTable
@@ -111,17 +111,21 @@ class SqlAlchemyControlPlaneAgentOperationStore(
             .correlate(page)
             .scalar_subquery()
         )
-        rows = await self._session.execute(
-            select(
-                page.c.agent_id,
-                page.c.heartbeat_interval,
-                AgentRunTable.status,
-                func.coalesce(AgentRunTable.completed_at, AgentRunTable.started_at),
-                recovery_run_id,
+        candidates = select(page.c.agent_id, page.c.heartbeat_interval).select_from(page)
+        latest_run_at = func.coalesce(AgentRunTable.completed_at, AgentRunTable.started_at)
+        if postgresql:
+            run = latest_run.with_only_columns(
+                AgentRunTable.status, latest_run_at.label("latest_run_at")
+            ).lateral()
+            candidates = candidates.add_columns(run.c.status, run.c.latest_run_at).outerjoin(
+                run, true()
             )
-            .select_from(page)
-            .outerjoin(AgentRunTable, AgentRunTable.run_id == latest_run_id)
-            .order_by(page.c.agent_id)
+        else:
+            candidates = candidates.add_columns(AgentRunTable.status, latest_run_at).outerjoin(
+                AgentRunTable, AgentRunTable.run_id == latest_run.scalar_subquery()
+            )
+        rows = await self._session.execute(
+            candidates.add_columns(recovery_run_id).order_by(page.c.agent_id)
         )
         return [HeartbeatCandidate(*row) for row in rows]
 

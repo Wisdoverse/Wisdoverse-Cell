@@ -1,4 +1,4 @@
-"""Compare idle heartbeat scans with fresh and analyzed PostgreSQL tables."""
+"""Compare idle heartbeat scans with fresh, analyzed, or deep PostgreSQL fixtures."""
 
 import argparse
 import asyncio
@@ -20,6 +20,7 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 
 DRIVER = Path(__file__).resolve()
 BASELINE_REVISION = "24083517fb468e2fede977c1384ebd0a5ada6f4f"
+SINGLE_READ_BASELINE_REVISION = "910b2462c9cf120c53a6f03797e618762456e292"
 COMPANY = "cmp_idle_heartbeats"
 CHECKED_AT = datetime(2026, 12, 1, tzinfo=UTC)
 PAGE_SIZES = (10, 100, 500)
@@ -56,8 +57,10 @@ def checkout_revisions(baseline, updated):
         if git(checkout, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"):
             raise BenchmarkError(f"Use a clean {arm} checkout.")
         revisions[f"{arm}_revision"] = git(checkout, "rev-parse", "HEAD")
-    if revisions["baseline_revision"] != BASELINE_REVISION:
-        raise BenchmarkError(f"Use baseline revision {BASELINE_REVISION}.")
+    if revisions["baseline_revision"] not in (BASELINE_REVISION, SINGLE_READ_BASELINE_REVISION):
+        raise BenchmarkError(
+            f"Use baseline revision {BASELINE_REVISION} or {SINGLE_READ_BASELINE_REVISION}."
+        )
     driver_path = DRIVER.relative_to(updated).as_posix()
     committed = git(
         updated, "ls-tree", "--object-only", revisions["updated_revision"], "--", driver_path
@@ -76,7 +79,7 @@ async def checked_transaction(engine):
 
 
 @asynccontextmanager
-async def seeded_schema(url, *, analyze):
+async def seeded_schema(url, *, regime):
     from shared.control_plane.execution_models import ExecutionLeaseTable
     from shared.control_plane.tables import (
         AgentRoleTable,
@@ -117,7 +120,8 @@ async def seeded_schema(url, *, analyze):
                 }
                 for index, agent_id in enumerate(AGENT_IDS)
             ])
-            await connection.execute(insert(AgentRunTable.__table__), [
+            insert_run = insert(AgentRunTable.__table__)
+            await connection.execute(insert_run, [
                 {
                     "run_id": f"run_{agent_id}",
                     "company_id": COMPANY,
@@ -128,7 +132,35 @@ async def seeded_schema(url, *, analyze):
                 }
                 for agent_id in AGENT_IDS
             ])
-            if analyze:
+            if regime == "deep":
+                other_company = f"{COMPANY}_other"
+                await connection.execute(insert(CompanyContextTable.__table__).values(
+                    company_id=other_company, name="Other"
+                ))
+                await connection.execute(insert_run, [
+                    {
+                        "run_id": f"foreign_{agent_id}",
+                        "company_id": other_company,
+                        "agent_id": agent_id,
+                        "status": "running",
+                        "started_at": CHECKED_AT,
+                    }
+                    for agent_id in AGENT_IDS
+                ])
+                for start in range(1, 100, 10):
+                    await connection.execute(insert_run, [
+                        {
+                            "run_id": f"past_{i}_{agent_id}",
+                            "company_id": COMPANY,
+                            "agent_id": agent_id,
+                            "status": "succeeded",
+                            "started_at": CHECKED_AT - timedelta(seconds=i * 100 + 2),
+                            "completed_at": CHECKED_AT - timedelta(seconds=i * 100 + 1),
+                        }
+                        for i in range(start, min(start + 10, 100))
+                        for agent_id in AGENT_IDS
+                    ])
+            if regime != "fresh":
                 await connection.execute(text(f"ANALYZE {', '.join(measured_tables)}"))
             version = await connection.scalar(text("SHOW server_version_num"))
         try:
@@ -207,7 +239,7 @@ async def open_worker(checkout, schema):
             await process.wait()
 
 
-async def sample(worker, arm, limit):
+async def sample(worker, arm, limit, expected):
     try:
         async with asyncio.timeout(WORKER_SAMPLE_TIMEOUT):
             worker.stdin.write(f"{limit}\n".encode())
@@ -220,26 +252,35 @@ async def sample(worker, arm, limit):
     result = json.loads(line)
     if "error" in result:
         raise BenchmarkError(f"The {arm} worker failed at page {limit}. {result['error']}")
-    expected = limit + 1 if arm == "baseline" else 1
     observed = result["read_statements"]
     if observed != expected:
         raise BenchmarkError(f"The {arm} read count at page {limit} was {observed}. Expected {expected}.")
     return result
 
 
-async def compare(baseline, updated, url, *, analyze):
+async def compare(baseline, updated, url, *, regime, single_read, reverse):
     pages = []
+    page_sizes = PAGE_SIZES[::-1] if reverse else PAGE_SIZES
+    pair_orders = (("baseline", "updated"), ("updated", "baseline"))
+    if reverse:
+        pair_orders = pair_orders[::-1]
     async with (
-        seeded_schema(url, analyze=analyze) as (schema, version),
+        seeded_schema(url, regime=regime) as (schema, version),
         open_worker(baseline, schema) as baseline_worker,
         open_worker(updated, schema) as updated_worker,
     ):
         workers = {"baseline": baseline_worker, "updated": updated_worker}
-        for limit in PAGE_SIZES:
-            warmup = {arm: await sample(worker, arm, limit) for arm, worker in workers.items()}
+        for limit in page_sizes:
+            expected_reads = {"baseline": 1 if single_read else limit + 1, "updated": 1}
+            warmup = {
+                arm: await sample(worker, arm, limit, expected_reads[arm])
+                for arm, worker in workers.items()
+            }
             pairs = []
-            for order in (("baseline", "updated"), ("updated", "baseline")) * 4:
-                pair = {arm: await sample(workers[arm], arm, limit) for arm in order}
+            for order in pair_orders * (8 if single_read else 4):
+                pair = {
+                    arm: await sample(workers[arm], arm, limit, expected_reads[arm]) for arm in order
+                }
                 speedup = pair["baseline"]["elapsed_ns"] / pair["updated"]["elapsed_ns"]
                 pairs.append({"order": order, **pair, "speedup": speedup})
             pages.append({
@@ -257,7 +298,10 @@ async def compare(baseline, updated, url, *, analyze):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--baseline", type=Path, help=f"Trusted checkout of {BASELINE_REVISION}")
+    mode.add_argument(
+        "--baseline", type=Path,
+        help=f"Trusted checkout of {BASELINE_REVISION} or {SINGLE_READ_BASELINE_REVISION}",
+    )
     mode.add_argument("--worker", help=argparse.SUPPRESS)
     args = parser.parse_args()
     output = sys.stdout
@@ -279,10 +323,16 @@ def main():
             baseline = args.baseline.resolve()
             before = checkout_revisions(baseline, updated)
             started_at = datetime.now(UTC)
-            regimes = {
-                regime: asyncio.run(compare(baseline, updated, url, analyze=regime == "analyzed"))
-                for regime in ("fresh", "analyzed")
-            }
+            single_read = before["baseline_revision"] == SINGLE_READ_BASELINE_REVISION
+            regimes = ("fresh", "analyzed", "deep") if single_read else ("fresh", "analyzed")
+            blocks = []
+            for reverse in (False, True) if single_read else (False,):
+                blocks.append({"regimes": {
+                    regime: asyncio.run(compare(
+                        baseline, updated, url, regime=regime, single_read=single_read, reverse=reverse
+                    ))
+                    for regime in (regimes[::-1] if reverse else regimes)
+                }})
             after = checkout_revisions(baseline, updated)
             if before != after:
                 raise BenchmarkError("A checkout revision changed during measurement.")
@@ -291,7 +341,7 @@ def main():
                 "started_at": started_at.isoformat(),
                 "finished_at": datetime.now(UTC).isoformat(),
                 "checked_at": CHECKED_AT.isoformat(),
-                "regimes": regimes,
+                **({"blocks": blocks} if single_read else blocks[0]),
             }
             print(json.dumps(report), file=output)
             return 0
