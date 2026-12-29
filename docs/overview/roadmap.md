@@ -593,10 +593,12 @@ The [operator panel](../../frontend/src/features/evolution-operations/ui/evoluti
 A frozen release uses its linked evaluation even when a newer report exists.
 The [rollback test](../../tests/integration/test_evolution_loop_acceptance.py) reopens the proposal after promotion and uses its recorded inputs for rollback.
 The panel blocks release commands if that report is missing.
-If the release reply is uncertain, the panel keeps the submitted report and six inputs until the operator leaves the proposal.
+
+If the release reply is uncertain, the panel keeps the submitted report and six inputs while the proposal stays open.
 The panel blocks new release requests while the result is unknown.
 After reconciliation or recovery, the panel checks the saved proposal against the receipt and the known inputs.
 The [panel tests](../../frontend/src/features/evolution-operations/ui/evolution-evaluation-release-panel.test.tsx) cover conflicting receipts and unavailable configuration.
+
 Local Chromium checks exercised lost shadow and canary replies against PostgreSQL and a signed HTTP receiver.
 An undelivered shadow command required a confirmed miss and simulated expiry before replacement.
 Each scenario ended with four receiver receipts and the original skill active after rollback.

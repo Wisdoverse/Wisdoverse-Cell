@@ -879,11 +879,12 @@ If the browser loses a reply, do not repeat the release.
 Reconcile the release on the original proposal.
 The panel blocks new release requests while the result is unknown.
 An expired command, revoked approval or concurrent confirmation also requires reconciliation.
-If the service requests a new approval, obtain that approval before you retry.
+
 If reconciliation returns `pending_release_not_found`, reload the proposal.
-The Control Plane can already have the receipt.
+The Control Plane might already have the receipt.
 This response does not confirm a receiver miss.
 Check the deployment, rollout state, experiment, linked report and six saved inputs against the approved record.
+
 Reconciliation and recovery require separate operator actions.
 After either action succeeds, the panel checks the saved proposal against the receipt and any known release inputs.
 If verification fails, the receipt stays visible and all four release actions remain disabled.
@@ -910,6 +911,8 @@ receipt or authorized recovery is possible.
 
 An applied command still needs receipt reconciliation when its historical evaluation fails a current check.
 For an expired command, a definitive receiver miss permits recovery to restore the last acknowledged state.
+If recovery requests a new approval, review the restored state and obtain that approval.
+Request the release again on the same proposal.
 If the evidence fails validation, the ledger records that restoration and refuses a replacement live command.
 Check the audit record and the acknowledged state before requesting an approved rollback.
 

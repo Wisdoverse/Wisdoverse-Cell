@@ -281,7 +281,11 @@ function ScopedEvaluationReleasePanel({ proposal }: { proposal: Proposal }) {
         cause.detail === "pending_release_not_found") {
         setError(t("pendingReleaseNotFound"));
       } else {
-        if (requiresReleaseReview(cause)) {
+        if (recover && cause instanceof ApiClientError && cause.status === 403 &&
+          (cause.detail === "skill_release_approval_required" || cause.detail === "evaluation_release_gates_failed")) {
+          // Recovery commits the restored release state before either denial.
+          setPendingRelease(undefined);
+        } else if (requiresReleaseReview(cause)) {
           setPendingRelease((current) => current ?? {});
         }
         setError(cause instanceof Error ? cause.message : String(cause));
