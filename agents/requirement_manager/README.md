@@ -55,8 +55,14 @@ Requirement Manager uses explicit UoW-backed consistency scopes:
 Vector indexing and notifications are post-commit side effects.
 
 `GET /api/v1/questions/open` copies the seven response fields before the read transaction rolls back.
-The [HTTP regression](tests/test_requirement_mutation_api.py) checks an empty list and an ordered list that excludes answered questions.
-The response stays readable after the database session closes.
+The [HTTP tests](tests/test_requirement_mutation_api.py) check all eight open or answered combinations for three questions.
+Only open questions appear, oldest first.
+The service creates question timestamps in UTC. SQLite drops the offset, so the response restores UTC for timestamps without a zone.
+Values with an offset keep it. A legacy writer that stored local time without a zone cannot recover the original instant.
+
+The [read tests](tests/unit/test_read_query_use_cases.py) check sixteen pairs of pending, changed, confirmed and rejected requirements.
+The confirmation tests vary the target, reviewer and initial status.
+Only pending and changed records accept confirmation. The publisher sees the committed reviewer, and the other record stays unchanged.
 
 ## Context-Map Relationships
 

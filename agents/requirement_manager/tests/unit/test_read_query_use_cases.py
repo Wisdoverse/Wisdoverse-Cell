@@ -1,6 +1,8 @@
 """Requirement read query orchestration tests."""
 
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from itertools import product
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -154,6 +156,16 @@ async def persisted_read_sessions():
                         raw_content="Need offline mode",
                     ),
                     Requirement(
+                        id="req_2",
+                        title="Search",
+                        description="Find saved notes",
+                        priority="medium",
+                        category="Feature",
+                        status="confirmed",
+                        source_quote="Find my notes",
+                        created_at=datetime(2026, 12, 1, tzinfo=UTC),
+                    ),
+                    Requirement(
                         id="req_1",
                         title="Offline mode",
                         description="Support local capture",
@@ -163,15 +175,7 @@ async def persisted_read_sessions():
                         source_quote="Need offline mode",
                         source_meeting_ids=["mtg_1"],
                         context_message_ids=["msg_1"],
-                    ),
-                    Requirement(
-                        id="req_2",
-                        title="Search",
-                        description="Find saved notes",
-                        priority="medium",
-                        category="Feature",
-                        status="confirmed",
-                        source_quote="Find my notes",
+                        created_at=datetime(2026, 12, 2, tzinfo=UTC),
                     ),
                     OpenQuestion(
                         id="qst_1",
@@ -193,44 +197,63 @@ def persisted_read_queries(persisted_read_sessions):
 
 
 @pytest.mark.asyncio
-async def test_list_pending_requirements_returns_persisted_pending_page(persisted_read_queries):
-    rows, total, total_pages = await persisted_read_queries.list_pending_requirements()
+@pytest.mark.parametrize(
+    ("newer_status", "older_status"),
+    product(("pending", "changed", "confirmed", "rejected"), repeat=2),
+)
+async def test_requirement_reads_filter_and_order_persisted_status_pairs(
+    persisted_read_queries, persisted_read_sessions, newer_status, older_status
+):
+    async with persisted_read_sessions.begin() as session:
+        newer = await session.get(Requirement, "req_1")
+        older = await session.get(Requirement, "req_2")
+        newer.status = newer_status
+        older.status = older_status
 
-    assert rows == [
-        {
-            "id": "req_1",
-            "title": "Offline mode",
-            "description": "Support local capture",
-            "priority": "high",
-            "category": "Feature",
-        },
+    newest_first = [
+        (
+            {
+                "id": "req_1",
+                "title": "Offline mode",
+                "description": "Support local capture",
+                "priority": "high",
+                "category": "Feature",
+            },
+            "Need offline mode",
+            newer_status,
+        ),
+        (
+            {
+                "id": "req_2",
+                "title": "Search",
+                "description": "Find saved notes",
+                "priority": "medium",
+                "category": "Feature",
+            },
+            "Find my notes",
+            older_status,
+        ),
     ]
-    assert (total, total_pages) == (1, 1)
+    pending = [row for row, _, status in newest_first if status == "pending"]
+    for page in (1, 2, 3):
+        rows, total, total_pages = await persisted_read_queries.list_pending_requirements(
+            page=page, page_size=1
+        )
+        assert rows == pending[page - 1 : page], page
+        assert (total, total_pages) == (len(pending), max(1, len(pending))), page
 
-
-@pytest.mark.asyncio
-async def test_get_confirmed_requirements_returns_persisted_confirmed_rows(persisted_read_queries):
     assert await persisted_read_queries.get_confirmed_requirements() == [
-        {
-            "id": "req_2",
-            "title": "Search",
-            "description": "Find saved notes",
-            "priority": "medium",
-            "category": "Feature",
-            "source_quote": "Find my notes",
-            "status": "confirmed",
-        },
+        {**row, "source_quote": source_quote, "status": status}
+        for row, source_quote, status in newest_first
+        if status == "confirmed"
     ]
 
-
-@pytest.mark.asyncio
-async def test_get_requirement_fields_are_available_after_read(persisted_read_queries):
     requirement = await persisted_read_queries.get_requirement("req_1")
 
     assert isinstance(requirement, Requirement)
     assert requirement.id == "req_1"
     assert requirement.title == "Offline mode"
-    assert requirement.status == "pending"
+    assert requirement.status == newer_status
     assert requirement.source_quote == "Need offline mode"
     assert requirement.source_meeting_ids == ["mtg_1"]
     assert requirement.context_message_ids == ["msg_1"]

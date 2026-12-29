@@ -1,4 +1,6 @@
 from datetime import UTC, datetime
+from itertools import product
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -14,11 +16,15 @@ from agents.requirement_manager.api.requirements import (
 )
 from agents.requirement_manager.api.schemas import (
     DeleteRequirementRequest,
+    OpenQuestionOut,
     RequirementUpdateRequest,
 )
 from agents.requirement_manager.core.feedback_use_cases import (
     BatchOperationSummary,
     RequirementFeedbackUseCase,
+)
+from agents.requirement_manager.core.requirement_mutation_workflow import (
+    RequirementMutationWorkflow,
 )
 from agents.requirement_manager.db.unit_of_work import SqlAlchemyRequirementUnitOfWorkFactory
 from agents.requirement_manager.models import Base, OpenQuestion, Requirement
@@ -82,6 +88,95 @@ async def test_delete_requirement_route_delegates_to_mutation_use_case():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("requirement_id", ["req_1", "req_2"])
+@pytest.mark.parametrize("reviewer", ["ou_SyntheticReviewerA", "ou_SyntheticReviewerB"])
+@pytest.mark.parametrize("initial_status", ["pending", "changed", "confirmed", "rejected"])
+async def test_confirm_requirement_persists_only_valid_review_decisions(
+    tmp_path, requirement_id, reviewer, initial_status
+):
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'requirements.sqlite'}")
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    peer_id = "req_2" if requirement_id == "req_1" else "req_1"
+
+    async def read_requirements():
+        async with sessions() as session:
+            rows = await session.execute(Requirement.__table__.select())
+            return {row["id"]: dict(row) for row in rows.mappings()}
+
+    async def check_committed_confirmation(result):
+        row = (await read_requirements())[requirement_id]
+        assert row["status"] == "confirmed"
+        assert row["confirmed_by"] == reviewer
+        assert result.requirement_id == requirement_id
+        assert result.event.event_type == "requirement.confirmed"
+        assert result.event.payload["requirement_id"] == requirement_id
+        assert result.event.payload["confirmed_by"] == reviewer
+
+    publish = AsyncMock(side_effect=check_committed_confirmation)
+    feedback = RequirementFeedbackUseCase(
+        mutation_workflow=RequirementMutationWorkflow(),
+        side_effects=SimpleNamespace(publish_requirement_mutation_side_effects=publish),
+        uow_factory=SqlAlchemyRequirementUnitOfWorkFactory(SimpleNamespace(async_session=sessions)),
+    )
+    app = FastAPI()
+    app.include_router(feedback_api.router)
+    app.dependency_overrides[get_requirement_feedback_use_case] = lambda: feedback
+
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with sessions.begin() as session:
+            target = Requirement(
+                id=requirement_id,
+                title="Export",
+                description="Export data",
+                status=initial_status,
+                rejection_reason="Duplicate" if initial_status == "rejected" else None,
+            )
+            if initial_status in {"changed", "confirmed"}:
+                target.confirmed_by = "ou_SyntheticPriorReviewer"
+                target.confirmed_at = datetime(2026, 12, 1, tzinfo=UTC)
+            session.add_all([
+                target,
+                Requirement(id=peer_id, title="Import", description="Import data"),
+            ])
+        before = await read_requirements()
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.put(
+                f"/api/v1/requirements/{requirement_id}/confirm",
+                json={"confirmed_by": reviewer},
+            )
+
+        after = await read_requirements()
+    finally:
+        await engine.dispose()
+
+    if initial_status in {"pending", "changed"}:
+        assert response.status_code == 200
+        body = response.json()
+        assert (body["id"], body["status"], body["confirmed_by"]) == (
+            requirement_id, "confirmed", reviewer
+        )
+        assert after.keys() == before.keys()
+        assert after[peer_id] == before[peer_id]
+        assert after[requirement_id]["status"] == "confirmed"
+        assert after[requirement_id]["confirmed_by"] == reviewer
+        publish.assert_awaited_once()
+    else:
+        assert response.status_code == 409
+        assert response.json()["detail"] == {
+            "code": "invalid_requirement_transition",
+            "message": (
+                f"illegal requirement transition requirement_id={requirement_id} "
+                f"{initial_status} -> confirmed"
+            ),
+        }
+        assert after == before
+        publish.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_batch_confirm_route_forwards_exact_actor_without_logging_it():
     actor = "ou_SyntheticHttpReviewer"
     requirement_ids = ["req_1", "req_2"]
@@ -112,8 +207,24 @@ async def test_batch_confirm_route_forwards_exact_actor_without_logging_it():
     assert actor not in str(logger.mock_calls)
 
 
+def test_question_timestamp_preserves_the_instant_of_an_offset_value():
+    question = OpenQuestionOut(
+        id="q_1",
+        question="Which timezone?",
+        context=None,
+        status="open",
+        answer=None,
+        answered_by=None,
+        created_at=datetime.fromisoformat("2026-12-01T04:30:00.123456+05:30"),
+    )
+    timestamp = question.model_dump(mode="json")["created_at"]
+    assert datetime.fromisoformat(timestamp) == datetime(2026, 11, 30, 23, 0, 0, 123456, tzinfo=UTC)
+
+
 @pytest.mark.asyncio
-async def test_list_open_questions_serializes_rows_after_unit_of_work_exit():
+@pytest.mark.parametrize("statuses", product(("open", "answered"), repeat=3), ids="-".join)
+async def test_list_open_questions_serializes_rows_after_unit_of_work_exit(statuses):
+    questions_by_day = list(enumerate(statuses, start=1))
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     feedback = RequirementFeedbackUseCase(
@@ -136,16 +247,18 @@ async def test_list_open_questions_serializes_rows_after_unit_of_work_exit():
 
             async with sessions.begin() as session:
                 session.add(Requirement(id="req_1", title="Export", description="Export data"))
-                for day, status in [(3, "open"), (2, "answered"), (1, "open")]:
-                    session.add(OpenQuestion(
-                        id=f"q_{day}",
-                        requirement_id="req_1",
-                        question=f"Question {day}",
-                        context="Export filters" if day == 1 else None,
-                        status=status,
-                        answer="UTC" if status == "answered" else None,
-                        created_at=datetime(2026, 12, day, tzinfo=UTC),
-                    ))
+                for day, status in reversed(questions_by_day):
+                    session.add(
+                        OpenQuestion(
+                            id=f"q_{day}",
+                            requirement_id="req_1",
+                            question=f"Question {day}",
+                            context="Export filters" if day == 1 else None,
+                            status=status,
+                            answer="UTC" if status == "answered" else None,
+                            created_at=datetime(2026, 12, day, tzinfo=UTC),
+                        )
+                    )
 
             response = await client.get("/api/v1/questions/open")
     finally:
@@ -160,7 +273,8 @@ async def test_list_open_questions_serializes_rows_after_unit_of_work_exit():
             "status": "open",
             "answer": None,
             "answered_by": None,
-            "created_at": f"2026-12-0{day}T00:00:00",
+            "created_at": f"2026-12-0{day}T00:00:00Z",
         }
-        for day in (1, 3)
+        for day, status in questions_by_day
+        if status == "open"
     ]

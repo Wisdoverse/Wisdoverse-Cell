@@ -1,10 +1,10 @@
 """
 API schemas - Pydantic models for API requests and responses.
 """
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Optional
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 
 from ..core.domain.meeting_source import (
     MEETING_SOURCE_ID_MAX_LENGTH,
@@ -67,6 +67,14 @@ class OpenQuestionOut(BaseModel):
     answer: Optional[str]
     answered_by: Optional[str]
     created_at: datetime
+
+    @field_validator("created_at")
+    @classmethod
+    def _restore_created_at_timezone(cls, value: datetime) -> datetime:
+        # SQLite drops the offset from stored UTC timestamps.
+        if value.utcoffset() is None:
+            return value.replace(tzinfo=UTC)
+        return value
 
 
 class HistoryEntry(BaseModel):
