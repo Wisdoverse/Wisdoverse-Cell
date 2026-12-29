@@ -18,6 +18,7 @@ import pytest_asyncio
 from pydantic import SecretStr
 from sqlalchemy import event, insert, null, select, text
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 from agents.dev_agent.adapters.gitlab_client import GitLabClient
@@ -25,6 +26,7 @@ from agents.dev_agent.core.config import DevCoreConfig
 from agents.dev_agent.core.domain.qa_handoff import DevQAHandoff
 from agents.dev_agent.core.notifier import DevNotifier
 from agents.dev_agent.db.database import DatabaseManager
+from agents.dev_agent.db.outbox_store import SqlAlchemyDevEventOutboxStore
 from agents.dev_agent.models.dev import DevAgentEventOutbox, DevAgentTask, DevAgentWorkflowLog
 from agents.dev_agent.models.schemas import WorkflowPlan
 from agents.dev_agent.service.agent import DevAgent
@@ -259,13 +261,17 @@ async def test_postgres_competing_qa_callbacks_stage_one_terminal_event(
 
 
 @pytest.mark.parametrize("gate", TERMINAL_RESULTS)
-@pytest.mark.parametrize("broker_accepts", [True, False], ids=["accepted", "rejected"])
+@pytest.mark.parametrize(
+    "publish_result", [True, False, None], ids=["accepted", "rejected", "cancelled"],
+)
 async def test_postgres_qa_outbox_commit_precedes_publish_and_preserves_retry(
-    dev_database, gate, broker_accepts
+    dev_database, gate, publish_result
 ):
     database, schema = dev_database
     await _seed_reviewing_task(database, retry_count=1)
     event = _qa_result(gate)
+    broker_accepts = publish_result is True
+    interrupted = publish_result is None
     expected_status, event_type, notification = TERMINAL_RESULTS[gate]
     notifier = AsyncMock(spec=DevNotifier)
     selected_notification = getattr(notifier, notification)
@@ -278,7 +284,10 @@ async def test_postgres_qa_outbox_commit_precedes_publish_and_preserves_retry(
         assert row.event_type == event_type
         assert row.event_id == staged_event.event_id
         assert row.status == "pending"
-        return broker_accepts
+        if interrupted:
+            asyncio.current_task().cancel()
+            await asyncio.sleep(0)
+        return publish_result
 
     async def notify_after_commit(*_):
         status, outbox = await _read_state(database)
@@ -310,30 +319,114 @@ async def test_postgres_qa_outbox_commit_precedes_publish_and_preserves_retry(
                 "DROP CONSTRAINT qa_delivery_insert_failure"
             )
         )
-    assert await agent.handle_event(event) == []
-    status, outbox = await _read_state(database)
+    if interrupted:
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.create_task(agent.handle_event(event))
+    else:
+        assert await agent.handle_event(event) == []
+    status, (row,) = await _read_state(database)
     assert status == expected_status
-    (row,) = outbox
     publisher.publish.assert_awaited_once()
-    selected_notification.assert_awaited_once()
-    assert row.attempts == 1
+    notification_count = int(not interrupted)
+    assert selected_notification.await_count == notification_count
+    assert row.attempts == int(not interrupted)
     assert row.status == ("published" if broker_accepts else "pending")
-    assert row.last_error == (None if broker_accepts else "event_bus_publish_returned_false")
+    assert row.last_error == (
+        "event_bus_publish_returned_false" if publish_result is False else None
+    )
+    assert (row.published_at is not None) == broker_accepts
 
-    if not broker_accepts:
-        retry_publisher = AsyncMock()
-        retry_publisher.publish.return_value = True
-        dispatcher = _agent(database, notifier, publisher=retry_publisher)
-        assert await dispatcher.publish_pending_dev_events() == {
-            "total": 1, "published": 1, "failed": 0,
-        }
+    retry_publisher = await _replay_terminal_qa_result(database, notifier, gate, event, row)
+    if broker_accepts:
+        retry_publisher.publish.assert_not_awaited()
+    else:
+        immediate_event = publisher.publish.await_args.args[0]
+        retry_publisher.publish.assert_awaited_once_with(
+            immediate_event.model_copy(update={"timestamp": row.created_at})
+        )
+    assert len(notifier.method_calls) == notification_count
+
+
+@pytest.mark.parametrize("gate", TERMINAL_RESULTS)
+@pytest.mark.parametrize("interruption", ["task_committed", "receipt_missing", "receipt_committed"])
+async def test_postgres_qa_result_survives_lost_acknowledgement(
+    dev_database, monkeypatch, gate, interruption
+):
+    database, _ = dev_database
+    await _seed_reviewing_task(database, retry_count=1)
+    notifier = AsyncMock(spec=DevNotifier)
+    publisher = AsyncMock()
+    publisher.publish.return_value = True
+    agent = _agent(database, notifier, publisher=publisher)
+    event = _qa_result(gate)
+    task_only = interruption == "task_committed"
+    published = interruption == "receipt_committed"
+    if task_only:
+        owner, method = AsyncSession, "commit"
+    else:
+        owner, method = SqlAlchemyDevEventOutboxStore, "mark_published"
+    original = getattr(owner, method)
+    interrupted = False
+
+    async def lose_acknowledgement(*args):
+        nonlocal interrupted
+        if interruption != "receipt_missing":
+            await original(*args)
+        interrupted = True
+        raise ConnectionError("Simulated lost acknowledgement")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(owner, method, lose_acknowledgement)
+        if task_only:
+            with pytest.raises(RetryableEventError, match="Dev could not persist the QA result"):
+                await agent.handle_event(event)
+        else:
+            assert await agent.handle_event(event) == []
+
+    assert interrupted
+    status, (row,) = await _read_state(database)
+    assert status == TERMINAL_RESULTS[gate][0]
+    assert row.status == ("published" if published else "pending")
+    assert row.attempts == int(published)
+    assert row.last_error is None
+    assert publisher.publish.await_count == int(not task_only)
+    replay = await _replay_terminal_qa_result(database, notifier, gate, event, row)
+    if interruption == "receipt_missing":
+        immediate = publisher.publish.await_args.args[0]
+        replay.publish.assert_awaited_once_with(immediate.model_copy(update={"timestamp": row.created_at}))
+    assert len(notifier.method_calls) == int(not task_only)
+
+
+async def _replay_terminal_qa_result(database, notifier, gate, event, row):
+    expected_status, event_type, _ = TERMINAL_RESULTS[gate]
+    retry_publisher = AsyncMock()
+    retry_publisher.publish.return_value = True
+    fresh_agent = _agent(database, notifier, publisher=retry_publisher)
+    assert await fresh_agent.handle_event(event) == []
+    assert await fresh_agent.handle_event(_qa_result("FAIL" if gate == "PASS" else "PASS")) == []
+    readback = await fresh_agent.handle_request({"action": "get_task_status", "wp_id": 42})
+    assert readback["status"] == expected_status
+    accepted = readback["qa_handoff"]["accepted_result"]
+    assert (accepted["run_id"], accepted["verdict"]) == (event.payload["run_id"], gate)
+    retry_publisher.publish.assert_not_awaited()
+
+    pending = int(row.status == "pending")
+    assert await fresh_agent.publish_pending_dev_events() == {
+        "total": pending, "published": pending, "failed": 0,
+    }
+    assert await fresh_agent.publish_pending_dev_events() == {"total": 0, "published": 0, "failed": 0}
+    assert retry_publisher.publish.await_count == pending
+    if pending:
         assert retry_publisher.publish.await_args.args[0].event_id == row.event_id
-        status, outbox = await _read_state(database)
-        (retried_row,) = outbox
-        assert status == expected_status
-        assert retried_row.event_id == row.event_id
-        assert retried_row.status == "published"
-        assert retried_row.attempts == 2
+    status, (published_row,) = await _read_state(database)
+    assert status == expected_status
+    assert published_row.event_id == row.event_id
+    assert published_row.event_type == event_type
+    assert published_row.status == "published"
+    assert published_row.attempts == row.attempts + pending
+    assert published_row.published_at is not None
+    assert published_row.last_error is None
+    return retry_publisher
 
 
 async def test_postgres_late_outbox_failure_cannot_reset_a_published_qa_event(dev_database):
