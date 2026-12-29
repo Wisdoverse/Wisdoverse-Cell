@@ -262,21 +262,19 @@ describe("EvolutionEvaluationReleasePanel", () => {
     new ApiClientError(403, "skill_release_approval_required"),
     new ApiClientError(409, "frozen_release_configuration_changed"),
   ])("allows another release action after an ordinary denial: %s", async (cause) => {
-    api.listEvolutionEvaluations.mockResolvedValue({ evaluations: [report], total: 1, report_kind: "fixed_evaluation_case_comparison" });
+    api.listEvolutionEvaluations.mockResolvedValue(sameVersionReports);
     api.requestEvolutionRelease.mockRejectedValue(cause);
-    render(<EvolutionEvaluationReleasePanel proposal={proposal} />);
-    fillReleaseDraft();
-    await waitFor(() => expect(screen.getByRole("button", { name: "shadow" })).toBeEnabled());
-    fireEvent.click(screen.getByRole("button", { name: "shadow" }));
-    await waitFor(() => expect(api.requestEvolutionRelease).toHaveBeenCalledWith("proposal-1", {
-      company_id: "company-1", evaluation_report_id: "evr-1", skill_id: "skill-a", agent_id: "agent-a",
-      baseline_version: 1, candidate_version: 2, baseline_config_hash: "a".repeat(64),
-      candidate_config_hash: "b".repeat(64), action: "shadow",
-    }));
+    render(<EvolutionEvaluationReleasePanel proposal={liveProposal} />);
+    const canary = screen.getByRole("button", { name: "canary" });
+    await waitFor(() => expect(canary).toBeEnabled());
+    fireEvent.click(canary);
     expect(await screen.findByRole("alert")).toHaveTextContent(cause.message);
+    expect(api.requestEvolutionRelease).toHaveBeenCalledExactlyOnceWith(proposal.proposal_id, {
+      ...releaseMetadata, company_id: proposal.company_id, evaluation_report_id: newerReport.evaluation_report_id, action: "canary",
+    });
     expect(screen.queryByText("releasePending")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "shadow" })).toBeEnabled();
-    expect(screen.getByLabelText("agent_id")).not.toHaveAttribute("readonly");
+    expect(canary).toBeEnabled();
+    expect(screen.getByLabelText("agent_id")).toHaveAttribute("readonly");
   });
 
   it.each([
@@ -285,7 +283,6 @@ describe("EvolutionEvaluationReleasePanel", () => {
     new TypeError("Failed to fetch"),
     new ApiClientError(200, "Invalid JSON response"),
     new ApiClientError(409, "release_command_expired_recovery_required"),
-    new ApiClientError(403, "skill_release_approval_revoked"),
     new ApiClientError(409, "evolution_release_owner_lost"),
   ])("holds the original request and reconciles an uncertain release: %s", async (cause) => {
     api.listEvolutionEvaluations.mockResolvedValue(sameVersionReports);
@@ -559,11 +556,89 @@ describe("EvolutionEvaluationReleasePanel", () => {
     });
   });
 
-  it("keeps the pending recovery controls available and shows recovery errors", async () => {
-    api.recoverEvolutionRelease.mockRejectedValue(new Error("403 evolution_release_approval_required"));
-    render(<EvolutionEvaluationReleasePanel proposal={proposal} />);
+  it.each([
+    {
+      reason: "skill_release_approval_required",
+      nextAction: "canary",
+      receipt: { ...shadowReceipt, state: "canary", version: 2, experiment_id: shadowReceipt.deployment_id },
+    },
+    { reason: "evaluation_release_gates_failed", nextAction: "rollback", receipt: rollbackReceipt },
+  ])("allows an explicit $nextAction on the restored release after recovery returns $reason", async ({ reason, nextAction, receipt }) => {
+    api.listEvolutionEvaluations.mockResolvedValue(sameVersionReports);
+    api.requestEvolutionRelease
+      .mockRejectedValueOnce(new ApiClientError(408, "Request timeout"))
+      .mockResolvedValueOnce(receipt);
+    api.recoverEvolutionRelease.mockRejectedValueOnce(new ApiClientError(403, reason));
+    render(<EvolutionEvaluationReleasePanel proposal={liveProposal} />);
+    const canary = screen.getByRole("button", { name: "canary" });
+    await waitFor(() => expect(canary).toBeEnabled());
+    fireEvent.click(canary);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Request timeout");
+    expectReleaseBlocked();
+    expect(api.recoverEvolutionRelease).not.toHaveBeenCalled();
+
     fireEvent.click(screen.getByRole("button", { name: "recoverRelease" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("403 evolution_release_approval_required");
-    expect(screen.getByRole("button", { name: "recoverRelease" })).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent(reason);
+    expect(api.recoverEvolutionRelease).toHaveBeenCalledExactlyOnceWith(proposal.proposal_id, proposal.company_id);
+    expect(api.requestEvolutionRelease).toHaveBeenCalledOnce();
+    expect(screen.queryByText("releasePending")).not.toBeInTheDocument();
+    expectReleaseDraft(releaseMetadata);
+    for (const field of releaseFields) expect(screen.getByLabelText(field)).toHaveAttribute("readonly");
+
+    const selector = screen.getByRole("combobox", { name: "evaluationReport" });
+    const release = screen.getByRole("button", { name: nextAction });
+    expect(selector).toHaveValue(newerReport.evaluation_report_id);
+    fireEvent.change(selector, { target: { value: report.evaluation_report_id } });
+    expect(release).toBeDisabled();
+    fireEvent.change(selector, { target: { value: newerReport.evaluation_report_id } });
+    expect(release).toBeEnabled();
+    fireEvent.click(release);
+    expect(await screen.findByRole("status")).toHaveTextContent("receiverAcknowledged");
+    expect(api.requestEvolutionRelease).toHaveBeenNthCalledWith(2, proposal.proposal_id, {
+      ...releaseMetadata, company_id: proposal.company_id, evaluation_report_id: newerReport.evaluation_report_id, action: nextAction,
+    });
+  });
+
+  it.each([
+    { button: "reconcileRelease", post: api.reconcileEvolutionRelease, status: 403, reason: "skill_release_approval_required" },
+    { button: "recoverRelease", post: api.recoverEvolutionRelease, status: 409, reason: "evaluation_release_gates_failed" },
+    { button: "recoverRelease", post: api.recoverEvolutionRelease, status: 403, reason: "evolution_release_forbidden" },
+  ])("keeps the release pending when $button returns $status $reason", async ({ button, post, status, reason }) => {
+    api.listEvolutionEvaluations.mockResolvedValue(sameVersionReports);
+    api.requestEvolutionRelease.mockRejectedValueOnce(new ApiClientError(403, "skill_release_approval_revoked"));
+    post.mockRejectedValueOnce(new ApiClientError(status, reason));
+    render(<EvolutionEvaluationReleasePanel proposal={liveProposal} />);
+    const canary = screen.getByRole("button", { name: "canary" });
+    await waitFor(() => expect(canary).toBeEnabled());
+    fireEvent.click(canary);
+    expect(await screen.findByRole("alert")).toHaveTextContent("skill_release_approval_revoked");
+    expectReleaseBlocked();
+
+    fireEvent.click(screen.getByRole("button", { name: button }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(reason);
+    expect(screen.getByText("releasePending")).toBeVisible();
+    expect(screen.getByRole("button", { name: "recoverRelease" })).toBeEnabled();
+    expectReleaseBlocked();
+    expect(api.requestEvolutionRelease).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the refresh failure blocked when recovery clears the pending release", async () => {
+    api.listEvolutionEvaluations.mockResolvedValue(sameVersionReports);
+    api.requestEvolutionRelease.mockResolvedValueOnce(shadowReceipt);
+    const reason = "skill_release_approval_required";
+    api.recoverEvolutionRelease.mockRejectedValueOnce(new ApiClientError(403, reason));
+    render(<EvolutionEvaluationReleasePanel proposal={liveProposal} />);
+    const canary = screen.getByRole("button", { name: "canary" });
+    await waitFor(() => expect(canary).toBeEnabled());
+    fireEvent.click(canary);
+    expect(await screen.findByRole("alert")).toHaveTextContent("releaseRefreshFailed");
+    expect(screen.getByText("releasePending")).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: "recoverRelease" }));
+    expect(await screen.findByText(reason)).toHaveAttribute("role", "alert");
+    expect(screen.queryByText("releasePending")).not.toBeInTheDocument();
+    expect(screen.getByText("releaseRefreshFailed")).toHaveAttribute("role", "alert");
+    expectReleaseBlocked();
+    expect(api.requestEvolutionRelease).toHaveBeenCalledOnce();
   });
 });
