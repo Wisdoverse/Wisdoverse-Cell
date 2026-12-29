@@ -19,6 +19,10 @@ See [`docs/architecture/module-boundaries.md`](../../docs/architecture/module-bo
 | Domain events | `RequirementStatusChanged` raised by aggregate; drained by use case and persisted to outbox |
 | Unit of work | `core/unit_of_work_ports.py` `RequirementUnitOfWork` Protocol |
 
+The agent creates missing tables on startup only when `APP_ENV=development`.
+In other environments, apply Alembic migrations before starting the agent.
+The [startup tests](tests/test_agent.py) use mocks to check when the agent awaits `create_tables()` and `connect()` in development, test, staging and production.
+
 ## Ubiquitous Language
 
 | Term | Meaning |

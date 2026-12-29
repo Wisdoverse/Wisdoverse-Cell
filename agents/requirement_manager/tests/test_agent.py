@@ -24,6 +24,7 @@ from agents.requirement_manager.service.agent import (
     RequirementManagerAgent,
     agent,
 )
+from shared.config import settings
 from shared.schemas.agent import BaseAgent
 from shared.schemas.event import Event, EventTypes
 
@@ -142,8 +143,18 @@ class TestAgentLifecycle:
     """Agent lifecycle tests."""
 
     @pytest.mark.asyncio
-    async def test_startup_initializes_resources(self):
-        """startup initializes resources managed directly by the Agent."""
+    @pytest.mark.parametrize(
+        ("app_env", "creates_tables"),
+        [
+            ("development", True),
+            ("test", False),
+            ("staging", False),
+            ("production", False),
+        ],
+    )
+    async def test_startup_initializes_resources(self, monkeypatch, app_env, creates_tables):
+        """Create tables only in development and connect the event bus in every environment."""
+        monkeypatch.setattr(settings, "app_env", app_env)
         test_agent = RequirementManagerAgent(
             db=MagicMock(),
             bus=MagicMock(),
@@ -156,8 +167,11 @@ class TestAgentLifecycle:
 
         await test_agent.startup()
 
-        test_agent._db_manager.create_tables.assert_called_once()
-        test_agent._event_bus.connect.assert_called_once()
+        if creates_tables:
+            test_agent._db_manager.create_tables.assert_awaited_once()
+        else:
+            test_agent._db_manager.create_tables.assert_not_called()
+        test_agent._event_bus.connect.assert_awaited_once()
         # Vector store lifecycle is now managed by VectorStorePlugin,
         # so initialize() is no longer called during agent startup.
         test_agent._vector_store.initialize.assert_not_called()
