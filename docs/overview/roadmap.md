@@ -609,6 +609,8 @@ They retain receiver reconciliation and rollback. Live quality and cost measurem
 The [operator panel](../../frontend/src/features/evolution-operations/ui/evolution-evaluation-release-panel.tsx) shows earlier reports and both skill versions.
 A frozen release uses its linked evaluation even when a newer report exists.
 The [rollback test](../../tests/integration/test_evolution_loop_acceptance.py) reopens the proposal after promotion and uses its recorded inputs for rollback.
+The same PostgreSQL test interrupts receipt lookup and races two reconciliation requests.
+Each request finishes its read before contacting the receiver. Only one can acknowledge the pending command.
 The panel blocks release commands if that report is missing.
 
 If the release reply is uncertain, the panel keeps the submitted report and six inputs while the proposal stays open.

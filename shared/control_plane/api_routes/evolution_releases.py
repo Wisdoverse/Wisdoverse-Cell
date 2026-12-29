@@ -42,6 +42,8 @@ def create_evolution_release_router(*, get_uow: UnitOfWorkDependency) -> APIRout
             command = await uow.stores.evolution_deployments.pending(
                 company_id=company_id, proposal_id=proposal_id
             )
+            await uow.commit()
+            uow.begin_next_transaction()
             response = await HttpEvolutionDeploymentGateway().lookup(command)
             if response is None:
                 raise ExecutionDenied("release_not_applied_pending_review", 409)

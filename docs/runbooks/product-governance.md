@@ -972,6 +972,12 @@ that both owners report the same canary experiment before promotion or
 rollback. The synthetic 50-pair PostgreSQL acceptance test exercises this
 handoff and restores the frozen baseline after a simulated regression.
 
+If reconciliation times out, check the original command again.
+A missing receipt leaves the command pending for review.
+If another request wins, the later acknowledgement returns HTTP 409 with `evolution_release_owner_lost`.
+Reload the proposal and verify the saved receipt before acting.
+Reconciliation never sends the command to the receiver for execution.
+
 Recovery lookup includes the frozen skill and both versions. The receiver waits
 on the same ordered version locks as application before reporting a missing
 receipt, and application rechecks expiry after obtaining those locks. This
