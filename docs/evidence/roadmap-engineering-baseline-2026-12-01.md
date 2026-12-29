@@ -380,7 +380,7 @@ These finite checks cover one chat turn and two-event publication histories. The
 
 ### Check the public inventory
 
-The [repair map](historical-fixes.tsv) records 209 behaviors across 140 revisions through #632 at `dbe52f211d2a7824d4e6a1b0de17edebfdfeae44`.
+The [repair map](historical-fixes.tsv) records 210 behaviors across 140 revisions through #632 at `dbe52f211d2a7824d4e6a1b0de17edebfdfeae44`.
 The pinned history contains 498 non-merge commits. Of those, 95 subjects start with `fix` or `bugfix` followed by `(`, `:` or `!`, ignoring case.
 Every matching commit has a row. The other 45 mapped revisions cover selected changes with different titles.
 
@@ -392,7 +392,7 @@ The map cannot establish how many defects went unreported or whether every impli
 |---|---:|---|
 | `example` | 113 | Selected inputs, including parameterized examples. |
 | `enumeration` | 47 | Finite combinations, generated histories or comparisons with an independent model. |
-| `schedule` | 37 | Specified interleavings, interruptions or competing writes. |
+| `schedule` | 38 | Specified interleavings, interruptions or competing writes. |
 | `proof` | 4 | A named Lean theorem within the stated model. |
 | `static` | 7 | A configuration, lockfile, checker or fixture path. |
 | `retired` | 1 | The Go gateway was removed. Its replacement cannot verify the old dependency update. |
@@ -1271,6 +1271,24 @@ Eight local checks preloaded the original row and waited for PostgreSQL to confi
 They crossed both review verdicts, commit or rollback and the original or replacement ID.
 Only a current acceptance allowed completion. Every other request preserved the blocked state and recorded no closure.
 The [restart test](../../tests/integration/test_recurring_worker_runtime.py) checks stale requests before and after a successful close.
+
+The [competing commands](../../tests/control_plane/test_outcome_acceptance.py) start with a committed acceptance A.
+The second session reads the original work item before the first command.
+PostgreSQL must confirm that the second command waits for the first transaction.
+Each row below runs once with an acceptance B and once with a rejection B for the same artifact.
+
+| First command | First transaction | Committed result | Conflict on the losing command |
+|---|---|---|---|
+| Close with A | Commit | One close linked to A | B returns `work_item_closed` |
+| Close with A | Rollback | B replaces or clears A | Close with A returns `acceptance_changed` on retry |
+| Review B | Commit | B replaces or clears A | Close with A returns `acceptance_changed` |
+| Review B | Rollback | One close linked to A | B returns `work_item_closed` on retry |
+
+A fresh session checks the work, both review pointers, receipts and audit history.
+Replaying the winner at a later clock and retrying the loser must preserve the committed snapshot.
+These eight schedules cover two writers and one work item.
+Removing the locked row refresh from either command broke two schedules for that command.
+Ignoring the supplied acceptance ID broke four schedules. The earlier duplicate-command test passed all three mutations.
 
 The lock cannot tell which receipt the operator reviewed.
 In Chromium, a second review committed before the browser received the first response.
