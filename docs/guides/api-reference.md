@@ -589,6 +589,7 @@ Unknown attempts within the authorized company return HTTP 404. Invalid decision
 Use the `/api/v1` prefix.
 
 The compatibility route redirects unmatched legacy `/api` paths with HTTP 307.
+The [OpenAPI snapshot](../api/openapi/requirement-manager-v1.json) lists the `Location` header. The redirect has no JSON body.
 It preserves the method and query string for `GET`, `POST`, `PUT`, `DELETE`, and `PATCH`.
 For example, `/api/requirements` redirects to `/api/v1/requirements`.
 The request path determines the destination. A request to `/api?path=x` redirects to `/api/v1?path=x`.

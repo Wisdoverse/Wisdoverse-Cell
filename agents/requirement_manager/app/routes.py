@@ -20,7 +20,16 @@ class _LegacyAPIRoute(APIRoute):
 
 
 api_info_router = APIRouter()
-api_v1_redirect_router = APIRouter(route_class=_LegacyAPIRoute)
+api_v1_redirect_router = APIRouter(
+    route_class=_LegacyAPIRoute,
+    default_response_class=RedirectResponse,
+    responses={
+        307: {
+            "description": "Temporary Redirect",
+            "headers": {"Location": {"schema": {"type": "string"}}},
+        },
+    },
+)
 
 
 @api_info_router.get("/api/v1", response_model=None)
