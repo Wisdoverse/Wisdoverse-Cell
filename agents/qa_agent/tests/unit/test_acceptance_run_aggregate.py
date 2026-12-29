@@ -186,7 +186,15 @@ def test_acceptance_run_completion_rejects_missing_identity() -> None:
         )
 
 
-@pytest.mark.parametrize("invalid", [float("nan"), float("inf"), float("-inf"), -0.5])
+_INVALID_DURATIONS = {
+    "negative_duration": -0.5,
+    "nan_duration": float("nan"),
+    "positive_infinity_duration": float("inf"),
+    "negative_infinity_duration": float("-inf"),
+}
+
+
+@pytest.mark.parametrize("invalid", _INVALID_DURATIONS.values())
 @pytest.mark.parametrize("valid", [0.0, 0.125])
 def test_invalid_duration_keeps_run_and_events_unchanged_until_retry(invalid, valid) -> None:
     run = AcceptanceRun.request(
@@ -257,7 +265,11 @@ def test_failed_event_copy_leaves_qa_completion_retryable_519(field: str) -> Non
 
 
 @pytest.mark.parametrize(
-    "history", product(("start", "finish", "duration", "verdict", "evidence"), repeat=3)
+    "history",
+    product(
+        ("start", "finish", *_INVALID_DURATIONS, "verdict", "findings", "source_evidence"),
+        repeat=3,
+    ),
 )
 def test_run_history_preserves_state_and_events_on_rejection(history: tuple[str, ...]) -> None:
     run = AcceptanceRun.request(
@@ -269,9 +281,10 @@ def test_run_history_preserves_state_and_events_on_rejection(history: tuple[str,
     )
     transitions = {(requested, "start"): running, (running, "finish"): completed}
     errors = {
-        "duration": (InvalidAcceptanceRunError, "duration_seconds"),
+        **dict.fromkeys(_INVALID_DURATIONS, (InvalidAcceptanceRunError, "duration_seconds")),
         "verdict": (InvalidAcceptanceVerdictError, "unknown l0_gate"),
-        "evidence": (EventCopyError, "unreadable event field"),
+        "findings": (EventCopyError, "unreadable event field"),
+        "source_evidence": (EventCopyError, "unreadable event field"),
     }
     expected = requested
     for action in history:
@@ -286,10 +299,12 @@ def test_run_history_preserves_state_and_events_on_rejection(history: tuple[str,
             else:
                 run.record_completion(
                     summary={"l0_gate": "unknown"} if action == "verdict" else _summary(),
-                    duration_seconds=-1.0 if action == "duration" else 0.125,
-                    source_evidence=UnreadableMapping(source="test") if action == "evidence" else None,
+                    duration_seconds=_INVALID_DURATIONS.get(action, 0.125),
+                    source_evidence=(
+                        UnreadableMapping(source="test") if action == "source_evidence" else None
+                    ),
                     report_markdown="report",
-                    findings=[],
+                    findings=[UnreadableMapping(value=1)] if action == "findings" else [],
                 )
         if target is None:
             assert vars(run) == before

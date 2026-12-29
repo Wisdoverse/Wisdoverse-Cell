@@ -1,6 +1,6 @@
 # Wisdoverse Cell Product Roadmap
 
-Last updated: 2026-12-25
+Last updated: 2026-12-29
 
 Status: Active product delivery plan. Milestones below are planned acceptance
 work; existing components are identified separately. Owners and release dates
@@ -241,8 +241,8 @@ company operations as well as software delivery.
   Both dialogs include the Chat role. Selecting a role leaves the agent kind and interaction mode unchanged.
 - The [role API tests](../../tests/control_plane/test_api.py) verify that editing the initialized Chat role preserves its direct interaction mode.
   A replacement with the same ID cannot gain that mode through a business role update.
-- [QA lifecycle tests](../evidence/roadmap-engineering-baseline-2026-12-01.md#qa-completion-and-retry) cover 125 action sequences.
-  A failed evidence copy leaves the run available for retry.
+- [QA lifecycle tests](../evidence/roadmap-engineering-baseline-2026-12-01.md#qa-completion-and-retry) cover 729 action sequences.
+  Invalid durations and failed copies of findings or source evidence leave the running aggregate available for retry.
 - Dev leaves a task in review when a QA pass conflicts with failure counts or blocking findings.
   The [PostgreSQL callback cases](../../tests/integration/test_dev_qa_delivery.py) check correction and replay for the same trigger.
   Cancellation and lost acknowledgements preserve the committed verdict.
