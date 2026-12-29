@@ -6,23 +6,17 @@ from typing import Protocol
 
 from shared.core.identifiers import ApprovalRequestId, CompanyId, EvolutionProposalId
 
+from .company_ports import ControlPlaneCompanySetupStore
 from .models import (
     ApprovalRequest,
     ApprovalStatus,
     AuditEvent,
-    CompanyContext,
     EvolutionProposal,
 )
 
 
-class ControlPlaneEvolutionProposalStore(Protocol):
+class ControlPlaneEvolutionProposalStore(ControlPlaneCompanySetupStore, Protocol):
     """Persistence operations required by evolution proposal use cases."""
-
-    async def create_company(self, company: CompanyContext) -> CompanyContext:
-        """Create a control-plane company context."""
-
-    async def get_company(self, company_id: CompanyId) -> CompanyContext | None:
-        """Return a company context if it exists."""
 
     async def request_approval(self, approval: ApprovalRequest) -> ApprovalRequest:
         """Persist a new approval request."""

@@ -9,6 +9,7 @@ from shared.schemas.event import EventTypes
 
 from .adapter_registry import DEFAULT_ADAPTER_REGISTRY, AdapterRegistry
 from .agent_registry_ports import ControlPlaneAgentRegistryStore
+from .company_use_cases import ensure_default_company
 from .domain.agent_role import (
     AgentRole as AgentRoleAggregate,
 )
@@ -16,7 +17,7 @@ from .domain_event_audit import (
     DomainEventAuditContext,
     append_control_plane_domain_event_audits,
 )
-from .models import AgentRole, AuditEvent, CompanyContext
+from .models import AgentRole, AuditEvent
 
 
 class AgentAlreadyExistsError(Exception):
@@ -99,7 +100,7 @@ async def create_agent_role_with_audit(
     adapter_registry: AdapterRegistry = DEFAULT_ADAPTER_REGISTRY,
 ) -> AgentRole:
     """Create an agent role and record its audit event."""
-    await _ensure_company(store, role.company_id)
+    await ensure_default_company(store, role.company_id)
     existing = await store.get_agent_role(
         company_id=CompanyId(role.company_id),
         agent_id=AgentRoleId(role.agent_id),
@@ -204,21 +205,6 @@ async def update_agent_status_with_audit(
         ),
     )
     return updated
-
-
-async def _ensure_company(
-    store: ControlPlaneAgentRegistryStore,
-    company_id: str,
-) -> None:
-    if await store.get_company(CompanyId(company_id)) is not None:
-        return
-    await store.create_company(
-        CompanyContext(
-            company_id=company_id,
-            name="Wisdoverse Cell",
-            mission="AI-native company operations",
-        )
-    )
 
 
 async def _validate_adapter(

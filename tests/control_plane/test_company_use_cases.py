@@ -2,16 +2,64 @@
 
 from __future__ import annotations
 
+from unittest.mock import AsyncMock
+
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from shared.control_plane.agent_prompt_config import ensure_prompt_config_company
+from shared.control_plane.company_ports import ControlPlaneCompanyStore
 from shared.control_plane.company_use_cases import (
     create_company_with_audit,
     update_company_with_audit,
 )
 from shared.control_plane.domain.company_context import InvalidCompanyContextError
+from shared.control_plane.evolution_proposal_use_cases import ensure_evolution_proposal_company
+from shared.control_plane.models import CompanyContext
 from shared.control_plane.store_factory import ControlPlaneStores
 from shared.schemas.event import EventTypes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("setup", [ensure_prompt_config_company, ensure_evolution_proposal_company])
+@pytest.mark.parametrize("existing", [False, True])
+async def test_default_company_setup_preserves_existing_company(setup, existing: bool) -> None:
+    store = AsyncMock(spec=ControlPlaneCompanyStore)
+    company_id = "cmp_default_test"
+    company = CompanyContext(company_id=company_id, name="Existing", mission="Custom")
+    store.get_company.return_value = company if existing else None
+
+    await setup(store, company_id=company_id)
+
+    store.get_company.assert_awaited_once_with(company_id)
+    if existing:
+        store.create_company.assert_not_awaited()
+        assert (company.name, company.mission) == ("Existing", "Custom")
+    else:
+        store.create_company.assert_awaited_once()
+        created = store.create_company.await_args.args[0]
+        assert created.company_id == company_id
+        assert created.name == "Wisdoverse Cell"
+        assert created.mission == "AI-native company operations"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["get_company", "create_company"])
+async def test_default_company_setup_propagates_failures_once(operation: str) -> None:
+    store = AsyncMock(spec=ControlPlaneCompanyStore)
+    store.get_company.return_value = None
+    error = RuntimeError(operation)
+    getattr(store, operation).side_effect = error
+
+    with pytest.raises(RuntimeError) as raised:
+        await ensure_prompt_config_company(store, "cmp_default_test")
+
+    assert raised.value is error
+    store.get_company.assert_awaited_once_with("cmp_default_test")
+    if operation == "create_company":
+        store.create_company.assert_awaited_once()
+    else:
+        store.create_company.assert_not_awaited()
 
 
 @pytest.mark.asyncio

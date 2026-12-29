@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from shared.schemas.event import EventTypes
 
+from .company_use_cases import ensure_default_company
 from .decision_ports import ControlPlaneDecisionStore
 from .domain.decision import Decision as DecisionAggregate
 from .domain.execution_links import ExecutionLinkConsistencyPolicy
@@ -14,7 +15,7 @@ from .domain_event_audit import (
     DomainEventAuditContext,
     append_control_plane_domain_event_audits,
 )
-from .models import AuditEvent, CompanyContext, Decision, DecisionStatus
+from .models import AuditEvent, Decision, DecisionStatus
 
 
 class DecisionGoalNotFoundError(Exception):
@@ -78,7 +79,7 @@ async def create_decision_with_audit(
     created_by: str,
 ) -> Decision:
     """Create a decision, validate execution links, and record its audit event."""
-    await _ensure_company(store, decision.company_id)
+    await ensure_default_company(store, decision.company_id)
     goal_id, work_item_id = await _validate_execution_links(
         store,
         company_id=decision.company_id,
@@ -179,21 +180,6 @@ async def update_decision_status_with_audit(
         )
     )
     return updated
-
-
-async def _ensure_company(
-    store: ControlPlaneDecisionStore,
-    company_id: str,
-) -> None:
-    if await store.get_company(company_id) is not None:
-        return
-    await store.create_company(
-        CompanyContext(
-            company_id=company_id,
-            name="Wisdoverse Cell",
-            mission="AI-native company operations",
-        )
-    )
 
 
 async def _validate_execution_links(

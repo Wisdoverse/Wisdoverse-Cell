@@ -5,21 +5,16 @@ from typing import Protocol
 
 from shared.core.identifiers import AgentRunId, ArtifactId, CompanyId, GoalId, WorkItemId
 
-from .models import AgentRun, Artifact, AuditEvent, CompanyContext, Goal, WorkItem
+from .company_ports import ControlPlaneCompanySetupStore
+from .models import AgentRun, Artifact, AuditEvent, Goal, WorkItem
 
 
-class ControlPlaneArtifactStore(Protocol):
+class ControlPlaneArtifactStore(ControlPlaneCompanySetupStore, Protocol):
     """Persistence operations required by artifact use cases.
 
     Identifier parameters use the typed `NewType` wrappers from
     `shared.core.identifiers` (DDD-007 adoption).
     """
-
-    async def create_company(self, company: CompanyContext) -> CompanyContext:
-        """Create a control-plane company context."""
-
-    async def get_company(self, company_id: CompanyId) -> CompanyContext | None:
-        """Return a company context if it exists."""
 
     async def get_agent_run(self, run_id: AgentRunId) -> AgentRun | None:
         """Return one agent run for linkage validation."""

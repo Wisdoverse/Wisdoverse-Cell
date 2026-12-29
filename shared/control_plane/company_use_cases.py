@@ -3,7 +3,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from .company_ports import ControlPlaneCompanyStore
+from shared.core.identifiers import CompanyId
+
+from .company_ports import ControlPlaneCompanySetupStore, ControlPlaneCompanyStore
 from .domain.company_context import CompanyContext as CompanyContextAggregate
 from .domain_event_audit import (
     DomainEventAuditContext,
@@ -18,6 +20,22 @@ class CompanyAlreadyExistsError(Exception):
 
 class CompanyNotFoundError(Exception):
     """Raised when a company context cannot be found."""
+
+
+async def ensure_default_company(
+    store: ControlPlaneCompanySetupStore,
+    company_id: str,
+) -> None:
+    """Create the default company context if it does not exist."""
+    if await store.get_company(CompanyId(company_id)) is not None:
+        return
+    await store.create_company(
+        CompanyContext(
+            company_id=company_id,
+            name="Wisdoverse Cell",
+            mission="AI-native company operations",
+        )
+    )
 
 
 async def list_companies(

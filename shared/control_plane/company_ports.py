@@ -8,18 +8,22 @@ from shared.core.identifiers import CompanyId
 from .models import AuditEvent, CompanyContext
 
 
-class ControlPlaneCompanyStore(Protocol):
-    """Persistence operations required by company context use cases.
-
-    `company_id` parameters use the `CompanyId` `NewType` from
-    `shared.core.identifiers` (DDD-007 adoption).
-    """
+class ControlPlaneCompanySetupStore(Protocol):
+    """Persistence operations required to set up a company context."""
 
     async def create_company(self, company: CompanyContext) -> CompanyContext:
         """Create a company context."""
 
     async def get_company(self, company_id: CompanyId) -> CompanyContext | None:
         """Return one company context by typed identifier."""
+
+
+class ControlPlaneCompanyStore(ControlPlaneCompanySetupStore, Protocol):
+    """Persistence operations required by company context use cases.
+
+    `company_id` parameters use the `CompanyId` `NewType` from
+    `shared.core.identifiers` (DDD-007 adoption).
+    """
 
     async def list_companies(
         self,

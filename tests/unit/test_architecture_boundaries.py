@@ -3410,7 +3410,7 @@ def test_control_plane_agent_registry_api_delegates_to_use_cases() -> None:
     use_case_source = Path("shared/control_plane/agent_registry_use_cases.py").read_text()
     domain_source = Path("shared/control_plane/domain/agent_role.py").read_text()
 
-    assert "class ControlPlaneAgentRegistryStore(Protocol)" in port_source
+    assert "class ControlPlaneAgentRegistryStore(ControlPlaneCompanySetupStore, Protocol)" in port_source
     assert "SqlAlchemyControlPlaneAgentRegistryStore" in adapter_source
     assert "ControlPlaneRepository" not in adapter_source
     assert "class AgentRole" in domain_source
@@ -3525,7 +3525,8 @@ def test_control_plane_company_api_delegates_to_use_cases() -> None:
     adapter_source = Path("shared/control_plane/company_store.py").read_text()
     use_case_source = Path("shared/control_plane/company_use_cases.py").read_text()
 
-    assert "class ControlPlaneCompanyStore(Protocol)" in port_source
+    assert "class ControlPlaneCompanySetupStore(Protocol)" in port_source
+    assert "class ControlPlaneCompanyStore(ControlPlaneCompanySetupStore, Protocol)" in port_source
     assert "SqlAlchemyControlPlaneCompanyStore" in adapter_source
     assert "ControlPlaneRepository" not in adapter_source
     assert "CompanyContextTable" in adapter_source
@@ -3573,7 +3574,7 @@ def test_control_plane_goal_api_delegates_to_use_cases() -> None:
     adapter_source = Path("shared/control_plane/goal_store.py").read_text()
     use_case_source = Path("shared/control_plane/goal_use_cases.py").read_text()
 
-    assert "class ControlPlaneGoalStore(Protocol)" in port_source
+    assert "class ControlPlaneGoalStore(ControlPlaneCompanySetupStore, Protocol)" in port_source
     assert "SqlAlchemyControlPlaneGoalStore" in adapter_source
     assert "ControlPlaneRepository" not in adapter_source
     assert "GoalTable" in adapter_source
@@ -3622,7 +3623,7 @@ def test_control_plane_work_item_api_delegates_to_use_cases() -> None:
         "shared/control_plane/work_item_operation_use_cases.py"
     ).read_text()
 
-    assert "class ControlPlaneWorkItemStore(Protocol)" in port_source
+    assert "class ControlPlaneWorkItemStore(ControlPlaneCompanySetupStore, Protocol)" in port_source
     assert "SqlAlchemyControlPlaneWorkItemStore" in adapter_source
     assert "ControlPlaneRepository" not in adapter_source
     assert "WorkItemTable" in adapter_source
@@ -3693,7 +3694,7 @@ def test_control_plane_decision_api_delegates_to_use_cases() -> None:
     adapter_source = Path("shared/control_plane/decision_store.py").read_text()
     use_case_source = Path("shared/control_plane/decision_use_cases.py").read_text()
 
-    assert "class ControlPlaneDecisionStore(Protocol)" in port_source
+    assert "class ControlPlaneDecisionStore(ControlPlaneCompanySetupStore, Protocol)" in port_source
     assert "SqlAlchemyControlPlaneDecisionStore" in adapter_source
     assert "DecisionTable" in adapter_source
     assert "ControlPlaneRepository" not in adapter_source
@@ -3924,7 +3925,7 @@ def test_control_plane_artifact_api_delegates_to_use_cases() -> None:
     adapter_source = Path("shared/control_plane/artifact_store.py").read_text()
     use_case_source = Path("shared/control_plane/artifact_use_cases.py").read_text()
 
-    assert "class ControlPlaneArtifactStore(Protocol)" in port_source
+    assert "class ControlPlaneArtifactStore(ControlPlaneCompanySetupStore, Protocol)" in port_source
     assert "SqlAlchemyControlPlaneArtifactStore" in adapter_source
     assert "ArtifactTable" in adapter_source
     assert "ControlPlaneRepository" not in adapter_source
@@ -4049,7 +4050,7 @@ def test_control_plane_evolution_proposal_api_delegates_to_use_cases() -> None:
     adapter_source = Path("shared/control_plane/evolution_proposal_store.py").read_text()
     use_case_source = Path("shared/control_plane/evolution_proposal_use_cases.py").read_text()
 
-    assert "class ControlPlaneEvolutionProposalStore(Protocol)" in port_source
+    assert "class ControlPlaneEvolutionProposalStore(ControlPlaneCompanySetupStore, Protocol)" in port_source
     assert "SqlAlchemyControlPlaneEvolutionProposalStore" in adapter_source
     assert "ControlPlaneRepository" not in adapter_source
     assert "create_evolution_proposal_with_audit" in use_case_source
@@ -4441,7 +4442,7 @@ def test_control_plane_prompt_config_uses_prompt_store_port() -> None:
     port_source = Path("shared/control_plane/prompt_config_ports.py").read_text()
     adapter_source = Path("shared/control_plane/prompt_config_store.py").read_text()
 
-    assert "class ControlPlanePromptConfigStore(Protocol)" in port_source
+    assert "class ControlPlanePromptConfigStore(ControlPlaneCompanySetupStore, Protocol)" in port_source
     assert "SqlAlchemyControlPlanePromptConfigStore" in adapter_source
     assert "class AgentPromptConfig" in domain_source
     assert "class AgentPromptConfigUpdated" in domain_source

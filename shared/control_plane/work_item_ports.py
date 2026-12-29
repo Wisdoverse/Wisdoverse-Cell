@@ -7,11 +7,12 @@ from typing import Protocol
 
 from shared.core.identifiers import CompanyId, GoalId, WorkItemId
 
+from .company_ports import ControlPlaneCompanySetupStore
 from .domain.work_item import WorkItem as WorkItemAggregate
-from .models import AuditEvent, CompanyContext, Goal, WorkItem, WorkItemStatus
+from .models import AuditEvent, Goal, WorkItem, WorkItemStatus
 
 
-class ControlPlaneWorkItemStore(Protocol):
+class ControlPlaneWorkItemStore(ControlPlaneCompanySetupStore, Protocol):
     """Persistence operations required by work-item use cases.
 
     `work_item_id` parameters use the `WorkItemId` `NewType` from
@@ -20,12 +21,6 @@ class ControlPlaneWorkItemStore(Protocol):
     distinct type so a `GoalId` or raw `str` cannot be passed where a
     `WorkItemId` is expected.
     """
-
-    async def create_company(self, company: CompanyContext) -> CompanyContext:
-        """Create a control-plane company context."""
-
-    async def get_company(self, company_id: CompanyId) -> CompanyContext | None:
-        """Return a company context if it exists."""
 
     async def get_goal(self, goal_id: GoalId) -> Goal | None:
         """Return one goal for linkage validation."""

@@ -7,21 +7,16 @@ from typing import Any, Protocol
 
 from shared.core.identifiers import AgentRoleId, CompanyId
 
-from .models import AgentRole, AuditEvent, CompanyContext
+from .company_ports import ControlPlaneCompanySetupStore
+from .models import AgentRole, AuditEvent
 
 
 class AgentRoleChangedError(Exception):
     """The persisted role no longer matches an editor's snapshot."""
 
 
-class ControlPlaneAgentRegistryStore(Protocol):
+class ControlPlaneAgentRegistryStore(ControlPlaneCompanySetupStore, Protocol):
     """Persistence operations required by agent registry use cases."""
-
-    async def create_company(self, company: CompanyContext) -> CompanyContext:
-        """Create a control-plane company context."""
-
-    async def get_company(self, company_id: CompanyId) -> CompanyContext | None:
-        """Return a company context if it exists."""
 
     async def create_agent_role(self, role: AgentRole) -> AgentRole:
         """Create a new agent role definition."""

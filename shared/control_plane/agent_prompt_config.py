@@ -10,6 +10,7 @@ from shared.core.identifiers import AgentRoleId, CompanyId
 from shared.utils.logger import get_logger
 
 from .agent_catalog import get_managed_agent_catalog
+from .company_use_cases import ensure_default_company
 from .database import control_plane_db_manager
 from .domain import agent_prompt_config as prompt_config_domain
 from .domain.agent_prompt_config import (
@@ -19,7 +20,6 @@ from .domain_event_audit import (
     DomainEventAuditContext,
     append_control_plane_domain_event_audits,
 )
-from .models import CompanyContext
 from .prompt_config_ports import ControlPlanePromptConfigStore
 from .prompt_config_store import SqlAlchemyControlPlanePromptConfigStore
 
@@ -62,15 +62,7 @@ async def ensure_prompt_config_company(
     store: ControlPlanePromptConfigStore,
     company_id: str,
 ) -> None:
-    if await store.get_company(CompanyId(company_id)) is not None:
-        return
-    await store.create_company(
-        CompanyContext(
-            company_id=company_id,
-            name="Wisdoverse Cell",
-            mission="AI-native company operations",
-        )
-    )
+    await ensure_default_company(store, company_id)
 
 
 def _serialize(value: Any) -> Any:

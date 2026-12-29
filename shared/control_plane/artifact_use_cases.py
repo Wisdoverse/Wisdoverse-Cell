@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from .artifact_ports import ControlPlaneArtifactStore
+from .company_use_cases import ensure_default_company
 from .domain.artifact import Artifact as ArtifactAggregate
 from .domain.artifact import artifact_type_value
 from .domain.execution_links import ExecutionLinkConsistencyPolicy
@@ -13,7 +14,7 @@ from .domain_event_audit import (
     DomainEventAuditContext,
     append_control_plane_domain_event_audits,
 )
-from .models import Artifact, ArtifactType, CompanyContext
+from .models import Artifact, ArtifactType
 
 
 class ArtifactGoalNotFoundError(Exception):
@@ -80,7 +81,7 @@ async def create_artifact_with_audit(
 ) -> Artifact:
     """Create an artifact, validate execution links, and record its audit event."""
     aggregate = ArtifactAggregate.for_creation(artifact)
-    await _ensure_company(store, artifact.company_id)
+    await ensure_default_company(store, artifact.company_id)
     goal_id, work_item_id = await _validate_execution_links(
         store,
         company_id=artifact.company_id,
@@ -109,21 +110,6 @@ async def create_artifact_with_audit(
 def enum_value(value: ArtifactType | str | None) -> str | None:
     """Return a persistence-ready enum value."""
     return artifact_type_value(value)
-
-
-async def _ensure_company(
-    store: ControlPlaneArtifactStore,
-    company_id: str,
-) -> None:
-    if await store.get_company(company_id) is not None:
-        return
-    await store.create_company(
-        CompanyContext(
-            company_id=company_id,
-            name="Wisdoverse Cell",
-            mission="AI-native company operations",
-        )
-    )
 
 
 async def _validate_execution_links(

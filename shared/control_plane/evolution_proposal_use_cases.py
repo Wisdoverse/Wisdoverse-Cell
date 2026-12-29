@@ -8,6 +8,7 @@ from shared.core.identifiers import ApprovalRequestId, CompanyId, EvolutionPropo
 from shared.schemas.event import Event, EventTypes
 
 from .approval_gate import ApprovalGate
+from .company_use_cases import ensure_default_company
 from .domain.approval_request import is_scoped_approval
 from .domain.approval_resolution import ApprovalResolutionPolicy
 from .domain.events import ControlPlaneDomainEvent
@@ -28,7 +29,6 @@ from .models import (
     ApprovalCategory,
     ApprovalStatus,
     AuditEvent,
-    CompanyContext,
     EvolutionProposal,
     EvolutionRolloutState,
     EvolutionTier,
@@ -105,7 +105,7 @@ async def create_evolution_proposal_with_audit(
             raise EvolutionProposalApprovalNotFoundError(approval_id)
         approval_state = approval.status
 
-    await _ensure_company(store, proposal.company_id)
+    await ensure_default_company(store, proposal.company_id)
     if not approval_id and approval_required:
         approval = await ApprovalGate(store).request_approval(
             company_id=proposal.company_id,
@@ -156,7 +156,7 @@ async def ensure_evolution_proposal_company(
     company_id: str,
 ) -> None:
     """Ensure the company context used by evolution proposal records exists."""
-    await _ensure_company(store, company_id)
+    await ensure_default_company(store, company_id)
 
 
 async def record_evolution_proposal_with_audit(
@@ -180,7 +180,7 @@ async def record_evolution_proposal_with_audit(
         if approval is not None and is_scoped_approval(approval.metadata):
             raise EvolutionProposalApprovalNotFoundError(approval_id)
 
-    await _ensure_company(store, company_id)
+    await ensure_default_company(store, company_id)
     created = await store.create_evolution_proposal(
         EvolutionProposal(
             company_id=company_id,
@@ -363,21 +363,6 @@ async def apply_approval_resolution_event_to_linked_proposal(
         approval_id=approval_id,
         approved=event.event_type == EventTypes.APPROVAL_GRANTED,
         resolved_by=resolved_by,
-    )
-
-
-async def _ensure_company(
-    store: ControlPlaneEvolutionProposalStore,
-    company_id: str,
-) -> None:
-    if await store.get_company(CompanyId(company_id)) is not None:
-        return
-    await store.create_company(
-        CompanyContext(
-            company_id=company_id,
-            name="Wisdoverse Cell",
-            mission="AI-native company operations",
-        )
     )
 
 

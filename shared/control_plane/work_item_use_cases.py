@@ -5,13 +5,13 @@ from __future__ import annotations
 from shared.core.identifiers import CompanyId, GoalId, WorkItemId
 from shared.schemas.event import EventTypes
 
+from .company_use_cases import ensure_default_company
 from .domain_event_audit import (
     DomainEventAuditContext,
     append_control_plane_domain_event_audits,
 )
 from .models import (
     AuditEvent,
-    CompanyContext,
     WorkItem,
     WorkItemPriority,
     WorkItemStatus,
@@ -76,7 +76,7 @@ async def create_work_item_with_audit(
     created_by: str,
 ) -> WorkItem:
     """Create a work item, validate links, and record its audit event."""
-    await _ensure_company(store, work_item.company_id)
+    await ensure_default_company(store, work_item.company_id)
     if work_item.goal_id:
         goal = await store.get_goal(GoalId(work_item.goal_id))
         if goal is None or goal.company_id != work_item.company_id:
@@ -189,18 +189,3 @@ def enum_value(value: WorkItemPriority | WorkItemStatus | str | None) -> str | N
     if isinstance(value, WorkItemPriority | WorkItemStatus):
         return value.value
     return value
-
-
-async def _ensure_company(
-    store: ControlPlaneWorkItemStore,
-    company_id: str,
-) -> None:
-    if await store.get_company(CompanyId(company_id)) is not None:
-        return
-    await store.create_company(
-        CompanyContext(
-            company_id=company_id,
-            name="Wisdoverse Cell",
-            mission="AI-native company operations",
-        )
-    )

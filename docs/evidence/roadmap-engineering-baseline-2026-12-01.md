@@ -105,6 +105,23 @@ This comparison isolates the deletion from concurrent work.
 It leaves 85,518 implementation lines above the original target.
 The count measures source size only.
 
+### Default company setup
+
+Seven Control Plane use cases share one default name, mission and lookup rule.
+Their stores already provide the same two operations.
+The change removes 105 implementation lines across 16 files.
+Explicit company creation, template import, role bootstrap and budget locking keep their own rules.
+
+A PostgreSQL check created a default through the goal store and rolled back the transaction.
+A fresh session found no company.
+After a commit, repeated setup preserved the default and a custom company, including its metadata.
+
+Sequential replay does not establish concurrent success.
+Hold two transactions after both read the same missing company through the goal and work item stores.
+Release them together and commit each successful insert.
+One transaction committed, and the other received PostgreSQL unique violation `23505`.
+After rollback, the second transaction could reuse the winner.
+
 ## Invariant seed and current evidence
 
 The table identifies five invariants with existing regression cases. Each row describes the inputs those cases cover.

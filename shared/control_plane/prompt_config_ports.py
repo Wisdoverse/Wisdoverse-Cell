@@ -6,17 +6,12 @@ from typing import Any, Protocol
 
 from shared.core.identifiers import AgentRoleId, CompanyId
 
-from .models import AgentPromptConfig, AgentRole, AuditEvent, CompanyContext
+from .company_ports import ControlPlaneCompanySetupStore
+from .models import AgentPromptConfig, AgentRole, AuditEvent
 
 
-class ControlPlanePromptConfigStore(Protocol):
+class ControlPlanePromptConfigStore(ControlPlaneCompanySetupStore, Protocol):
     """Read-side persistence required by prompt-configuration helpers."""
-
-    async def create_company(self, company: CompanyContext) -> CompanyContext:
-        """Create a control-plane company context."""
-
-    async def get_company(self, company_id: CompanyId) -> CompanyContext | None:
-        """Return a company context if it exists."""
 
     async def get_agent_role(
         self,

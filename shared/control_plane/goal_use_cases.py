@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from shared.schemas.event import EventTypes
 
+from .company_use_cases import ensure_default_company
 from .domain.goal import Goal as GoalAggregate
 from .domain_event_audit import (
     DomainEventAuditContext,
     append_control_plane_domain_event_audits,
 )
 from .goal_ports import ControlPlaneGoalStore
-from .models import AuditEvent, CompanyContext, Goal, GoalStatus
+from .models import AuditEvent, Goal, GoalStatus
 
 
 class GoalNotFoundError(Exception):
@@ -62,7 +63,7 @@ async def create_goal_with_audit(
     created_by: str,
 ) -> Goal:
     """Create a goal, validate parent linkage, and record its audit event."""
-    await _ensure_company(store, goal.company_id)
+    await ensure_default_company(store, goal.company_id)
     if goal.parent_goal_id:
         parent = await store.get_goal(goal.parent_goal_id)
         if parent is None or parent.company_id != goal.company_id:
@@ -144,15 +145,3 @@ async def update_goal_status_with_audit(
         )
     )
     return updated
-
-
-async def _ensure_company(store: ControlPlaneGoalStore, company_id: str) -> None:
-    if await store.get_company(company_id) is not None:
-        return
-    await store.create_company(
-        CompanyContext(
-            company_id=company_id,
-            name="Wisdoverse Cell",
-            mission="AI-native company operations",
-        )
-    )
