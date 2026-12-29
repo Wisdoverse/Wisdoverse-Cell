@@ -71,6 +71,56 @@ describe("OperatingMetricsPanel", () => {
   });
 
   it.each([
+    ["no successes", 0, 10000, 0, "0%"],
+    ["one success", 1, 9999, 0.0001, "<0.1%"],
+    ["one failure", 9999, 1, 0.9999, ">99.9%"],
+    ["all successes", 10000, 0, 1, "100%"],
+    ["no terminal runs", 0, 0, null, "unknown"],
+  ] as const)("shows the terminal run success rate with %s", (_label, succeeded, failed, rate, display) => {
+    const runs = {
+      total: succeeded + failed + 2000,
+      by_status: { succeeded, failed, running: 2000 },
+      success_rate: rate,
+      adapter_errors: 0,
+    };
+    metricsHook.mockReturnValue({ data: { ...metrics, runs }, isLoading: false });
+    render(<OperatingMetricsPanel companyId={metrics.company_id} />);
+    const card = within(screen.getByText("runSuccess").parentElement!);
+    expect(card.getByText(display, { exact: true })).toBeInTheDocument();
+  });
+
+  it.each([
+    ["a company switch", "another", undefined],
+    ["a failed read", metrics.company_id, new Error("read failed")],
+  ] as const)("hides cached metrics and recovery during %s until a valid refresh", (_label, companyId, error) => {
+    const cachedMetrics = {
+      ...metrics,
+      work_items: { attempted: 2, accepted: 1, acceptance_rate: 0.5, rejected: 0, failed: 1, cancelled: 0, approval_blocked: 0 },
+    };
+    const cards = [
+      "queueP95", "pendingApprovals", "runSuccess", "acceptedOutcomes",
+      "unmeteredCoverage", "unresolvedLeases", "pendingOutbox", "goalAcceptance",
+    ];
+    const displayedCards = () => cards.filter((label) => screen.queryByText(label));
+    metricsHook.mockReturnValue({ data: cachedMetrics, isLoading: false });
+    const { rerender } = render(<OperatingMetricsPanel companyId={metrics.company_id} />);
+    expect(displayedCards()).toEqual(cards);
+    fireEvent.click(screen.getByRole("button", { name: "viewRecovery" }));
+
+    metricsHook.mockReturnValue({ data: cachedMetrics, isLoading: false, error });
+    rerender(<OperatingMetricsPanel companyId={companyId} />);
+    expect(screen.queryByRole("button", { name: /^(view|hide)Recovery$/ })).not.toBeInTheDocument();
+    expect(displayedCards()).toEqual([]);
+
+    const runs = { ...metrics.runs, by_status: { succeeded: 9, failed: 1, running: 2 }, success_rate: 0.9 };
+    metricsHook.mockReturnValue({ data: { ...cachedMetrics, company_id: companyId, runs }, isLoading: false });
+    rerender(<OperatingMetricsPanel companyId={companyId} />);
+    expect(displayedCards()).toEqual(cards);
+    expect(within(screen.getByText("runSuccess").parentElement!).getByText("90%", { exact: true })).toBeVisible();
+    expect(screen.getByRole("button", { name: "viewRecovery" })).toBeVisible();
+  });
+
+  it.each([
     [0, "0%"], [1, "<0.1%"], [9999, ">99.9%"], [10000, "100%"],
   ] as const)("distinguishes %i acceptances in 10,000 attempts", (accepted, display) => {
     const work_items = {
