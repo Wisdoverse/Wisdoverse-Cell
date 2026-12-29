@@ -377,6 +377,21 @@ reads a versioned skill configuration. Control Plane release/reconcile
 endpoints call this receiver over HTTP; they do not access Evolution-owned
 tables.
 
+### Approve a work item execution
+
+New `/run` and `/retry` requests with a complete, unredacted owner snapshot set `metadata.execution_namespace` to `work_item_run`.
+The `execution_work_owner` object records the agent and user owners at submission.
+Either value can be null. The requested executor in `source_agent_id` can differ from the agent owner.
+
+Use the existing `POST /approvals/{approval_id}/approve` request.
+The service checks both owners under the same company lock that protects reassignment.
+If the handoff commits first, approval returns HTTP 409 with `work_item_owner_changed`.
+The service records `approval.review_denied` and leaves the approval pending. The operator can still reject it.
+If approval commits first, the service checks the execution request again before dispatch.
+
+The comparison uses owner values. It cannot detect a change that restores both original values before the check.
+Earlier records without the marker, manual wakeups, scheduled heartbeats and native plan reviews keep their existing rules.
+
 ### Review a native OpenProject plan
 
 `GET /approvals` includes the ordered plan in `metadata.native_wbs_review`

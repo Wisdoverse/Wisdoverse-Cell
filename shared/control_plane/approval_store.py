@@ -23,11 +23,13 @@ from .domain.approval_request import (
     HEARTBEAT_REVIEW_MISMATCH,
     NATIVE_WBS_REVIEW,
     NATIVE_WBS_REVIEW_MISMATCH,
+    WORK_ITEM_EXECUTION_REVIEW,
     ApprovalRequiredError,
     ApprovalReviewMismatchError,
     HeartbeatReviewMismatchError,
     InvalidApprovalTransitionError,
     native_wbs_review_hash,
+    reviewed_execution_work_owner,
 )
 from .domain.approval_request import ApprovalRequest as ApprovalRequestAggregate
 from .domain.execution_policy import ExecutionDenied
@@ -37,7 +39,14 @@ from .domain_records import agent_run_record, approval_request_record
 from .models import ApprovalCategory, ApprovalRequest, ApprovalStatus, AuditEvent
 from .operator_auth import current_operator
 from .store_utils import model_values, now_utc
-from .tables import AgentRoleTable, AgentRunTable, ApprovalRequestTable, GoalTable, WorkItemTable
+from .tables import (
+    AgentRoleTable,
+    AgentRunTable,
+    ApprovalRequestTable,
+    CompanyContextTable,
+    GoalTable,
+    WorkItemTable,
+)
 
 
 class SqlAlchemyControlPlaneApprovalStore(ControlPlaneApprovalStore):
@@ -119,12 +128,14 @@ class SqlAlchemyControlPlaneApprovalStore(ControlPlaneApprovalStore):
         resolved_by: str,
         reviewed_intent_hash: str | None = None,
     ) -> ApprovalRequest | None:
+        status_value = status.value if isinstance(status, ApprovalStatus) else status
+        if status_value == ApprovalStatus.APPROVED.value:
+            await self._lock_work_review_company(approval_id)
         row = await self._get_approval_row(approval_id, lock=True)
         if row is None:
             return None
         if row.status != "pending":
             raise InvalidApprovalTransitionError("approval_already_resolved")
-        status_value = status.value if isinstance(status, ApprovalStatus) else status
         now = now_utc()
         if status_value == ApprovalStatus.APPROVED.value:
             try:
@@ -147,6 +158,20 @@ class SqlAlchemyControlPlaneApprovalStore(ControlPlaneApprovalStore):
         self._resolve_row(row, status_value, resolved_by=resolved_by, now=now)
         await self._session.flush()
         return approval_request_record(row)
+
+    async def _lock_work_review_company(self, approval_id: ApprovalRequestId) -> None:
+        # Match reassignment's company lock before taking the approval lock.
+        await self._session.scalar(
+            select(CompanyContextTable.company_id)
+            .join(ApprovalRequestTable, ApprovalRequestTable.company_id == CompanyContextTable.company_id)
+            .where(
+                ApprovalRequestTable.approval_id == approval_id,
+                ApprovalRequestTable.work_item_id.is_not(None),
+                ApprovalRequestTable.metadata_json["execution_namespace"].as_string()
+                == WORK_ITEM_EXECUTION_REVIEW,
+            )
+            .with_for_update(of=CompanyContextTable, key_share=True)
+        )
 
     async def _confirmed_review_hash(
         self,
@@ -184,6 +209,16 @@ class SqlAlchemyControlPlaneApprovalStore(ControlPlaneApprovalStore):
             return digest
 
         if not requires_heartbeat_review_confirmation(metadata):
+            reviewed_owner = reviewed_execution_work_owner(metadata)
+            if row.work_item_id is not None and reviewed_owner is not None:
+                current_owner = (await self._session.execute(
+                    select(WorkItemTable.owner_agent_id, WorkItemTable.owner_user_id).where(
+                        WorkItemTable.work_item_id == row.work_item_id,
+                        WorkItemTable.company_id == row.company_id,
+                    )
+                )).one_or_none()
+                if current_owner is None or tuple(current_owner) != reviewed_owner:
+                    raise ApprovalReviewMismatchError("work_item_owner_changed")
             return None
         expiry = row.expires_at
         if expiry is not None and expiry.replace(tzinfo=expiry.tzinfo or UTC) <= now:
