@@ -275,6 +275,13 @@ Return to the first page to check for other runs.
 Pause, resume and terminate remain available only for running process adapters.
 Follow the [reconciliation procedure](../docs/runbooks/product-governance.md#heartbeat-review-and-recovery) before submitting a decision.
 
+If Run or Retry returns `work_item_owner_changed`, Workflow Desk refreshes the work items, approvals and selected activity.
+Check both owners and the current approval before you submit another request.
+The desk does not retry the operation automatically.
+If the work item remains blocked, verify the assignment before you change the status to Ready.
+A status change alone preserves both owners. To reassign the work, enter the new agent ID in Edit.
+The dialog discards unsaved edits if the company, work item, status or either owner changes.
+
 ## Requirement Intake in Workflow Desk
 
 Use a goal’s work item assigned to `requirement-manager` to submit requirement

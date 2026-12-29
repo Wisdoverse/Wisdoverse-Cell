@@ -409,9 +409,10 @@ export function useControlPlaneWorkbench(showWorkActivity = false) {
     } catch (error) {
       errorMessage = error instanceof Error ? error.message : String(error);
       if (
-        error instanceof ApiClientError &&
-        error.status === 403 &&
-        error.detail === "execution_approval_required"
+        error instanceof ApiClientError && (
+          (error.status === 403 && error.detail === "execution_approval_required") ||
+          (error.status === 409 && error.detail === "work_item_owner_changed")
+        )
       ) {
         await Promise.allSettled([refreshWorkItems(), refreshApprovals(), refreshWorkActivity()]);
       }

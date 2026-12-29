@@ -884,6 +884,7 @@
     "confirmAcceptance": "我已检查产物 {artifact} 的验收回执 {receipt}。",
     "actionReason": "阻止原因",
     "blockReasonPlaceholder": "说明任务被阻止的原因",
+    "workOwnerChanged": "任务分配已变更。请确认当前分配，再手动请求执行。",
     "approvalRequiredState": "此任务正在等待必要的人工审批。",
     "approvedExecutionBound": "审批绑定到此执行意图。重新提交会复用原执行键。",
     "approvedExecutionKeyMissing": "审批已记录，但缺少可复用的执行键。请勿使用新的执行键提交。",

@@ -884,6 +884,7 @@
     "confirmAcceptance": "成果物 {artifact} の受け入れ記録 {receipt} を確認しました。",
     "actionReason": "ブロック理由",
     "blockReasonPlaceholder": "作業がブロックされている理由",
+    "workOwnerChanged": "作業項目の割り当てが変更されました。再度実行を依頼する前に、現在の割り当てを確認してください。",
     "approvalRequiredState": "この作業は必要な人間の承認を待っています。",
     "approvedExecutionBound": "承認はこの実行意図に紐付いています。再送時は同じ実行キーを使用します。",
     "approvedExecutionKeyMissing": "承認は記録済みですが、再利用できる実行キーがありません。新しいキーで送信しないでください。",

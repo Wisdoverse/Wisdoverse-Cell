@@ -884,6 +884,7 @@
     "confirmAcceptance": "I checked acceptance {receipt} for artifact {artifact}.",
     "actionReason": "Reason for blocking",
     "blockReasonPlaceholder": "Explain why this work is blocked",
+    "workOwnerChanged": "The work item assignment changed. Check the current assignment before requesting another run.",
     "approvalRequiredState": "This work item is waiting for required human approval.",
     "approvedExecutionBound": "Approval is bound to this execution intent. Resubmission will reuse its execution key.",
     "approvedExecutionKeyMissing": "Approval is recorded, but it has no reusable execution key. Do not submit with a new execution key.",
