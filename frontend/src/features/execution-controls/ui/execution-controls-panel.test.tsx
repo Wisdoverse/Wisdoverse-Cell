@@ -166,39 +166,79 @@ describe("ExecutionRecoveryPanel", () => {
     expect(screen.getByText(first.run_id)).toBeVisible();
   });
 
-  it.each([
-    ["denied", { denied: true }],
-    ["unmatched receipt", { run_id: "another-run" }],
-    ["wrong state", { state: "recovered" }],
-    ["wrong handoff", { handoff: "queued" }],
-    ["missing state", { state: undefined }],
-    ["missing handoff", { handoff: undefined }],
-  ] as const)("requires a fresh confirmation after %s", async (failure, receiptOverrides) => {
-    if ("denied" in receiptOverrides) {
-      api.recoverAbandonedExecution.mockRejectedValueOnce(new ApiClientError(403, "private detail"));
-    } else {
-      api.recoverAbandonedExecution.mockResolvedValueOnce({
-        run_id: lease.run_id,
-        state: "failed",
-        handoff: "operator_reviewed_retry",
-        ...receiptOverrides,
+  describe.each([
+    { outcome: "a matching receipt", denied: false },
+    { outcome: "a second denial", denied: true },
+  ])("fresh recovery returns $outcome", ({ denied }) => {
+    it.each([
+      ["denied", { denied: true }],
+      ["unmatched receipt", { run_id: "another-run" }],
+      ["wrong state", { state: "recovered" }],
+      ["wrong handoff", { handoff: "queued" }],
+      ["missing state", { state: undefined }],
+      ["missing handoff", { handoff: undefined }],
+    ] as const)("requires a fresh confirmation after %s", async (_, receiptOverrides) => {
+      if ("denied" in receiptOverrides) {
+        api.recoverAbandonedExecution.mockRejectedValueOnce(new ApiClientError(403, "private detail"));
+      } else {
+        api.recoverAbandonedExecution.mockResolvedValueOnce({
+          run_id: lease.run_id,
+          state: "failed",
+          handoff: "operator_reviewed_retry",
+          ...receiptOverrides,
+        });
+      }
+      if (denied) {
+        api.recoverAbandonedExecution.mockRejectedValueOnce(new ApiClientError(403, "private detail on retry"));
+      }
+      render(<ExecutionRecoveryPanel {...props} />);
+      fireEvent.click(button("viewRecovery"));
+      fireEvent.click(button("reviewRun"));
+      fireEvent.change(reason(), { target: { value: "receiver checked" } });
+      fireEvent.click(reviewed());
+      fireEvent.click(button("recover"));
+      expect(await screen.findByRole("alert")).toHaveTextContent("recoveryFailed");
+      expect(screen.queryByText(/private detail|recoveryCompleted/)).not.toBeInTheDocument();
+      expect(screen.queryByRole("status")).not.toBeInTheDocument();
+      expect(screen.getByText(lease.run_id, { exact: true })).toBeVisible();
+      expect(reviewed()).not.toBeChecked();
+      expect(button("recover")).toBeDisabled();
+      expect(api.recoverAbandonedExecution).toHaveBeenCalledExactlyOnceWith(lease.run_id, {
+        company_id: props.companyId, reason: "receiver checked", effects_reconciled: true,
       });
-    }
-    render(<ExecutionRecoveryPanel {...props} />);
-    fireEvent.click(button("viewRecovery"));
-    fireEvent.click(button("reviewRun"));
-    fireEvent.change(reason(), { target: { value: "receiver checked" } });
-    fireEvent.click(reviewed());
-    fireEvent.click(button("recover"));
-    expect(await screen.findByRole("alert")).toHaveTextContent("recoveryFailed");
-    expect(screen.queryByText(/private detail|recoveryCompleted/)).not.toBeInTheDocument();
-    expect(screen.queryByRole("status")).not.toBeInTheDocument();
-    expect(screen.getByText(lease.run_id, { exact: true })).toBeVisible();
-    expect(reviewed()).not.toBeChecked();
-    expect(button("recover")).toBeDisabled();
-    expect(api.recoverAbandonedExecution).toHaveBeenCalledOnce();
-    expect(mutate).not.toHaveBeenCalled();
-    expect(props.onRefresh).not.toHaveBeenCalled();
+      expect(mutate).not.toHaveBeenCalled();
+      expect(props.onRefresh).not.toHaveBeenCalled();
+
+      expect(reason()).toHaveValue("receiver checked");
+      fireEvent.submit(reason().closest("form")!);
+      expect(api.recoverAbandonedExecution).toHaveBeenCalledOnce();
+
+      fireEvent.change(reason(), { target: { value: " effects checked again " } });
+      fireEvent.click(reviewed());
+      fireEvent.click(button("recover"));
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+      if (denied) {
+        expect(await screen.findByRole("alert")).toHaveTextContent("recoveryFailed");
+        expect(screen.queryByText(/private detail/)).not.toBeInTheDocument();
+        expect(screen.queryByRole("status")).not.toBeInTheDocument();
+        expect(screen.getByText(lease.run_id, { exact: true })).toBeVisible();
+        expect(reviewed()).not.toBeChecked();
+        expect(button("recover")).toBeDisabled();
+        expect(mutate).not.toHaveBeenCalled();
+        expect(props.onRefresh).not.toHaveBeenCalled();
+      } else {
+        expect(await screen.findByRole("status")).toHaveTextContent("recoveryCompleted");
+        expect(screen.queryByText(lease.run_id, { exact: true })).not.toBeInTheDocument();
+        expect(screen.queryByLabelText("recoveryReason")).not.toBeInTheDocument();
+        expect(mutate).toHaveBeenCalledOnce();
+        expect(props.onRefresh).toHaveBeenCalledOnce();
+      }
+      expect(api.recoverAbandonedExecution).toHaveBeenCalledTimes(2);
+      expect(api.recoverAbandonedExecution).toHaveBeenNthCalledWith(2, lease.run_id, {
+        company_id: props.companyId, reason: "effects checked again", effects_reconciled: true,
+      });
+    });
   });
 
   it("clears the draft on selection changes and when the new selection loses eligibility", () => {
