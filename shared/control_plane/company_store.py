@@ -4,8 +4,8 @@ from __future__ import annotations
 from typing import Any
 
 from sqlalchemy import or_, select
-from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.dialects.postgresql import Insert as PostgreSQLInsert
+from sqlalchemy.dialects.sqlite import Insert as SQLiteInsert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.core.identifiers import CompanyId
@@ -26,31 +26,38 @@ class SqlAlchemyControlPlaneCompanySetupStore:
         self._audits = SqlAlchemyControlPlaneAuditEventStore(session)
 
     async def insert_default_company_if_absent(self, company: CompanyContext) -> None:
-        insert_company = sqlite_insert if self._session.get_bind().dialect.name == "sqlite" else insert
-        await self._session.execute(
+        await self._session.execute(self._insert_company_statement(company))
+
+    def _insert_company_statement(self, company: CompanyContext) -> PostgreSQLInsert | SQLiteInsert:
+        insert_company = SQLiteInsert if self._session.get_bind().dialect.name == "sqlite" else PostgreSQLInsert
+        return (
             insert_company(CompanyContextTable)
             .values(**model_values(company))
             .on_conflict_do_nothing(index_elements=[CompanyContextTable.company_id])
         )
 
     async def create_company(self, company: CompanyContext) -> CompanyContext:
-        if (company.metadata or {}).get("template_import") is True:
-            from sqlalchemy.exc import IntegrityError
-
-            from .company_template_models import CompanyTemplateNameTable
-            from .company_template_use_cases import CompanyTemplateNameCollisionError
-
-            try:
-                async with self._session.begin_nested():
-                    self._session.add(CompanyTemplateNameTable(
-                        normalized_name=company.name.strip().casefold(), company_id=company.company_id))
-                    await self._session.flush()
-            except IntegrityError as exc:
-                raise CompanyTemplateNameCollisionError("company_template_name_collision") from exc
+        await self._reserve_template_name(company)
         row = CompanyContextTable(**model_values(company))
         self._session.add(row)
         await self._session.flush()
         return company_record(row)
+
+    async def _reserve_template_name(self, company: CompanyContext) -> None:
+        if (company.metadata or {}).get("template_import") is not True:
+            return
+        from sqlalchemy.exc import IntegrityError
+
+        from .company_template_models import CompanyTemplateNameTable
+        from .company_template_use_cases import CompanyTemplateNameCollisionError
+
+        try:
+            async with self._session.begin_nested():
+                self._session.add(CompanyTemplateNameTable(
+                    normalized_name=company.name.strip().casefold(), company_id=company.company_id))
+                await self._session.flush()
+        except IntegrityError as exc:
+            raise CompanyTemplateNameCollisionError("company_template_name_collision") from exc
 
     async def get_company(self, company_id: CompanyId) -> CompanyContext | None:
         row = await self._get_company_row(company_id)
@@ -72,6 +79,15 @@ class SqlAlchemyControlPlaneCompanyStore(
     SqlAlchemyControlPlaneCompanySetupStore, ControlPlaneCompanyStore
 ):
     """Session-scoped control-plane company store."""
+
+    async def insert_company_if_absent(self, company: CompanyContext) -> bool:
+        inserted_id = await self._session.scalar(
+            self._insert_company_statement(company).returning(CompanyContextTable.company_id)
+        )
+        if inserted_id is None:
+            return False
+        await self._reserve_template_name(company)
+        return True
 
     async def list_companies(
         self,

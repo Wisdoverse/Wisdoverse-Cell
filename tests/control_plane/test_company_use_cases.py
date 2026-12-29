@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC
 from unittest.mock import AsyncMock
 
 import pytest
@@ -11,6 +12,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.control_plane.agent_prompt_config import ensure_prompt_config_company
 from shared.control_plane.company_ports import ControlPlaneCompanyStore
+from shared.control_plane.company_template_models import CompanyTemplateNameTable
+from shared.control_plane.company_template_use_cases import CompanyTemplateNameCollisionError
 from shared.control_plane.company_use_cases import (
     CompanyAlreadyExistsError,
     create_company_with_audit,
@@ -74,17 +77,21 @@ async def test_default_company_setup_propagates_failures_once(operation: str) ->
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("template_import", [False, True], ids=["standard", "template"])
 async def test_company_create_uses_aggregate_policy_and_audit(
-    db_session: AsyncSession,
+    db_session: AsyncSession, template_import: bool,
 ) -> None:
     stores = ControlPlaneStores(db_session)
+    metadata: dict[str, str | bool] = {"stage": "domain"}
+    if template_import:
+        metadata["template_import"] = True
 
     company = await create_company_with_audit(
         stores.companies,
-        company_id="cmp_company_domain",
+        company_id="  cmp_company_domain  ",
         name="  Wisdoverse Cell  ",
         mission="  Operate with agents  ",
-        metadata={"stage": "domain"},
+        metadata=metadata,
         created_by="human:operator",
     )
     audits = await stores.audit_events.list_audit_events(
@@ -92,15 +99,95 @@ async def test_company_create_uses_aggregate_policy_and_audit(
         target_type="company",
     )
 
+    assert company.company_id == "cmp_company_domain"
     assert company.name == "Wisdoverse Cell"
     assert company.mission == "Operate with agents"
-    assert company.metadata == {"stage": "domain"}
+    assert company.metadata == metadata
+    assert company.created_at.tzinfo is UTC
+    assert company.updated_at.tzinfo is UTC
     assert len(audits) == 1
     assert audits[0].action == EventTypes.COMPANY_CREATED
     assert audits[0].actor_id == "human:operator"
     assert audits[0].detail["domain_event"] == "CompanyContextCreated"
-    assert audits[0].detail["metadata_keys"] == ["stage"]
+    assert audits[0].detail["metadata_keys"] == sorted(metadata)
     assert "Wisdoverse Cell" not in str(audits[0].detail)
+
+    if template_import:
+        reservation = await db_session.get(CompanyTemplateNameTable, "wisdoverse cell")
+        assert reservation is not None
+        assert reservation.company_id == company.company_id
+    await db_session.rollback()
+    assert await db_session.get(CompanyTemplateNameTable, "wisdoverse cell") is None
+    assert await stores.companies.get_company(company.company_id) is None
+    assert await stores.audit_events.list_audit_events(company_id=company.company_id) == []
+
+
+@pytest.mark.asyncio
+async def test_company_create_normalized_id_conflict_keeps_existing_company(
+    db_session: AsyncSession,
+) -> None:
+    stores = ControlPlaneStores(db_session)
+    company_id = "cmp_company_exists"
+    existing = await create_company_with_audit(
+        stores.companies,
+        company_id=company_id,
+        name="Existing Company",
+        mission="Keep the existing company",
+        metadata={"stage": "current"},
+        created_by="human:first",
+    )
+    await db_session.commit()
+
+    with pytest.raises(CompanyAlreadyExistsError) as raised:
+        await create_company_with_audit(
+            stores.companies,
+            company_id=f" {company_id} ",
+            name="Rejected Name",
+            mission="",
+            metadata={"template_import": True},
+            created_by="human:second",
+        )
+
+    assert raised.value.args == (company_id,)
+    assert await db_session.get(CompanyTemplateNameTable, "rejected name") is None
+    stored = await stores.companies.get_company(company_id)
+    assert stored is not None
+    assert (stored.name, stored.mission, stored.metadata) == (
+        existing.name, existing.mission, existing.metadata,
+    )
+    (audit,) = await stores.audit_events.list_audit_events(company_id=company_id)
+    assert audit.actor_id == "human:first"
+
+
+@pytest.mark.asyncio
+async def test_company_create_preserves_template_name_conflict(db_session: AsyncSession) -> None:
+    stores = ControlPlaneStores(db_session)
+    existing = await create_company_with_audit(
+        stores.companies,
+        company_id="cmp_template_existing",
+        name="Template Company",
+        mission="",
+        metadata={"template_import": True},
+        created_by="human:first",
+    )
+    await db_session.commit()
+
+    with pytest.raises(CompanyTemplateNameCollisionError):
+        await create_company_with_audit(
+            stores.companies,
+            company_id="cmp_template_rejected",
+            name="TEMPLATE COMPANY",
+            mission="",
+            metadata={"template_import": True},
+            created_by="human:second",
+        )
+    await db_session.rollback()
+
+    reservation = await db_session.get(CompanyTemplateNameTable, "template company")
+    assert reservation is not None
+    assert reservation.company_id == existing.company_id
+    assert await stores.companies.get_company("cmp_template_rejected") is None
+    assert await stores.audit_events.list_audit_events(company_id="cmp_template_rejected") == []
 
 
 @pytest.mark.asyncio
