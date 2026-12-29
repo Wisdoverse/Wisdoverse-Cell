@@ -237,13 +237,10 @@ export function useControlPlaneWorkbench(showWorkActivity = false) {
   );
 
   const { mutate: mutateCache } = useSWRConfig();
-  const workActivityScope = useMemo(
-    () => selectedWorkItem?.company_id && selectedWorkItem.work_item_id
+  const workActivityKey =
+    showWorkActivity && selectedWorkItem?.company_id && selectedWorkItem.work_item_id
       ? (["control-plane-work-activity", selectedWorkItem.company_id, selectedWorkItem.work_item_id] as const)
-      : null,
-    [selectedWorkItem],
-  );
-  const workActivityKey = showWorkActivity ? workActivityScope : null;
+      : null;
   const workActivityQuery = useSWR(
     workActivityKey,
     ([, companyId, workItemId]) => getControlPlaneWorkItemActivity(workItemId, companyId),
@@ -309,19 +306,25 @@ export function useControlPlaneWorkbench(showWorkActivity = false) {
   const refreshWorkItems = workItemsQuery.mutate;
   const approveApproval = useCallback(
     async (approvalId: string, reviewedIntentHash?: string) => {
+      const approval = approvalsQuery.data?.approvals.find((record) => record.approval_id === approvalId);
       setApprovalActionId(approvalId);
       try {
         await resolveApproval(approvalId, "approve", reviewedIntentHash).catch(async (error: unknown) => {
-          const approval = approvalsQuery.data?.approvals.find((record) => record.approval_id === approvalId);
-          if (isWorkItemApprovalOwnerConflict(approval, error)) {
-            const activity = workActivityScope && !showWorkActivity
-              ? mutateCache(
-                workActivityScope,
-                getControlPlaneWorkItemActivity(workActivityScope[2], workActivityScope[1]),
+          if (approval?.company_id && approval.work_item_id && isWorkItemApprovalOwnerConflict(approval, error)) {
+            const { company_id, work_item_id } = approval;
+            await Promise.allSettled([
+              refreshWorkItems(),
+              mutateCache(
+                ["control-plane-approvals", company_id, work_item_id],
+                listControlPlaneApprovals({ company_id, work_item_id, limit: 50 }),
                 { revalidate: false },
-              )
-              : refreshWorkActivity();
-            await Promise.allSettled([refreshApprovals(), refreshWorkItems(), activity]);
+              ),
+              mutateCache(
+                ["control-plane-work-activity", company_id, work_item_id],
+                getControlPlaneWorkItemActivity(work_item_id, company_id),
+                { revalidate: false },
+              ),
+            ]);
           } else if (reviewedIntentHash !== undefined) {
             await Promise.allSettled([refreshApprovals(), refreshWorkActivity()]);
           }
@@ -339,8 +342,6 @@ export function useControlPlaneWorkbench(showWorkActivity = false) {
       refreshApprovals,
       refreshWorkActivity,
       refreshWorkItems,
-      showWorkActivity,
-      workActivityScope,
     ],
   );
 

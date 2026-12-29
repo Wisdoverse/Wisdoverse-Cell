@@ -544,6 +544,74 @@ describe("useControlPlaneWorkbench", () => {
     expect(result.current.approvalActionId).toBeUndefined();
   });
 
+  it.each([true, false])("refreshes the original review scope after selection changes (activity shown: %s)", async (showActivity) => {
+    const otherWork = { ...workB, company_id: "company_2" };
+    const approvalA = {
+      approval_id: "apr_work_a",
+      company_id: workA.company_id,
+      work_item_id: workA.work_item_id,
+      status: "pending",
+      metadata: { execution_namespace: "work_item_run" },
+    };
+    const approvalB = {
+      ...approvalA,
+      approval_id: "apr_work_b",
+      company_id: otherWork.company_id,
+      work_item_id: otherWork.work_item_id,
+    };
+    const activityB = activityFor(otherWork);
+    const get = vi.mocked(apiClient.get);
+    const defaultGet = get.getMockImplementation()!;
+    get.mockImplementation(async (path, filters) => {
+      if (path === "/control-plane/work-items") return { work_items: [workA, otherWork], total: 2 };
+      if (path === "/control-plane/approvals") {
+        const { work_item_id } = filters as { work_item_id: string };
+        return { approvals: [work_item_id === workA.work_item_id ? approvalA : approvalB] };
+      }
+      return defaultGet(path, filters);
+    });
+    readActivity.mockImplementation(async (path) =>
+      path.endsWith("/work_a/activity") ? activityFor(workA) : activityB,
+    );
+    const pending = Promise.withResolvers<never>();
+    const post = vi.mocked(apiClient.post).mockReturnValue(pending.promise);
+    const { result } = renderWorkbench(showActivity);
+    await waitFor(() => expect(result.current.approvals).toEqual([approvalA]));
+
+    let completion!: Promise<unknown>;
+    act(() => {
+      completion = result.current.approveApproval(approvalA.approval_id).catch((error: unknown) => error);
+    });
+    act(() => result.current.selectWorkItem(otherWork.work_item_id));
+    await waitFor(() => {
+      expect(result.current.selectedWorkItem).toEqual(otherWork);
+      expect(result.current.approvals).toEqual([approvalB]);
+      expect(result.current.workActivity).toEqual(showActivity ? activityB.activity : []);
+    });
+    get.mockClear();
+
+    const conflict = new ApiClientError(409, "work_item_owner_changed");
+    await act(async () => {
+      pending.reject(conflict);
+      expect(await completion).toBe(conflict);
+    });
+
+    expect(post).toHaveBeenCalledExactlyOnceWith("/control-plane/approvals/apr_work_a/approve", {
+      resolved_by: "human:operator",
+    });
+    expect(result.current.selectedWorkItem).toEqual(otherWork);
+    expect(result.current.approvals).toEqual([approvalB]);
+    expect(result.current.workActivity).toEqual(showActivity ? activityB.activity : []);
+    expect(result.current.approvalActionId).toBeUndefined();
+    expect(get).toHaveBeenCalledWith("/control-plane/work-items", expect.objectContaining({ goal_id: goal.goal_id }));
+    expect.soft(get.mock.calls.filter(([path]) => path === "/control-plane/approvals")).toEqual([
+      ["/control-plane/approvals", { company_id: workA.company_id, work_item_id: workA.work_item_id, limit: 50 }],
+    ]);
+    expect(get.mock.calls.filter(([path]) => path.endsWith("/activity"))).toEqual([
+      ["/control-plane/work-items/work_a/activity", { company_id: workA.company_id, limit: 100 }],
+    ]);
+  });
+
   it("keeps the budget summary scoped to the selected run", async () => {
     const usagePath = "/control-plane/budgets/usage";
     const previous = Promise.withResolvers<ControlPlaneBudgetUsageListResponse>();

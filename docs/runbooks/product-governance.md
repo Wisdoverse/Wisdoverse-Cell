@@ -45,11 +45,13 @@ The effect remains uncertain. A zero-exit process with an invalid result records
 To require a decision before each execution, select **Require human approval for all executions** in **New Work**.
 Leaving it unchecked preserves the assigned role's approval policy.
 When a run or retry requires approval, the workbench refreshes work items and approvals.
-Open Approvals in the workbench or the approvals page.
-For new work item requests, compare the company and work item IDs with the current assignment.
+Open the Approvals tab in the workbench or visit the approvals page.
+Compare the company and work item IDs with the current assignment.
 Check both the agent and user owners. The executor can differ from the agent owner.
-Verify the adapter, cost ceiling in USD and expiry. If a value is unavailable, inspect the request before approving.
-If the assignment changed, approval leaves the request pending. Review the handoff and reject the stale request.
+Verify the adapter, cost ceiling in USD and expiry.
+The service rechecks both owners only for requests marked `work_item_run` with a complete owner snapshot.
+Verify the assignment manually if the request predates this check or either owner value is missing or redacted.
+If the service detects a handoff, the request stays pending. Review the handoff and reject the stale request.
 To request a new review, confirm the owners and return the item to Ready if needed.
 Return to the work item. Select Run work to submit the approved request.
 An executor configuration change can require a replacement review for the same key.
