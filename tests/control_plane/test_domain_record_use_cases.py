@@ -33,6 +33,7 @@ from shared.control_plane.decision_use_cases import (
     create_decision_with_audit,
     list_decisions,
 )
+from shared.control_plane.domain_records import agent_run_record
 from shared.control_plane.evolution_proposal_use_cases import (
     create_evolution_proposal_with_audit,
     list_evolution_proposals,
@@ -62,10 +63,47 @@ from shared.control_plane.models import (
     WorkItem,
 )
 from shared.control_plane.store_factory import ControlPlaneStores
+from shared.control_plane.tables import AgentRunTable, CompanyContextTable
 from shared.control_plane.work_item_use_cases import (
     create_work_item_with_audit,
     list_work_items,
 )
+
+
+@pytest.mark.asyncio
+async def test_agent_run_record_preserves_nullable_event_and_detaches_metadata(
+    db_session: AsyncSession,
+) -> None:
+    company = CompanyContextTable(company_id="cmp_domain_record_copy", name="Example")
+    db_session.add(company)
+    await db_session.flush()
+    row = AgentRunTable(
+        run_id="run_domain_record_copy",
+        company_id=company.company_id,
+        agent_id="record-test",
+        cost_usd=1.25,
+        input_event=None,
+        metadata_json={"source": "row"},
+    )
+    db_session.add(row)
+    await db_session.flush()
+
+    db_session.expire(row, ["cost_usd"])
+    absent_event = await db_session.run_sync(lambda _: agent_run_record(row))
+    assert absent_event.cost_usd == 1.25
+    assert absent_event.model_fields_set == set(AgentRun.model_fields)
+    row.input_event = {}
+    empty_event = agent_run_record(row)
+
+    assert absent_event.input_event is None
+    assert empty_event.input_event == {}
+    assert not hasattr(empty_event, "metadata_json")
+    assert empty_event.metadata == {"source": "row"}
+
+    empty_event.input_event["type"] = "changed"
+    empty_event.metadata["source"] = "model"
+    assert row.input_event == {}
+    assert row.metadata_json == {"source": "row"}
 
 
 @pytest.mark.asyncio
