@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent, { PointerEventsCheckLevel } from "@testing-library/user-event";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -160,19 +160,97 @@ describe("AgentEditDialog", () => {
     ).toBeInTheDocument();
   });
 
-  it("preserves the adapter configuration and approval intent on an unrelated edit", async () => {
-    const user = userEvent.setup(userOptions);
-    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(governedAgent));
+  it.each([
+    { role: "qa", currentTitle: "", title: "QA", domain: "quality" },
+    { role: "chat-agent", currentTitle: "Chat Lead", title: "Chat Lead", domain: "operations" },
+  ])("switches from a saved custom role to $role", async ({ role, currentTitle, title, domain }) => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(agent));
     vi.stubGlobal("fetch", fetchMock);
-    render(<AgentEditDialog agent={governedAgent} availableAgents={[]} />);
+    render(<AgentEditDialog agent={{ ...agent, role: "qa-lead", title: currentTitle }} availableAgents={[]} />);
+
+    fireEvent.click(screen.getByText("editAgent"));
+    expect(screen.getByLabelText("customRoleValue")).toHaveValue("qa-lead");
+    fireEvent.keyDown(screen.getByLabelText("role"), { key: "Enter" });
+    const option = screen.getByRole("option", { name: `agentRoles.${role}` });
+    fireEvent.keyDown(option, { key: "Enter" });
+    expect(screen.queryByLabelText("customRoleValue")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("titleField")).toHaveValue(title);
+    expect(screen.getByLabelText("domain")).toHaveTextContent(`domainLabels.${domain}`);
+    const saveButton = screen.getByText("saveAgent");
+    await act(async () => { fireEvent.click(saveButton); });
+
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({ role, title, domain });
+  });
+
+  it("edits the seeded Chat agent with its direct runtime settings", async () => {
+    const chatAgent: ControlPlaneAgentDefinition = {
+      ...agent,
+      role_id: "role_chat",
+      agent_id: "chat-agent",
+      display_name: "Chat Agent",
+      agent_kind: "business_runtime_agent",
+      interaction_mode: "direct",
+      role: "chat-agent",
+      title: "Chat Runtime Agent",
+      domain: "operations",
+      adapter_type: "builtin",
+      adapter_config: {
+        execution_mode: "runtime_module",
+        managed_by: "control_plane",
+        package_path: "agents.chat_agent",
+        runtime_boundary: "root_agent",
+      },
+      context_sources: ["feishu", "control_plane"],
+      metadata: { seeded: true, seed_source: "core_runtime_modules" },
+    };
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(chatAgent));
+    vi.stubGlobal("fetch", fetchMock);
+    render(<AgentEditDialog agent={chatAgent} availableAgents={[]} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "editAgent" }));
+    expect(screen.getByRole("combobox", { name: "role" })).toHaveTextContent("agentRoles.chat-agent");
+    expect(screen.queryByLabelText("customRoleValue")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("titleField"), { target: { value: "Chat Operator" } });
+    const saveButton = screen.getByRole("button", { name: "saveAgent" });
+    await act(async () => { fireEvent.click(saveButton); });
+
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+      "/api/operator/control-plane/agents/chat-agent",
+      expect.objectContaining({ method: "PUT" }),
+    );
+    const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+    expect(body).toMatchObject({
+      agent_id: chatAgent.agent_id,
+      company_id: chatAgent.company_id,
+      agent_kind: chatAgent.agent_kind,
+      interaction_mode: chatAgent.interaction_mode,
+      role: chatAgent.role,
+      title: "Chat Operator",
+      domain: chatAgent.domain,
+      adapter_type: chatAgent.adapter_type,
+      metadata: chatAgent.metadata,
+      expected_updated_at: chatAgent.updated_at,
+    });
+    expect(body.adapter_config).toEqual(chatAgent.adapter_config);
+  });
+
+  it("preserves the custom role, adapter configuration, and approval intent on an unrelated edit", async () => {
+    const user = userEvent.setup(userOptions);
+    const customAgent = { ...governedAgent, role: "qa-lead" };
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(customAgent));
+    vi.stubGlobal("fetch", fetchMock);
+    render(<AgentEditDialog agent={customAgent} availableAgents={[]} />);
 
     await user.click(screen.getByRole("button", { name: "editAgent" }));
+    expect(screen.getByLabelText("customRoleValue")).toHaveValue(customAgent.role);
     fireEvent.change(screen.getByLabelText("capabilities"), { target: { value: "review architecture" } });
     await user.click(screen.getByRole("button", { name: "saveAgent" }));
 
     expect(fetchMock).toHaveBeenCalledOnce();
     const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
     expect(body).toMatchObject({
+      role: customAgent.role,
       capabilities: ["review architecture"],
       company_id: governedAgent.company_id,
       permissions: governedAgent.permissions,
@@ -244,6 +322,7 @@ describe("AgentEditDialog", () => {
     const user = userEvent.setup(userOptions);
     const currentAgent = {
       ...governedAgent,
+      role: "q",
       updated_at: "2026-05-08T01:00:00Z",
       adapter_config: { ...governedAgent.adapter_config, heartbeat_enabled: false },
       permissions: ["work.execute"],
@@ -265,14 +344,29 @@ describe("AgentEditDialog", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("agentUpdateConflict");
     expect(screen.getByRole("button", { name: "saveAgent" })).toBeDisabled();
     expect(screen.getByLabelText("capabilities")).toHaveValue("Draft capability");
+    expect(screen.queryByLabelText("customRoleValue")).not.toBeInTheDocument();
     expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body)).expected_updated_at).toBe(governedAgent.updated_at);
 
     await user.click(screen.getByRole("button", { name: "reloadAgent" }));
     expect(fetchMock.mock.calls[1][0]).toBe("/api/operator/control-plane/agents/cto?company_id=cmp_review");
     expect(screen.getByLabelText("capabilities")).toHaveValue("current capability");
+    const customRole = screen.getByLabelText("customRoleValue");
+    expect(customRole).toHaveValue(currentAgent.role);
+    fireEvent.change(customRole, { target: { value: "qa" } });
+    expect(customRole).toBeInTheDocument();
+    fireEvent.change(customRole, { target: { value: "qa-lead" } });
     await user.click(screen.getByRole("button", { name: "saveAgent" }));
+    expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(JSON.parse(String(fetchMock.mock.calls[2][1]?.body))).toMatchObject({
       expected_updated_at: currentAgent.updated_at,
+      role: "qa-lead",
+      company_id: currentAgent.company_id,
+      agent_id: currentAgent.agent_id,
+      display_name: currentAgent.display_name,
+      title: currentAgent.title,
+      domain: currentAgent.domain,
+      capabilities: currentAgent.capabilities,
+      responsibilities: currentAgent.responsibilities,
       permissions: currentAgent.permissions,
       budget_policy_id: currentAgent.budget_policy_id,
       adapter_config: currentAgent.adapter_config,

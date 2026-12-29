@@ -36,6 +36,34 @@ describe("AgentCreateDialog", () => {
     expect(screen.getByText("work.execute, adapter:http, tool:wakeup")).toBeInTheDocument();
   }, 45_000);
 
+  it("selects the Chat role with its suggested title and domain", async () => {
+    const user = userEvent.setup(userOptions);
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({}));
+    vi.stubGlobal("fetch", fetchMock);
+    render(<AgentCreateDialog availableAgents={[]} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "createAgent" }));
+    fireEvent.change(screen.getByLabelText("agentName"), { target: { value: "Chat operator" } });
+    await user.click(screen.getByRole("combobox", { name: "role" }));
+    await user.click(await screen.findByRole("option", { name: "agentRoles.chat-agent" }));
+    expect(screen.getByLabelText("titleField")).toHaveValue("Chat Runtime Agent");
+    expect(screen.getByRole("combobox", { name: "domain" })).toHaveTextContent("domainLabels.operations");
+    await user.click(screen.getByRole("button", { name: "save" }));
+
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+      "/api/operator/control-plane/agents",
+      expect.objectContaining({ method: "POST" }),
+    );
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({
+      agent_id: "chat-operator",
+      agent_kind: "organization_role",
+      interaction_mode: "routed",
+      role: "chat-agent",
+      title: "Chat Runtime Agent",
+      domain: "operations",
+    });
+  }, 45_000);
+
   it("opts in to recurring runs with a validated interval and role-wide approval", () => {
     const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({}));
     vi.stubGlobal("fetch", fetchMock);

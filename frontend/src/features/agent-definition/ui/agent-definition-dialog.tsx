@@ -74,7 +74,6 @@ const CONTEXT_SOURCE_OPTIONS = [
 const CUSTOM_TEMPLATE_VALUE = "custom";
 
 const CUSTOM_ROLE_VALUE = "__custom_role__";
-const ROLE_OPTION_IDS: ReadonlySet<string> = new Set(AGENT_ROLE_OPTIONS.map((option) => option.id));
 
 function FormSection({
   title,
@@ -126,15 +125,6 @@ function parseLines(value: string): string[] {
     .filter(Boolean);
 }
 
-function roleSelectValue(role: string): string {
-  return ROLE_OPTION_IDS.has(role) ? role : CUSTOM_ROLE_VALUE;
-}
-
-function shouldUseSuggestedTitle(currentTitle: string, currentRole: string) {
-  const currentRoleOption = getAgentRoleOption(currentRole);
-  return !currentTitle.trim() || currentTitle === currentRoleOption?.title;
-}
-
 function createForm() {
   return {
     roleTemplate: CUSTOM_TEMPLATE_VALUE,
@@ -143,6 +133,7 @@ function createForm() {
     agentKind: "organization_role" as AgentKind,
     interactionMode: "routed" as AgentInteractionMode,
     role: "engineer",
+    customRole: false,
     title: "",
     domain: "engineering" as AgentDomain,
     reportsTo: "none",
@@ -167,6 +158,7 @@ function formFromAgent(agent: ControlPlaneAgentDefinition): ReturnType<typeof cr
     agentKind: agent.agent_kind,
     interactionMode: agent.interaction_mode,
     role: agent.role,
+    customRole: !getAgentRoleOption(agent.role),
     title: agent.title,
     domain: agent.domain as AgentDomain,
     reportsTo: agent.reports_to_agent_id ?? "none",
@@ -228,8 +220,7 @@ function AgentDefinitionDialog(props: AgentDefinitionDialogProps) {
         .sort((a, b) => a.name.localeCompare(b.name)),
     [agentId, availableAgents],
   );
-  const selectedRoleValue = editing ? roleSelectValue(form.role) : form.role;
-  const canSubmit = Boolean(form.displayName.trim() && (editing ? form.role.trim() : form.agentId.trim()));
+  const canSubmit = Boolean(form.displayName.trim() && form.role.trim() && (editing || form.agentId.trim()));
 
   function selectRoleTemplate(roleTemplate: string) {
     const template = ORGANIZATION_ROLE_TEMPLATES.find(
@@ -291,7 +282,7 @@ function AgentDefinitionDialog(props: AgentDefinitionDialogProps) {
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (editing && (conflicted || submitting)) return;
+    if (conflicted || submitting || !canSubmit) return;
     if (form.heartbeatEnabled && !isValidHeartbeatInterval(form.heartbeatIntervalSeconds)) {
       setAdvancedOpen(true);
       return;
@@ -453,22 +444,27 @@ function AgentDefinitionDialog(props: AgentDefinitionDialogProps) {
             <div className="space-y-2">
               <Label htmlFor={fieldId("role-select")}>{t("role")}</Label>
               <Select
-                value={selectedRoleValue}
+                value={form.customRole ? CUSTOM_ROLE_VALUE : form.role}
                 onValueChange={(role) => {
                   if (role === CUSTOM_ROLE_VALUE) {
-                    setForm((current) => ({ ...current, role: "" }));
+                    setForm((current) => ({ ...current, role: "", customRole: true }));
                     return;
                   }
                   const roleOption = getAgentRoleOption(role);
-                  setForm((current) => ({
-                    ...current,
-                    role,
-                    title:
-                      roleOption && shouldUseSuggestedTitle(current.title, current.role)
-                        ? roleOption.title
-                        : current.title,
-                    domain: roleOption?.domain ?? current.domain,
-                  }));
+                  if (!roleOption) return;
+                  setForm((current) => {
+                    const suggestedTitle = current.customRole
+                      ? undefined
+                      : getAgentRoleOption(current.role)?.title;
+                    const useSuggestedTitle = !current.title.trim() || current.title === suggestedTitle;
+                    return {
+                      ...current,
+                      role,
+                      customRole: false,
+                      title: useSuggestedTitle ? roleOption.title : current.title,
+                      domain: roleOption.domain,
+                    };
+                  });
                 }}
               >
                 <SelectTrigger id={fieldId("role-select")} className="w-full">
@@ -483,7 +479,7 @@ function AgentDefinitionDialog(props: AgentDefinitionDialogProps) {
                   {editing && <SelectItem value={CUSTOM_ROLE_VALUE}>{t("customRole")}</SelectItem>}
                 </SelectContent>
               </Select>
-              {editing && selectedRoleValue === CUSTOM_ROLE_VALUE && (
+              {editing && form.customRole && (
                 <div className="space-y-2">
                   <Label htmlFor={fieldId("role")}>{t("customRoleValue")}</Label>
                   <Input
@@ -516,7 +512,7 @@ function AgentDefinitionDialog(props: AgentDefinitionDialogProps) {
                 <SelectContent>
                   {DOMAIN_LIST.map((domain) => (
                     <SelectItem key={domain.id} value={domain.id}>
-                      {domain.label}
+                      {t(`domainLabels.${domain.labelKey}`)}
                     </SelectItem>
                   ))}
                 </SelectContent>

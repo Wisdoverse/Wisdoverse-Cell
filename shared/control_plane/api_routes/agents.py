@@ -38,8 +38,14 @@ from ..agent_registry_use_cases import get_agent_role as get_agent_role_from_reg
 from ..agent_registry_use_cases import list_agent_roles as list_agent_roles_from_registry
 from ..agent_runner import AgentWakeupError
 from ..api_serialization import row_to_dict
-from ..domain.agent_role import InvalidAgentRoleStatusError, InvalidAgentRoleTransitionError
+from ..domain.agent_role import (
+    InvalidAgentRoleContractError,
+    InvalidAgentRoleStatusError,
+    InvalidAgentRoleTransitionError,
+    matches_catalog_business_direct_contract,
+)
 from ..models import AgentInteractionMode, AgentKind, AgentRole
+from ..operator_auth import OperatorPrincipal, require_operator
 from ..scheduler import AgentHeartbeatResult
 from ..store_factory import ControlPlaneStores
 from ..unit_of_work import ControlPlaneUnitOfWork
@@ -105,13 +111,12 @@ class AgentDefinitionCreateRequest(BaseModel):
     def _clean_string(cls, value: Any) -> str:
         return str(value or "").strip()
 
+    def _allows_direct_interaction(self) -> bool:
+        return self.agent_kind in {AgentKind.ORGANIZATION_ROLE, AgentKind.INTEGRATION_GATEWAY}
+
     @model_validator(mode="after")
     def _validate_agent_contract(self) -> "AgentDefinitionCreateRequest":
-        if (
-            self.agent_kind
-            not in {AgentKind.ORGANIZATION_ROLE, AgentKind.INTEGRATION_GATEWAY}
-            and self.interaction_mode == AgentInteractionMode.DIRECT
-        ):
+        if self.interaction_mode == AgentInteractionMode.DIRECT and not self._allows_direct_interaction():
             raise ValueError(
                 "only organization_role or integration_gateway agents may use direct interaction"
             )
@@ -130,6 +135,11 @@ class AgentDefinitionCreateRequest(BaseModel):
 
 class AgentDefinitionUpdateRequest(AgentDefinitionCreateRequest):
     expected_updated_at: datetime | None = None
+
+    def _allows_direct_interaction(self) -> bool:
+        return super()._allows_direct_interaction() or matches_catalog_business_direct_contract(
+            self.agent_id, self.agent_kind, self.interaction_mode
+        )
 
 
 class AgentStatusUpdateRequest(BaseModel):
@@ -275,13 +285,14 @@ def create_agent_router(
         agent_id: str,
         body: AgentDefinitionUpdateRequest,
         uow: ControlPlaneUnitOfWork = Depends(get_uow),
+        principal: OperatorPrincipal = Depends(require_operator),
     ):
         if body.agent_id != agent_id:
             raise_control_plane_api_error(status_code=400, detail="agent_id_mismatch")
 
-        stores = uow.stores
-        store = stores.agent_registry
         company_id = resolve_company(body.company_id)
+        principal.require("agent:write", company_id)
+        store = uow.stores.agent_registry
         try:
             row = await update_agent_role_with_audit(
                 store,
@@ -316,6 +327,8 @@ def create_agent_router(
             raise_control_plane_api_error(status_code=404, detail="agent_not_found")
         except AgentRoleChangedError:
             raise_control_plane_api_error(status_code=409, detail="agent_role_changed")
+        except InvalidAgentRoleContractError:
+            raise_control_plane_api_error(status_code=422, detail="invalid_agent_role_contract")
         await uow.commit()
         return row_to_dict(row)
 

@@ -237,6 +237,10 @@ company operations as well as software delivery.
   [worker cases](../../tests/integration/test_dev_qa_delivery.py) exercise
   current-source checks, safe retry and unknown provider responses.
   The selected providers are deterministic loopback fixtures.
+- The [role editor](../../frontend/README.md#agent-roles) preserves custom IDs that start with a catalog role.
+  Both dialogs include the Chat role. Selecting a role leaves the agent kind and interaction mode unchanged.
+- The [role API tests](../../tests/control_plane/test_api.py) verify that editing the initialized Chat role preserves its direct interaction mode.
+  A replacement with the same ID cannot gain that mode through a business role update.
 - [QA lifecycle tests](../evidence/roadmap-engineering-baseline-2026-12-01.md#qa-completion-and-retry) cover 125 action sequences.
   A failed evidence copy leaves the run available for retry.
 - Dev leaves a task in review when a QA pass conflicts with failure counts or blocking findings.

@@ -22,6 +22,8 @@ from shared.config import settings
 from shared.control_plane.api import create_control_plane_router
 from shared.control_plane.approval_gate import ApprovalGate, ApprovalRequiredError
 from shared.control_plane.approval_use_cases import resolve_approval
+from shared.control_plane.bootstrap import ensure_core_runtime_agent_roles
+from shared.control_plane.bootstrap_store import SqlAlchemyControlPlaneRoleBootstrapStore
 from shared.control_plane.domain.agent_wakeup_adapter import canonical_heartbeat_slot
 from shared.control_plane.domain.audit_retention import MAX_DETAIL_ITEMS
 from shared.control_plane.domain.lifecycle.agent_run_lifecycle import (
@@ -1132,6 +1134,165 @@ async def test_control_plane_agent_update_rejects_stale_policy(
         assert retried.json()["display_name"] == "New title"
         for field in preserved_fields:
             assert retried.json()[field] == saved.json()[field]
+
+
+@pytest.mark.asyncio
+async def test_control_plane_api_edits_bootstrapped_chat_role(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+):
+    company = {"company_id": "cmp_seeded_chat"}
+    token = "synthetic-chat-role-editor"
+    grant = {
+        "actor_id": "test-chat-role-editor",
+        "token_sha256": hashlib.sha256(token.encode()).hexdigest(),
+        "companies": [company["company_id"]],
+        "scopes": ["control-plane:read", "agent:write"],
+    }
+    monkeypatch.setattr(settings, "control_plane_operators_json", json.dumps([grant]))
+    await ensure_core_runtime_agent_roles(
+        SqlAlchemyControlPlaneRoleBootstrapStore(db_session), **company
+    )
+    audits = ControlPlaneStores(db_session).audit_events
+    target = {**company, "target_type": "agent_role", "target_id": "chat-agent"}
+    app = FastAPI()
+    app.include_router(create_control_plane_router(session_provider=_session_provider(db_session)))
+    path = "/api/v1/control-plane/agents/chat-agent"
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test",
+        headers={"X-Control-Plane-Operator-Token": token},
+    ) as client:
+        fetched = await client.get(path, params=company)
+        assert fetched.status_code == 200
+        initial = fetched.json()
+        assert initial["agent_kind"] == "business_runtime_agent"
+        assert initial["interaction_mode"] == "direct"
+        edit = {
+            key: value
+            for key, value in initial.items()
+            if key not in {"role_id", "created_at", "updated_at", "status"}
+        }
+        edit.update(
+            display_name="Company Chat", status="paused", expected_updated_at=initial["updated_at"]
+        )
+
+        saved = await client.put(path, json=edit)
+        assert saved.status_code == 200
+        updated = saved.json()
+        assert updated == {
+            **initial,
+            "display_name": "Company Chat",
+            "updated_at": updated["updated_at"],
+        }
+        assert datetime.fromisoformat(updated["updated_at"]).replace(
+            tzinfo=UTC
+        ) > datetime.fromisoformat(initial["updated_at"]).replace(tzinfo=UTC)
+        saved_audits = await audits.list_audit_events(**target)
+        assert [event.action for event in saved_audits] == [
+            EventTypes.AGENT_ROLE_UPDATED,
+            EventTypes.AGENT_ROLE_CREATED,
+        ]
+        assert saved_audits[0].detail["role_id"] == initial["role_id"]
+
+        with monkeypatch.context() as scoped:
+            scoped.setattr(settings, "control_plane_operators_json", json.dumps([
+                {**grant, "companies": ["cmp_other_chat"]},
+            ]))
+            denied = await client.put(
+                path,
+                params={"company_id": "cmp_other_chat"},
+                json={**edit, "display_name": "Foreign Chat", "expected_updated_at": updated["updated_at"]},
+            )
+        assert denied.status_code == 403
+        assert denied.json()["detail"] == "operator_scope_denied"
+        assert denied.headers[ERROR_CODE_HEADER] == "control_plane.operator_scope_denied"
+
+        stale = await client.put(path, json={**edit, "display_name": "Stale Chat"})
+        assert stale.status_code == 409
+        assert stale.json()["detail"] == "agent_role_changed"
+        assert stale.headers[ERROR_CODE_HEADER] == "control_plane.agent_role_changed"
+        persisted = await client.get(path, params=company)
+        assert persisted.status_code == 200
+        row = persisted.json()
+        assert row == {**updated, "updated_at": row["updated_at"]}
+        assert datetime.fromisoformat(row["updated_at"]).replace(tzinfo=UTC) == (
+            datetime.fromisoformat(updated["updated_at"]).replace(tzinfo=UTC)
+        )
+        assert await audits.list_audit_events(**target) == saved_audits
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("agent_kind", "interaction_mode"),
+    [
+        pytest.param("integration_gateway", "direct", id="legacy-gateway"),
+        pytest.param("business_runtime_agent", "internal", id="internal-replacement"),
+    ],
+)
+async def test_control_plane_api_rejects_chat_role_promotion(
+    db_session: AsyncSession, agent_kind: str, interaction_mode: str,
+):
+    seeded_company = {"company_id": "cmp_real_chat"}
+    await ensure_core_runtime_agent_roles(
+        SqlAlchemyControlPlaneRoleBootstrapStore(db_session), **seeded_company
+    )
+    await db_session.commit()
+    company = {"company_id": "cmp_chat_replacement"}
+    audits = ControlPlaneStores(db_session).audit_events
+    target = {**company, "target_type": "agent_role", "target_id": "chat-agent"}
+    direct_chat = {
+        **company,
+        "agent_id": "chat-agent",
+        "display_name": "Chat Agent",
+        "agent_kind": "business_runtime_agent",
+        "interaction_mode": "direct",
+    }
+    app = FastAPI()
+    app.include_router(create_control_plane_router(session_provider=_session_provider(db_session)))
+    agents = "/api/v1/control-plane/agents"
+    path = f"{agents}/chat-agent"
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        seeded = await client.get(path, params=seeded_company)
+        assert seeded.status_code == 200
+        seeded_target = {**target, **seeded_company}
+        seeded_audits = await audits.list_audit_events(**seeded_target)
+
+        denied_create = await client.post(agents, json=direct_chat)
+        assert denied_create.status_code == 422
+        missing = await client.put(path, json=direct_chat)
+        assert missing.status_code == 404
+        assert missing.json()["detail"] == "agent_not_found"
+        assert await audits.list_audit_events(**target) == []
+
+        created = await client.post(
+            agents,
+            json={**direct_chat, "agent_kind": agent_kind, "interaction_mode": interaction_mode},
+        )
+        assert created.status_code == 201
+        fetched = await client.get(path, params=company)
+        assert fetched.status_code == 200
+        initial = fetched.json()
+        initial_audits = await audits.list_audit_events(**target)
+        assert [event.action for event in initial_audits] == [EventTypes.AGENT_ROLE_CREATED]
+
+        stale_at = datetime.fromisoformat(initial["updated_at"]) - timedelta(seconds=1)
+        stale = await client.put(path, json={**direct_chat, "expected_updated_at": stale_at.isoformat()})
+        assert stale.status_code == 409
+        assert stale.json()["detail"] == "agent_role_changed"
+
+        rejected = await client.put(
+            path, json={**direct_chat, "expected_updated_at": initial["updated_at"]}
+        )
+        assert rejected.status_code == 422
+        assert rejected.json()["detail"] == "invalid_agent_role_contract"
+        assert rejected.headers[ERROR_CODE_HEADER] == "control_plane.invalid_agent_role_contract"
+        persisted = await client.get(path, params=company)
+        assert persisted.status_code == 200
+        assert persisted.json() == initial
+        assert await audits.list_audit_events(**target) == initial_audits
+        assert (await client.get(path, params=seeded_company)).json() == seeded.json()
+        assert await audits.list_audit_events(**seeded_target) == seeded_audits
 
 
 @pytest.mark.asyncio

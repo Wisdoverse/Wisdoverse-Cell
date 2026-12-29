@@ -237,7 +237,6 @@ Mounted at `/api/v1/control-plane` when `CONTROL_PLANE_ENABLED=true`.
 | `POST` | `/agents` | Create an `AgentRole` record |
 | `GET` | `/agents/{agent_id}` | Read an `AgentRole` record and its `updated_at` timestamp |
 | `PUT` | `/agents/{agent_id}` | Replace editable role fields. Optionally require the returned `updated_at` to match `expected_updated_at` |
-| `GET` | `/agents/{agent_id}` | Read one agent role |
 | `GET` | `/agents/{agent_id}/prompt-config` | Read the persisted system-prompt override |
 | `PUT` | `/agents/{agent_id}/prompt-config` | Update the persisted system-prompt override |
 | `PATCH` | `/agents/{agent_id}/status` | Change agent role status |
@@ -540,9 +539,19 @@ Forbidden lifecycle transitions return `400 invalid_agent_status_transition`.
 
 `agent_kind` accepts `organization_role`, `business_runtime_agent`,
 `capability_module`, `integration_gateway`, and `system_worker`. Business
-runtime agents are deployed root agents such as requirement manager, PJM, QA,
+runtime agents include Chat, Requirement Manager, PJM, QA,
 and Dev. Capability modules are support boundaries such as sync, analysis, and
 evolution.
+
+Updating a role requires `agent:write` for the company in the definition or its configured default.
+New roles can use direct interaction only for `organization_role` or `integration_gateway`.
+The [runtime catalog](../../shared/control_plane/agent_catalog.py) registers `chat-agent` as a business runtime with direct interaction.
+A PUT can preserve that pair when the same company already stores it for Chat.
+Selecting the Chat role label alone does not grant direct interaction.
+If the stored kind or interaction mode differs, the API rejects a request to adopt that pair.
+It returns HTTP 422 with `invalid_agent_role_contract` and sets `X-Error-Code` to `control_plane.invalid_agent_role_contract`.
+Send the current `updated_at` as `expected_updated_at` to detect competing updates.
+Reload the definition after a 409 response.
 
 ### Budget hold recovery
 

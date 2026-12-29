@@ -181,6 +181,17 @@ CI runs the mocked operator checks on the standalone build.
 The [runtime scenarios](e2e/home-runtime-status.spec.ts) exercise idle and running agents through the operator proxy.
 The separate PostgreSQL scenarios still verify real approvals and persisted outcomes.
 
+### Agent roles
+
+The [role catalog](src/entities/agent/model/registry.ts) supplies both agent dialogs.
+Each dialog uses localized role and domain labels. The API receives stable IDs.
+Selecting a role suggests its domain and a title. A custom title survives a role change.
+In the editor, typing a custom ID such as `qa-lead` keeps the input open when the text reaches `qa`.
+Choosing a catalog entry switches back to that role.
+
+The [edit tests](src/features/agent-definition/ui/agent-edit-dialog.test.tsx) check the submitted role and saved settings.
+The [catalog test](src/entities/agent/model/registry.test.ts) checks each registered role against the available choices.
+
 ### Knowledge review
 
 The company panel loads reader roles on request through the existing agent list.

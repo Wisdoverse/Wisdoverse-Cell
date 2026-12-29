@@ -14,6 +14,7 @@ from .agent_registry_ports import AgentRoleChangedError, ControlPlaneAgentRegist
 from .approval_store import SqlAlchemyControlPlaneApprovalStore
 from .audit_event_store import SqlAlchemyControlPlaneAuditEventStore
 from .company_store import SqlAlchemyControlPlaneCompanyStore
+from .domain.agent_role import validate_agent_role_contract_update
 from .domain.execution_policy import intent_hash
 from .domain_records import agent_role_record
 from .models import AgentRole, ApprovalStatus, AuditEvent, CompanyContext
@@ -118,6 +119,15 @@ class SqlAlchemyControlPlaneAgentRegistryStore(ControlPlaneAgentRegistryStore):
             if expected != persisted:
                 raise AgentRoleChangedError(agent_id)
 
+        if "agent_kind" in values or "interaction_mode" in values:
+            validate_agent_role_contract_update(
+                row.agent_id,
+                (row.agent_kind, row.interaction_mode),
+                (
+                    values.get("agent_kind", row.agent_kind),
+                    values.get("interaction_mode", row.interaction_mode),
+                ),
+            )
         before = (
             (row.status, intent_hash(agent_role_record(row), {}, None))
             if row.heartbeat_approval_id

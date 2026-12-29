@@ -106,6 +106,11 @@ export const AGENT_ROLE_OPTIONS = [
     domain: "engineering",
   },
   {
+    id: "chat-agent",
+    title: "Chat Runtime Agent",
+    domain: "operations",
+  },
+  {
     id: "reception",
     title: "User Interaction Gateway",
     domain: "operations",
