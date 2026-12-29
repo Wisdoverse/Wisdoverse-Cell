@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from datetime import UTC
 from decimal import Decimal, InvalidOperation, localcontext
 from typing import Any
 
@@ -34,7 +35,12 @@ from .tables import BudgetHoldTable, BudgetPolicyTable, BudgetUsageTable, Compan
 
 def build_budget_usage_row(usage: BudgetUsage) -> BudgetUsageTable:
     aggregate = BudgetUsageAggregate.for_recording(usage)
-    return BudgetUsageTable(**model_values(aggregate.record))
+    values = model_values(aggregate.record)
+    created_at = aggregate.record.created_at
+    # SQLite stores the wall time without its UTC offset.
+    if created_at.utcoffset() is not None:
+        values["created_at"] = created_at.astimezone(UTC)
+    return BudgetUsageTable(**values)
 
 
 def budget_charge_groups(predicate: ColumnElement[bool]) -> Select:
