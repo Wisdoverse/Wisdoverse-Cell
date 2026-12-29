@@ -183,16 +183,16 @@ def _work_item_totals(company_id: str, captured_at: datetime) -> Subquery:
     review = ranked_reviews.c
     acceptance_id = work.metadata_json["acceptance_id"].as_string()
     review_id = func.coalesce(work.metadata_json["last_outcome_review_id"].as_string(), acceptance_id)
+    current_acceptance = and_(review.verdict == "accepted", review.acceptance_id == acceptance_id)
 
     return (
         select(
             # Costs retain every current acceptance, including work without a goal.
-            func.count(outcome.acceptance_id).label("accepted_outcome_count"),
+            func.count().filter(current_acceptance).label("accepted_outcome_count"),
             func.count().filter(latest.attempted == 1).label("attempted"),
             func.count()
             .filter(
-                review.verdict == "accepted",
-                review.acceptance_id == acceptance_id,
+                current_acceptance,
                 artifact.artifact_id == work.metadata_json["accepted_artifact_id"].as_string(),
                 GoalTable.goal_id == latest.goal_id,
                 GoalTable.goal_id == artifact.goal_id,
@@ -206,15 +206,6 @@ def _work_item_totals(company_id: str, captured_at: datetime) -> Subquery:
             _approval_blocked(company_id, captured_at).label("approval_blocked"),
         )
         .select_from(work)
-        .outerjoin(
-            outcome,
-            and_(
-                outcome.acceptance_id == acceptance_id,
-                outcome.company_id == work.company_id,
-                outcome.work_item_id == work.work_item_id,
-                outcome.verdict == "accepted",
-            ),
-        )
         .outerjoin(ranked_runs, and_(latest.work_item_id == work.work_item_id, latest.rank == 1))
         .outerjoin(
             ranked_reviews,
@@ -376,7 +367,7 @@ class SqlAlchemyOperatingMetricsStore:
         usage_totals = (
             select(
                 func.coalesce(func.sum(usage_cost), 0).label("budget_usage_total"),
-                func.count(usage_run_id.distinct()).label("budget_usage_run_count"),
+                func.count(AgentRunTable.run_id.distinct()).label("budget_usage_run_count"),
                 func.coalesce(func.sum(usage_cost).filter(failed_run), 0).label("failed_usage_total"),
                 func.coalesce(func.sum(usage_cost).filter(AgentRunTable.run_id.is_(None)), 0).label(
                     "unattributed_usage_total"
