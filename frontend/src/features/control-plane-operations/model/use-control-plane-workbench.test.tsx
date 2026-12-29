@@ -21,7 +21,7 @@ import { useControlPlaneWorkbench } from "./use-control-plane-workbench";
 
 vi.mock("@/lib/api/client", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/api/client")>(),
-  apiClient: { get: vi.fn(), post: vi.fn() },
+  apiClient: { get: vi.fn(), post: vi.fn(), patch: vi.fn() },
 }));
 
 const createdAt = "2026-12-25T10:00:00Z";
@@ -190,6 +190,7 @@ describe("useControlPlaneWorkbench", () => {
   beforeEach(() => {
     readActivity.mockReset();
     vi.mocked(apiClient.post).mockReset();
+    vi.mocked(apiClient.patch).mockReset();
     vi.mocked(apiClient.get).mockReset().mockImplementation(async (path, filters) => {
       if (path.endsWith("/activity")) return readActivity(path);
       if (path === "/control-plane/work-items") {
@@ -434,9 +435,110 @@ describe("useControlPlaneWorkbench", () => {
     expect(post).not.toHaveBeenNthCalledWith(3, path, originalBody);
   });
 
+  it.each(([
+    { action: "runWorkItem", endpoint: "run", initialStatus: "ready" },
+    { action: "retryWorkItem", endpoint: "retry", initialStatus: "failed" },
+  ] as const).flatMap((command) => [
+    new ApiClientError(409, "agent_not_runnable"),
+    new ApiClientError(409, "executor_contract_invalid"),
+    new ApiClientError(401, "unauthorized"),
+    new ApiClientError(429, "Too Many Requests"),
+    new ApiClientError(404, "work_item_not_found"),
+  ].map((denial) => ({ ...command, denial }))))(
+    "keeps the original $endpoint request after $denial.status $denial.detail",
+    async ({ action, endpoint, initialStatus, denial }) => {
+      const workItem = { ...workA, status: initialStatus };
+      const receipt = { work_item: { ...workA, status: "blocked" }, run: runA };
+      const lostReply = new TypeError("Failed to fetch");
+      const staleRead = new ApiClientError(503, "Work list unavailable");
+      const get = vi.mocked(apiClient.get);
+      const defaultGet = get.getMockImplementation()!;
+      let workList: ControlPlaneWorkItem[] | undefined = [workItem, workB];
+      get.mockImplementation(async (path, filters) => {
+        if (path !== "/control-plane/work-items") return defaultGet(path, filters);
+        if (workList === undefined) throw staleRead;
+        return { work_items: workList, total: workList.length };
+      });
+      const post = vi.mocked(apiClient.post)
+        .mockRejectedValueOnce(lostReply)
+        .mockRejectedValueOnce(denial)
+        .mockResolvedValueOnce(receipt);
+      const { result } = renderWorkbench();
+      await waitFor(() => expect(result.current.selectedWorkItem).toEqual(workItem));
+      const path = `/control-plane/work-items/${workItem.work_item_id}/${endpoint}`;
+      const payload = { company_id: companyId, actor_id: "human:operator" };
+      const submit = () => result.current[action](workItem.work_item_id, payload);
+      workList = undefined;
+
+      await act(async () => { await expect(submit()).rejects.toBe(lostReply); });
+      expect(result.current.unconfirmedWorkRequest).toBe(endpoint);
+      expect(result.current.selectedWorkItem).toEqual(workItem);
+      expect(post).toHaveBeenCalledTimes(1);
+      const [, originalBody] = post.mock.calls[0];
+
+      get.mockClear();
+      await act(async () => { await expect(submit()).rejects.toBe(denial); });
+      expect(post).toHaveBeenCalledTimes(2);
+      expect(post).toHaveBeenNthCalledWith(2, path, originalBody);
+      expect(result.current.unconfirmedWorkRequest).toBe(endpoint);
+      expect(get).toHaveBeenCalledWith("/control-plane/work-items", expect.any(Object));
+
+      workList = [receipt.work_item, workB];
+      await act(async () => { await expect(submit()).resolves.toEqual(receipt); });
+      expect(post).toHaveBeenCalledTimes(3);
+      expect(post).toHaveBeenNthCalledWith(3, path, originalBody);
+      expect(result.current.unconfirmedWorkRequest).toBeUndefined();
+    },
+  );
+
+  it.each(["status", "reassign"] as const)("uses the %s receipt to discard an old owner's request", async (action) => {
+    const get = vi.mocked(apiClient.get);
+    const defaultGet = get.getMockImplementation()!;
+    let workListUnavailable = false;
+    get.mockImplementation(async (path, filters) => {
+      if (path === "/control-plane/work-items" && workListUnavailable) {
+        throw new ApiClientError(503, "Work list unavailable");
+      }
+      return defaultGet(path, filters);
+    });
+    const { result } = renderWorkbench();
+    await waitFor(() => expect(result.current.selectedWorkItem).toEqual(workA));
+    const payload = { company_id: companyId, actor_id: "human:operator" };
+    const lostReply = new TypeError("Failed to fetch");
+    const post = vi.mocked(apiClient.post).mockRejectedValueOnce(lostReply);
+    await act(async () => {
+      await expect(result.current.runWorkItem(workA.work_item_id, payload)).rejects.toBe(lostReply);
+    });
+    expect(result.current.unconfirmedWorkRequest).toBe("run");
+
+    workListUnavailable = true;
+    const owner = { owner_agent_id: "new-owner" };
+    const receipt = { ...workA, ...owner };
+    await act(async () => {
+      if (action === "status") {
+        vi.mocked(apiClient.patch).mockResolvedValueOnce({ ...receipt, status: "ready" });
+        await result.current.updateWorkItemStatus(workA.work_item_id, { ...payload, ...owner, status: "ready" });
+      } else {
+        post.mockResolvedValueOnce(receipt);
+        await result.current.reassignWorkItem(workA.work_item_id, { ...payload, ...owner });
+      }
+    });
+    expect(result.current.selectedWorkItem).toEqual(workA);
+    expect(result.current.unconfirmedWorkRequest).toBeUndefined();
+  });
+
   it.each([
     new ApiClientError(502, "local_adapter_failed"),
+    new ApiClientError(502, "process_executor_failed"),
+    new ApiClientError(502, "http_executor_failed"),
+    new ApiClientError(502, "executor_cost_ceiling_exceeded"),
+    new ApiClientError(502, "executor_contract_invalid"),
+    new ApiClientError(502, "executor_output_limit_exceeded"),
+    new ApiClientError(502, "agent_wakeup_failed"),
+    new ApiClientError(504, "local_adapter_timeout"),
     new ApiClientError(409, "previous_attempt_failed"),
+    new ApiClientError(409, "execution_terminated"),
+    new ApiClientError(409, "work_item_owner_changed"),
     new ApiClientError(403, "execution_approval_required"),
   ])("clears unconfirmed execution after $detail", async (error) => {
     const { result } = renderWorkbench();
