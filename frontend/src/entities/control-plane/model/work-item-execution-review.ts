@@ -1,0 +1,82 @@
+import type { ControlPlaneApproval, ControlPlaneWorkItem } from "./types";
+import { readUtcTimestamp } from "./utc-timestamp";
+
+type WorkScope = Pick<ControlPlaneWorkItem, "company_id" | "work_item_id" | "owner_agent_id" | "owner_user_id">;
+type Review = Pick<ControlPlaneApproval, "company_id" | "work_item_id" | "source_agent_id" | "status" | "metadata" | "created_at">;
+
+function readRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined;
+}
+
+function matchesIdentifier(value: unknown, expected: string | null): boolean {
+  return value === expected && (expected === null || !/\[(?:REDACTED(?:_URL)?|TRUNCATED|UNSUPPORTED_VALUE)\]/.test(expected));
+}
+
+function matchesOwnerAndExecutor({ metadata, source_agent_id }: Review, item: WorkScope): boolean {
+  if (!item.owner_agent_id || !matchesIdentifier(source_agent_id, item.owner_agent_id)) return false;
+
+  if (Object.hasOwn(metadata, "execution_work_owner")) {
+    const owner = readRecord(metadata.execution_work_owner);
+    return !!owner && Object.hasOwn(owner, "owner_agent_id") && Object.hasOwn(owner, "owner_user_id") &&
+      matchesIdentifier(owner.owner_agent_id, item.owner_agent_id) &&
+      matchesIdentifier(owner.owner_user_id, item.owner_user_id);
+  }
+
+  if (!Object.hasOwn(metadata, "reviewed_parameters")) return item.owner_user_id === null;
+
+  const snapshot = readRecord(readRecord(metadata.reviewed_parameters)?.work_item);
+  return !!snapshot && matchesIdentifier(snapshot.company_id, item.company_id) &&
+    matchesIdentifier(snapshot.work_item_id, item.work_item_id) &&
+    Object.hasOwn(snapshot, "owner_agent_id") && matchesIdentifier(snapshot.owner_agent_id, item.owner_agent_id) &&
+    (Object.hasOwn(snapshot, "owner_user_id")
+      ? matchesIdentifier(snapshot.owner_user_id, item.owner_user_id)
+      : item.owner_user_id === null);
+}
+
+function reviewTime(value: string): string | undefined {
+  const timestamp = readUtcTimestamp(value);
+  if (!timestamp) return undefined;
+  const [seconds, fraction = ""] = timestamp.replace(/(?:Z|\+00:00)$/, "").split(".");
+  return seconds + fraction.padEnd(6, "0");
+}
+
+export function selectWorkItemExecutionReview(
+  item: WorkScope,
+  approvals: readonly Review[],
+) {
+  const blockedExecutionKeys = new Set<string>();
+  const latestReviews = new Map<string, { review: Review; time: string; tied: boolean }>();
+  let approvedWithoutKey = false;
+  for (const review of approvals) {
+    if (review.company_id !== item.company_id || review.work_item_id !== item.work_item_id) continue;
+
+    const { metadata } = review;
+    const key = metadata.execution_key;
+    const consumed = Object.hasOwn(metadata, "consumed_execution_id");
+    if (typeof key !== "string" || !key) {
+      approvedWithoutKey ||= review.status === "approved" && !consumed && matchesOwnerAndExecutor(review, item);
+      continue;
+    }
+    const time = reviewTime(review.created_at);
+    if (consumed || !time) blockedExecutionKeys.add(key);
+    if (!time) continue;
+    const latest = latestReviews.get(key);
+    if (!latest || time > latest.time) {
+      latestReviews.set(key, { review, time, tied: false });
+    } else if (time === latest.time) {
+      latest.tied = true;
+    }
+  }
+
+  let approvedExecutionKey: string | undefined;
+  for (const [key, { review, tied }] of latestReviews) {
+    if (tied || review.status !== "approved" || !matchesOwnerAndExecutor(review, item)) {
+      blockedExecutionKeys.add(key);
+    } else if (!blockedExecutionKeys.has(key)) {
+      approvedExecutionKey ??= key;
+    }
+  }
+  return { approvedExecutionKey, approvedWithoutKey, blockedExecutionKeys };
+}
