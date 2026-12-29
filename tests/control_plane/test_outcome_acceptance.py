@@ -885,6 +885,160 @@ async def test_postgres_concurrent_review_and_close_have_one_effect():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("close_first", [True, False], ids=["close-first", "review-first"])
+@pytest.mark.parametrize("commit_first", [True, False], ids=["commit", "rollback"])
+@pytest.mark.parametrize("verdict", ["accepted", "rejected"])
+async def test_postgres_pinned_close_competes_with_replacement_review(
+    close_first: bool, commit_first: bool, verdict: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with _postgres_schema_factory("pinned_close_review") as factory:
+        async with factory.begin() as setup:
+            work, run, artifact = await _seed_reviewable(setup, output={"report": "ready"})
+            scope = dict(company_id=work.company_id, work_item_id=work.work_item_id)
+            accepted = await SqlAlchemyOutcomeStore(setup).review(
+                **scope,
+                artifact_id=artifact.artifact_id,
+                actor_id="original-reviewer",
+                verdict="accepted",
+                reason="Reviewed the report.",
+            )
+            acceptance_id = accepted["acceptance"]["acceptance_id"]
+
+        close_time = work.updated_at + timedelta(seconds=1)
+        monkeypatch.setattr("shared.control_plane.work_item_store.now_utc", lambda: close_time)
+        close_reason = "Complete the reviewed work."
+        replacement = dict(
+            **scope,
+            artifact_id=artifact.artifact_id,
+            actor_id="second-reviewer",
+            verdict=verdict,
+            reason="Checked the source data.",
+        )
+
+        async def close(session: AsyncSession) -> WorkItem:
+            return await close_work_item(
+                ControlPlaneStores(session).work_items,
+                **scope,
+                status=WorkItemStatus.COMPLETED,
+                actor_id="closer",
+                reason=close_reason,
+                expected_acceptance_id=acceptance_id,
+            )
+
+        async def review(session: AsyncSession) -> dict[str, Any]:
+            return await SqlAlchemyOutcomeStore(session).review(**replacement)
+
+        close_wins = close_first == commit_first
+        winner, loser = (close, review) if close_wins else (review, close)
+        first_command, second_command = (close, review) if close_first else (review, close)
+        denial = "work_item_closed" if close_wins else "acceptance_changed"
+
+        async def expect_conflict(command: Awaitable[WorkItem | dict[str, Any]]) -> None:
+            with pytest.raises(ExecutionDenied) as error:
+                await command
+            assert (error.value.reason, error.value.status_code) == (denial, 409)
+
+        async with factory() as first, factory() as second:
+            # Keep the pre-lock row in the second session's identity map.
+            cached = await second.get(WorkItemTable, work.work_item_id)
+            assert cached is not None
+            assert cached.status == WorkItemStatus.BLOCKED
+            assert cached.metadata_json["acceptance_id"] == acceptance_id
+            before_work, before_reviews, before_audits = await _outcome_state(
+                second, work.work_item_id
+            )
+            first_pid = await first.scalar(text("SELECT pg_backend_pid()"))
+            second_pid = await second.scalar(text("SELECT pg_backend_pid()"))
+            first_result = await first_command(first)
+            pending = asyncio.create_task(second_command(second))
+            try:
+                await _wait_for_transaction_lock(first, first_pid, second_pid)
+                if commit_first:
+                    await first.commit()
+                    await expect_conflict(pending)
+                    winner_result = first_result
+                else:
+                    await first.rollback()
+                    winner_result = await pending
+            finally:
+                pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
+            await second.commit()
+
+        async with factory() as session:
+            committed = await _outcome_state(session, work.work_item_id)
+        work_rows, reviews, audits = committed
+        (saved_work,) = work_rows
+        (original_work,) = before_work
+        (original_review,) = before_reviews
+        (original_audit,) = before_audits
+        assert original_review in reviews
+        assert original_audit in audits
+        (audit,) = [row for row in audits if row.audit_event_id != original_audit.audit_event_id]
+        assert (audit.company_id, audit.work_item_id) == (work.company_id, work.work_item_id)
+        metadata = dict(original_work.metadata)
+        if close_wins:
+            assert reviews == before_reviews
+            assert isinstance(winner_result, WorkItem)
+            assert winner_result.updated_at == close_time
+            assert (saved_work.status, saved_work.updated_at) == (WorkItemStatus.COMPLETED, close_time)
+            assert (audit.action, audit.target_type, audit.target_id) == (
+                "work_item.updated",
+                "work_item",
+                work.work_item_id,
+            )
+            assert (audit.actor_type, audit.actor_id) == ("user", "closer")
+            assert audit.detail["command"] == "close"
+            assert audit.detail["status"] == WorkItemStatus.COMPLETED
+            assert audit.detail["acceptance_id"] == acceptance_id
+            assert audit.detail["reason"] == close_reason
+        else:
+            (receipt,) = [row for row in reviews if row.acceptance_id != acceptance_id]
+            assert isinstance(winner_result, dict)
+            assert winner_result["acceptance"]["acceptance_id"] == receipt.acceptance_id
+            assert {field: receipt._mapping[field] for field in replacement} == replacement
+            assert (receipt.run_id, receipt.artifact_hash) == (run.run_id, artifact.content_hash)
+            assert (saved_work.status, saved_work.updated_at) == (
+                WorkItemStatus.BLOCKED,
+                original_work.updated_at,
+            )
+            metadata["last_outcome_review_id"] = receipt.acceptance_id
+            if verdict == "accepted":
+                metadata["acceptance_id"] = receipt.acceptance_id
+            else:
+                del metadata["acceptance_id"]
+                del metadata["accepted_artifact_id"]
+            assert (audit.action, audit.target_type, audit.target_id) == (
+                f"outcome.{verdict}",
+                "artifact",
+                artifact.artifact_id,
+            )
+            assert (audit.actor_type, audit.actor_id, audit.run_id) == (
+                "operator",
+                replacement["actor_id"],
+                run.run_id,
+            )
+            assert audit.detail == {
+                "acceptance_id": receipt.acceptance_id,
+                "artifact_hash": artifact.content_hash,
+                "reason": replacement["reason"],
+            }
+        assert saved_work.metadata == metadata
+        assert saved_work.created_at == original_work.created_at
+
+        monkeypatch.setattr(
+            "shared.control_plane.work_item_store.now_utc", lambda: close_time + timedelta(seconds=1)
+        )
+        async with factory.begin() as session:
+            assert await winner(session) == winner_result
+        async with factory.begin() as session:
+            assert await _outcome_state(session, work.work_item_id) == committed
+            await expect_conflict(loser(session))
+        async with factory() as session:
+            assert await _outcome_state(session, work.work_item_id) == committed
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("operation", ["close", "replay"])
 @pytest.mark.parametrize("field", ["verdict", "artifact_hash", "artifact_id", "run_id"])
 async def test_cached_receipt_cannot_override_persisted_evidence_039beb8(
