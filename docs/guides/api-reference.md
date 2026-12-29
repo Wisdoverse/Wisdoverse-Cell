@@ -120,11 +120,17 @@ These Requirement Manager endpoints are disabled by default:
 | `POST` | `/api/v1/requirements/{id}/delivery-handoff` | Requires the reviewed hash, `company_id`, positive `project_id`/`wp_id`, `goal_id`, `work_item_id`, a review `reason`, and optional `project_name`. `schema_version` is `1.0`; extra fields are rejected. |
 
 POST uses `Idempotency-Key: requirement-delivery:{id}` and optional
-`X-Trace-ID` (at most 64 characters). The server binds reviewer identity to the
-operator principal, verifies company/goal/work over authenticated Control Plane
-HTTP, and commits its receipt and decomposition outbox together. Repeating the
-same body returns the saved receipt; changing the body or assigning another
-requirement to the same company/project/work-package returns `409`.
+`X-Trace-ID` (at most 64 characters). The server uses the operator principal as the reviewer.
+For a new handoff it reads the goal and work item through authenticated
+Control Plane HTTP requests. Both replies must match the requested company
+and goal. The work item must also match the requested work item ID and have
+status `queued`, `ready`, `running`, `blocked`, `awaiting_approval`, or `failed`.
+A mismatch or an unreadable reply returns `409` without queuing a handoff.
+
+The server commits the receipt and decomposition event together. An identical
+retry returns the saved receipt without repeating the two reads. A changed
+body or a different requirement for the same company, project, and work
+package returns `409`.
 Unconfirmed or changed snapshots also return `409`; missing requirements return
 `404`; disabled configuration returns `503`. Responses use the standard error
 envelope. The receipt includes `reviewed_by`, `review_reason`, `event_id`, linked

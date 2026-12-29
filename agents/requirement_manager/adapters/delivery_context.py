@@ -67,12 +67,23 @@ class HttpDeliveryContextVerifier:
                     goal_data, work_data = goal.json(), work.json()
                 except ValueError as exc:
                     raise ValueError("delivery_context_unavailable") from exc
+            if not isinstance(goal_data, dict) or not isinstance(work_data, dict):
+                raise ValueError("delivery_context_unavailable")
             if (
                 goal_data.get("company_id") != command.company_id
+                or goal_data.get("goal_id") != command.goal_id
                 or work_data.get("company_id") != command.company_id
+                or work_data.get("work_item_id") != command.work_item_id
                 or work_data.get("goal_id") != command.goal_id
-                or work_data.get("status") in {"done", "completed", "cancelled"}
+                or work_data.get("status") not in {
+                    "queued",
+                    "ready",
+                    "running",
+                    "blocked",
+                    "awaiting_approval",
+                    "failed",
+                }
             ):
                 raise ValueError("delivery_context_mismatch")
-        except (httpx.HTTPError, TypeError, AttributeError) as exc:
+        except (httpx.HTTPError, TypeError) as exc:
             raise ValueError("delivery_context_unavailable") from exc

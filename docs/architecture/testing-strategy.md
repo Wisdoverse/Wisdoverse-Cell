@@ -87,10 +87,12 @@ A failed copy leaves the run available for another completion attempt.
   3. Cover happy path + at least one failure path per port.
 
 The delivery handoff regression crosses all eight work-item statuses and
-the legacy `done` value with all eight combinations of goal company, work
-item company, and work item goal matches. The HTTP adapter runs against a
-mock transport. Only a matching, eligible context can stage a receipt and
-event. [Handoff test](../../tests/unit/test_delivery_handoff.py)
+the legacy `done` value with all eight combinations of company and goal
+matches across the two replies. Separate cases change or omit each returned
+resource ID, vary the status field and replace each object with a different
+JSON type. The HTTP adapter runs against a mock transport. A rejection must
+leave both the receipt store and the event queue empty.
+[Handoff test](../../tests/unit/test_delivery_handoff.py)
 [0477f53](https://github.com/Wisdoverse/Wisdoverse-Cell/commit/0477f535f4867337f0059383d21e020f9621efaf)
 
 ### 2.3 Repository / Store Integration Tests
