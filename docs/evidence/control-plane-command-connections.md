@@ -1032,6 +1032,57 @@ Unique primary keys give tied timestamps a total order. Each list has its own cu
 PostgreSQL builds three arrays in one statement. SQLite aggregates each ordered page as JSON.
 The caller still owns the transaction.
 
+### Reusing the locked run on 2026-12-28
+
+The governed PostgreSQL path reads the run three times after dispatch.
+Settlement locks the row, the aggregate validates completion, and the API returns the persisted result.
+A prototype used the locked row for validation and returned the updated row directly.
+SQLite kept the original reads because it cannot provide this row lock.
+
+The [settlement test](../../tests/control_plane/test_execution_governance.py) compares the returned run with a fresh read under one and four policies.
+The completion event and the response must identify the same stored artifact.
+The test retains these checks after removal of the prototype.
+
+The timings below come from the December 28 experiment.
+The pull request replays the same store and execution changes on a later base that includes assignment checks.
+A PostgreSQL replay on that base confirmed three run reads before the change and one in the prototype for both policy counts.
+It checked the final evidence again after removing the prototype. The replay did not repeat the timing trial.
+
+To repeat the comparison, fetch the pull request head that added this section.
+Find `perf(execution): trial reuse of the PostgreSQL settlement row and update result` in its commit history.
+Use that commit for B and its second ancestor along the first-parent chain (`B~2`) for A.
+Replace the fixed baseline in the reproduction script with A and set `CANDIDATE_REVISION` to B. Use the batch orders below.
+Both revisions contain the [calibrated driver](#loopback-calibration-on-2026-12-28) with SHA-256 `f8af35b04e7961e270caa2d6b2cab54421f24588f8d3e62b6ffee9b44924e59e`.
+Run the [reproduction](#reproduction) on PostgreSQL 18.7 with CPython 3.12.12 and SQLAlchemy 2.1.10.
+Use eight connections, a three-second pool timeout and zero dependencies.
+
+1. Run ABBA then BAAB for each client count. Warm up twice per batch.
+   Measure 28 attempts per batch with one client and 16 with four.
+2. Repeat in adjacent pairs using two warmups and eight attempts per batch.
+   Run `AB BA BA AB BA AB AB BA AB BA BA AB`.
+   Run both loads for each pair. Start with one client on odd pairs and four on even pairs.
+3. Pool raw attempts with the comparator in each trial and load. Include failed attempts in cost and throughput.
+
+All 736 measured workflows and 128 warmups passed. Each measured outcome used one local process, zero tokens and $0.02 in synthetic charges.
+The typical workflow used 70 statements in A and 68 in B. Three single-client workflows used one extra statement each.
+The run step accounted for both saved reads. Times are milliseconds. Each pair shows A → B.
+
+| Clients | Trial | Outcomes per arm | Accept median | Accept p95 | Close median | Close p95 | Verified per hour |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 1 | ABBA | 56 | 252.8 → 244.7 | 485.4 → 397.3 | 290.9 → 278.2 | 525.7 → 450.8 | 11399.7 → 12124.9 |
+| 1 | BAAB | 56 | 352.4 → 285.3 | 545.5 → 464.8 | 379.4 → 329.4 | 620.5 → 495.8 | 8902.3 → 10403.6 |
+| 1 | Both orders | 112 | 294.4 → 263.7 | 496.5 → 454.3 | 331.2 → 309.6 | 583.3 → 495.5 | 9997.4 → 11198.5 |
+| 1 | Adjacent pairs | 96 | 326.7 → 372.7 | 1114.2 → 1673.4 | 372.4 → 425.1 | 1555.5 → 1798.8 | 6493.6 → 5646.0 |
+| 4 | ABBA | 32 | 795.7 → 833.1 | 1339.7 → 1372.4 | 910.9 → 951.7 | 1517.6 → 1476.1 | 14397.4 → 13880.9 |
+| 4 | BAAB | 32 | 790.9 → 799.8 | 1290.7 → 1101.8 | 881.0 → 891.1 | 1364.2 → 1210.4 | 14173.1 → 14818.3 |
+| 4 | Both orders | 64 | 792.7 → 818.1 | 1290.7 → 1220.9 | 894.6 → 943.5 | 1379.2 → 1288.2 | 14284.4 → 14334.3 |
+| 4 | Adjacent pairs | 96 | 1076.0 → 1489.7 | 3661.9 → 5707.9 | 1165.9 → 1643.3 | 3866.1 → 6008.0 | 7630.0 → 5804.6 |
+
+The adoption rule required a repeatable improvement without regression in acceptance median, p95 or throughput at either load.
+In twelve adjacent pairs, B had a lower median six times with one client and three times with four.
+It improved throughput in eight and four pairs respectively. Shared host load varied substantially during replication.
+The smaller SQL count did not establish a workflow gain. The original implementation remains in service.
+
 ### Concurrent charge and audit
 
 At `74ab937ae`, PostgreSQL READ COMMITTED could expose a charge and its audit in different snapshots.

@@ -2284,6 +2284,12 @@ async def test_postgres_execution_settlement_flushes_budget_usage_once(
             assert run is not None and run.status == AgentRunStatus.SUCCEEDED
             assert run.cost_usd == pytest.approx(0.10)
             assert run.metadata["cost_is_estimate"] is False
+            assert run.completed_at is not None and run.started_at <= run.completed_at
+            assert result.agent_wakeup.run == run
+            completion, = run.output_events
+            artifact, = await stores.artifacts.list_artifacts(company_id=company_id, run_id=run_id)
+            assert result.agent_wakeup.wakeup.evidence_artifact_id == artifact.artifact_id
+            assert completion["metadata"]["evidence_artifact_id"] == artifact.artifact_id
             (lease,) = (await reader.scalars(select(ExecutionLeaseTable))).all()
             assert (lease.execution_id, lease.run_id) == (execution_id, run_id)
             reservations = (await reader.scalars(select(ExecutionReservationTable))).all()
