@@ -431,8 +431,8 @@ The map cannot establish how many defects went unreported or whether every impli
 
 | Evidence | Rows | Interpretation |
 |---|---:|---|
-| `example` | 92 | Selected inputs, including parameterized examples. |
-| `enumeration` | 115 | Finite combinations, generated histories or comparisons with an independent model. |
+| `example` | 91 | Selected inputs, including parameterized examples. |
+| `enumeration` | 116 | Finite combinations, generated histories or comparisons with an independent model. |
 | `schedule` | 75 | Specified interleavings, interruptions or competing writes. |
 | `proof` | 4 | A named Lean theorem within the stated model. |
 | `static` | 3 | A configuration, lockfile, checker or fixture path. |
@@ -449,6 +449,13 @@ The [instruction checks](../../tests/unit/test_repository_instructions.py) reloc
 The old check accepted absolute links to the original checkout. The current check requires relative targets.
 Local checks rejected 40 driver edits, seven toolchain edits, seven gateway name changes and eight link substitutions.
 These checks cover the current declaration formats. Actual builds, migrations and tool behavior require separate verification.
+
+The [native executor test](../../tests/integration/test_native_executor_postgres.py) checks one owner after a `recorded` or `failed` result.
+It varies key order independently in four objects. Each of the 16 combinations includes three replays and two conflicts.
+The use case reports status 409 for a reversed list or a changed title.
+One more retry replaces the integer `1` with the boolean `true` in the original order.
+For each terminal state, 48 replays and 33 conflicts leave the stored response unchanged.
+After each operation, the test checks the PostgreSQL receipt and confirms that the handler ran only once.
 
 The [heartbeat test](../../tests/unit/test_control_plane_worker.py) crosses three base URL settings and two API key settings with 125 response histories.
 A final request reveals the cursor after the third response. Each failed page must preserve the previous health record.
