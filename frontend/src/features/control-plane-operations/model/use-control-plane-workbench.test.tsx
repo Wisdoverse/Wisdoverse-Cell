@@ -500,6 +500,50 @@ describe("useControlPlaneWorkbench", () => {
     expect(result.current.workActivity).toEqual(refreshes ? updatedActivity.activity : originalActivity.activity);
   });
 
+  it("refreshes scoped evidence when a pending work approval is stale", async () => {
+    const approval = {
+      approval_id: "apr_work_a",
+      company_id: companyId,
+      work_item_id: workA.work_item_id,
+      status: "pending",
+      metadata: { execution_namespace: "work_item_run" },
+    };
+    const get = vi.mocked(apiClient.get);
+    const defaultGet = get.getMockImplementation()!;
+    const reassigned = { ...workA, owner_user_id: "current-user" };
+    let currentWork = workA;
+    readActivity.mockResolvedValue(activityFor(reassigned, "work_item.reassigned"));
+    get.mockImplementation(async (path, filters) => {
+      if (path === "/control-plane/approvals") return { approvals: [approval] };
+      if (path === "/control-plane/work-items") return { work_items: [currentWork, workB], total: 2 };
+      return defaultGet(path, filters);
+    });
+    const error = new ApiClientError(409, "work_item_owner_changed");
+    const post = vi.mocked(apiClient.post).mockRejectedValue(error);
+    const { result } = renderWorkbench(false);
+    await waitFor(() => expect(result.current.approvals).toEqual([approval]));
+    expect(readActivity).not.toHaveBeenCalled();
+    get.mockClear();
+    currentWork = reassigned;
+
+    await act(async () => expect(result.current.approveApproval(approval.approval_id)).rejects.toBe(error));
+
+    expect(post).toHaveBeenCalledExactlyOnceWith("/control-plane/approvals/apr_work_a/approve", {
+      resolved_by: "human:operator",
+    });
+    expect(get.mock.calls.map(([path]) => path).sort()).toEqual([
+      "/control-plane/approvals",
+      "/control-plane/work-items",
+      "/control-plane/work-items/work_a/activity",
+    ]);
+    expect(get).toHaveBeenCalledWith(
+      "/control-plane/work-items/work_a/activity", expect.objectContaining({ company_id: companyId }),
+    );
+    expect(result.current.selectedWorkItem).toEqual(reassigned);
+    expect(result.current.approvals).toEqual([approval]);
+    expect(result.current.approvalActionId).toBeUndefined();
+  });
+
   it("keeps the budget summary scoped to the selected run", async () => {
     const usagePath = "/control-plane/budgets/usage";
     const previous = Promise.withResolvers<ControlPlaneBudgetUsageListResponse>();

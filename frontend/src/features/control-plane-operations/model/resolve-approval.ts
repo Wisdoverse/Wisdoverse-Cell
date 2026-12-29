@@ -1,4 +1,15 @@
-import { approveControlPlaneApproval, rejectControlPlaneApproval } from "@/entities/control-plane";
+import {
+  approveControlPlaneApproval,
+  isPendingWorkItemApproval,
+  rejectControlPlaneApproval,
+  type ControlPlaneApproval,
+} from "@/entities/control-plane";
+import { ApiClientError } from "@/lib/api/client";
+
+export function isWorkItemApprovalOwnerConflict(approval: ControlPlaneApproval | undefined, error: unknown) {
+  return error instanceof ApiClientError && error.status === 409 && error.detail === "work_item_owner_changed" &&
+    approval !== undefined && isPendingWorkItemApproval(approval);
+}
 
 export function resolveApproval(
   approvalId: string,

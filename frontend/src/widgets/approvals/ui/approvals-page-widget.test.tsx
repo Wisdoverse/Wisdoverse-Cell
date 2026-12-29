@@ -1,10 +1,13 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { NextIntlClientProvider } from "next-intl";
+import { toast } from "sonner";
 import { SWRConfig } from "swr";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ControlPlaneApproval } from "@/entities/control-plane";
 import messages from "@/messages/en.json";
+import japaneseMessages from "@/messages/ja.json";
+import chineseMessages from "@/messages/zh.json";
 
 import { ApprovalsPageWidget } from "./approvals-page-widget";
 
@@ -90,13 +93,29 @@ const nativeApproval: ControlPlaneApproval = {
   metadata: { native_wbs_review: nativePlan },
 };
 
+const workApproval: ControlPlaneApproval = {
+  ...scheduledApproval,
+  approval_id: "apr_work_review",
+  company_id: "cmp_work_review",
+  work_item_id: "wrk_review",
+  source_agent_id: "executor-agent",
+  artifact_links: ["https://example.test/unverified-work-context"],
+  metadata: {
+    execution_namespace: "work_item_run",
+    execution_work_owner: { owner_agent_id: "reviewed-agent", owner_user_id: "reviewed-user" },
+    reviewed_adapter_type: "process",
+    cost_ceiling_usd: "0.123456",
+    reviewed_parameters: { secret: "private runtime input" },
+  },
+};
+
 const fetchMock = vi.fn<typeof fetch>();
 let pending: ControlPlaneApproval[];
 
-function renderInbox() {
+function renderInbox(locale = "en", catalog = messages) {
   return render(
     <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0, focusThrottleInterval: 0 }}>
-      <NextIntlClientProvider locale="en" messages={messages} timeZone="UTC">
+      <NextIntlClientProvider locale={locale} messages={catalog} timeZone="UTC">
         <ApprovalsPageWidget />
       </NextIntlClientProvider>
     </SWRConfig>,
@@ -478,6 +497,83 @@ describe("ApprovalsPageWidget", () => {
     expect(reject).toBeEnabled();
     await act(async () => fireEvent.click(reject));
     expect(decisionBody(nativeApproval, "reject")).not.toHaveProperty("reviewed_intent_hash");
+  });
+
+  it.each([
+    { locale: "en", catalog: messages },
+    { locale: "ja", catalog: japaneseMessages },
+    { locale: "zh", catalog: chineseMessages },
+  ])("shows reviewed work scope in $locale before a decision", async ({ locale, catalog }) => {
+    pending = [workApproval];
+    const { container } = renderInbox(locale, catalog);
+    const approve = await screen.findByRole("button", { name: catalog.approvals.approve });
+
+    for (const [label, value] of [
+      [catalog.approvals.approvalId, workApproval.approval_id],
+      [catalog.approvals.workItemCompany, workApproval.company_id],
+      [catalog.approvals.workItemId, workApproval.work_item_id],
+      [catalog.approvals.workItemReviewExecutor, "executor-agent"],
+      [catalog.approvals.workItemReviewAgentOwner, "reviewed-agent"],
+      [catalog.approvals.workItemReviewUserOwner, "reviewed-user"],
+      [catalog.approvals.workItemReviewAdapter, "process"],
+      [catalog.approvals.workItemReviewCeiling, "0.123456 (USD)"],
+    ] as const) {
+      expect(screen.getByText(label).nextElementSibling).toHaveTextContent(value!);
+    }
+    expect(screen.getByText(catalog.approvals.workItemReviewExpiry).nextElementSibling?.firstChild)
+      .toHaveAttribute("datetime", workApproval.expires_at);
+    expect(container).not.toHaveTextContent("private runtime input");
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(decisionRequests()).toHaveLength(0);
+
+    await act(async () => fireEvent.click(approve));
+    expect(decisionBody(workApproval, "approve")).toEqual({ resolved_by: "human:operator" });
+  });
+
+  it.each([
+    { owner: { owner_agent_id: null, owner_user_id: null }, label: "Unassigned" },
+    { owner: { owner_agent_id: "[REDACTED]" }, label: "Unavailable" },
+  ])("safely labels incomplete and unassigned review evidence", async ({ owner, label }) => {
+    pending = [{
+      ...workApproval,
+      expires_at: "2030-02-31T14:00:41Z",
+      metadata: {
+        ...workApproval.metadata,
+        execution_work_owner: owner,
+        reviewed_adapter_type: { detail: "private adapter configuration" },
+        cost_ceiling_usd: "Infinity",
+      },
+    }];
+    const { container } = renderInbox();
+    await screen.findByRole("button", { name: messages.approvals.reject });
+    for (const field of ["Reviewed agent owner ID", "Reviewed human owner ID"]) {
+      expect(screen.getByText(field).nextElementSibling).toHaveTextContent(label);
+    }
+    expect(container).not.toHaveTextContent(/REDACTED|private adapter|Infinity|2030-02-31/);
+  });
+
+  it("refreshes a stale work approval and keeps rejection available", async () => {
+    pending = [workApproval];
+    const defaultFetch = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, options) => {
+      if (options?.method === "POST" && String(input).endsWith("/approve")) {
+        return Response.json({ detail: "work_item_owner_changed" }, { status: 409 });
+      }
+      return defaultFetch(input, options);
+    });
+    renderInbox();
+    await act(async () => fireEvent.click(await screen.findByRole("button", { name: "Approve" })));
+
+    expect(toast.error).toHaveBeenCalledWith(
+      "The work item assignment changed. This approval remains pending. Check the current assignment before you request a new review.",
+    );
+    expect(decisionBody(workApproval, "approve")).toEqual({ resolved_by: "human:operator" });
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).startsWith(`${approvalsPath}?`))).toHaveLength(2);
+    expect(screen.getByText(workApproval.approval_id)).toBeVisible();
+
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Reject" })));
+    expect(decisionRequests()[1][0]).toBe(`${approvalsPath}/${workApproval.approval_id}/reject`);
   });
 
   it("preserves the generic approval card and decision request", async () => {

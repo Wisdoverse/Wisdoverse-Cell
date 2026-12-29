@@ -27,6 +27,7 @@ import {
 import {
   ExecutorEvidenceCard,
   inspectArtifactOutcome,
+  isPendingWorkItemApproval,
   NativeWbsReviewCard,
   readNativeWbsReview,
   readScheduledWakeupReview,
@@ -42,6 +43,7 @@ import {
   type ControlPlaneGoal,
   type ControlPlaneTimelineItem,
   WORK_ACTIVITY_LIMIT,
+  WorkItemApprovalDetails,
   type ControlPlaneWorkItem,
   type BudgetPeriod,
   type BudgetPolicyStatus,
@@ -49,7 +51,7 @@ import {
   type WorkItemPriority,
   type WorkItemStatus,
 } from "@/entities/control-plane";
-import { ArtifactReviewActions, useControlPlaneWorkbench, type ControlPlaneWorkbenchState } from "@/features/control-plane-operations";
+import { ArtifactReviewActions, isWorkItemApprovalOwnerConflict, useControlPlaneWorkbench, type ControlPlaneWorkbenchState } from "@/features/control-plane-operations";
 import { EvolutionEvaluationReleasePanel } from "@/features/evolution-operations";
 import { ExecutionControlsPanel } from "@/features/execution-controls";
 import { NativeRequirementIntake, ParentDeliveryReview } from "@/features/native-requirement-intake";
@@ -1633,7 +1635,13 @@ function ApprovalItem({
 }) {
   const t = useTranslations("controlPlane");
   const tc = useTranslations("common");
+  const ta = useTranslations("approvals");
   const isPending = approval.status === "pending";
+  const workItemReview = isPendingWorkItemApproval(approval);
+  const approve = () => void onApprove(approval.approval_id).catch((error: unknown) => toast.error(
+    isWorkItemApprovalOwnerConflict(approval, error) ? ta("workItemOwnerChanged") : tc("error"),
+  ));
+  const reject = () => void onReject(approval.approval_id).catch(() => toast.error(tc("error")));
   const isMutating = actionId === approval.approval_id;
 
   if (isPending) {
@@ -1642,7 +1650,7 @@ function ApprovalItem({
     const decision = {
       disabled: isMutating,
       onApprove: (hash: string) => void onApprove(approval.approval_id, hash).catch(() => toast.error(tc("error"))),
-      onReject: () => void onReject(approval.approval_id).catch(() => toast.error(tc("error"))),
+      onReject: reject,
     };
 
     if (nativeReview !== undefined) {
@@ -1668,8 +1676,14 @@ function ApprovalItem({
       </div>
 
       <div className="mt-3 grid gap-2 text-xs text-muted-foreground sm:grid-cols-2">
-        <div className="min-w-0 truncate">{approval.source_agent_id}</div>
-        <div className="min-w-0 truncate sm:text-right">
+        {workItemReview ? (
+          <div className="sm:col-span-2">
+            <WorkItemApprovalDetails approval={approval} />
+          </div>
+        ) : (
+          <div className="min-w-0 truncate">{approval.source_agent_id}</div>
+        )}
+        <div className="min-w-0 truncate sm:col-start-2 sm:text-right">
           {formatDate(approval.updated_at, locale)}
         </div>
       </div>
@@ -1680,7 +1694,7 @@ function ApprovalItem({
             variant="outline"
             size="xs"
             disabled={isMutating}
-            onClick={() => void onReject(approval.approval_id)}
+            onClick={reject}
           >
             {isMutating ? (
               <Loader2 className="size-3 animate-spin" />
@@ -1692,7 +1706,7 @@ function ApprovalItem({
           <Button
             size="xs"
             disabled={isMutating}
-            onClick={() => void onApprove(approval.approval_id)}
+            onClick={approve}
           >
             {isMutating ? (
               <Loader2 className="size-3 animate-spin" />

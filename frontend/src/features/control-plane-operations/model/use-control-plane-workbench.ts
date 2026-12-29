@@ -2,7 +2,7 @@
 
 import Decimal from "decimal.js-light";
 import { useCallback, useMemo, useState } from "react";
-import useSWR from "swr";
+import useSWR, { useSWRConfig } from "swr";
 
 import {
   acceptControlPlaneWorkItemArtifact,
@@ -53,7 +53,7 @@ import type {
 } from "@/entities/control-plane";
 import { ApiClientError } from "@/lib/api/client";
 
-import { resolveApproval } from "./resolve-approval";
+import { isWorkItemApprovalOwnerConflict, resolveApproval } from "./resolve-approval";
 
 const OPEN_WORK_STATUSES: WorkItemStatus[] = [
   "queued",
@@ -236,10 +236,14 @@ export function useControlPlaneWorkbench(showWorkActivity = false) {
     () => getControlPlaneTimeline({ run_id: activeRunId, limit: 100 }),
   );
 
-  const workActivityKey =
-    showWorkActivity && selectedWorkItem?.company_id && selectedWorkItem.work_item_id
+  const { mutate: mutateCache } = useSWRConfig();
+  const workActivityScope = useMemo(
+    () => selectedWorkItem?.company_id && selectedWorkItem.work_item_id
       ? (["control-plane-work-activity", selectedWorkItem.company_id, selectedWorkItem.work_item_id] as const)
-      : null;
+      : null,
+    [selectedWorkItem],
+  );
+  const workActivityKey = showWorkActivity ? workActivityScope : null;
   const workActivityQuery = useSWR(
     workActivityKey,
     ([, companyId, workItemId]) => getControlPlaneWorkItemActivity(workItemId, companyId),
@@ -308,7 +312,17 @@ export function useControlPlaneWorkbench(showWorkActivity = false) {
       setApprovalActionId(approvalId);
       try {
         await resolveApproval(approvalId, "approve", reviewedIntentHash).catch(async (error: unknown) => {
-          if (reviewedIntentHash !== undefined) {
+          const approval = approvalsQuery.data?.approvals.find((record) => record.approval_id === approvalId);
+          if (isWorkItemApprovalOwnerConflict(approval, error)) {
+            const activity = workActivityScope && !showWorkActivity
+              ? mutateCache(
+                workActivityScope,
+                getControlPlaneWorkItemActivity(workActivityScope[2], workActivityScope[1]),
+                { revalidate: false },
+              )
+              : refreshWorkActivity();
+            await Promise.allSettled([refreshApprovals(), refreshWorkItems(), activity]);
+          } else if (reviewedIntentHash !== undefined) {
             await Promise.allSettled([refreshApprovals(), refreshWorkActivity()]);
           }
           throw error;
@@ -318,7 +332,16 @@ export function useControlPlaneWorkbench(showWorkActivity = false) {
         setApprovalActionId(undefined);
       }
     },
-    [refreshAll, refreshApprovals, refreshWorkActivity],
+    [
+      approvalsQuery.data?.approvals,
+      mutateCache,
+      refreshAll,
+      refreshApprovals,
+      refreshWorkActivity,
+      refreshWorkItems,
+      showWorkActivity,
+      workActivityScope,
+    ],
   );
 
   const rejectApproval = useCallback(

@@ -10,8 +10,10 @@ function readRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
+const withheldValue = /\[(?:REDACTED(?:_URL)?|TRUNCATED|UNSUPPORTED_VALUE)\]/;
+
 function matchesIdentifier(value: unknown, expected: string | null): boolean {
-  return value === expected && (expected === null || !/\[(?:REDACTED(?:_URL)?|TRUNCATED|UNSUPPORTED_VALUE)\]/.test(expected));
+  return value === expected && (expected === null || !withheldValue.test(expected));
 }
 
 function matchesOwnerAndExecutor({ metadata, source_agent_id }: Review, item: WorkScope): boolean {
@@ -79,4 +81,33 @@ export function selectWorkItemExecutionReview(
     }
   }
   return { approvedExecutionKey, approvedWithoutKey, blockedExecutionKeys };
+}
+
+export function isPendingWorkItemApproval(approval: ControlPlaneApproval): boolean {
+  return approval.status === "pending" && approval.metadata.execution_namespace === "work_item_run";
+}
+
+function readIdentifier(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() && !withheldValue.test(value) ? value : undefined;
+}
+
+export function readWorkItemApprovalDetails(approval: ControlPlaneApproval) {
+  if (!isPendingWorkItemApproval(approval)) return undefined;
+
+  const owner = readRecord(approval.metadata.execution_work_owner);
+  const agentId = owner?.owner_agent_id === null ? null : readIdentifier(owner?.owner_agent_id);
+  const userId = owner?.owner_user_id === null ? null : readIdentifier(owner?.owner_user_id);
+  const { reviewed_adapter_type: adapter, cost_ceiling_usd: ceiling } = approval.metadata;
+
+  return {
+    approvalId: readIdentifier(approval.approval_id),
+    companyId: readIdentifier(approval.company_id),
+    workItemId: readIdentifier(approval.work_item_id),
+    executorId: readIdentifier(approval.source_agent_id),
+    owners: agentId !== undefined && userId !== undefined ? { agentId, userId } : undefined,
+    adapter: typeof adapter === "string" && /^[a-z][a-z0-9_-]*$/.test(adapter) ? adapter : undefined,
+    ceiling: typeof ceiling === "string" && /^(?:\d+(?:\.\d+)?|-0(?:\.0+)?)(?:[eE][+-]?\d+)?$/.test(ceiling) &&
+      Number.isFinite(Number(ceiling)) ? ceiling : undefined,
+    expiresAt: readUtcTimestamp(approval.expires_at),
+  };
 }

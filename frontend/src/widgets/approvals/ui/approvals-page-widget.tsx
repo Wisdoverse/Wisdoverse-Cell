@@ -11,12 +11,13 @@ import { ApprovalFilters } from "./approval-filters";
 import { ApprovalList, type ApprovalListItem } from "./approval-list";
 import { PageHeader } from "@/shared/ui/page-header";
 import {
+  isPendingWorkItemApproval,
   listControlPlaneApprovals,
   readNativeWbsReview,
   readScheduledWakeupReview,
   type ControlPlaneApproval,
 } from "@/entities/control-plane";
-import { resolveApproval } from "@/features/control-plane-operations";
+import { isWorkItemApprovalOwnerConflict, resolveApproval } from "@/features/control-plane-operations";
 import type { ApprovalRequest } from "@/lib/api/types";
 
 function approvalUrgency(
@@ -42,7 +43,8 @@ function toApprovalListItem(approval: ControlPlaneApproval): ApprovalListItem {
     risk: approval.risk,
     rollback_note: approval.rollback_note,
     affected_resources: approval.affected_resources,
-    context_link: nativeReview === undefined && wakeupReview === undefined ? approval.artifact_links[0] : undefined,
+    context_link: nativeReview === undefined && wakeupReview === undefined && !isPendingWorkItemApproval(approval)
+      ? approval.artifact_links[0] : undefined,
     urgency: approvalUrgency(approval),
     status: "pending",
     created_at: approval.created_at,
@@ -131,13 +133,16 @@ export function ApprovalsPageWidget() {
           await mutate();
         }
         toast.success(t(decision === "approve" ? "approved" : "rejected"));
-      } catch {
-        toast.error(tc("error"));
+      } catch (error) {
+        const approval = data?.approvals.find((record) => record.approval_id === id);
+        toast.error(decision === "approve" && isWorkItemApprovalOwnerConflict(approval, error)
+          ? t("workItemOwnerChanged")
+          : tc("error"));
       } finally {
         setActionId((current) => current === id ? undefined : current);
       }
     },
-    [actionId, mutate, t, tc],
+    [actionId, data?.approvals, mutate, t, tc],
   );
 
   return (
