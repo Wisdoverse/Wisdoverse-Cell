@@ -334,32 +334,115 @@ describe("AgentEditDialog", () => {
     expect(body.escalation_policy).toEqual({ approval_required: false, reviewer: "operator" });
   }, 15_000);
 
-  it("starts with empty adapter-specific fields when switching adapter types", async () => {
+  const savedHttpAgent: ControlPlaneAgentDefinition = {
+    ...agent,
+    adapter_config: {
+      ...agent.adapter_config,
+      max_cost_usd: "0.05",
+      heartbeat_enabled: false,
+      adapter_options: { retries: 2 },
+    },
+  };
+  const httpDraft = { adapterType: "http", label: "baseUrl", value: "https://agents.internal" };
+  const processDraft = { adapterType: "process", label: "command", value: "review --dry-run" };
+  const editedPolicy = {
+    max_cost_usd: 0.02,
+    heartbeat_enabled: true,
+    heartbeat_interval_seconds: 900,
+  };
+
+  it.each([
+    {
+      history: "process to HTTP",
+      savedAgent: governedAgent,
+      draft: httpDraft,
+      expectedConfig: {
+        base_url: "https://agents.internal",
+        max_cost_usd: 0.01,
+        heartbeat_enabled: true,
+        heartbeat_interval_seconds: 600,
+      },
+    },
+    {
+      history: "HTTP to process",
+      savedAgent: savedHttpAgent,
+      draft: processDraft,
+      editPolicy: true,
+      expectedConfig: { command: "review --dry-run", ...editedPolicy },
+    },
+    {
+      history: "process to HTTP to process",
+      savedAgent: governedAgent,
+      draft: httpDraft,
+      editPolicy: true,
+      clearOnReturn: { label: "workingDirectory", savedValue: "/work/agents" },
+      expectedConfig: {
+        command: ["review", "path with spaces"],
+        contract_version: "1.0",
+        adapter_options: { modes: ["review", "summarize"] },
+        ...editedPolicy,
+      },
+    },
+    {
+      history: "HTTP to process to HTTP",
+      savedAgent: savedHttpAgent,
+      draft: processDraft,
+      editPolicy: true,
+      clearOnReturn: { label: "requestPath", savedValue: "/cto/request" },
+      expectedConfig: {
+        base_url: "https://agents.internal",
+        adapter_options: { retries: 2 },
+        ...editedPolicy,
+      },
+    },
+  ])("starts with empty adapter-specific fields when switching adapter types ($history)", async ({
+    savedAgent, draft, editPolicy, clearOnReturn, expectedConfig,
+  }) => {
     const user = userEvent.setup(userOptions);
-    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(governedAgent));
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(savedAgent));
     vi.stubGlobal("fetch", fetchMock);
-    render(<AgentEditDialog agent={governedAgent} availableAgents={[]} />);
+    render(<AgentEditDialog agent={savedAgent} availableAgents={[]} />);
+
+    async function selectAdapter(adapterType: string) {
+      await user.click(screen.getByRole("combobox", { name: "adapterType" }));
+      await user.click(await screen.findByRole("option", { name: `adapterTypeOptions.${adapterType}` }));
+    }
 
     await user.click(screen.getByRole("button", { name: "editAgent" }));
     await user.click(screen.getByRole("button", { name: "showAdvanced" }));
-    await user.click(screen.getByRole("combobox", { name: "adapterType" }));
-    await user.click(await screen.findByRole("option", { name: "adapterTypeOptions.http" }));
-    expect(screen.getByLabelText("command")).toHaveValue("");
-    expect(screen.getByLabelText("workingDirectory")).toHaveValue("");
-    fireEvent.change(screen.getByLabelText("baseUrl"), { target: { value: "https://agents.internal" } });
+    if (editPolicy) {
+      if (savedAgent.adapter_type === "http") {
+        await user.click(screen.getByRole("checkbox", { name: "heartbeatEnabled" }));
+      }
+      fireEvent.change(screen.getByRole("spinbutton", { name: "heartbeatInterval" }), {
+        target: { value: String(editedPolicy.heartbeat_interval_seconds) },
+      });
+      fireEvent.change(screen.getByRole("spinbutton", { name: "maxCostLabel" }), {
+        target: { value: String(editedPolicy.max_cost_usd) },
+      });
+    }
+
+    await selectAdapter(draft.adapterType);
+    for (const label of ["command", "workingDirectory", "baseUrl", "requestPath"]) {
+      expect(screen.getByLabelText(label)).toHaveValue("");
+    }
+    fireEvent.change(screen.getByLabelText(draft.label), { target: { value: draft.value } });
+
+    if (clearOnReturn) {
+      await selectAdapter(savedAgent.adapter_type);
+      expect(screen.getByLabelText(draft.label)).toHaveValue("");
+      const restoredField = screen.getByLabelText(clearOnReturn.label);
+      expect(restoredField).toHaveValue(clearOnReturn.savedValue);
+      fireEvent.change(restoredField, { target: { value: "" } });
+    }
     await user.click(screen.getByRole("button", { name: "saveAgent" }));
 
     expect(fetchMock).toHaveBeenCalledOnce();
     const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
-    expect(body.adapter_type).toBe("http");
-    expect(body.adapter_config).toEqual({
-      base_url: "https://agents.internal",
-      max_cost_usd: 0.01,
-      heartbeat_enabled: true,
-      heartbeat_interval_seconds: 600,
-    });
-    expect(body.permissions).toEqual(governedAgent.permissions);
-    expect(body.budget_policy_id).toBe(governedAgent.budget_policy_id);
+    expect(body.adapter_type).toBe(clearOnReturn ? savedAgent.adapter_type : draft.adapterType);
+    expect(body.adapter_config).toEqual(expectedConfig);
+    expect(body.permissions).toEqual(savedAgent.permissions);
+    expect(body.budget_policy_id).toBe(savedAgent.budget_policy_id);
   }, 15_000);
 
   it("rejects a stale draft and reloads the current role before allowing another save", async () => {

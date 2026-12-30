@@ -111,6 +111,13 @@ isolation. Give the fixture role `CONNECT` and `CREATE` on the test database.
 The migration job runs these fixtures before checking the migrated QA server
 defaults in `public`.
 
+The [execution tests](../../tests/control_plane/test_execution_governance.py) switch an agent between process and HTTP after a run starts.
+They check pause, resume and terminate with the saved adapter, the start audit or both.
+A fresh SQLite session checks the original lease, owner, run, stored action and requesting operator.
+The poll result alone cannot distinguish a termination request from a lost lease.
+Each refusal preserves the previous action without recording a control request.
+These checks stop at the store. They do not signal a live process.
+
 The [close replay test](../../tests/control_plane/test_outcome_acceptance.py)
 checks 12 sequential retries across completed, failed, and cancelled work
 items. Each retry independently keeps or changes the original actor and
