@@ -1,0 +1,150 @@
+# Workbench list dates pilot on 2026-12-30
+
+The date formatter change met the preset gates in this Chromium pilot.
+The paired median acceptance latency ratio was 0.772 for wide lists and 0.917 for tiny lists.
+The tiny lost-reply p95 rose about 6.67%, from 4,010.00 to 4,277.30 ms.
+
+## Reproduce the pilot
+
+Use the synthetic environment described for #720 in the [operator mix](operator-mix.md#reproduce-the-comparison).
+Build A from #726 (`2db85be11598a08315e9fa1caa2994b439c45d9f`).
+For B, start with A and apply just the date formatter patch to the [workbench page](../../frontend/src/widgets/control-plane-workbench/ui/control-plane-workbench-page.tsx).
+In a disposable copy of A, use a checkout that includes the merged change to produce the patch.
+
+```sh
+page=frontend/src/widgets/control-plane-workbench/ui/control-plane-workbench-page.tsx
+change=$(git log --format=%H --reverse -S 'function createDateFormatter(locale: string)' origin/main -- "$page" | head -n 1)
+git diff "$change^" "$change" -- "$page" | git apply -C3 -
+sha256sum "$page"
+```
+
+The expected SHA-256 for B is `872f5aa59575a9a37d1eb453c49d9f5b795534ae022d89bf4d8ccffad9fb0dbf`.
+This change creates at most one date formatter in each goal or work list render.
+Use the same lockfile, compiler and production build settings for both builds.
+
+Run both builds against the #726 backend with the authenticated Next proxy, PostgreSQL, Redis and the local synthetic process.
+The pilot used Next.js 16.5.3, Playwright 1.66.1 and Chromium 161.0.8219.4.
+Use a fresh schema, one browser worker and zero retries in each batch.
+Use the five scenarios in the [operator mix test](../../frontend/e2e/control-plane-operator-mix.spec.ts).
+
+The tiny schema starts with `g_browser` as its sole goal.
+The six measured rounds and one warmup round grow the tiny work list from 1 to 35 items.
+For each wide schema, seed 99 older active goals and 100 older queued work items.
+Use `g_fixture_{i:03d}` and `Fixture goal NNN` for goal indices 0 through 98.
+Use `work_fixture_{i:03d}` and `Fixture work NNN` for work indices 0 through 99.
+
+Use defaults and timestamps at `2024-01-01T12:30:15Z` plus `i` days.
+Link all seeded work to `g_browser`.
+Before every **Run work** case, including warmup, check that the UI shows the 99 filler goals and 100 work items.
+The active goal makes 100 visible goals. New work displaces older work in the visible list.
+Check that all 100 seeded work items stay queued.
+
+Run one warmup round of five cases, then six measured rounds of five cases in each batch.
+Exclude the warmup from timing and keep its verification checks.
+Run two adjacent batches per width in each block. Alternate the first width, starting with wide.
+Use `AB BA BA AB AB BA` for wide and `BA AB AB BA BA AB` for tiny.
+Stop and preserve a failed batch if the driver or verification fails. Keep every measured sample on a completed run.
+Keep other large local jobs out of the timing window. Record CPU, memory and I/O pressure at each batch boundary.
+
+The result covers 12 pairs and 720 measured cases, with 288 verified acceptances and 432 refusals.
+Each accepted item closed once and incurred $0.02 in synthetic charges with zero tokens.
+The browser checks approval, budget, receipt, artifact and closure. The separate observer checks process launches, persisted ledger rows and pending execution state.
+Reproduce the 14 launches and 14 successful starts per batch, including warmup.
+Check one run, lease, settled reservation, usage row, artifact and accepted review per acceptance.
+Check that all six counts stay at zero for each refusal. Use the same observer as the [operator mix](operator-mix.md#reproduce-the-comparison).
+There were zero unexpected errors, skips or retries. External provider calls were zero.
+
+## Results
+
+The acceptance timer starts at the first **Run work** click and ends with the full acceptance response.
+Normal and lost-reply cases both include approval. The lost-reply case resends the original request after the driver drops a successful upstream response.
+The mix workflow timer ends when the UI enables closure or shows the refusal, or when the company scope response arrives.
+Throughput counts verified acceptances per hour of batch time, including setup, refusals, checks and closure. It excludes startup, sign-in and warmup.
+
+All durations in the table are in milliseconds. Each cell gives p50 and p95 in that order.
+Each revision and width contributes 36 samples per acceptance path, 72 pooled acceptance samples and 180 workflow samples.
+
+| Width | Timer | A p50 / p95 | B p50 / p95 |
+|-------|-------|------------:|------------:|
+| Wide | Normal acceptance | 2,823.09 / 5,710.45 | 2,239.02 / 3,544.48 |
+| Wide | Lost reply and resend | 3,971.51 / 5,654.41 | 3,097.79 / 4,202.54 |
+| Wide | Pooled acceptance | 3,297.89 / 5,654.41 | 2,765.64 / 4,063.68 |
+| Wide | Mix workflow | 1,810.86 / 5,684.31 | 1,353.21 / 4,148.61 |
+| Tiny | Normal acceptance | 1,882.25 / 3,146.14 | 1,745.35 / 2,775.18 |
+| Tiny | Lost reply and resend | 2,600.10 / 4,010.00 | 2,049.19 / 4,277.30 |
+| Tiny | Pooled acceptance | 2,131.13 / 3,767.68 | 1,878.57 / 3,234.89 |
+| Tiny | Mix workflow | 1,184.18 / 3,642.53 | 1,128.78 / 3,208.39 |
+
+Latency ratios divide B by A. The paired median takes the median of the six within-pair pooled acceptance p50 ratios.
+B won five wide pairs and four tiny pairs. Ratios ranged from 0.746 to 1.020 on wide and 0.614 to 1.205 on tiny.
+
+| Width | Preset gate | Limit | Observed |
+|-------|-------------|------:|---------:|
+| Wide | Paired median p50 ratio | ≤ 0.90 | 0.772 |
+| Wide | Pairs with lower p50 on B | ≥ 5 of 6 | 5 of 6 |
+| Wide | Pooled p95 ratio | ≤ 1.05 | 0.719 |
+| Wide | Pooled normal and lost-reply p50 ratios | Both ≤ 1.05 | 0.793 and 0.780 |
+| Tiny | Paired median p50 ratio | ≤ 1.05 | 0.917 |
+| Tiny | Pooled p95 ratio | ≤ 1.10 | 0.859 |
+| Wide | Throughput ratio B/A | ≥ 0.95 | 1.292 (375.33 to 484.85 per hour) |
+| Tiny | Throughput ratio B/A | ≥ 0.95 | 1.084 (613.93 to 665.73 per hour) |
+
+A separate Chromium check matched all 168 output fields across both lists.
+It used `en`, `zh` and `ja` with `Europe/Berlin`, `Asia/Kathmandu`, `America/New_York` and `UTC`.
+Each list used seven timestamp values, including DST fold, leap day, missing and invalid values. The check included same-tab re-rendering.
+
+The shared host recorded 15.58% to 56.10% CPU pressure at batch boundaries.
+Six cases per path per batch make a batch p95 the maximum. The pair ranges describe variation across six pairs.
+The timer includes browser work, backend work and host scheduling. These results apply to the synthetic workload and host.
+The [operator mix 100× target](operator-mix.md#latency-in-milliseconds) stays in effect.
+
+## Recalculate the results
+
+The [sample file](workbench-list-dates-2026-12-30.json) records one object per measured batch in run order.
+Times are integer nanoseconds. `elapsed` is batch time. `normal` and `replay` are acceptance times. `workflow` includes all five scenarios.
+`cpu` gives ten-second average CPU pressure at the start and end of the batch, in percent.
+
+Run this Python code from the repository root. The p50 averages the two middle values when the count is even.
+The p95 uses the nearest rank. The code prints p50 and p95 for A and B, with ratios in the same order.
+
+```python
+import json
+from pathlib import Path
+from statistics import median
+
+batches = json.loads(Path("docs/evidence/workbench-list-dates-2026-12-30.json").read_text())
+assert len(batches) == 24
+assert all((len(row["normal"]), len(row["replay"]), len(row["workflow"])) == (6, 6, 30)
+           for row in batches)
+
+def samples(row, key):
+    if key == "pooled":
+        return row["normal"] + row["replay"]
+    return row[key]
+
+def percentiles(values):
+    values = sorted(values)
+    return median(values), values[(95 * len(values) + 99) // 100 - 1]
+
+def throughput(rows):
+    accepted = sum(len(samples(row, "pooled")) for row in rows)
+    return accepted * 3.6e12 / sum(row["elapsed"] for row in rows)
+
+for width in ("wide", "tiny"):
+    arms = {arm: [row for row in batches if row["size"] == width and row["arm"] == arm]
+            for arm in "ab"}
+    assert all([row["block"] for row in rows] == list(range(6)) for rows in arms.values())
+    for key in ("normal", "replay", "pooled", "workflow"):
+        a, b = [percentiles(v for row in rows for v in samples(row, key)) for rows in arms.values()]
+        print(width, key, "A", *(f"{v / 1e6:.2f}" for v in a), "B", *(f"{v / 1e6:.2f}" for v in b),
+              "B/A", *(f"{new / old:.4f}" for old, new in zip(a, b)))
+    ratios = [median(samples(b, "pooled")) / median(samples(a, "pooled"))
+              for a, b in zip(arms["a"], arms["b"])]
+    print(width, "paired B/A", *(f"{ratio:.4f}" for ratio in ratios),
+          f"median {median(ratios):.4f}, wins {sum(ratio < 1 for ratio in ratios)}/6")
+    a, b = map(throughput, arms.values())
+    print(width, f"verified acceptances/hour A {a:.2f} B {b:.2f} B/A {b / a:.4f}")
+
+pressure = [value for row in batches for value in row["cpu"]]
+print(f"CPU pressure {min(pressure):.2f}% to {max(pressure):.2f}%")
+```
