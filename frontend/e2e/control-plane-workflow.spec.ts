@@ -343,12 +343,14 @@ test.describe("Control-plane work lifecycle", () => {
     await loginAsAdmin(page, "/en/workflows");
     await page.getByRole("button", { name: "New Work" }).click();
     await page.getByLabel("Work item title").fill("Prepare weekly operating report");
-    await page.getByLabel("Owner agent").fill("dev-agent");
+    await page.getByRole("dialog", { name: "New Work", exact: true })
+      .getByLabel("Owner agent", { exact: true }).fill("dev-agent");
     await page.getByRole("button", { name: "Create", exact: true }).click();
     await expect(page.getByText("Prepare weekly operating report", { exact: true }).first()).toBeVisible();
 
     await page.getByRole("button", { name: "Edit Work" }).click();
-    await page.getByLabel("Owner agent").fill("qa-agent");
+    await page.getByRole("dialog", { name: "Edit Work", exact: true })
+      .getByLabel("Owner agent", { exact: true }).fill("qa-agent");
     await page.getByRole("button", { name: "Save", exact: true }).click();
     await expect(page.getByText("qa-agent", { exact: true })).toBeVisible();
 

@@ -43,6 +43,7 @@ test("recovers a failed run and closes work only after a persisted artifact acce
 
   // Create from the visible operator flow. The fixture supplies the goal and a
   // local-process agent; assignment is then changed through the edit dialog.
+  const editWorkDialog = page.getByRole("dialog", { name: "Edit Work", exact: true });
   await expect(page.getByRole("button", { name: "New Work" })).toBeEnabled();
   await page.getByRole("button", { name: "New Work" }).click();
   await page.getByLabel("Work item title").fill(title);
@@ -52,7 +53,7 @@ test("recovers a failed run and closes work only after a persisted artifact acce
 
   await expect(workItemButton).toBeVisible();
   await page.getByRole("button", { name: "Edit Work" }).click();
-  await page.getByLabel("Owner agent").fill(failingAgentId);
+  await editWorkDialog.getByLabel("Owner agent", { exact: true }).fill(failingAgentId);
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(workItemButton.getByText(failingAgentId, { exact: true })).toBeVisible();
 
@@ -209,7 +210,7 @@ test("recovers a failed run and closes work only after a persisted artifact acce
   expect(await failedAcceptance.text()).toContain("acceptance_successful_evidence_required");
 
   await page.getByRole("button", { name: "Edit Work" }).click();
-  await page.getByLabel("Owner agent").fill(ownerAgentId);
+  await editWorkDialog.getByLabel("Owner agent", { exact: true }).fill(ownerAgentId);
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(workItemButton.getByText(ownerAgentId, { exact: true })).toBeVisible();
 
