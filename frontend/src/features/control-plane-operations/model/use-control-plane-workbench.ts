@@ -46,6 +46,7 @@ import type {
   ControlPlaneBudgetUsageListResponse,
   ControlPlaneDecisionListResponse,
   ControlPlaneEvolutionProposalListResponse,
+  ControlPlaneGoal,
   ControlPlaneGoalListResponse,
   ControlPlaneTimelineResponse,
   ControlPlaneWorkbenchSummary,
@@ -75,17 +76,20 @@ function isReceiptId(value: unknown): value is string {
 }
 
 function confirmCreation(
-  receipt: { company_id: unknown; title: unknown },
+  receipt: ControlPlaneGoal | ControlPlaneWorkItem,
   id: unknown,
-  title: string,
-  companyId?: string,
+  payload: ControlPlaneGoalCreateRequest | ControlPlaneWorkItemCreateRequest,
+  defaultCompanyId?: string,
 ): string {
+  const companyId = payload.company_id ?? defaultCompanyId;
   if (
     !isReceiptId(id) ||
     typeof receipt?.company_id !== "string" ||
     !receipt.company_id.trim() ||
     (companyId !== undefined && receipt.company_id !== companyId) ||
-    receipt.title !== title.trim()
+    receipt.title !== payload.title.trim() ||
+    receipt.owner_agent_id !== (payload.owner_agent_id?.trim() || null) ||
+    receipt.owner_user_id !== (payload.owner_user_id?.trim() || null)
   ) {
     throw new Error(CREATION_UNCONFIRMED);
   }
@@ -370,6 +374,12 @@ export function useControlPlaneWorkbench(showWorkActivity = false) {
     () => listControlPlaneBudgetPolicies({ limit: 25 }),
   );
 
+  const pinActiveGoal = useCallback(() => {
+    if (!activeGoalId) return;
+    selectionRevision.current += 1;
+    setSelectedGoalId((goalId) => goalId ?? activeGoalId);
+  }, [activeGoalId]);
+
   const selectGoal = useCallback((goalId: string) => {
     selectionRevision.current += 1;
     setSelectedGoalId(goalId);
@@ -484,7 +494,7 @@ export function useControlPlaneWorkbench(showWorkActivity = false) {
           created_by: "human:operator",
           ...payload,
         });
-        const goalId = confirmCreation(goal, goal?.goal_id, payload.title, payload.company_id ?? defaultCompanyId);
+        const goalId = confirmCreation(goal, goal?.goal_id, payload, defaultCompanyId);
         if (revision === selectionRevision.current) selectGoal(goalId);
         refresh();
       } finally {
@@ -496,11 +506,11 @@ export function useControlPlaneWorkbench(showWorkActivity = false) {
 
   const createWorkItem = useCallback(
     async (payload: ControlPlaneWorkItemCreateRequest) => {
-      const revision = selectionRevision.current;
       const goalId = (payload.goal_id ?? activeGoalId)?.trim() || undefined;
       const goalCompanyId = goals.find((goal) => goal.goal_id === goalId)?.company_id;
       // Reordering the goal list must not change the open work creation scope.
-      if (goalId === activeGoalId) setSelectedGoalId(goalId);
+      if (goalId === activeGoalId) pinActiveGoal();
+      const revision = selectionRevision.current;
       setWorkItemActionId("create");
       try {
         const workItem = await createControlPlaneWorkItem({
@@ -511,9 +521,7 @@ export function useControlPlaneWorkbench(showWorkActivity = false) {
           ...payload,
           goal_id: goalId,
         });
-        const workItemId = confirmCreation(
-          workItem, workItem?.work_item_id, payload.title, payload.company_id ?? defaultCompanyId,
-        );
+        const workItemId = confirmCreation(workItem, workItem?.work_item_id, payload, defaultCompanyId);
         if (workItem.goal_id !== (goalId ?? null) ||
             (goalCompanyId !== undefined && workItem.company_id !== goalCompanyId) ||
             (payload.approval_required === true && workItem.approval_required !== true)) {
@@ -527,7 +535,7 @@ export function useControlPlaneWorkbench(showWorkActivity = false) {
         setWorkItemActionId(undefined);
       }
     },
-    [activeGoalId, defaultCompanyId, goals, refresh, selectWorkItem],
+    [activeGoalId, defaultCompanyId, goals, pinActiveGoal, refresh, selectWorkItem],
   );
 
   const updateWorkItemStatus = useCallback(
@@ -743,6 +751,7 @@ export function useControlPlaneWorkbench(showWorkActivity = false) {
     activeWorkItemId,
     activeRunId,
     selectedRunId,
+    pinActiveGoal,
     selectGoal,
     selectWorkItem,
     selectRun: setSelectedRunId,

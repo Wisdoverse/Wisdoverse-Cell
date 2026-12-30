@@ -356,6 +356,7 @@ function CreateGoalOrWorkItemDialog({
 
   function changeOpen(nextOpen: boolean) {
     if (isCreating || createStateRef.current === "pending") return;
+    if (nextOpen && isWorkItem) workbench.pinActiveGoal();
     if (!nextOpen && createStateRef.current === "unconfirmed") resetDraft();
     setOpen(nextOpen);
   }

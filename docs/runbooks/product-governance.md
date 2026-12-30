@@ -22,13 +22,15 @@ is disabled until an operator configures an explicit allowlist.
 
 ## Confirm a new goal or work item
 
-In **New Work**, check the selected goal before you submit the draft.
-Changing the goal clears the work draft, including the approval choice.
+Check the selected goal before you open **New Work**.
+The draft keeps that goal when a refresh reorders the list.
+Selecting a different goal clears the work draft, including the approval choice.
 If the server rejects the request, correct the draft in the same dialog.
 If creation succeeds but the list fails to load, retry the read.
 Do not submit the draft again.
 
 A timeout or a lost reply can hide a successful save.
+The dialog also treats a reply with a different owner as unconfirmed.
 If the dialog cannot confirm creation, it blocks another submission.
 Note the title and owner before you close the dialog.
 Closing the dialog discards this unconfirmed draft.
