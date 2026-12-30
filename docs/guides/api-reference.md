@@ -439,6 +439,7 @@ The `cost_summary` covers every run linked to this work item in this company, in
 | `unmetered_run_count` | Runs with no positive reported cost and no matching usage row. A zero-cost usage row counts as evidence. |
 
 Within each run, the highest charge for one execution ID counts once across budgets.
+Only nonblank JSON strings identify executions. The comparison uses the original text.
 Usage rows without an execution ID count separately, even with the same trace ID.
 An execution ID cannot merge a charge with a separate usage record whose ID has the same text.
 The total excludes reservations, charges without a matching run and costs on other work items.

@@ -28,6 +28,11 @@ from .tables import (
 METRICS_EXPORT_RETENTION_DAYS = 90
 WORK_ITEM_QUEUE_SAMPLE_LIMIT = 1000
 TERMINAL_RUN_STATUSES = ("succeeded", "failed", "cancelled", "timed_out")
+# Match String.trim() in the workbench when deciding whether an execution ID is blank.
+_TRIM_CHARS = (
+    " \t\n\v\f\r\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008"
+    "\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+)
 
 
 def _utc(value: datetime) -> datetime:
@@ -255,9 +260,15 @@ def _deduplicated_usage(
     company_id: str, *, postgresql: bool, run_filter: ColumnElement[bool] | None = None
 ) -> CTE:
     usage = BudgetUsageTable
+    key = usage.metadata_json["execution_id"]
+    text_id = (
+        func.json_typeof(key) == "string" if postgresql
+        else func.json_type(usage.metadata_json, "$.execution_id") == "text"
+    )
+    execution_id = key.as_string()
+    linked = and_(text_id, func.trim(execution_id, _TRIM_CHARS) != "")
     # An execution ID and an unrelated usage ID can have the same text.
-    execution_key = usage.metadata_json["execution_id"].as_string()
-    charge_key = func.coalesce(execution_key, usage.usage_id)
+    charge_key = case((linked, "execution:" + execution_id), else_="usage:" + usage.usage_id)
     filters: list[ColumnElement[bool]] = [usage.company_id == company_id]
     estimated = _json_flag_is_true(usage.metadata_json, "charged_ceiling", postgresql=postgresql)
     if run_filter is not None:
@@ -274,7 +285,7 @@ def _deduplicated_usage(
             func.max(case((estimated, 1), else_=0)).label("has_estimate"),
         )
         .where(*filters)
-        .group_by(usage.run_id, execution_key.is_(None), charge_key)
+        .group_by(usage.run_id, charge_key)
         .cte()
     )
 
