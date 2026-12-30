@@ -353,6 +353,36 @@ describe("ControlPlaneWorkbenchPage", () => {
     useControlPlaneWorkbenchMock.mockReturnValue(buildWorkbenchState());
   });
 
+  it("shows updated timestamps and fallbacks in the goal and work lists", () => {
+    const state = buildWorkbenchState();
+    const [goal] = state.goals;
+    const [workItem] = state.workItems;
+    state.goals.push({ ...goal, goal_id: "goal_beta", title: "Goal Beta", updated_at: "" });
+    state.workItems.unshift({ ...workItem, work_item_id: "work_beta", title: "Work Beta", updated_at: "invalid date" });
+    useControlPlaneWorkbenchMock.mockReturnValue(state);
+    const formatter = new Intl.DateTimeFormat("en", {
+      month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit",
+    });
+    const { rerender } = render(<ControlPlaneWorkbenchPage />);
+
+    const expectDate = (name: RegExp, date: string) => {
+      const button = screen.getByRole("button", { name });
+      expect(within(button).getByText(date)).toBeVisible();
+    };
+
+    expectDate(/^Goal Alpha\b/, formatter.format(new Date(goal.updated_at)));
+    expectDate(/^Goal Beta\b/, "-");
+    expectDate(/^Work Alpha\b/, formatter.format(new Date(workItem.updated_at)));
+    expectDate(/^Work Beta\b/, "invalid date");
+
+    goal.updated_at = "2026-06-02T12:15:00Z";
+    workItem.updated_at = "2026-06-03T14:30:00Z";
+    rerender(<ControlPlaneWorkbenchPage />);
+
+    expectDate(/^Goal Alpha\b/, formatter.format(new Date(goal.updated_at)));
+    expectDate(/^Work Alpha\b/, formatter.format(new Date(workItem.updated_at)));
+  });
+
   it("renders goal, work, and timeline lineage from the control-plane hook", async () => {
     const user = userEvent.setup();
     render(<ControlPlaneWorkbenchPage />);
