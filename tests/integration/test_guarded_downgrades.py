@@ -10,7 +10,7 @@ import pytest
 import pytest_asyncio
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from sqlalchemy import Connection, event, make_url, text
+from sqlalchemy import Connection, event, inspect, make_url, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from sqlalchemy.pool import NullPool
@@ -29,6 +29,12 @@ _RETENTION_REVISION = "20261001_delivery_retention"
 _RETENTION_TABLE = "control_plane_retention_runs"
 _NATIVE_REVISION = "20261001_native_executor_receipts"
 _NATIVE_TABLE = "qa_executor_requests"
+_TEMPLATE_NAME_REVISION = "20261230_control_plane_name_keys"
+_TEMPLATE_NAME_TABLE = "control_plane_company_template_names"
+_TEMPLATE_NAME_INSERT = text(
+    f"INSERT INTO {_TEMPLATE_NAME_TABLE} (normalized_name, company_id) VALUES (:name, :company_id)"
+)
+_TEMPLATE_NAME_BOUNDARY = "s" * 256
 
 
 def _migrate(connection: Connection, revision: str, action: str) -> None:
@@ -64,6 +70,11 @@ async def migrated_engine(revision: str) -> AsyncIterator[AsyncEngine]:
                     await connection.run_sync(_migrate, "20260501_control_plane_ledger", "upgrade")
                 if revision == _RETENTION_REVISION:
                     await connection.run_sync(_migrate, "20260502_reqmgr_tables", "upgrade")
+                if revision == _TEMPLATE_NAME_REVISION:
+                    await connection.run_sync(_migrate, "20261001_product_governance", "upgrade")
+                    await connection.execute(
+                        _TEMPLATE_NAME_INSERT, {"name": _TEMPLATE_NAME_BOUNDARY, "company_id": "existing"}
+                    )
                 await connection.run_sync(_migrate, revision, "upgrade")
                 if revision == _BUDGET_REVISION:
                     await connection.exec_driver_sql(
@@ -185,6 +196,57 @@ async def test_downgrade_waits_for_pending_writer(
             assert await reader.scalar(text(f"SELECT COUNT(*) FROM {table}")) == 1
             if revision == _RETENTION_REVISION:
                 assert await reader.scalar(text("SELECT COUNT(*) FROM control_plane_audit_retention_tombstones")) == 1
+
+
+@pytest.mark.parametrize("revision", [_TEMPLATE_NAME_REVISION])
+@pytest.mark.parametrize("writer_commits", [True, False], ids=["commit", "rollback"])
+async def test_template_name_downgrade_waits_for_pending_key(migrated_engine, revision, writer_commits):
+    expanded_name = ("ß" * 129).casefold()
+    async with migrated_engine.connect() as migration, migrated_engine.connect() as writer:
+        migration_pid = await migration.scalar(text("SELECT pg_backend_pid()"))
+        await writer.execute(_TEMPLATE_NAME_INSERT, {"name": expanded_name, "company_id": "pending"})
+
+        async def downgrade() -> None:
+            if writer_commits:
+                with pytest.raises(DBAPIError, match="Cannot narrow company template name keys"):
+                    await migration.run_sync(_migrate, revision, "downgrade")
+                await migration.rollback()
+            else:
+                await migration.run_sync(_migrate, revision, "downgrade")
+                await migration.commit()
+
+        async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+            task = tasks.create_task(downgrade())
+            while not await writer.scalar(
+                text("SELECT pg_backend_pid() = ANY(pg_blocking_pids(:pid))"), {"pid": migration_pid}
+            ):
+                assert not task.done(), "Downgrade finished while the template name was pending."
+            if writer_commits:
+                await writer.commit()
+            else:
+                await writer.rollback()
+
+    def check_schema(connection: Connection) -> None:
+        schema = inspect(connection)
+        name = next(
+            column for column in schema.get_columns(_TEMPLATE_NAME_TABLE)
+            if column["name"] == "normalized_name"
+        )
+        assert name["type"].length == (None if writer_commits else 256)
+        assert not name["nullable"]
+        assert schema.get_pk_constraint(_TEMPLATE_NAME_TABLE)["constrained_columns"] == ["normalized_name"]
+        assert any(
+            constraint["column_names"] == ["company_id"]
+            for constraint in schema.get_unique_constraints(_TEMPLATE_NAME_TABLE)
+        )
+
+    async with migrated_engine.connect() as reader:
+        await reader.run_sync(check_schema)
+        rows = await reader.execute(text(f"SELECT normalized_name, company_id FROM {_TEMPLATE_NAME_TABLE}"))
+        expected = {(_TEMPLATE_NAME_BOUNDARY, "existing")}
+        if writer_commits:
+            expected.add((expanded_name, "pending"))
+        assert {tuple(row) for row in rows} == expected
 
 
 @pytest.mark.parametrize("revision", [_BUDGET_REVISION], ids=["budget-holds"])
