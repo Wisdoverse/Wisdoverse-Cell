@@ -128,8 +128,17 @@ The total also includes charges without a matching run.
 Usage coverage counts a run only when both the run ID and the company match.
 A charge that points to another company's run stays in the paying company's total and adds no coverage.
 
-The second line identifies the amount and count of charges recorded at the configured ceiling.
-Those estimates already contribute to the total. Planned reservations do not count as charges.
+The second line shows the total and count of estimated execution charges after deduplication.
+The API fields are `charged_ceiling_usd_total` and `charged_ceiling_charge_count`.
+For a reported estimate, the Control Plane charges the greater of the estimate and the ceiling.
+For example, a $0.20 estimate against a $0.10 ceiling fails the execution and records a $0.20 estimated charge.
+A measured $0.20 charge contributes to the total but does not count as an estimate.
+
+When an execution settles without a known cost, the Control Plane charges the reserved ceiling.
+If the Control Plane cannot tell whether an external action completed, it keeps the reservation open.
+Recovery settles the reservation at the ceiling.
+Open reservations do not count as charges. The all-attempt cost already includes the settled estimates.
+
 An older response can omit these fields. The card displays unknown for each missing value.
 A zero charge count alone cannot establish complete measurement.
 Check the coverage card for runs missing cost evidence.

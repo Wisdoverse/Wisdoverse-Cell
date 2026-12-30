@@ -149,7 +149,7 @@
     "cancelledAndBlocked": "已取消 {cancelled} · 待审批 {blocked}",
     "acceptedOutcomes": "已接受成果数",
     "allAttemptCost": "所有尝试的总费用 {cost}",
-    "estimatedCharges": "按上限估算的扣费 {amount} · 笔数 {count}",
+    "estimatedCharges": "估算执行费用 {amount} · 笔数 {count}",
     "unmeteredCoverage": "成本覆盖缺口",
     "unmeteredOfRuns": "运行成本与用量记录均缺失：{unmetered}/{total}。",
     "meteredSources": "用量记录覆盖 {usage} 次运行 · 已报告运行成本覆盖 {reported} 次运行。",
