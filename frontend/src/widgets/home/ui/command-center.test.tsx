@@ -258,6 +258,8 @@ describe("CommandCenter", () => {
       await screen.findByText(messages.home.stats.attention);
       expect(readMetric(messages.home.stats.pendingApprovals)).toBe(pending);
       expect(readMetric(messages.home.stats.attention)).toBe(attention);
+      expect(listControlPlaneApprovals).toHaveBeenCalledTimes(1);
+      expect(listControlPlaneApprovals).toHaveBeenCalledWith({ status: "pending", limit: 200 });
       const badge = messages.home.commandCenter.focus.reviewApprovals.badge.replace("{count}", pending);
       expect(screen.getByText(badge)).toBeVisible();
       expect(screen.getByRole("heading", {

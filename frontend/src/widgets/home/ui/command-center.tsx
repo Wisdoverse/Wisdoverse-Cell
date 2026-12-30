@@ -31,8 +31,7 @@ import { Skeleton } from "@/shared/ui/skeleton";
 import { cn } from "@/lib/utils";
 import {
   formatHomeApprovalCount,
-  HOME_PENDING_APPROVALS_KEY,
-  listHomePendingApprovals,
+  useHomePendingApprovals,
   selectHomeOperatorFocus,
   summarizeHomeCommandCenter,
   type HomeOperatorFocus,
@@ -316,7 +315,7 @@ function CommandCenterData() {
   const tc = useTranslations("common");
   const locale = useLocale();
   const agentsQuery = useControlPlaneAgents({ limit: 500 });
-  const approvalsQuery = useSWR(HOME_PENDING_APPROVALS_KEY, listHomePendingApprovals);
+  const approvalsQuery = useHomePendingApprovals();
   const runsQuery = useSWR(["home-control-plane-runs", 200], () =>
     listControlPlaneRuns({ limit: 200 }),
   );
@@ -340,7 +339,7 @@ function CommandCenterData() {
   const runs = runsQuery.data?.runs;
   const workItems = workItemsQuery.data?.work_items;
 
-  if (!agents || !approvalPage || !runs || !workItems) {
+  if (!agents || !approvalPage?.approvals || !runs || !workItems) {
     return (
       <div role="status" className="space-y-5">
         <span className="sr-only">{tc("loading")}</span>

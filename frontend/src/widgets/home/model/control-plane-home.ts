@@ -1,3 +1,5 @@
+import useSWR from "swr";
+
 import type {
   AgentStatus,
   AgentRuntimeStatus,
@@ -65,16 +67,16 @@ export interface HomeOperatorFocus {
   tone: "rose" | "amber" | "sky" | "emerald" | "slate";
 }
 
-export const HOME_PENDING_APPROVALS_KEY = ["home-control-plane-approvals", "pending"] as const;
-
-export function listHomePendingApprovals() {
-  return listControlPlaneApprovals({ status: "pending", limit: HOME_APPROVAL_PAGE_LIMIT });
+export function useHomePendingApprovals() {
+  return useSWR(["home-control-plane-approvals", "pending"], () =>
+    listControlPlaneApprovals({ status: "pending", limit: HOME_APPROVAL_PAGE_LIMIT }),
+  );
 }
 
 export function formatHomeApprovalCount(count: number, page: ControlPlaneApprovalListResponse) {
   const cursor = page.next_cursor;
   if (typeof cursor === "string" && cursor.trim()) return `${count}+`;
-  if (cursor === undefined && page.approvals.length >= HOME_APPROVAL_PAGE_LIMIT) return `≥${count}`;
+  if (cursor !== null && page.approvals.length >= HOME_APPROVAL_PAGE_LIMIT) return `≥${count}`;
   return count;
 }
 
