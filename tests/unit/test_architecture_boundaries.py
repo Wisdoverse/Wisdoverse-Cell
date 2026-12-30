@@ -3041,9 +3041,7 @@ def test_dev_agent_workflow_execution_delegates_to_application_use_case() -> Non
     assert "def _workflow_execution_use_case" in application_source
     assert "def _workflow_execution_use_case" not in service_source
     for function_name in (
-        "_process_single_task",
-        "_plan_and_execute",
-        "_request_workflow_approval",
+        "plan_and_execute_existing_task",
         "_execute_workflow",
     ):
         function_source = _function_source(service_source, function_name)

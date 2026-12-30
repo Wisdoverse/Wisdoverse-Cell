@@ -42,6 +42,10 @@ Cross-link to the company-wide vocabulary:
 - Task lifecycle transitions must go through `TaskStatus` constants and `can_transition()` from `core/domain/lifecycle/task_lifecycle.py`.
 - `DevDeliveryWorkflowPolicy` owns decisions that are meaningful to the domain: CRITICAL tasks are rejected from automatic delivery, HIGH tasks wait for HITL workflow approval, capacity limits queue work, and QA failures get one retry.
 
+For new PJM tasks, the event handler calls `DevApplicationFacade.process_single_task`.
+The scheduler calls `DevAgent.plan_and_execute_existing_task` for stored tasks.
+Both paths use `DevWorkflowExecutionUseCase` to plan work and request approval.
+
 ## Context-Map Relationships
 
 Per [`module-boundaries.md`](../../docs/architecture/module-boundaries.md) §2.4:

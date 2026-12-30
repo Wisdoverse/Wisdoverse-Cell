@@ -195,12 +195,12 @@ async def test_plan_and_execute_injects_project_id_before_submit():
         "wisdoverse-cell",
         create=True,
     ):
-        await agent._plan_and_execute(
-            sanitized,
-            task_record,
-            repo,
-            log_repo,
-            RiskLevel.MEDIUM,
+        await agent.plan_and_execute_existing_task(
+            sanitized=sanitized,
+            task_record=task_record,
+            repo=repo,
+            log_repo=log_repo,
+            risk=RiskLevel.MEDIUM,
         )
 
     submitted_plan = agent._execute_workflow.await_args.args[0]
@@ -247,12 +247,12 @@ async def test_high_risk_plan_records_control_plane_approval_id():
     )
     agent._approval_gate.enforced = False
 
-    await agent._plan_and_execute(
-        sanitized,
-        task_record,
-        repo,
-        log_repo,
-        RiskLevel.HIGH,
+    await agent.plan_and_execute_existing_task(
+        sanitized=sanitized,
+        task_record=task_record,
+        repo=repo,
+        log_repo=log_repo,
+        risk=RiskLevel.HIGH,
     )
 
     stored_workflow = log_repo.create_log.await_args.kwargs["workflow_json"]
