@@ -115,7 +115,7 @@ let pending: ControlPlaneApproval[];
 
 function renderInbox(locale = "en", catalog = messages) {
   return render(
-    <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0, focusThrottleInterval: 0 }}>
+    <SWRConfig value={{ provider: () => new Map(), focusThrottleInterval: 0 }}>
       <NextIntlClientProvider locale={locale} messages={catalog} timeZone="UTC">
         <ApprovalsPageWidget />
       </NextIntlClientProvider>
@@ -246,6 +246,24 @@ describe("ApprovalsPageWidget", () => {
     expect(approvalQueries()).toEqual([newestQuery, olderQuery, olderQuery]);
     fireEvent.click(screen.getByRole("button", { name: "Latest requests" }));
     expect(await screen.findByText(scheduledApproval.approval_id)).toBeVisible();
+  });
+
+  it("hides stale requests until the latest page loads again", async () => {
+    mockOlderPage(() => Response.json({ approvals: [], next_cursor: null }));
+    renderInbox();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Older requests" }));
+    expect(await screen.findByText("No matching approvals on this page")).toBeVisible();
+
+    const refreshed = Promise.withResolvers<Response>();
+    fetchMock.mockReturnValueOnce(refreshed.promise);
+    fireEvent.click(screen.getByRole("button", { name: "Latest requests" }));
+    expect(screen.queryByText(scheduledApproval.approval_id)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Older requests" })).not.toBeInTheDocument();
+    await act(async () => refreshed.resolve(Response.json({ approvals: [], next_cursor: null })));
+    expect(await screen.findByText(messages.approvals.noApprovals)).toBeVisible();
+    const newest = { status: "pending", limit: "200" };
+    expect(approvalQueries()).toEqual([newest, { ...newest, cursor: olderCursor }, newest]);
   });
 
   it("offers a return to the latest requests after an older page fails", async () => {
