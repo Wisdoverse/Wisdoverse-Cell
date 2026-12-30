@@ -347,7 +347,9 @@ The dialog discards unsaved edits if the company, work item, status or either ow
 
 ## Reviewing manual wakeups
 
-Open **Approvals** for a manual wakeup. Workflow Desk also shows pending reviews for the selected work item.
+Open **Approvals** to review a manual wakeup sent with an `Idempotency-Key` header.
+The **Wake** button omits this header. Only keyed requests have this review summary.
+Workflow Desk also shows pending reviews for the selected work item.
 Check the company, executor, adapter, cost ceiling and expiry against the original request.
 Compare the goal and both owners when the request includes those links.
 The summary omits the input and request key. Check the original input before you approve.
