@@ -309,6 +309,11 @@ This check also applies when the caller selects a different executor.
 An owner conflict leaves the approval unused and creates no lease, reservation or run.
 The [PostgreSQL cases](../../tests/control_plane/test_execution_governance.py) exercise reassignment during both run and retry requests.
 
+The service rejects a new decision on completed, failed or cancelled work.
+For otherwise valid evidence, `POST /work-items/{work_item_id}/accept` returns HTTP 409 with `work_item_closed`.
+Evidence from a failed run on failed work still returns HTTP 400 with `acceptance_successful_evidence_required`.
+An exact replay rechecks the evidence and returns the original receipt without another audit entry.
+
 Send `expected_acceptance_id` to `POST /work-items/{work_item_id}/close` to bind the request to a specific acceptance.
 Use the `acceptance.acceptance_id` returned by the successful review.
 The value must contain 1 to 48 characters without whitespace.

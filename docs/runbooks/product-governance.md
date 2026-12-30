@@ -766,6 +766,11 @@ For open work, record a rejection with a reason before arranging a new attempt.
 Completed work stays closed. A repeated completion check still rejects the empty result.
 Preserve the previous run and review history.
 
+If someone closes work as failed or cancelled, you can still inspect the report.
+The workbench hides review, completion and blocking controls.
+For failed work, use **Retry failed run** when available and follow the approval prompts.
+Review the new output after the retry succeeds.
+
 The workbench remembers the acceptance ID returned by your review.
 If another review replaces it, check the evidence again before accepting.
 After a reload, compare the displayed acceptance and artifact IDs with the review record.
@@ -841,6 +846,11 @@ Repeat the original command without a review reason to check a recorded run.
 | `awaiting_explicit_review` | Evidence is available. The work has no recorded acceptance. | Review the report before supplying a reason. |
 | `awaiting_closure` | The service recorded acceptance. Closure remains pending. | Check the acceptance ID. Repeat the reviewed command to close the work. |
 | `completed` | The service confirms the same acceptance and completed work. | Keep the checkpoint for later checks. |
+
+The CLI checks the work item again after verifying the output and charge.
+It stops if the work item has failed or someone cancelled it.
+An earlier checkpoint can still describe a pending review or closure.
+Check the current work item before acting on that checkpoint.
 
 If a review exists without a matching run, the CLI refuses to start a replacement.
 This safeguard covers both acceptance and rejection.
