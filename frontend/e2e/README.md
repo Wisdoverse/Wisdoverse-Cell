@@ -81,6 +81,48 @@ Use a production build of the console.
 Run this benchmark separately from the other browser checks.
 The cases create work, resolve approvals and spend synthetic budget.
 
+### Run and verify a local batch
+
+Use a POSIX host, a clean checkout with the [development dependencies](../../docs/overview/onboarding.md) and a disposable PostgreSQL database.
+Set `TEST_DATABASE_URL` to its `postgresql+asyncpg://` URL.
+Use a database role that can create and drop schemas.
+Run these commands from the repository root.
+
+```bash
+(
+  set -e
+  cd frontend
+  npm ci
+  npx playwright install chromium
+  npm run build
+  cp -R .next/static .next/standalone/.next/
+  cp -R public .next/standalone/
+  cd ..
+  python -m scripts.measure_operator_mix --size tiny --smoke
+  python -m scripts.measure_operator_mix --size wide --smoke
+)
+```
+
+The [runner](../../scripts/measure_operator_mix.py) starts the API and the standalone console on loopback.
+It uses synthetic credentials, a temporary admin store and a fresh schema per batch.
+The tiny list starts with one goal and no work.
+The wide list adds 99 active goals and 100 queued items before the first case.
+The browser checks both visible lists before each wide case.
+
+Omit `--smoke` for six measured rounds.
+The runner emits JSON lines only after the browser passes, the database checks succeed and the fixture drops its schema.
+It counts executor launches and starts, then checks each acceptance and refusal in a fresh session.
+It checks all rounds, including warmup.
+If cleanup fails or the host stops, discard the disposable database before the next batch.
+Keep Python assertions enabled.
+Use the same build and runner for every batch of one revision.
+
+### Run the browser check against a prepared fixture
+
+Start both services separately for this command.
+This path checks browser responses only.
+For a prepared wide fixture, add `REAL_OPERATOR_MIX_WIDE=1`.
+
 ```bash
 REAL_OPERATOR_MIX_E2E=1 \
 PLAYWRIGHT_BASE_URL=http://localhost:3200 \
