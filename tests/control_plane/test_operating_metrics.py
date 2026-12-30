@@ -1225,19 +1225,20 @@ async def test_cost_reconciliation_preserves_coverage_and_company_scope(
     )
     await cost_session.flush()
     charges = (
-        ("run-reported-higher", 2),
-        ("run-usage-higher", 2),
-        ("run-usage-higher", 4),
-        ("run-zero-metered", 0),
-        (None, 8),
-        ("run-foreign", 16),
+        ("run-reported-higher", 2, "unknown"),
+        ("run-usage-higher", 2, 1),
+        ("run-usage-higher", 4, True),
+        ("run-zero-metered", 0, "true"),
+        (None, 8, None),
+        ("run-foreign", 16, False),
     )
     cost_session.add_all(
         BudgetUsageTable(
             usage_id=f"usage-{index}", company_id=COMPANY, budget_id="budget-a",
             cost_usd=amount, model="m", run_id=run_id, created_at=now,
+            metadata_json={"charged_ceiling": flag},
         )
-        for index, (run_id, amount) in enumerate(charges)
+        for index, (run_id, amount, flag) in enumerate(charges)
     )
     await cost_session.flush()
 
@@ -1250,6 +1251,8 @@ async def test_cost_reconciliation_preserves_coverage_and_company_scope(
     assert costs["failed_run_reported_cost_usd"] == 8
     assert costs["failed_run_budget_charges_usd"] == 2
     assert costs["budget_usage_run_coverage"] == 3
+    assert costs["charged_ceiling_charge_count"] == 1
+    assert costs["charged_ceiling_usd_total"] == 4
     assert costs["run_cost_coverage"] == 2
     assert costs["unmetered_run_count"] == 1
     assert costs["budget_usage_run_coverage"] + costs["unmetered_run_count"] <= metrics["runs"]["total"]
@@ -1267,7 +1270,7 @@ async def test_cost_reconciliation_preserves_coverage_and_company_scope(
     ) == {
         "run_count": 4,
         "cost_usd": 14,
-        "estimated_run_count": 0,
+        "estimated_run_count": 1,
         "unmetered_run_count": 1,
     }
 
@@ -1309,7 +1312,7 @@ async def test_work_item_cost_summary_attributes_charges_and_estimates(
 
     failed = _run(COMPANY, "run-failed", now, cost=1, status="failed", work_item_id=work_id)
     retry = _run(COMPANY, "run-retry", now + timedelta(hours=1), cost=3, work_item_id=work_id)
-    retry.metadata_json = {"cost_is_estimate": False}
+    retry.metadata_json = {"cost_is_estimate": "true"}
     no_budget = _run(COMPANY, "run-no-budget", now, cost=8, work_item_id=work_id)
     no_budget.metadata_json = {"cost_is_estimate": True}
     both_sources = _run(COMPANY, "run-both-sources", now, cost=2, work_item_id=work_id)
