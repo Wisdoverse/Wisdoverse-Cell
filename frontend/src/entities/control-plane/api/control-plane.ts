@@ -1,3 +1,5 @@
+import { z } from "zod";
+
 import { apiClient } from "@/lib/api/client";
 
 import type {
@@ -436,11 +438,23 @@ export function getControlPlaneTimeline(filters: {
 
 export const WORK_ACTIVITY_LIMIT = 100;
 
+const activityRunCount = z.number().int().nonnegative();
+const workActivityCost = z.object({
+  run_count: activityRunCount,
+  cost_usd: z.number().nonnegative(),
+  estimated_run_count: activityRunCount,
+  unmetered_run_count: activityRunCount,
+}).refine(({ run_count, cost_usd, estimated_run_count, unmetered_run_count }) =>
+  estimated_run_count <= run_count &&
+  unmetered_run_count <= run_count &&
+  (cost_usd === 0 || unmetered_run_count < run_count),
+);
+
 export async function getControlPlaneWorkItemActivity(
   workItemId: string,
   companyId: string,
 ): Promise<ControlPlaneWorkItemActivityResponse> {
-  const result = await apiClient.get<ControlPlaneWorkItemActivityResponse>(
+  const result = await apiClient.get<Omit<ControlPlaneWorkItemActivityResponse, "cost_summary"> & { cost_summary?: unknown }>(
     `/control-plane/work-items/${encodeURIComponent(workItemId)}/activity`,
     { company_id: companyId, limit: WORK_ACTIVITY_LIMIT },
   );
@@ -455,5 +469,7 @@ export async function getControlPlaneWorkItemActivity(
   ) {
     throw new Error("Work activity response does not match the requested work item");
   }
-  return result;
+  const { cost_summary, ...activity } = result;
+  const cost = workActivityCost.safeParse(cost_summary);
+  return cost.success ? { ...activity, cost_summary: cost.data } : activity;
 }

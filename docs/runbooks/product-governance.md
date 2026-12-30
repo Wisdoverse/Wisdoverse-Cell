@@ -280,6 +280,13 @@ The tab reads up to 100 entries across attempts. It also works before the first 
 The view shows runs, approvals, decisions, artifacts and selected audit events.
 It omits raw inputs, outputs, review reasons and unrelated audit details.
 
+**Recorded cost across attempts** covers every linked run for the selected work item, including failures and retries outside the visible page.
+Selecting another run only changes the separate run summary.
+Check the counts for estimates and missing cost evidence. A run can appear in both counts.
+Some charges carry no estimate flag. A zero estimate count cannot confirm provider billing.
+A zero recorded total with missing cost evidence appears as **Unknown**.
+When the server omits the [cost summary](../guides/api-reference.md#read-costs-across-attempts) or returns invalid numbers, you can still inspect the activity entries.
+
 1. Match the approval ID to its recorded decision.
 2. Match the run ID on the approval to the execution.
 3. Check owner changes against the recorded reassignment events.

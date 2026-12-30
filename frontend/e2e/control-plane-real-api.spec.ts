@@ -480,6 +480,15 @@ test("recovers a failed run and closes work only after a persisted artifact acce
       has: page.getByRole("heading", { name: title, exact: true }),
     });
     const expectBothRuns = async () => {
+      for (const [label, value] of [
+        ["Recorded cost across attempts", "$0.12"],
+        ["Runs", "2"],
+        ["Runs with estimates", "1"],
+        ["Runs without cost evidence", "0"],
+      ]) {
+        const field = panel.getByText(label, { exact: true }).locator("..");
+        await expect(field.getByText(value, { exact: true })).toBeVisible();
+      }
       for (const [id, status] of [[failedRun.run_id, "Failed"], [runId, "Succeeded"]]) {
         const row = entry("Agent run").filter({ has: page.getByText(id, { exact: true }) });
         await expect(row.getByText(status, { exact: true })).toBeVisible();

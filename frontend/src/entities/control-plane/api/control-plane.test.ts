@@ -8,6 +8,7 @@ import {
   getControlPlaneOperatingMetrics,
   getControlPlaneEvolutionProposal,
   getControlPlaneTimeline,
+  getControlPlaneWorkItemActivity,
   listControlPlaneArtifacts,
   listControlPlaneApprovals,
   listControlPlaneBudgetPolicies,
@@ -31,6 +32,17 @@ vi.mock("@/lib/api/client", () => ({
 const getMock = vi.mocked(apiClient.get);
 const patchMock = vi.mocked(apiClient.patch);
 const postMock = vi.mocked(apiClient.post);
+
+const workItemActivity = {
+  work_item: { company_id: "company_1", work_item_id: "work_1" },
+  activity: [{
+    type: "agent_run",
+    at: "2026-05-01T10:12:00Z",
+    data: { company_id: "company_1", work_item_id: "work_1", run_id: "run_1" },
+  }],
+  total: 1,
+};
+const costSummary = { run_count: 3, cost_usd: 0.12, estimated_run_count: 2, unmetered_run_count: 2 };
 
 describe("control-plane API client", () => {
   beforeEach(() => {
@@ -119,6 +131,66 @@ describe("control-plane API client", () => {
       run_id: "run_1",
       limit: 50,
     });
+  });
+
+  it("keeps independent run totals and overlapping cost counts from the activity request", async () => {
+    getMock.mockResolvedValue({ ...workItemActivity, cost_summary: costSummary });
+
+    const result = await getControlPlaneWorkItemActivity("work_1", "company_1");
+
+    expect(result.cost_summary).toEqual(costSummary);
+    expect(result.activity).toEqual(workItemActivity.activity);
+    expect(getMock).toHaveBeenCalledExactlyOnceWith("/control-plane/work-items/work_1/activity", {
+      company_id: "company_1",
+      limit: 100,
+    });
+  });
+
+  it.each([
+    { run_count: 0, cost_usd: 0, estimated_run_count: 0, unmetered_run_count: 0 },
+    { run_count: 1, cost_usd: 0, estimated_run_count: 0, unmetered_run_count: 1 },
+  ])("retains zero recorded cost with $run_count linked runs", async (summary) => {
+    getMock.mockResolvedValue({ ...workItemActivity, activity: [], total: 0, cost_summary: summary });
+
+    expect((await getControlPlaneWorkItemActivity("work_1", "company_1")).cost_summary).toEqual(summary);
+  });
+
+  it("preserves activity when an older server omits the cost summary", async () => {
+    getMock.mockResolvedValue(workItemActivity);
+
+    const result = await getControlPlaneWorkItemActivity("work_1", "company_1");
+
+    expect(result.cost_summary).toBeUndefined();
+    expect(result.activity).toEqual(workItemActivity.activity);
+  });
+
+  it.each([
+    ["null", null],
+    ["an array", []],
+    ["a field missing", { run_count: 3, cost_usd: 0.12, estimated_run_count: 2 }],
+    ["a null cost", { ...costSummary, cost_usd: null }],
+    ["a negative cost", { ...costSummary, cost_usd: -0.01 }],
+    ["an infinite cost", { ...costSummary, cost_usd: Infinity }],
+    ["a cost of NaN", { ...costSummary, cost_usd: NaN }],
+    ["a cost string", { ...costSummary, cost_usd: "0.12" }],
+    ["positive cost without runs", { run_count: 0, cost_usd: 0.12, estimated_run_count: 0, unmetered_run_count: 0 }],
+    ["a negative run count", { ...costSummary, run_count: -1, estimated_run_count: 0, unmetered_run_count: 0 }],
+    ["an unsafe run count", { ...costSummary, run_count: Number.MAX_SAFE_INTEGER + 1 }],
+    ["a fractional run count", { ...costSummary, run_count: 3.5 }],
+    ["an infinite run count", { ...costSummary, run_count: Infinity }],
+    ["a run count string", { ...costSummary, run_count: "3" }],
+    ["more estimated runs than runs", { ...costSummary, estimated_run_count: 4 }],
+    ["a fractional estimate count", { ...costSummary, estimated_run_count: 1.5 }],
+    ["positive cost with every run unmetered", { ...costSummary, unmetered_run_count: 3 }],
+    ["more unmetered runs than runs", { ...costSummary, unmetered_run_count: 4 }],
+    ["a negative unmetered count", { ...costSummary, unmetered_run_count: -1 }],
+  ])("preserves activity when the cost summary has %s", async (_, summary) => {
+    getMock.mockResolvedValue({ ...workItemActivity, cost_summary: summary });
+
+    const result = await getControlPlaneWorkItemActivity("work_1", "company_1");
+
+    expect(result.cost_summary).toBeUndefined();
+    expect(result.activity).toEqual(workItemActivity.activity);
   });
 
   it("uses the control-plane evolution proposal list path", async () => {

@@ -204,6 +204,7 @@ function buildWorkbenchState(): ControlPlaneWorkbenchState {
       },
     ],
     workActivity: [],
+    workActivityCost: undefined,
     workActivityError: false,
     isWorkActivityLoading: false,
     timeline: [
@@ -434,6 +435,9 @@ describe("ControlPlaneWorkbenchPage", () => {
       at: "2026-05-01T10:12:00Z",
       data: { run_id: `run_history_${index}`, status: "failed", error: "private runtime detail" },
     }));
+    if (count === 100) {
+      state.workActivityCost = { run_count: 102, cost_usd: 0.37, estimated_run_count: 3, unmetered_run_count: 2 };
+    }
     useControlPlaneWorkbenchMock.mockReturnValue(state);
     render(<ControlPlaneWorkbenchPage />, englishMessages);
     await user.click(screen.getByRole("tab", { name: "Work activity" }));
@@ -441,6 +445,38 @@ describe("ControlPlaneWorkbenchPage", () => {
     expect(panel).toHaveTextContent(englishMessages.controlPlane[message].replace("{limit}", "100"));
     expect(panel).not.toHaveTextContent("private runtime detail");
     if (error) expect(panel).not.toHaveTextContent("run_history_0");
+    if (count === 100) {
+      expect(panel).toHaveTextContent("run_history_99");
+      expect(panel).toHaveTextContent("Recorded cost across attempts");
+      expect(panel).toHaveTextContent("$0.37");
+      expect(panel).toHaveTextContent(/Runs\s*102/);
+      expect(panel).toHaveTextContent(/Runs with estimates\s*3/);
+      expect(panel).toHaveTextContent(/Runs without cost evidence\s*2/);
+    }
+  });
+
+  it.each([
+    [0, 0, "$0.00"],
+    [0, 2, "Unknown"],
+    [0.0000001, 1, "<$0.000001"],
+  ] as const)("shows %s recorded cost with %s unmetered runs", async (amount, unmeteredRunCount, display) => {
+    const user = userEvent.setup();
+    const state = buildWorkbenchState();
+    state.workActivityCost = {
+      run_count: 2,
+      cost_usd: amount,
+      estimated_run_count: 0,
+      unmetered_run_count: unmeteredRunCount,
+    };
+    useControlPlaneWorkbenchMock.mockReturnValue(state);
+    render(<ControlPlaneWorkbenchPage />, englishMessages);
+
+    await user.click(screen.getByRole("tab", { name: "Work activity" }));
+
+    const panel = screen.getByRole("tabpanel", { name: "Work activity" });
+    expect(panel).toHaveTextContent(display);
+    expect(panel).toHaveTextContent(new RegExp(`Runs without cost evidence\\s*${unmeteredRunCount}`));
+    if (amount === 0 && unmeteredRunCount > 0) expect(panel).not.toHaveTextContent("$0.00");
   });
 
   it("shows a newly created work item before the first run without displaying private audit fields", async () => {
@@ -463,6 +499,7 @@ describe("ControlPlaneWorkbenchPage", () => {
     expect(panel).toHaveTextContent("Work created");
     expect(panel).toHaveTextContent("qa-owner");
     expect(panel).not.toHaveTextContent("private handoff");
+    expect(panel).not.toHaveTextContent("Recorded cost across attempts");
   });
 
   it("exposes durable approval actions from the evidence panel", async () => {
