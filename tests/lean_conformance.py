@@ -209,10 +209,12 @@ def outcome_cases():
         ({"response": {"count": 0}}, ".absent, .object true, .absent"),
         ({"artifact_references": [0, "a"]}, ".absent, .absent, .array [.other, .text true]"),
     ]
-    for adapter, verdict, closed, replay, (fields, model) in product(
-        ("http", "process"), ("accepted", "rejected"), (True, False), (True, False), evidence
+    closed_statuses = {WorkItemStatus.COMPLETED, WorkItemStatus.FAILED, WorkItemStatus.CANCELLED}
+    for adapter, verdict, status, replay, (fields, model) in product(
+        ("http", "process"), ("accepted", "rejected"), WorkItemStatus, (True, False), evidence
     ):
-        work.status = WorkItemStatus.COMPLETED if closed else WorkItemStatus.BLOCKED
+        work.status = status
+        closed = status in closed_statuses
         output = {"status": "ok", "adapter": adapter, "cost_is_estimate": False, **fields}
         run.output_events = [{"payload": {"output": output}}]
         try:
