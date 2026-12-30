@@ -629,6 +629,9 @@ If the release reply is uncertain, the panel keeps the submitted report and six 
 The panel blocks new release requests while the result is unknown.
 After reconciliation or recovery, the panel checks the saved proposal against the receipt and the known inputs.
 The [panel tests](../../frontend/src/features/evolution-operations/ui/evolution-evaluation-release-panel.test.tsx) cover conflicting receipts and unavailable configuration.
+They also start a shadow release with the second of two reports that share versions and sample counts.
+After a lost canary reply, only the original deployment and report allow the operator to request rollback.
+The panel blocks release actions if either identifier changes.
 
 Local Chromium checks exercised lost shadow and canary replies against PostgreSQL and a signed HTTP receiver.
 An undelivered shadow command required a confirmed miss and simulated expiry before replacement.
