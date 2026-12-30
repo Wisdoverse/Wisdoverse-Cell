@@ -28,6 +28,7 @@ import {
   ExecutorEvidenceCard,
   inspectArtifactOutcome,
   isPendingWorkItemApproval,
+  isWorkItemClosedForOutcome,
   NativeWbsReviewCard,
   readNativeWbsReview,
   readScheduledWakeupReview,
@@ -1243,6 +1244,7 @@ function WorkItemActions({ workbench, openDeliveryEvidence }: { workbench: Workb
   const approvalPending = item.status === "awaiting_approval";
   const canRun = item.status === "ready" || item.status === "queued" || (approvalPending && Boolean(approvedExecutionKey));
   const canRetry = item.status === "failed";
+  const canBlock = item.status === "queued" || item.status === "ready" || item.status === "running" || approvalPending;
   const actionError = approvalPending && workbench.workItemError === "execution_approval_required"
     ? undefined
     : workbench.workItemError;
@@ -1293,8 +1295,8 @@ function WorkItemActions({ workbench, openDeliveryEvidence }: { workbench: Workb
             {t(recoveryAction ? "recoverWorkRequest" : isRetry ? "retryWork" : "runWork")}
           </Button>
         )}
-        {item.status !== "blocked" && item.status !== "completed" && <Button variant="outline" size="sm" disabled={busy || !reason.trim()} onClick={() => void workbench.blockWorkItem(item.work_item_id, { company_id: item.company_id, reason: reason.trim(), actor_id: "human:operator" }).then(() => setReason("")).catch(() => undefined)}>{t("blockWork")}</Button>}
-        {item.status !== "completed" && (
+        {canBlock && <Button variant="outline" size="sm" disabled={busy || !reason.trim()} onClick={() => void workbench.blockWorkItem(item.work_item_id, { company_id: item.company_id, reason: reason.trim(), actor_id: "human:operator" }).then(() => setReason("")).catch(() => undefined)}>{t("blockWork")}</Button>}
+        {!isWorkItemClosedForOutcome(item.status) && (
           <CloseWorkItem
             key={JSON.stringify([item.metadata.acceptance_id, item.metadata.accepted_artifact_id])}
             item={item}
@@ -1305,7 +1307,7 @@ function WorkItemActions({ workbench, openDeliveryEvidence }: { workbench: Workb
       {showWorkAction && recoveryAction && (
         <p id={recoveryNoticeId} role="status" className="text-sm text-muted-foreground">{t("recoverWorkRequestNotice")}</p>
       )}
-      {item.status !== "blocked" && item.status !== "completed" && <Input aria-label={t("actionReason")} value={reason} onChange={(event) => setReason(event.target.value)} placeholder={t("blockReasonPlaceholder")} />}
+      {canBlock && <Input aria-label={t("actionReason")} value={reason} onChange={(event) => setReason(event.target.value)} placeholder={t("blockReasonPlaceholder")} />}
       {approvalPending && <p role="status" className="text-sm text-amber-700">{approvedExecutionKey ? t("approvedExecutionBound") : approvedWithoutKey ? t("approvedExecutionKeyMissing") : t("approvalRequiredState")}</p>}
       {parentScope && <ParentDeliveryReview key={[parentScope.work_item_id, parentScope.intake_run_id, parentScope.parent_wp_id].join(":")}
         scope={parentScope} onSelectEvidence={openDeliveryEvidence} />}

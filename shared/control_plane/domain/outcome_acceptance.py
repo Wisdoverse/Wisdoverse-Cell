@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..models import ArtifactType
+from ..models import ArtifactType, WorkItemStatus
 from .execution_policy import ExecutionDenied
 from .parent_delivery import DELIVERY_AGENT, DELIVERY_TRIGGER
+from .work_item import is_work_item_close_status
 
 
 def _has_executor_evidence(output: dict[str, Any]) -> bool:
@@ -28,7 +29,8 @@ def validate_outcome(
 ) -> None:
     if verdict not in {"accepted", "rejected"} or not reason.strip():
         raise ExecutionDenied("acceptance_reason_and_verdict_required", 400)
-    if work.status in {"completed", "cancelled"} and not replay:
+    closed = not replay and is_work_item_close_status(work.status)
+    if closed and work.status != WorkItemStatus.FAILED:
         raise ExecutionDenied("work_item_closed")
     if (
         artifact.company_id != work.company_id
@@ -72,3 +74,6 @@ def validate_outcome(
             or not evidence.get("output_payload_hash")
         ):
             raise ExecutionDenied("native_delivery_artifact_required", 409)
+
+    if closed:
+        raise ExecutionDenied("work_item_closed")

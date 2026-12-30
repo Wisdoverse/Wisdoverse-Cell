@@ -1,4 +1,4 @@
-import type { ControlPlaneAgentRun, ControlPlaneArtifact, ControlPlaneWorkItem } from "./types";
+import type { ControlPlaneAgentRun, ControlPlaneArtifact, ControlPlaneWorkItem, WorkItemStatus } from "./types";
 
 function readRecord(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -94,6 +94,10 @@ function readExecutorEvidence(
 
 export type ExecutorEvidence = NonNullable<ReturnType<typeof readExecutorEvidence>>;
 
+export function isWorkItemClosedForOutcome(status: WorkItemStatus): boolean {
+  return status === "completed" || status === "failed" || status === "cancelled";
+}
+
 export function inspectArtifactOutcome(
   artifact: ControlPlaneArtifact,
   work: ControlPlaneWorkItem | undefined,
@@ -143,7 +147,7 @@ export function inspectArtifactOutcome(
   const report = canPreview ? readSyntheticOperatingReport(response) : undefined;
   const executorEvidence = canPreview && normalized ? readExecutorEvidence(output, response, report !== undefined) : undefined;
   const preview = { report, executorEvidence };
-  if (run.run_id !== latestRunId || work.status === "completed" || work.status === "cancelled") return preview;
+  if (run.run_id !== latestRunId || isWorkItemClosedForOutcome(work.status)) return preview;
 
   const hasExecutorEvidence = hasText(output.summary) || (response && Object.keys(response).length > 0) ||
     (Array.isArray(output.artifact_references) && output.artifact_references.some(hasText));

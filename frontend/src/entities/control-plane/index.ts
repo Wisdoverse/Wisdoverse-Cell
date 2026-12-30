@@ -9,6 +9,6 @@ export { readNativeWbsReview, type NativeWbsReview } from "./model/native-wbs-re
 export { isPendingWorkItemApproval, selectWorkItemExecutionReview } from "./model/work-item-execution-review";
 export { WorkItemApprovalDetails } from "./ui/work-item-approval-details";
 export { NativeWbsReviewCard } from "./ui/native-wbs-review-card";
-export { inspectArtifactOutcome } from "./model/artifact-outcome";
+export { inspectArtifactOutcome, isWorkItemClosedForOutcome } from "./model/artifact-outcome";
 export { ExecutorEvidenceCard } from "./ui/executor-evidence";
 export { SyntheticOperatingReportCard } from "./ui/synthetic-operating-report-card";
