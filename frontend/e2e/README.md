@@ -83,7 +83,7 @@ The cases create work, resolve approvals and spend synthetic budget.
 
 ### Run and verify a local batch
 
-Use a clean checkout with the [development dependencies](../../docs/overview/onboarding.md) and a disposable PostgreSQL database.
+Use a POSIX host, a clean checkout with the [development dependencies](../../docs/overview/onboarding.md) and a disposable PostgreSQL database.
 Set `TEST_DATABASE_URL` to its `postgresql+asyncpg://` URL.
 Use a database role that can create and drop schemas.
 Run these commands from the repository root.
@@ -109,9 +109,10 @@ The wide list adds 99 active goals and 100 queued items before the first case.
 The browser checks both visible lists before each wide case.
 
 Omit `--smoke` for six measured rounds.
-The runner emits JSON lines only after the browser passes and the database checks succeed.
+The runner emits JSON lines only after the browser passes, the database checks succeed and the fixture drops its schema.
 It counts executor launches and starts, then checks each acceptance and refusal in a fresh session.
-It checks all rounds, including warmup, before the fixture drops the schema.
+It checks all rounds, including warmup.
+If cleanup fails or the host stops, discard the disposable database before the next batch.
 Keep Python assertions enabled.
 Use the same build and runner for every batch of one revision.
 

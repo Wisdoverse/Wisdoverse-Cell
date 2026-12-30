@@ -7,9 +7,10 @@ import math
 import os
 import re
 import secrets
+import signal
 from asyncio import create_subprocess_exec
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext, suppress
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -19,6 +20,7 @@ from unittest.mock import patch
 
 import httpx
 import uvicorn
+from fastapi import FastAPI
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -335,17 +337,18 @@ async def _child(
 ) -> AsyncIterator[asyncio.subprocess.Process]:
     child = await create_subprocess_exec(
         *args, cwd=FRONTEND, env=env, stdout=stdout, stderr=asyncio.subprocess.DEVNULL,
+        start_new_session=True,
     )
     try:
         yield child
     finally:
-        if child.returncode is None:
-            child.terminate()
-            try:
-                await asyncio.wait_for(child.wait(), 10)
-            except TimeoutError:
-                child.kill()
-                await child.wait()
+        with suppress(ProcessLookupError):
+            os.killpg(child.pid, signal.SIGTERM)
+        with suppress(TimeoutError):
+            await asyncio.wait_for(child.wait(), 10)
+        with suppress(ProcessLookupError):
+            os.killpg(child.pid, signal.SIGKILL)
+        await child.wait()
 
 
 async def _browser(api_port: int, rounds: int, wide: bool) -> list[dict]:
@@ -390,6 +393,26 @@ async def _browser(api_port: int, rounds: int, wide: bool) -> list[dict]:
                 return _samples(json.load(output), rounds)
 
 
+@asynccontextmanager
+async def _api(app: FastAPI) -> AsyncIterator[int]:
+    api = uvicorn.Server(uvicorn.Config(app, lifespan="off", access_log=False, log_level="error"))
+    # Uvicorn logs shutdown failures. The runner must propagate them before printing samples.
+    async with app.router.lifespan_context(app):
+        with _loopback_listener() as listener, patch.object(api, "capture_signals", nullcontext):
+            task = asyncio.create_task(api.serve(sockets=[listener]))
+            try:
+                async with asyncio.timeout(90):
+                    while not api.started:
+                        if task.done():
+                            await task
+                            raise RuntimeError("The synthetic API did not start")
+                        await asyncio.sleep(0.01)
+                yield listener.getsockname()[1]
+            finally:
+                api.should_exit = True
+                await task
+
+
 async def main(*, wide: bool, smoke: bool) -> None:
     if not __debug__:
         raise RuntimeError("Run with Python assertions enabled")
@@ -397,42 +420,37 @@ async def main(*, wide: bool, smoke: bool) -> None:
         from scripts import roadmap_acceptance_server as fixture
 
     rounds = 2 if smoke else 7
-    with _loopback_listener() as listener:
-        api = uvicorn.Server(uvicorn.Config(fixture.app, access_log=False, log_level="error"))
-        task = asyncio.create_task(api.serve(sockets=[listener]))
-        try:
-            async with asyncio.timeout(90):
-                while not api.started:
-                    if task.done():
-                        await task
-                        raise RuntimeError("The synthetic API did not start")
-                    await asyncio.sleep(0.01)
-            if wide:
-                async with fixture.sessions.begin() as session:
-                    await _seed_lists(session)
-            launches = starts = 0
+    async with _api(fixture.app) as port:
+        if wide:
+            async with fixture.sessions.begin() as session:
+                await _seed_lists(session)
+        launches = starts = 0
 
-            async def launch(*args: Any, **kwargs: Any) -> asyncio.subprocess.Process:
-                nonlocal launches, starts
-                launches += 1
-                child = await create_subprocess_exec(*args, **kwargs)
-                starts += 1
-                return child
+        async def launch(*args: Any, **kwargs: Any) -> asyncio.subprocess.Process:
+            nonlocal launches, starts
+            launches += 1
+            child = await create_subprocess_exec(*args, **kwargs)
+            starts += 1
+            return child
 
-            with patch("asyncio.create_subprocess_exec", launch):
-                rows = await _browser(listener.getsockname()[1], rounds, wide)
-            assert launches == starts == 2 * rounds, "Unexpected executor process count"
-            async with fixture.sessions() as session:
-                await verify(session, rounds=rounds, wide=wide)
-        finally:
-            api.should_exit = True
-            await task
+        with patch("asyncio.create_subprocess_exec", launch):
+            rows = await _browser(port, rounds, wide)
+        assert launches == starts == 2 * rounds, "Unexpected executor process count"
+        async with fixture.sessions() as session:
+            await verify(session, rounds=rounds, wide=wide)
     print("\n".join(json.dumps(row, separators=(",", ":"), allow_nan=False) for row in rows))
 
 
-if __name__ == "__main__":
+async def _cli() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--size", choices=("tiny", "wide"), default="tiny")
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()
-    asyncio.run(main(wide=args.size == "wide", smoke=args.smoke))
+    task = asyncio.current_task()
+    assert task is not None
+    asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, task.cancel)
+    await main(wide=args.size == "wide", smoke=args.smoke)
+
+
+if __name__ == "__main__":
+    asyncio.run(_cli())
