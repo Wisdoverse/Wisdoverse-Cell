@@ -808,7 +808,13 @@ If another review replaces it, check the evidence again before accepting.
 After a reload, compare the displayed acceptance and artifact IDs with the review record.
 Select the confirmation box before choosing **Close accepted work**.
 Changing either ID clears that confirmation.
+
 The first-success CLI sends the ID stored in its checkpoint.
+If the close response is lost, keep the checkpoint and run the CLI again without a review reason.
+It checks the stored report and the saved acceptance ID.
+If the work is `completed` and the evidence matches, the CLI reports completion without another close request.
+If the work still awaits closure, check the acceptance ID before repeating the reviewed command.
+
 If you see `acceptance_changed`, reload the work item.
 Check the latest reviewer, reason and artifact before closing again.
 The same artifact can have a new acceptance ID after another review.

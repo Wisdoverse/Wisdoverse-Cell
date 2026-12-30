@@ -837,8 +837,9 @@ def test_recovery_does_not_invent_workflow_duration(tmp_path: Path, recovery: st
 
 
 @pytest.mark.parametrize("record", ("stored_report", "acceptance_id"))
+@pytest.mark.parametrize("close_persisted", (False, True), ids=("before-persist", "after-persist"))
 def test_interrupted_close_revalidates_report_and_acceptance(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, record: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, record: str, close_persisted: bool
 ) -> None:
     api = FakeControlPlaneApi()
     options = _options(tmp_path, review_reason=REVIEW_REASON)
@@ -846,6 +847,8 @@ def test_interrupted_close_revalidates_report_and_acceptance(
 
     def interrupt_close(path: str, body: dict[str, Any]) -> dict[str, Any]:
         if path == CLOSE_PATH:
+            if close_persisted:
+                post(path, body)
             raise first_success.FirstSuccessError("Close interrupted.")
         return post(path, body)
 
@@ -854,31 +857,49 @@ def test_interrupted_close_revalidates_report_and_acceptance(
         with pytest.raises(first_success.FirstSuccessError, match="Close interrupted"):
             first_success.run_first_success(options, api)
 
-    checkpoint = json.loads(options.checkpoint.read_text(encoding="utf-8"))
+    checkpoint_text = options.checkpoint.read_text(encoding="utf-8")
+    checkpoint = json.loads(checkpoint_text)
+    assert checkpoint["status"] == "awaiting_closure"
+    assert checkpoint["accepted"] is True
+    assert checkpoint["closed"] is False
     assert checkpoint["acceptance_id"] == "acc_1"
+    assert api.work_item["status"] == ("completed" if close_persisted else "blocked")
+    counts = dict(api.post_counts)
+    assert counts[ACCEPT_PATH] == 1
+    assert counts.get(CLOSE_PATH, 0) == int(close_persisted)
     if record == "acceptance_id":
         target, key = api.work_item["metadata"], "acceptance_id"
+        error = "unexpected acceptance_id"
     else:
         target = api.run["output_events"][-1]["payload"]["output"]["response"]
         key = "period"
+        error = "operating report does not match"
     original = target[key]
     target[key] = EVIDENCE_MARKER
-    if record == "acceptance_id":
-        counts = dict(api.post_counts)
-        with pytest.raises(first_success.FirstSuccessError):
-            first_success.run_first_success(_options(tmp_path), api)
+    for retry_options in (_options(tmp_path), options):
+        with pytest.raises(first_success.FirstSuccessError, match=error):
+            first_success.run_first_success(retry_options, api)
         assert api.post_counts == counts
-    with pytest.raises(first_success.FirstSuccessError):
-        first_success.run_first_success(options, api)
+        assert options.checkpoint.read_text(encoding="utf-8") == checkpoint_text
 
-    assert api.post_counts[ACCEPT_PATH] == 1
-    assert not api.post_counts.get(CLOSE_PATH)
     assert stat.S_IMODE(options.checkpoint.stat().st_mode) == 0o600
     target[key] = original
-    result = first_success.run_first_success(options, api)
+    checked = first_success.run_first_success(_options(tmp_path), api)
+    assert checked["status"] == ("completed" if close_persisted else "awaiting_closure")
+    assert checked["acceptance_id"] == checkpoint["acceptance_id"]
+    assert checked["closed"] is close_persisted
+    assert api.post_counts == counts
 
-    assert result["acceptance_id"] == checkpoint["acceptance_id"]
-    assert result["closed"] is True
+    recovered = first_success.run_first_success(options, api)
+    repeated = first_success.run_first_success(_options(tmp_path), api)
+    completed_checkpoint = json.loads(options.checkpoint.read_text(encoding="utf-8"))
+
+    for result in (recovered, repeated, completed_checkpoint):
+        assert result["status"] == "completed"
+        assert result["accepted"] is True
+        assert result["closed"] is True
+        for field in ("company_id", "work_item_id", "run_id", "artifact_id", "acceptance_id"):
+            assert result[field] == checkpoint[field]
     assert [api.post_counts[path] for path in (RUN_PATH, ACCEPT_PATH, CLOSE_PATH)] == [1, 1, 1]
 
 
