@@ -39,6 +39,7 @@ import {
   type ControlPlaneApproval,
   type ControlPlaneArtifact,
   type ControlPlaneBudgetPolicy,
+  type ControlPlaneBudgetPolicyUpdateRequest,
   type ControlPlaneDecision,
   type ControlPlaneEvolutionProposal,
   type ControlPlaneGoal,
@@ -611,6 +612,28 @@ function PolicySelect<T extends string>({
   );
 }
 
+function useBudgetPolicyInput<Value>(
+  current: Value,
+  format: (value: Value) => string,
+  parse: (text: string) => Value,
+  equal: (left: Value, right: Value) => boolean = Object.is,
+) {
+  const [draft, setDraft] = useState<{ text: string; value: Value; changed: boolean }>();
+  const showDraft = draft && (draft.changed || equal(draft.value, current));
+  return {
+    text: showDraft ? draft.text : format(current),
+    value: draft?.changed ? draft.value : current,
+    change: draft?.changed && !equal(draft.value, current) ? draft.value : undefined,
+    setText(text: string) {
+      const value = parse(text);
+      setDraft({ text, value, changed: !equal(value, current) });
+    },
+    reset() {
+      setDraft(undefined);
+    },
+  };
+}
+
 function BudgetPolicyDialog({
   workbench,
   policy,
@@ -626,14 +649,21 @@ function BudgetPolicyDialog({
   const [scope, setScope] = useState<BudgetScope>("agent");
   const [scopeId, setScopeId] = useState("dev-agent");
   const [period, setPeriod] = useState<BudgetPeriod>("daily");
-  const [status, setStatus] = useState<BudgetPolicyStatus>(policy?.status ?? "active");
-  const [limitUsd, setLimitUsd] = useState(policy ? String(policy.limit_usd) : "10");
-  const [warningThreshold, setWarningThreshold] = useState(policy ? String(policy.warning_threshold) : "0.8");
-  const [modelAllowlist, setModelAllowlist] = useState(policy?.model_allowlist.join(", ") ?? "");
+  const [statusDraft, setStatusDraft] = useState<BudgetPolicyStatus>();
+  const status = statusDraft ?? policy?.status ?? "active";
+  const limitUsd = useBudgetPolicyInput(policy?.limit_usd ?? 10, String, Number);
+  const warningThreshold = useBudgetPolicyInput(policy?.warning_threshold ?? 0.8, String, Number);
+  const modelAllowlist = useBudgetPolicyInput(
+    policy?.model_allowlist ?? [],
+    (models) => models.join(", "),
+    parseModelAllowlist,
+    (left, right) =>
+      left.length === right.length && left.every((model, index) => model === right[index]),
+  );
   const isSubmitting = workbench.budgetPolicyActionId === (policy?.budget_id ?? "create");
   const scopeNeedsId = !policy && scope !== "company";
-  const parsedLimit = Number(limitUsd);
-  const parsedThreshold = Number(warningThreshold);
+  const parsedLimit = limitUsd.value;
+  const parsedThreshold = warningThreshold.value;
   const isInvalid =
     !Number.isFinite(parsedLimit) ||
     parsedLimit <= 0 ||
@@ -642,37 +672,49 @@ function BudgetPolicyDialog({
     parsedThreshold > 1 ||
     (scopeNeedsId && !scopeId.trim());
 
-  function resetForm() {
-    setScope("agent");
-    setScopeId("dev-agent");
-    setPeriod("daily");
-    setStatus("active");
-    setLimitUsd("10");
-    setWarningThreshold("0.8");
-    setModelAllowlist("");
+  const update: ControlPlaneBudgetPolicyUpdateRequest = {};
+  if (policy) {
+    if (statusDraft && statusDraft !== policy.status) update.status = statusDraft;
+    if (limitUsd.change !== undefined) update.limit_usd = limitUsd.change;
+    if (warningThreshold.change !== undefined) update.warning_threshold = warningThreshold.change;
+    if (modelAllowlist.change !== undefined) update.model_allowlist = modelAllowlist.change;
+  }
+  const isSubmitDisabled =
+    isSubmitting || isInvalid || (policy !== undefined && Object.keys(update).length === 0);
+
+  function resetBudgetFields() {
+    setStatusDraft(undefined);
+    limitUsd.reset();
+    warningThreshold.reset();
+    modelAllowlist.reset();
+  }
+
+  function changeOpen(nextOpen: boolean) {
+    if (!nextOpen && policy) resetBudgetFields();
+    setOpen(nextOpen);
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (isInvalid) return;
-    const payload = {
-      status,
-      limit_usd: parsedLimit,
-      warning_threshold: parsedThreshold,
-      model_allowlist: parseModelAllowlist(modelAllowlist),
-    };
+    if (isSubmitDisabled) return;
     if (policy) {
-      await workbench.updateBudgetPolicy(policy.budget_id, payload);
+      await workbench.updateBudgetPolicy(policy.budget_id, update);
     } else {
       await workbench.createBudgetPolicy({
         scope,
         scope_id: scopeNeedsId ? scopeId.trim() : undefined,
         period,
-        ...payload,
+        status,
+        limit_usd: parsedLimit,
+        warning_threshold: parsedThreshold,
+        model_allowlist: modelAllowlist.value,
       });
-      resetForm();
+      setScope("agent");
+      setScopeId("dev-agent");
+      setPeriod("daily");
+      resetBudgetFields();
     }
-    setOpen(false);
+    changeOpen(false);
   }
 
   function fieldId(field: string) {
@@ -688,14 +730,14 @@ function BudgetPolicyDialog({
       </Label>
       <Input
         id={fieldId("models")}
-        value={modelAllowlist}
-        onChange={(event) => setModelAllowlist(event.target.value)}
+        value={modelAllowlist.text}
+        onChange={(event) => modelAllowlist.setText(event.target.value)}
       />
     </div>
   );
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={changeOpen}>
       <DialogTrigger asChild>
         <Button variant="outline" size="xs">
           <TriggerIcon className={policy ? "size-3" : "size-3.5"} />
@@ -741,7 +783,7 @@ function BudgetPolicyDialog({
                 id={fieldId("status")}
                 value={status}
                 values={budgetStatuses}
-                onChange={setStatus}
+                onChange={(value) => setStatusDraft(value === policy?.status ? undefined : value)}
                 labelForValue={(value) => t(`statusLabels.${value}`)}
               />
             </div>
@@ -768,8 +810,8 @@ function BudgetPolicyDialog({
                 type="number"
                 min="0.01"
                 step="0.01"
-                value={limitUsd}
-                onChange={(event) => setLimitUsd(event.target.value)}
+                value={limitUsd.text}
+                onChange={(event) => limitUsd.setText(event.target.value)}
                 required
               />
             </div>
@@ -783,8 +825,8 @@ function BudgetPolicyDialog({
                 min="0.01"
                 max="1"
                 step="0.01"
-                value={warningThreshold}
-                onChange={(event) => setWarningThreshold(event.target.value)}
+                value={warningThreshold.text}
+                onChange={(event) => warningThreshold.setText(event.target.value)}
                 required
               />
             </div>
@@ -792,7 +834,7 @@ function BudgetPolicyDialog({
           </div>
           {!policy && modelsField}
           <DialogFooter>
-            <Button type="submit" disabled={isSubmitting || isInvalid}>
+            <Button type="submit" disabled={isSubmitDisabled}>
               {isSubmitting ? (
                 <Loader2 className="size-4 animate-spin" />
               ) : (
