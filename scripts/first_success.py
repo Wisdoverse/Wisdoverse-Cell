@@ -224,22 +224,29 @@ def run_first_success(options: RunOptions, api: JsonApi | None = None) -> dict[s
     if not checkpoint["timings"].get("output_time_seconds"):
         checkpoint["timings"]["output_time_seconds"] = round(time.perf_counter() - run_started, 6)
 
+    work_item = api.get(
+        f"/work-items/{checkpoint['work_item_id']}", params={"company_id": company["company_id"]}
+    )
+    status = work_item.get("status")
+    if status in ("failed", "cancelled"):
+        raise FirstSuccessError(f"The work item closed as {status}.")
+    closed = status == "completed"
     acceptance_id: str | None
-    if options.review_reason:
+    if closed:
+        acceptance_id = _validate_completed_work(work_item, checkpoint, artifact_id)
+    else:
+        acceptance_id = _validate_recorded_acceptance(work_item, checkpoint, artifact_id)
+
+    if options.review_reason and not closed:
         acceptance_id = _review_and_close(
             api,
             checkpoint,
             artifact_id,
+            acceptance_id,
             options.review_reason.strip(),
             options.run_key,
         )
         closed = True
-    else:
-        closed = work_item.get("status") == "completed"
-        if closed:
-            acceptance_id = _validate_completed_work(work_item, checkpoint, artifact_id)
-        else:
-            acceptance_id = _validate_recorded_acceptance(work_item, checkpoint, artifact_id)
 
     _record_review_state(checkpoint, acceptance_id, closed=closed)
     _save_checkpoint(options.checkpoint, checkpoint)
@@ -746,7 +753,7 @@ def _ensure_run_and_evidence(
     if run is None:
         metadata = work_item.get("metadata", {})
         if (
-            work_item.get("status") == "completed"
+            work_item.get("status") in ("completed", "failed", "cancelled")
             or not isinstance(metadata, dict)
             or "accepted_artifact_id" in metadata
             or "acceptance_id" in metadata
@@ -888,15 +895,12 @@ def _review_and_close(
     api: JsonApi,
     checkpoint: dict[str, Any],
     artifact_id: str,
+    acceptance_id: str | None,
     reason: str,
     run_key: str,
 ) -> str:
     company_id = checkpoint["company_id"]
     work_item_id = checkpoint["work_item_id"]
-    current = api.get(f"/work-items/{work_item_id}", params={"company_id": company_id})
-    if current.get("status") == "completed":
-        return _validate_completed_work(current, checkpoint, artifact_id)
-    acceptance_id = _validate_recorded_acceptance(current, checkpoint, artifact_id)
     if acceptance_id is None:
         _record_review_state(checkpoint, None, closed=False)
         _save_checkpoint_from_run(checkpoint)

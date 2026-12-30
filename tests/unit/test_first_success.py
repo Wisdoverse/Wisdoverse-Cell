@@ -408,11 +408,9 @@ def test_closed_work_without_prior_run_does_not_start_replacement(
     api.work_item["status"] = closed_status
     counts = dict(api.post_counts)
 
-    try:
-        with pytest.raises(first_success.FirstSuccessError):
-            first_success.run_first_success(options, api)
-    finally:
-        assert api.post_counts == counts
+    with pytest.raises(first_success.FirstSuccessError, match="matching prior run"):
+        first_success.run_first_success(options, api)
+    assert api.post_counts == counts
 
 
 def test_resume_preserves_failed_run_error_on_failed_work(tmp_path: Path) -> None:
