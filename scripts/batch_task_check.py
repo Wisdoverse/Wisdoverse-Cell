@@ -1,11 +1,12 @@
 import asyncio
 
+from shared.core.openproject_records import openproject_assignee_user_id
 from shared.infra.event_bus import event_bus
 from shared.integrations.openproject.client import get_op_client
 from shared.schemas.event import Event, EventTypes
 
 
-async def main():
+async def main() -> None:
     client = get_op_client()
     wps = await client.get_all_work_packages(project_id=72)
 
@@ -23,20 +24,29 @@ async def main():
 
     count = 0
     for wp in wps:
-        wp_type = wp.get("_links", {}).get("type", {}).get("title", "")
+        links = wp.get("_links", {})
+        wp_type = links.get("type", {}).get("title", "")
         if wp_type == "Task" and wp["id"] not in parent_ids:
-            assignee_title = wp.get("_links", {}).get("assignee", {}).get("title", "")
-            assignee_href = wp.get("_links", {}).get("assignee", {}).get("href", "")
-            assignee_id = int(assignee_href.split("/")[-1]) if assignee_href else None
+            wp_id = wp["id"]
+            assignee_link = links.get("assignee", {})
+            try:
+                assignee_id = openproject_assignee_user_id(assignee_link)
+            except ValueError:
+                if type(wp_id) is int and 0 < wp_id < 2**63:
+                    print(f"Skipped WP#{wp_id} due to an invalid assignee link.")
+                else:
+                    print("Skipped a work package with an invalid assignee link.")
+                continue
+            assignee_title = assignee_link.get("title") or ""
             desc_raw = wp.get("description", {})
             description = desc_raw.get("raw", "") if isinstance(desc_raw, dict) else ""
-            project_name = wp.get("_links", {}).get("project", {}).get("title", "")
+            project_name = links.get("project", {}).get("title", "")
 
             evt = Event.create(
                 event_type=EventTypes.SYNC_TASK_NEEDS_DECOMPOSE,
                 source_agent="batch-task-check",
                 payload={
-                    "wp_id": wp["id"],
+                    "wp_id": wp_id,
                     "subject": wp["subject"],
                     "description": description,
                     "wp_type": "Task",
@@ -46,9 +56,8 @@ async def main():
                     "assignee_id": assignee_id,
                 },
             )
-            await event_bus.publish(evt)
-            count += 1
-            print("Published: WP#" + str(wp["id"]) + " " + wp["subject"])
+            if await event_bus.publish(evt):
+                count += 1
 
     await event_bus.disconnect()
     print("\nTotal: " + str(count) + " task check events published")

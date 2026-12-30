@@ -1,6 +1,7 @@
 """Check the OpenProject work-package collection contract."""
 
 from functools import partial
+from itertools import product
 from unittest.mock import AsyncMock
 
 import httpx
@@ -8,6 +9,8 @@ import pytest
 
 from scripts import batch_task_check
 from shared.integrations.openproject.client import OpenProjectClient, OpenProjectCollectionError
+from shared.schemas.event import EventTypes
+from shared.schemas.event_payloads import SyncTaskNeedsDecomposePayload
 
 
 @pytest.fixture
@@ -164,7 +167,9 @@ async def test_full_collection_redacts_failed_later_page(openproject_client, res
 
 
 @pytest.mark.parametrize("valid", [True, False], ids=["complete", "truncated"])
-async def test_batch_checks_for_children_across_all_pages(openproject_client, monkeypatch, valid):
+async def test_batch_checks_for_children_across_all_pages(
+    openproject_client, monkeypatch, capsys, valid
+):
     def respond(request):
         assert request.url.path == "/api/v3/projects/72/work_packages"
         if request.url.params["offset"] == "1":
@@ -177,7 +182,7 @@ async def test_batch_checks_for_children_across_all_pages(openproject_client, mo
         last = collection([101] if valid else [], offset=2, page_size=100, total=101)
         if valid:
             last["_embedded"]["elements"][0].update(
-                subject="Child",
+                subject="synthetic-private-child-subject",
                 _links={"type": {"title": "Task"}, "parent": {"href": "/api/v3/work_packages/1"}},
             )
         return httpx.Response(200, json=last)
@@ -199,6 +204,94 @@ async def test_batch_checks_for_children_across_all_pages(openproject_client, mo
     bus.publish.assert_awaited_once()
     event = bus.publish.await_args.args[0]
     assert event.payload["wp_id"] == 101
+    captured = capsys.readouterr()
+    assert "synthetic-private-child-subject" not in captured.out + captured.err
+
+
+@pytest.mark.parametrize(
+    "invalid_href", ["/api/v3/groups/42", "synthetic-private-malformed-link"],
+    ids=["group-link", "malformed-link"],
+)
+async def test_batch_skips_invalid_assignees_and_publishes_later_tasks(
+    monkeypatch, capsys, invalid_href
+):
+    client = AsyncMock()
+    client.get_all_work_packages.return_value = [
+        {
+            "id": 101,
+            "subject": "synthetic-private-subject",
+            "description": {"raw": "synthetic-private-description"},
+            "_links": {
+                "type": {"title": "Task"},
+                "assignee": {"title": "synthetic-private-assignee", "href": invalid_href},
+                "project": {"title": "synthetic-private-project"},
+            },
+        },
+        {
+            "id": 102,
+            "subject": "Synthetic bug",
+            "_links": {"type": {"title": "Bug"}, "assignee": {"href": True}},
+        },
+        {
+            "id": 103,
+            "subject": "Synthetic task",
+            "_links": {"type": {"title": "Task"}, "assignee": {"href": "/api/v3/users/42"}},
+        },
+    ]
+    bus = AsyncMock()
+    monkeypatch.setattr(batch_task_check, "get_op_client", lambda: client)
+    monkeypatch.setattr(batch_task_check, "event_bus", bus)
+
+    await batch_task_check.main()
+
+    client.get_all_work_packages.assert_awaited_once_with(project_id=72)
+    bus.disconnect.assert_awaited_once()
+    bus.publish.assert_awaited_once()
+    event = bus.publish.await_args.args[0]
+    assert event.event_type == EventTypes.SYNC_TASK_NEEDS_DECOMPOSE
+    assert (event.payload["wp_id"], event.payload["assignee_id"]) == (103, 42)
+    captured = capsys.readouterr()
+    output = captured.out + captured.err
+    assert "synthetic-private" not in output
+    assert invalid_href not in output
+
+
+@pytest.mark.parametrize("published", product((False, True), repeat=3))
+async def test_batch_preserves_user_ids_and_counts_publications(
+    openproject_client, monkeypatch, capsys, published
+):
+    page = collection([101, 102, 103], page_size=3)
+    links = [
+        {"href": None, "title": None},
+        {"href": "/api/v3/users/42", "title": None},
+        {"href": "/api/v3/users/43", "title": "synthetic-private-assignee"},
+    ]
+    for row, link in zip(page["_embedded"]["elements"], links, strict=True):
+        row.update(
+            subject="synthetic-private-subject",
+            _links={"type": {"title": "Task"}, "assignee": link},
+        )
+    client = openproject_client(lambda request: httpx.Response(200, json=page))
+    bus = AsyncMock()
+    bus.publish.side_effect = published
+    monkeypatch.setattr(batch_task_check, "get_op_client", lambda: client)
+    monkeypatch.setattr(batch_task_check, "event_bus", bus)
+
+    await batch_task_check.main()
+
+    bus.disconnect.assert_awaited_once()
+    captured = capsys.readouterr()
+    assert "synthetic-private" not in captured.out + captured.err
+    assert f"Total: {sum(published)} task check events published" in captured.out
+    payloads = [
+        SyncTaskNeedsDecomposePayload.model_validate(call.args[0].payload)
+        for call in bus.publish.await_args_list
+    ]
+    assert [(p.wp_id, p.assignee, p.assignee_id) for p in payloads] == [
+        (101, "", None),
+        (102, "", 42),
+        (103, "synthetic-private-assignee", 43),
+    ]
 
 
 async def test_project_types_are_scoped_to_the_project(openproject_client):

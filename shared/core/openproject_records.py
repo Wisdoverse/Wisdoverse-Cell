@@ -20,6 +20,7 @@ of trusting presence.
 
 from __future__ import annotations
 
+import re
 from typing import Any, TypedDict
 
 DEFAULT_OPENPROJECT_USER_STORY_TYPE_ID = 272
@@ -76,3 +77,18 @@ class OpenProjectWorkPackage(TypedDict, total=False):
     # this avoids breaking callers that read OpenProject extras
     # before we surface them as typed keys.
     _extras: dict[str, Any]
+
+
+def openproject_assignee_user_id(link: object) -> int | None:
+    """Read an optional user ID from an OpenProject assignee link."""
+    if not isinstance(link, dict):
+        raise ValueError("invalid_openproject_assignee_link")
+    href = link.get("href")
+    if href is None:
+        return None
+    if isinstance(href, str) and (match := re.fullmatch(r"/api/v3/users/([1-9][0-9]{0,9})", href)):
+        user_id = int(match[1])
+        # PJM stores the user ID in a signed 32-bit integer.
+        if user_id < 2**31:
+            return user_id
+    raise ValueError("invalid_openproject_assignee_link")

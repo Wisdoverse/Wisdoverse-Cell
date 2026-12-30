@@ -1,4 +1,5 @@
 """Shared data mapper for OpenProject and Feishu Bitable sync boundaries."""
+from collections.abc import Mapping
 from datetime import date, datetime
 from typing import Any
 
@@ -31,7 +32,7 @@ class DataMapper:
     FIELD_PARENT_OP_ID = "parent_op_id"
 
     @classmethod
-    def op_to_work_package_data(cls, wp: dict[str, Any]) -> WorkPackageData:
+    def op_to_work_package_data(cls, wp: Mapping[str, Any]) -> WorkPackageData:
         links = wp.get("_links", {})
 
         project_href = links.get("project", {}).get("href", "")
@@ -57,7 +58,7 @@ class DataMapper:
         priority = links.get("priority", {}).get("title", "")
 
         return WorkPackageData(
-            op_id=WorkPackageId(int(wp.get("id"))),
+            op_id=WorkPackageId(int(wp["id"])),
             title=wp.get("subject", ""),
             description=wp.get("description", {}).get("raw", "") if wp.get("description") else None,
             status=status,

@@ -423,6 +423,81 @@ async def test_feishu_bitable_sync_rolls_up_parent_progress(
 
 
 @pytest.mark.asyncio
+async def test_openproject_sync_requires_canonical_user_links_for_decomposition(
+    fake_openproject_store, fake_lock_store, mock_op_client, mock_bitable, mock_event_bus,
+):
+    def work_package(wp_id, *, wp_type="Task", project_id=1, **links):
+        return {
+            "id": wp_id,
+            "subject": "Synthetic work package",
+            "_links": {
+                "type": {"title": wp_type},
+                "project": {"href": f"/api/v3/projects/{project_id}"},
+                **links,
+            },
+        }
+
+    invalid_hrefs = [
+        "/api/v3/groups/42",
+        "https://openproject.example/api/v3/users/42",
+        "/api/v3/users/42/",
+        "/api/v3/users/42?detail=true",
+        "/api/v3/users/042",
+        "/api/v3/users/0",
+        "/api/v3/users/-1",
+        "/api/v3/users/2147483648",
+        "/api/v3/users/４２",
+        "",
+        42,
+        True,
+        [],
+        {},
+    ]
+    invalid_rows = [
+        work_package(wp_id, assignee={"href": href})
+        for wp_id, href in enumerate(invalid_hrefs, start=101)
+    ]
+    invalid_link = {"href": "synthetic-malformed-link"}
+    parent = {"href": "/api/v3/work_packages/201"}
+    excluded_rows = [
+        work_package(201, assignee=invalid_link),
+        work_package(202, wp_type="Epic", parent=parent, assignee=invalid_link),
+        work_package(203, wp_type="Bug", assignee=invalid_link),
+        work_package(204, project_id=2, assignee=invalid_link),
+        work_package(205, project={}, assignee={"href": "/api/v3/users/42"}),
+    ]
+    valid_rows = [
+        work_package(301, parent=parent, assignee={"href": "/api/v3/users/42"}),
+        work_package(302, wp_type="Feature", assignee={"href": "/api/v3/users/2147483647"}),
+        work_package(303),
+        work_package(304, assignee={"title": "Unassigned"}),
+        work_package(305, assignee={"href": None}),
+    ]
+    mock_op_client.get_all_work_packages.return_value = invalid_rows + excluded_rows + valid_rows
+    engine = OpenProjectSyncEngine(
+        sync_store=fake_openproject_store,
+        lock_store=fake_lock_store,
+        op_client=mock_op_client,
+        bitable=mock_bitable,
+        event_publisher=mock_event_bus,
+        decompose_filter=lambda project_id: project_id != 2,
+    )
+
+    result = await engine.sync_to_bitable()
+
+    events = fake_openproject_store.committed_events
+    assert [(event.payload["wp_id"], event.payload["assignee_id"]) for event in events] == [
+        (301, 42), (302, 2147483647), (303, None), (304, None), (305, None),
+    ]
+    assert [call.args[0] for call in mock_event_bus.publish.await_args_list] == events
+    assert set(fake_openproject_store.operation.mappings_by_op_id) == {
+        row["id"] for row in excluded_rows + valid_rows
+    }
+    assert result["processed"] == len(excluded_rows) + len(valid_rows)
+    assert mock_bitable.create_record.await_count == result["processed"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("scope", ["openproject", "feishu_bitable"])
 @pytest.mark.parametrize(
     ("case", "failure_reason"),

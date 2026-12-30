@@ -356,6 +356,19 @@ write succeeds; `sync.task-needs-decompose` is staged in the OpenProject
 projection transaction before the post-commit publish attempt. The Sync runtime
 outbox dispatcher retries pending rows when immediate EventBus publish fails.
 
+Sync requires a project ID before it checks whether a work package needs decomposition.
+A work package without that ID can still appear in Bitable.
+For eligible work, Sync and the [batch check](../../scripts/batch_task_check.py) derive `assignee_id` from the [OpenProject assignee link](https://www.openproject.org/docs/api/endpoints/work-packages/).
+A missing link, a missing `href` or a null `href` means unassigned.
+Cell accepts `/api/v3/users/{id}` with an ASCII decimal ID from 1 through 2,147,483,647 and no leading zeros.
+PJM stores this value as a signed integer and uses it to request a user.
+Cell rejects [group links](https://www.openproject.org/docs/api/endpoints/principals/) even when the numeric ID fits.
+
+Sync rejects the affected row before it writes to Bitable or stages the event.
+The batch check skips that task and continues.
+It sends an empty string for a missing or null assignee name and keeps any valid user ID.
+Its total counts successful publications. It does not confirm that PJM processed each task.
+
 Example `sync.trigger` payload:
 
 ```json
