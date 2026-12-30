@@ -903,7 +903,7 @@
     "blockReasonPlaceholder": "Explain why this work is blocked",
     "workOwnerChanged": "The work item assignment changed. Check the current assignment before requesting another run.",
     "createRejected": "The server rejected the request. Check the draft before you try again.",
-    "createUnconfirmed": "We could not confirm creation. Closing this dialog clears the draft. Refresh the list and check for the new entry before you try again.",
+    "createUnconfirmed": "We could not confirm creation. Closing this dialog clears the draft. Refresh the list and check for the new entry. If you are unsure, do not submit again.",
     "workItemSaveFailed": "Could not confirm the save. Check the current work item status and owner before you try again.",
     "approvalRequiredState": "This work item is waiting for required human approval.",
     "approvedExecutionBound": "Approval is bound to this execution intent. Resubmission will reuse its execution key.",

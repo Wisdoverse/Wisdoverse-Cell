@@ -88,6 +88,7 @@ function confirmCreation(
     !receipt.company_id.trim() ||
     (companyId !== undefined && receipt.company_id !== companyId) ||
     receipt.title !== payload.title.trim() ||
+    (receipt.description ?? "") !== (payload.description?.trim() ?? "") ||
     receipt.owner_agent_id !== (payload.owner_agent_id?.trim() || null) ||
     receipt.owner_user_id !== (payload.owner_user_id?.trim() || null)
   ) {
@@ -495,6 +496,7 @@ export function useControlPlaneWorkbench(showWorkActivity = false) {
           ...payload,
         });
         const goalId = confirmCreation(goal, goal?.goal_id, payload, defaultCompanyId);
+        if ("work_item_id" in goal) throw new Error(CREATION_UNCONFIRMED);
         if (revision === selectionRevision.current) selectGoal(goalId);
         refresh();
       } finally {

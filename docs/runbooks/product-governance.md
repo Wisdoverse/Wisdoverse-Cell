@@ -30,7 +30,7 @@ If creation succeeds but the list fails to load, retry the read.
 Do not submit the draft again.
 
 A timeout or a lost reply can hide a successful save.
-The dialog also treats a reply with a different owner as unconfirmed.
+The dialog also treats a reply with a different description, owner or record type as unconfirmed.
 If the dialog cannot confirm creation, it blocks another submission.
 Note the title and owner before you close the dialog.
 Closing the dialog discards this unconfirmed draft.

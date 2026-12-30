@@ -305,9 +305,10 @@ describe("useControlPlaneWorkbench", () => {
     expect(post).toHaveBeenCalledWith(endpoint, expect.objectContaining({ title: reply.title }));
   });
 
-  it.each(creationCases)("$create accepts spaces in the company ID and title and trims owners", async ({ create, reply, id, activeId }) => {
+  it.each(creationCases)("$create accepts spaces in the company ID and title and trims description and owners", async ({ create, reply, id, activeId }) => {
     const company = "研发 一组";
     const title = "确认 交付结果";
+    const description = "Check API and UI evidence";
     const get = vi.mocked(apiClient.get);
     const defaultGet = get.getMockImplementation()!;
     get.mockImplementation(async (path, filters) => {
@@ -315,10 +316,10 @@ describe("useControlPlaneWorkbench", () => {
       if (path === "/control-plane/work-items") return { work_items: [], total: 0 };
       return defaultGet(path, filters);
     });
-    vi.mocked(apiClient.post).mockResolvedValueOnce({ ...reply, ...createdOwners, company_id: company, title });
+    vi.mocked(apiClient.post).mockResolvedValueOnce({ ...reply, ...createdOwners, company_id: company, title, description });
     const { result } = renderWorkbench();
     await waitFor(() => expect(result.current.selectedGoal?.company_id).toBe(company));
-    await act(async () => result.current[create]({ title, ...createOwnerOptions }));
+    await act(async () => result.current[create]({ title, description: ` ${description} `, ...createOwnerOptions }));
     expect(result.current[activeId]).toBe(id);
   });
 
@@ -337,8 +338,10 @@ describe("useControlPlaneWorkbench", () => {
     ["goal with a numeric ID", "createGoal", { ...createdGoal, goal_id: 42 }],
     ["work with a spaced ID", "createWorkItem", { ...createdWork, work_item_id: "work followup" }],
     ["goal with a different title", "createGoal", createdGoal, { title: "A different release" }],
+    ["work receipt for a goal", "createGoal", createdWork],
     ["work missing required approval", "createWorkItem", createdWork, { approval_required: true }],
     ...creationCases.flatMap(({ create, reply }) => [
+      [`${create} receipt with a different description`, create, { ...reply, description: "Different evidence" }, { description: " Check API and UI evidence " }],
       [`${create} receipt without an agent owner`, create, { ...reply, ...createdOwners, owner_agent_id: null }, createOwnerOptions],
       [`${create} receipt with the wrong agent owner`, create, { ...reply, ...createdOwners, owner_agent_id: "other-agent" }, createOwnerOptions],
       [`${create} receipt without a user owner`, create, { ...reply, ...createdOwners, owner_user_id: null }, createOwnerOptions],
