@@ -589,15 +589,17 @@ function PolicySelect<T extends string>({
   values,
   onChange,
   labelForValue,
+  disabled,
 }: {
   id: string;
   value: T;
   values: T[];
   onChange: (value: T) => void;
   labelForValue?: (value: T) => string;
+  disabled?: boolean;
 }) {
   return (
-    <Select value={value} onValueChange={(next) => onChange(next as T)}>
+    <Select value={value} onValueChange={(next) => onChange(next as T)} disabled={disabled}>
       <SelectTrigger id={id} className="w-full">
         <SelectValue />
       </SelectTrigger>
@@ -642,10 +644,13 @@ function BudgetPolicyDialog({
   policy?: ControlPlaneBudgetPolicy;
 }) {
   const t = useTranslations("controlPlane");
+  const tc = useTranslations("common");
   const dialogTitle = t(policy ? "editBudgetPolicy" : "newBudgetPolicy");
   const TriggerIcon = policy ? Pencil : Plus;
   const SubmitIcon = policy ? Check : Plus;
   const [open, setOpen] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const savePending = useRef(false);
   const [scope, setScope] = useState<BudgetScope>("agent");
   const [scopeId, setScopeId] = useState("dev-agent");
   const [period, setPeriod] = useState<BudgetPeriod>("daily");
@@ -660,7 +665,8 @@ function BudgetPolicyDialog({
     (left, right) =>
       left.length === right.length && left.every((model, index) => model === right[index]),
   );
-  const isSubmitting = workbench.budgetPolicyActionId === (policy?.budget_id ?? "create");
+  const isSubmitting = isSaving || workbench.budgetPolicyActionId === (policy?.budget_id ?? "create");
+  const isEditorLocked = policy !== undefined && isSubmitting;
   const scopeNeedsId = !policy && scope !== "company";
   const parsedLimit = limitUsd.value;
   const parsedThreshold = warningThreshold.value;
@@ -690,31 +696,50 @@ function BudgetPolicyDialog({
   }
 
   function changeOpen(nextOpen: boolean) {
-    if (!nextOpen && policy) resetBudgetFields();
+    if (!nextOpen && policy) {
+      if (isEditorLocked || savePending.current) return;
+      resetBudgetFields();
+    }
     setOpen(nextOpen);
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (isSubmitDisabled) return;
+    if (isSubmitDisabled || savePending.current) return;
     if (policy) {
-      await workbench.updateBudgetPolicy(policy.budget_id, update);
-    } else {
-      await workbench.createBudgetPolicy({
-        scope,
-        scope_id: scopeNeedsId ? scopeId.trim() : undefined,
-        period,
-        status,
-        limit_usd: parsedLimit,
-        warning_threshold: parsedThreshold,
-        model_allowlist: modelAllowlist.value,
-      });
+      savePending.current = true;
+      setIsSaving(true);
+    }
+    try {
+      if (policy) {
+        await workbench.updateBudgetPolicy(policy.budget_id, update);
+      } else {
+        await workbench.createBudgetPolicy({
+          scope,
+          scope_id: scopeNeedsId ? scopeId.trim() : undefined,
+          period,
+          status,
+          limit_usd: parsedLimit,
+          warning_threshold: parsedThreshold,
+          model_allowlist: modelAllowlist.value,
+        });
+      }
+    } catch {
+      toast.error(tc("error"));
+      return;
+    } finally {
+      if (policy) {
+        savePending.current = false;
+        setIsSaving(false);
+      }
+    }
+    if (!policy) {
       setScope("agent");
       setScopeId("dev-agent");
       setPeriod("daily");
-      resetBudgetFields();
     }
-    changeOpen(false);
+    resetBudgetFields();
+    setOpen(false);
   }
 
   function fieldId(field: string) {
@@ -744,12 +769,12 @@ function BudgetPolicyDialog({
           {policy ? t("edit") : dialogTitle}
         </Button>
       </DialogTrigger>
-      <DialogContent className="sm:max-w-xl">
+      <DialogContent className="sm:max-w-xl" showCloseButton={!isEditorLocked}>
         <DialogHeader>
           <DialogTitle>{dialogTitle}</DialogTitle>
         </DialogHeader>
         <form className="space-y-4" onSubmit={(event) => void submit(event)}>
-          <div className="grid gap-4 sm:grid-cols-2">
+          <fieldset className="grid min-w-0 gap-4 sm:grid-cols-2" disabled={isEditorLocked}>
             {!policy && (
               <>
                 <div className="space-y-2">
@@ -783,6 +808,7 @@ function BudgetPolicyDialog({
                 id={fieldId("status")}
                 value={status}
                 values={budgetStatuses}
+                disabled={isEditorLocked}
                 onChange={(value) => setStatusDraft(value === policy?.status ? undefined : value)}
                 labelForValue={(value) => t(`statusLabels.${value}`)}
               />
@@ -808,8 +834,8 @@ function BudgetPolicyDialog({
               <Input
                 id={fieldId("limit")}
                 type="number"
-                min="0.01"
-                step="0.01"
+                min="0"
+                step="any"
                 value={limitUsd.text}
                 onChange={(event) => limitUsd.setText(event.target.value)}
                 required
@@ -822,16 +848,16 @@ function BudgetPolicyDialog({
               <Input
                 id={fieldId("threshold")}
                 type="number"
-                min="0.01"
+                min="0"
                 max="1"
-                step="0.01"
+                step="any"
                 value={warningThreshold.text}
                 onChange={(event) => warningThreshold.setText(event.target.value)}
                 required
               />
             </div>
             {policy && modelsField}
-          </div>
+          </fieldset>
           {!policy && modelsField}
           <DialogFooter>
             <Button type="submit" disabled={isSubmitDisabled}>
