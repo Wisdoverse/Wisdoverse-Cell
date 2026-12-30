@@ -898,6 +898,8 @@ Find the `outcome.accepted` entry for the current `detail.acceptance_id` and che
 If no acceptance exists, resolve the review in the workbench first.
 If you approve the current acceptance, repeat the command with `--review-reason` and `--confirm-acceptance-id`.
 Supply the exact acceptance ID that you checked.
+During recovery, the CLI requires a reason to confirm your choice.
+It does not submit a new review or change the recorded reason.
 The CLI rechecks the report, cost and current acceptance before it closes the work or confirms completion.
 
 Use `--confirm-acceptance-id` only while the checkpoint says `review_unconfirmed`.
