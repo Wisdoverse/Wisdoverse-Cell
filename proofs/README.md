@@ -44,7 +44,7 @@ Declare public theorems at the start of a line inside the matching `Cell` namesp
   Broker effects and crash recovery require separate observations.
 - Native claims assume validated input, serialized commits, opaque identity values and retained records.
   A lost claim reply can leave zero dispatches. Envelope validation alone grants no authority.
-  Losing the response blocks replay. Losing the whole row allows a second dispatch.
+  Losing the stored response blocks replay. Losing the whole row allows a second dispatch.
   The model counts permissions. The [receiver tests](../tests/integration/test_native_executor_postgres.py) count handler calls for each owner.
 - A singleton may exceed its transcript byte limit. The model takes encoded widths and orphan classification as inputs.
 - Two decimal amounts of `1e308` sum above the largest finite binary64 value.
