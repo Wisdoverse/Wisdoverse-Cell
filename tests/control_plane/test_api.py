@@ -3203,6 +3203,34 @@ async def test_keyed_manual_wake_replays_review_and_run(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("block", [False, True])
+async def test_keyed_manual_wake_pending_retry_preserves_work(
+    closed_claim_runner: tuple[AsyncClient, Path], block: bool,
+) -> None:
+    client, marker = closed_claim_runner
+    work = await _work_for_approval(client, "other-owner", "work-owner")
+    work_path = f"work-items/{work['work_item_id']}"
+    wake_path = "agents/closed-claim-runner/wake"
+    headers = {"Idempotency-Key": "pending-wake"}
+    body = {"work_item_id": work["work_item_id"]}
+    first = await client.post(wake_path, json=body, headers=headers)
+    assert (first.status_code, first.json()["detail"]) == (403, "execution_approval_required")
+    if block:
+        (await client.patch(f"{work_path}/status", json={"status": "blocked"})).raise_for_status()
+    before = (await client.get(work_path)).raise_for_status().json()
+    assert before["status"] == ("blocked" if block else "awaiting_approval")
+    pending, = (await client.get("approvals")).raise_for_status().json()["approvals"]
+    assert pending["status"] == "pending"
+
+    retry = await client.post(wake_path, json=body, headers=headers)
+
+    assert (retry.status_code, retry.json()["detail"]) == (403, "execution_approval_required")
+    assert (await client.get(work_path)).raise_for_status().json() == before
+    assert (await client.get("approvals")).raise_for_status().json()["approvals"] == [pending]
+    assert not marker.exists()
+
+
+@pytest.mark.asyncio
 async def test_keyed_manual_wake_replays_unlinked_role_approval(
     closed_claim_runner: tuple[AsyncClient, Path], db_session: AsyncSession,
 ) -> None:

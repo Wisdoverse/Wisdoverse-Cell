@@ -16,6 +16,7 @@ from shared.control_plane.approval_gate import (
 from shared.control_plane.approval_store import SqlAlchemyControlPlaneApprovalStore
 from shared.control_plane.company_store import SqlAlchemyControlPlaneCompanyStore
 from shared.control_plane.domain.approval_request import InvalidApprovalTransitionError
+from shared.control_plane.domain.execution_policy import MANUAL_WAKEUP
 from shared.control_plane.models import (
     ApprovalCategory,
     ApprovalRequest,
@@ -203,6 +204,47 @@ def bound_gate(db_session: AsyncSession) -> ApprovalGateService:
         enabled=True,
         enforced=True,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("action", "status"),
+    [("approve", ApprovalStatus.APPROVED), ("reject", ApprovalStatus.REJECTED)],
+)
+async def test_manual_wakeup_approval_requires_dedicated_resolution(
+    db_session: AsyncSession,
+    bound_approval: ApprovalRequest,
+    bound_gate: ApprovalGateService,
+    action: str,
+    status: ApprovalStatus,
+) -> None:
+    store = SqlAlchemyControlPlaneApprovalStore(db_session)
+    gate = ApprovalGate(store)
+    approval = await gate.request_approval(
+        company_id=bound_approval.company_id,
+        category=ApprovalCategory.TECHNICAL,
+        requested_by="human:operator",
+        source_agent_id=bound_approval.source_agent_id,
+        proposed_action="Wake the agent",
+        reason="The agent role requires approval",
+        risk="Start agent execution",
+        rollback_note="Reject the wake request",
+        metadata={"execution_namespace": MANUAL_WAKEUP},
+    )
+    approval_id = ApprovalRequestId(approval.approval_id)
+    pending = await store.get_approval(approval_id)
+    assert pending is not None
+    assert pending.status == ApprovalStatus.PENDING
+
+    generic_resolve = getattr(bound_gate, f"{action}_for_sensitive_action")
+    with pytest.raises(ApprovalRequiredError, match="^manual_wakeup_approval_is_scoped$"):
+        await generic_resolve(approval_id, resolved_by="human:lead")
+
+    assert await store.get_approval(approval_id) == pending
+
+    resolve = getattr(gate, action)
+    decision = await resolve(approval_id, resolved_by="human:lead")
+    assert decision.status == status
 
 
 @pytest.mark.asyncio
