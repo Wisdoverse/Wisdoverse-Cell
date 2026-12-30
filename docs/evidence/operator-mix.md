@@ -78,7 +78,12 @@ It says nothing about slow execution, an interrupted commit or a browser restart
 
 ## Reproduce the comparison
 
-Follow the [browser instructions](../../frontend/e2e/README.md#measure-operator-outcomes).
+The [local runner](../../frontend/e2e/README.md#run-and-verify-a-local-batch) exercises this workload on a current checkout.
+It starts both services and checks the stored results after the browser finishes.
+It also supports the wide lists in the [date pilot](workbench-list-dates.md).
+The original comparison used the script and separate observer described below.
+
+Follow the [browser instructions](../../frontend/e2e/README.md#run-the-browser-check-against-a-prepared-fixture).
 Use two clean checkouts and build each revision with its own lockfile.
 Use the same test runner and [benchmark](../../frontend/e2e/control-plane-operator-mix.spec.ts) against both production servers.
 Start a fresh [API fixture](../../scripts/roadmap_acceptance_server.py) with an empty database for each batch.
@@ -89,7 +94,7 @@ If a batch fails, preserve the failure and stop the comparison.
 - B uses [#720](https://github.com/Wisdoverse/Wisdoverse-Cell/commit/c12ac080cf10e35a3904c86341143450e7f9826e), which preserves work ownership after a manual execution.
 - Both use Node 24.23.0, Playwright 1.66.1, Chromium 161.0.8219.4, Python 3.13.5, SQLAlchemy 2.1.10 and PostgreSQL 18.7.
 - The production builds use Next.js 16.4.6 for A and 16.5.3 for B.
-- The script has SHA-256 `9474eacddc913422d5f0836d90a90f40104235911dc6a5df1dd293bfbe93aba2`.
+- The [original script](https://github.com/Wisdoverse/Wisdoverse-Cell/blob/11c805a431b9afe0b251c8d72fe64549f27ac8ae/frontend/e2e/control-plane-operator-mix.spec.ts) has SHA-256 `9474eacddc913422d5f0836d90a90f40104235911dc6a5df1dd293bfbe93aba2`.
 - The login helper, Playwright configuration and API fixture match across the two commits.
 - The batch order is A B B A B A A B. Pair adjacent batches.
 

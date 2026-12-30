@@ -43,6 +43,17 @@ async function runScenario(page: Page, origin: string, round: number, scenario: 
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
   await workItem.click();
   await expect(runButton).toBeEnabled();
+  if (process.env.REAL_OPERATOR_MIX_WIDE === "1") {
+    const count = round * scenarios.length + scenarios.indexOf(scenario) + 1;
+    const fixtureGoals = page.getByRole("button").filter({ has: page.getByText(/^Fixture goal /) });
+    await expect(fixtureGoals).toHaveCount(99);
+    await expect(fixtureGoals.filter({ hasText: "Active" })).toHaveCount(99);
+    const browserGoal = page.getByRole("button").filter({ has: page.getByText(goalId, { exact: true }) });
+    await expect(browserGoal).toHaveCount(1);
+    await expect(browserGoal).toContainText("Active");
+    await expect(page.getByText(/^Fixture work /)).toHaveCount(100 - count);
+    await expect(page.locator("button").getByText(/^Operator mix [0-9]+ /)).toHaveCount(count);
+  }
 
   const read = async <T>(path: string, params: Record<string, string>): Promise<T> => {
     const response = await page.request.get(path, { params });
