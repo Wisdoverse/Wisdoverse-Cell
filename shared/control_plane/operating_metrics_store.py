@@ -255,7 +255,7 @@ def _deduplicated_usage(
     company_id: str, *, postgresql: bool, run_filter: ColumnElement[bool] | None = None
 ) -> CTE:
     usage = BudgetUsageTable
-    # Explicit execution_id links charges across budgets. Otherwise, each usage_id is distinct.
+    # An execution ID and an unrelated usage ID can have the same text.
     execution_key = usage.metadata_json["execution_id"].as_string()
     charge_key = func.coalesce(execution_key, usage.usage_id)
     filters: list[ColumnElement[bool]] = [usage.company_id == company_id]
@@ -274,7 +274,7 @@ def _deduplicated_usage(
             func.max(case((estimated, 1), else_=0)).label("has_estimate"),
         )
         .where(*filters)
-        .group_by(usage.run_id, charge_key)
+        .group_by(usage.run_id, execution_key.is_(None), charge_key)
         .cte()
     )
 

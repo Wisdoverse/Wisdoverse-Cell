@@ -440,6 +440,7 @@ The `cost_summary` covers every run linked to this work item in this company, in
 
 Within each run, the highest charge for one execution ID counts once across budgets.
 Usage rows without an execution ID count separately, even with the same trace ID.
+An execution ID cannot merge a charge with a separate usage record whose ID has the same text.
 The total excludes reservations, charges without a matching run and costs on other work items.
 Company metrics also include usage without a run. Their ceiling charge count excludes paid calls marked only with `cost_is_estimate`.
 A run with several estimates counts once. A flagged run can also lack metering, so the two counts can overlap.
