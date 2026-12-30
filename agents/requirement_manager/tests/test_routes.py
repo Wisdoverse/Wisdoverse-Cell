@@ -1,4 +1,6 @@
+import json
 from collections.abc import AsyncIterator
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
@@ -85,6 +87,38 @@ def test_api_v1_redirect_openapi_response(path: str, method: str) -> None:
     redirect = responses["307"]
     assert redirect["headers"]["Location"]["schema"] == {"type": "string"}
     assert "content" not in redirect
+
+
+@pytest.mark.parametrize("path", ["/api", "/api/", "/api/{path}"])
+def test_api_v1_redirect_openapi_operation_ids_match_snapshot(path: str) -> None:
+    from agents.requirement_manager.app.main import app
+
+    snapshot = Path(__file__).resolve().parents[3] / "docs/api/openapi/requirement-manager-v1.json"
+    published_operations = json.loads(snapshot.read_text(encoding="utf-8"))["paths"][path]
+    live_operations = app.openapi()["paths"][path]
+
+    assert {method: operation["operationId"] for method, operation in live_operations.items()} == {
+        method: operation["operationId"] for method, operation in published_operations.items()
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["/api", "/api/", "/api/requirements"])
+async def test_api_v1_redirect_preserves_allowed_methods(
+    routing_client: AsyncClient, path: str
+) -> None:
+    canonical = await routing_client.options("/api/v1")
+    assert canonical.status_code == 405
+    framework_methods = set(canonical.headers["allow"].split(", "))
+
+    response = await routing_client.options(path)
+    assert response.status_code == 405
+    assert set(response.headers["allow"].split(", ")) == framework_methods | {
+        "GET", "POST", "PUT", "DELETE", "PATCH"
+    }
+
+    head = await routing_client.head(path)
+    assert head.status_code == (307 if "HEAD" in framework_methods else 405)
 
 
 @pytest.mark.asyncio
