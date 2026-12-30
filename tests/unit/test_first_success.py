@@ -30,6 +30,7 @@ DELIVERY_PATH = "/work-items/work_fixture/delivery"
 URL_MARKER = "fixture-private-url"
 BODY_MARKER = "fixture-private-body"
 EVIDENCE_MARKER = "fixture-private-evidence"
+COMPANY_ID = "cmp_demo"
 RUN_PATH = "/work-items/work_1/run"
 ACCEPT_PATH = "/work-items/work_1/accept"
 CLOSE_PATH = "/work-items/work_1/close"
@@ -69,6 +70,7 @@ class FakeControlPlaneApi:
         if path == "/runs":
             return {"runs": [self.run] if self.run else []}
         if path.startswith("/runs/"):
+            assert params.get("company_id") == COMPANY_ID
             return self._found(self.run, "run")
         if path == "/artifacts":
             return {"artifacts": list(self.artifacts.values())}
@@ -196,7 +198,7 @@ class FakeControlPlaneApi:
 def _options(tmp_path: Path, **overrides: Any) -> first_success.RunOptions:
     values: dict[str, Any] = {
         "base_url": "http://localhost:8000",
-        "company_id": "cmp_demo",
+        "company_id": COMPANY_ID,
         "run_key": "sample-report",
         "checkpoint": tmp_path / "first-success.json",
     }
@@ -755,9 +757,167 @@ def test_wrong_artifact_in_acceptance_receipt_cannot_close_work(
         first_success.run_first_success(options, api)
 
     checkpoint = json.loads(options.checkpoint.read_text(encoding="utf-8"))
+    assert checkpoint["status"] == "review_unconfirmed"
+    assert "acceptance_id" not in checkpoint
     assert "workflow_to_acceptance_seconds" not in checkpoint["timings"]
     assert api.post_counts[ACCEPT_PATH] == 1
     assert not api.post_counts.get(CLOSE_PATH)
+
+
+def _interrupt_acceptance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, server_state: str
+) -> tuple[FakeControlPlaneApi, bytes]:
+    api = FakeControlPlaneApi()
+    options = _options(tmp_path, review_reason=REVIEW_REASON)
+    post = api.post
+    checkpoint_at_request = b""
+
+    def lose_acceptance_response(path: str, body: dict[str, Any]) -> dict[str, Any]:
+        nonlocal checkpoint_at_request
+        if path != ACCEPT_PATH:
+            return post(path, body)
+        checkpoint_at_request = options.checkpoint.read_bytes()
+        if server_state == "pending":
+            api.post_counts[path] = api.post_counts.get(path, 0) + 1
+        else:
+            result = post(path, body)
+            acceptance_id = result["acceptance"]["acceptance_id"]
+            api.work_item["metadata"]["last_outcome_review_id"] = acceptance_id
+        raise first_success.FirstSuccessError("Lost acceptance response.")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(api, "post", lose_acceptance_response)
+        with pytest.raises(first_success.FirstSuccessError, match="Lost acceptance response"):
+            first_success.run_first_success(options, api)
+
+    metadata = api.work_item["metadata"]
+    if server_state == "rejected":
+        del metadata["acceptance_id"]
+        del metadata["accepted_artifact_id"]
+        metadata["last_outcome_review_id"] = "acc_rejection"
+    if server_state in ("replacement", "closed-replacement"):
+        metadata.update(acceptance_id="acc_replacement", last_outcome_review_id="acc_replacement")
+    if server_state == "closed-replacement":
+        api.work_item["status"] = "completed"
+    return api, checkpoint_at_request
+
+
+@pytest.mark.parametrize(
+    "server_state", ("accepted", "replacement", "rejected", "closed-replacement", "pending")
+)
+@pytest.mark.parametrize("review_reason", (None, REVIEW_REASON), ids=("plain", "review"))
+def test_interrupted_acceptance_requires_explicit_confirmation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, server_state: str, review_reason: str | None
+) -> None:
+    api, checkpoint_at_request = _interrupt_acceptance(tmp_path, monkeypatch, server_state)
+    options = _options(tmp_path, review_reason=review_reason)
+    counts = dict(api.post_counts)
+
+    with pytest.raises(first_success.FirstSuccessError):
+        first_success.run_first_success(options, api)
+    assert api.post_counts == counts
+
+    assert counts[RUN_PATH] == counts[ACCEPT_PATH] == 1
+    assert CLOSE_PATH not in counts
+    assert options.checkpoint.read_bytes() == checkpoint_at_request
+    checkpoint = json.loads(checkpoint_at_request)
+    assert checkpoint["status"] == "review_unconfirmed"
+    assert "acceptance_id" not in checkpoint
+    assert checkpoint.get("accepted") is not True
+    assert checkpoint.get("closed") is not True
+    assert "workflow_to_acceptance_seconds" not in checkpoint["timings"]
+
+
+@pytest.mark.parametrize("workflow", ["synthetic-report", "agent-http"])
+def test_interrupted_acceptance_confirmation_requires_a_checkpoint(
+    tmp_path: Path, workflow: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        first_success, "agent_workflow_pending", lambda *a, **kw: pytest.fail("unexpected probe")
+    )
+    api = FakeControlPlaneApi()
+    options = _options(
+        tmp_path, workflow=workflow, review_reason=REVIEW_REASON, confirm_acceptance_id="acc_1"
+    )
+    with pytest.raises(first_success.FirstSuccessError):
+        first_success.run_first_success(options, api)
+    assert not options.checkpoint.exists()
+    assert not api.post_counts
+
+
+@pytest.mark.parametrize(
+    "missing",
+    [
+        "company_step_complete", "goal_id", "agent_id", "budget_id",
+        "work_item_id", "run_id", "artifact_id", "budget_usage_id",
+    ],
+)
+def test_interrupted_acceptance_refuses_an_incomplete_checkpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing: str
+) -> None:
+    api, saved = _interrupt_acceptance(tmp_path, monkeypatch, "accepted")
+    options = _options(tmp_path, review_reason=REVIEW_REASON, confirm_acceptance_id="acc_1")
+    checkpoint = json.loads(saved)
+    del checkpoint[missing]
+    incomplete = json.dumps(checkpoint).encode()
+    options.checkpoint.write_bytes(incomplete)
+    counts = dict(api.post_counts)
+
+    with pytest.raises(first_success.FirstSuccessError, match="checkpoint"):
+        first_success.run_first_success(options, api)
+    assert api.post_counts == counts
+    assert options.checkpoint.read_bytes() == incomplete
+
+
+def test_interrupted_acceptance_confirmation_revalidates_then_closes_exact_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api, _ = _interrupt_acceptance(tmp_path, monkeypatch, "replacement")
+    options = _options(
+        tmp_path, review_reason=REVIEW_REASON, confirm_acceptance_id="acc_replacement"
+    )
+    counts = dict(api.post_counts)
+
+    with monkeypatch.context() as patch:
+        patch.setitem(api.budget_usage, "cost_usd", 1)
+        with pytest.raises(first_success.FirstSuccessError):
+            first_success.run_first_success(options, api)
+    assert api.post_counts == counts
+
+    confirmed = first_success.run_first_success(options, api)
+    repeated = first_success.run_first_success(_options(tmp_path), api)
+
+    for result in (confirmed, repeated):
+        assert result["status"] == "completed"
+        assert result["accepted"] is True
+        assert result["closed"] is True
+        assert result["acceptance_id"] == "acc_replacement"
+        assert "workflow_to_acceptance_seconds" not in result["timings"]
+    assert api.post_counts == {**counts, CLOSE_PATH: 1}
+    assert counts[RUN_PATH] == counts[ACCEPT_PATH] == 1
+
+
+@pytest.mark.parametrize(
+    ("server_state", "review_reason"),
+    (
+        pytest.param("replacement", REVIEW_REASON, id="wrong-id"),
+        pytest.param("closed-replacement", REVIEW_REASON, id="already-closed-with-wrong-id"),
+        pytest.param("rejected", REVIEW_REASON, id="rejected"),
+        pytest.param("pending", REVIEW_REASON, id="pending"),
+        pytest.param("accepted", None, id="missing-reason"),
+    ),
+)
+def test_interrupted_acceptance_refuses_invalid_confirmation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, server_state: str, review_reason: str | None
+) -> None:
+    api, checkpoint_at_request = _interrupt_acceptance(tmp_path, monkeypatch, server_state)
+    options = _options(tmp_path, review_reason=review_reason, confirm_acceptance_id="acc_1")
+    counts = dict(api.post_counts)
+
+    with pytest.raises(first_success.FirstSuccessError):
+        first_success.run_first_success(options, api)
+    assert api.post_counts == counts
+    assert options.checkpoint.read_bytes() == checkpoint_at_request
 
 
 @pytest.mark.parametrize(
@@ -837,12 +997,18 @@ def test_recovery_does_not_invent_workflow_duration(tmp_path: Path, recovery: st
 
 
 @pytest.mark.parametrize("record", ("stored_report", "acceptance_id"))
+@pytest.mark.parametrize("lost_review", (False, True), ids=("direct", "confirmed"))
 @pytest.mark.parametrize("close_persisted", (False, True), ids=("before-persist", "after-persist"))
 def test_interrupted_close_revalidates_report_and_acceptance(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, record: str, close_persisted: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, record: str, close_persisted: bool, lost_review: bool
 ) -> None:
-    api = FakeControlPlaneApi()
     options = _options(tmp_path, review_reason=REVIEW_REASON)
+    if lost_review:
+        api, _ = _interrupt_acceptance(tmp_path, monkeypatch, "accepted")
+        first_attempt = _options(tmp_path, review_reason=REVIEW_REASON, confirm_acceptance_id="acc_1")
+    else:
+        api = FakeControlPlaneApi()
+        first_attempt = options
     post = api.post
 
     def interrupt_close(path: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -855,7 +1021,7 @@ def test_interrupted_close_revalidates_report_and_acceptance(
     with monkeypatch.context() as patch:
         patch.setattr(api, "post", interrupt_close)
         with pytest.raises(first_success.FirstSuccessError, match="Close interrupted"):
-            first_success.run_first_success(options, api)
+            first_success.run_first_success(first_attempt, api)
 
     checkpoint_text = options.checkpoint.read_text(encoding="utf-8")
     checkpoint = json.loads(checkpoint_text)
@@ -867,6 +1033,11 @@ def test_interrupted_close_revalidates_report_and_acceptance(
     counts = dict(api.post_counts)
     assert counts[ACCEPT_PATH] == 1
     assert counts.get(CLOSE_PATH, 0) == int(close_persisted)
+    if lost_review:
+        with pytest.raises(first_success.FirstSuccessError, match="requires an unconfirmed review"):
+            first_success.run_first_success(first_attempt, api)
+        assert api.post_counts == counts
+        assert options.checkpoint.read_text(encoding="utf-8") == checkpoint_text
     if record == "acceptance_id":
         target, key = api.work_item["metadata"], "acceptance_id"
         error = "unexpected acceptance_id"
