@@ -159,6 +159,8 @@ function buildWorkbenchState(): ControlPlaneWorkbenchState {
     decisions: [],
     artifacts: [],
     budgetPolicies: [budgetPolicy],
+    approvedWork: undefined,
+    approvedWorkCanRun: undefined,
     approvals: [
       {
         approval_id: "approval_alpha",
@@ -1750,6 +1752,62 @@ describe("ControlPlaneWorkbenchPage", () => {
     expect(screen.getByText("approvedExecutionKeyMissing")).toBeInTheDocument();
     expect(state.runWorkItem).not.toHaveBeenCalled();
   });
+
+  it.each([true, false])("withholds other work while a linked item is unavailable (loading=%s)", (isLoading) => {
+    const state = buildWorkbenchState();
+    const approvedWork = { approvalId: "approval_alpha", goalId: "goal_alpha", workItemId: "work_missing" };
+    useControlPlaneWorkbenchMock.mockReturnValue({
+      ...state, approvedWork, isLoading, activeWorkItemId: approvedWork.workItemId, selectedWorkItem: undefined,
+    });
+    render(<ControlPlaneWorkbenchPage />);
+    expect(screen.getByRole("link", { name: "allWork" })).toHaveAttribute("href", "/en/workflows");
+    expect(screen.queryByText(state.workItems[0].title)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "runWork" })).not.toBeInTheDocument();
+    if (!isLoading) expect(screen.getByText("loadError")).toBeVisible();
+  });
+
+  it("runs only the approval chosen in the inbox and only after a click", async () => {
+    const user = userEvent.setup();
+    const state = workbenchWithConsumedApproval("awaiting_approval");
+    const [review] = state.approvals;
+    const approvedWork = { approvalId: review.approval_id, goalId: "goal_alpha", workItemId: "work_alpha" };
+    review.metadata = { execution_key: "chosen", execution_namespace: "work_item_run" };
+    state.approvals.unshift({ ...review, approval_id: "other", metadata: { ...review.metadata, execution_key: "other" } });
+    useControlPlaneWorkbenchMock.mockReturnValue({ ...state, approvedWork, approvedWorkCanRun: true });
+    render(<ControlPlaneWorkbenchPage />);
+    expect(state.runWorkItem).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "runWork" }));
+    expect(state.runWorkItem).toHaveBeenCalledExactlyOnceWith("work_alpha", {
+      company_id: "company_1", actor_id: "human:operator",
+    }, "chosen");
+  });
+
+  it.each(["failed", "requirement-manager"] as const)("does not offer an unsupported %s action through a link", (kind) => {
+    const state = workbenchWithConsumedApproval("awaiting_approval");
+    const approvedWork = { approvalId: "approval_alpha", goalId: "goal_alpha", workItemId: "work_alpha" };
+    if (kind === "failed") state.selectedWorkItem!.status = kind;
+    else state.selectedWorkItem!.owner_agent_id = kind;
+    state.approvals[0].source_agent_id = state.selectedWorkItem!.owner_agent_id!;
+    state.approvals[0].metadata = { execution_key: "chosen", execution_namespace: "work_item_run" };
+    useControlPlaneWorkbenchMock.mockReturnValue({ ...state, approvedWork, approvedWorkCanRun: true });
+    render(<ControlPlaneWorkbenchPage />);
+    expect(screen.getByText("linkedApprovalUnavailable")).toBeVisible();
+    expect(screen.queryByRole("button", { name: /^(runWork|retryWork)$/ })).not.toBeInTheDocument();
+  });
+
+  it.each(["ready", "queued", "awaiting_approval", "failed"] as const)(
+    "keeps a spent inbox link from starting another request for %s work", (status) => {
+      const state = workbenchWithConsumedApproval("awaiting_approval");
+      state.selectedWorkItem!.status = status;
+      const approvedWork = { approvalId: "approval_alpha", goalId: "goal_alpha", workItemId: "work_alpha" };
+      useControlPlaneWorkbenchMock.mockReturnValue({ ...state, approvedWork });
+      render(<ControlPlaneWorkbenchPage />);
+      expect(screen.getByText("linkedApprovalUnavailable")).toBeVisible();
+      expect(screen.queryByRole("button", { name: /^(runWork|retryWork)$/ })).not.toBeInTheDocument();
+      expect(state.runWorkItem).not.toHaveBeenCalled();
+      expect(state.retryWorkItem).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["ready", "queued"] as const)("runs %s work without a consumed approval key", async (status) => {
     const user = userEvent.setup();

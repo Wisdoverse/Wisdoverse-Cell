@@ -110,6 +110,11 @@ const workApproval: ControlPlaneApproval = {
   },
 };
 
+const workItemRunApproval: ControlPlaneApproval = {
+  ...workApproval,
+  goal_id: "gol_work_review",
+};
+
 const fetchMock = vi.fn<typeof fetch>();
 let pending: ControlPlaneApproval[];
 
@@ -151,6 +156,18 @@ function decisionBody(approval: ControlPlaneApproval, action: "approve" | "rejec
   expect(calls).toHaveLength(1);
   expect(calls[0][0]).toBe(`${approvalsPath}/${approval.approval_id}/${action}`);
   return JSON.parse(String(calls[0][1]?.body));
+}
+
+function mockDecisionReceipt(receipt: unknown) {
+  const defaultFetch = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (input, options) => {
+    const url = new URL(String(input), "http://localhost");
+    if (url.pathname.startsWith(`${approvalsPath}/`) && options?.method === "POST") {
+      pending = [];
+      return Response.json(receipt);
+    }
+    return defaultFetch(input, options);
+  });
 }
 
 function approveButton() {
@@ -428,6 +445,88 @@ describe("ApprovalsPageWidget", () => {
     fireEvent.click(screen.getByRole("checkbox"));
     await act(async () => fireEvent.click(approveButton()));
     expect(decisionBody(scheduledApproval, "approve")).toHaveProperty("reviewed_intent_hash", nextHash);
+  });
+
+  it.each([
+    { locale: "en", catalog: messages, label: "View work item" },
+    { locale: "ja", catalog: japaneseMessages, label: "作業項目を表示" },
+    { locale: "zh", catalog: chineseMessages, label: "查看工作项" },
+  ])("links an approved work item from the inbox in $locale after its card disappears", async ({
+    locale, catalog, label,
+  }) => {
+    const approval = workItemRunApproval;
+    pending = [approval];
+    mockDecisionReceipt({ approval_id: approval.approval_id, status: "approved", approved: true });
+    renderInbox(locale, catalog);
+
+    await screen.findByText(approval.approval_id);
+    await act(async () => fireEvent.click(await screen.findByRole("button", { name: catalog.approvals.approve })));
+
+    await waitFor(() => expect(screen.queryByText(approval.approval_id)).not.toBeInTheDocument());
+    const link = await screen.findByRole("link", { name: label });
+    expect(link).toBeVisible();
+    const destination = new URL(link.getAttribute("href")!, "http://localhost");
+    expect(destination.pathname).toBe(`/${locale}/workflows`);
+    expect(Array.from(destination.searchParams.entries())).toEqual([
+      ["goal_id", approval.goal_id],
+      ["work_item_id", approval.work_item_id],
+      ["approval_id", approval.approval_id],
+    ]);
+    expect(destination.hash).toBe("");
+    expect(decisionRequests()).toHaveLength(1);
+    expect(decisionRequests()[0][0]).toBe(`${approvalsPath}/${approval.approval_id}/approve`);
+  });
+
+  const approved = { approval_id: workItemRunApproval.approval_id, status: "approved", approved: true };
+  it("keeps each decision linked to its own work when replies arrive in reverse order", async () => {
+    const first = workItemRunApproval;
+    const second = { ...first, approval_id: "apr_second", work_item_id: "work_second" };
+    pending = [first, second];
+    const early = Promise.withResolvers<Response>();
+    const defaultFetch = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, options) => {
+      if (options?.method !== "POST") return defaultFetch(input, options);
+      if (String(input).endsWith(`/${first.approval_id}/approve`)) return early.promise;
+      pending = [first];
+      return Response.json({ ...approved, approval_id: second.approval_id });
+    });
+    renderInbox();
+    const buttons = await screen.findAllByRole("button", { name: messages.approvals.approve });
+    fireEvent.click(buttons[0]);
+    fireEvent.click(buttons[1]);
+    const name = messages.approvals.viewWorkItem;
+    expect(await screen.findByRole("link", { name })).toHaveAttribute("href", expect.stringContaining(second.approval_id));
+    pending = [];
+    await act(async () => early.resolve(Response.json(approved)));
+    const links = screen.getAllByRole("link", { name });
+    expect(links).toHaveLength(2);
+    for (const row of [first, second]) {
+      const link = links.find((el) => el.getAttribute("href")?.endsWith(`approval_id=${row.approval_id}`));
+      expect(link).toHaveAttribute("href", expect.stringContaining(`work_item_id=${row.work_item_id}&`));
+      expect(link).toHaveAccessibleDescription(expect.stringContaining(row.approval_id));
+    }
+  });
+
+  it.each([
+    { name: "rejection", action: "reject", receipt: { status: "rejected", approved: false } },
+    { name: "negative approval flag", receipt: { approved: false } },
+    { name: "non-approved status", receipt: { status: "pending" } },
+    { name: "mismatched receipt ID", receipt: { approval_id: "apr_other" } },
+    { name: "manual wake", scope: { metadata: { ...workApproval.metadata, execution_namespace: "manual_wakeup" } } },
+    { name: "missing goal", scope: { goal_id: null } },
+    { name: "missing work item", scope: { work_item_id: null } },
+  ])("does not link a work item after $name", async ({ scope, action = "approve", receipt }) => {
+    const approval = { ...workItemRunApproval, ...scope };
+    pending = [approval];
+    mockDecisionReceipt({ ...approved, ...receipt });
+    renderInbox();
+
+    const label = action === "approve" ? messages.approvals.approve : messages.approvals.reject;
+    await act(async () => fireEvent.click(await screen.findByRole("button", { name: label })));
+
+    await waitFor(() => expect(screen.queryByText(approval.approval_id)).not.toBeInTheDocument());
+    expect(screen.queryByRole("link", { name: "View work item" })).not.toBeInTheDocument();
+    expect(decisionRequests()).toHaveLength(1);
   });
 
   it.each([

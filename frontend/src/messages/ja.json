@@ -735,6 +735,7 @@
     "ask": "質問",
     "noApprovals": "承認待ちの項目はありません",
     "noMatchingApprovals": "このページに該当する承認申請はありません",
+    "viewWorkItem": "作業項目を表示",
     "approved": "承認しました",
     "rejected": "却下しました"
   },
@@ -925,6 +926,8 @@
     "createUnconfirmed": "作成結果を確認できませんでした。ダイアログを閉じると下書きが消えます。一覧を更新し、新しい項目があるか確認してください。結果が不明な場合は再送信しないでください。",
     "workItemSaveFailed": "保存結果を確認できませんでした。再試行する前に、作業項目の現在の状態と担当者を確認してください。",
     "approvalRequiredState": "この作業は必要な人間の承認を待っています。",
+    "allWork": "最近の作業に戻る",
+    "linkedApprovalUnavailable": "この承認では実行を開始できません。再度実行を依頼する前に、承認履歴を確認してください。",
     "approvedExecutionBound": "承認はこの実行意図に紐付いています。再送時は同じ実行キーを使用します。",
     "approvedExecutionKeyMissing": "承認は記録済みですが、再利用できる実行キーがありません。新しいキーで送信しないでください。",
     "builtinRecordedOnly": "組み込み実行器は実行を記録しますが、成果物を納品しません。",

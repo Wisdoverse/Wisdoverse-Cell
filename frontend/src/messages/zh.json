@@ -735,6 +735,7 @@
     "ask": "追问",
     "noApprovals": "暂无待审批项",
     "noMatchingApprovals": "当前页没有符合条件的审批请求",
+    "viewWorkItem": "查看工作项",
     "approved": "审批通过",
     "rejected": "已拒绝"
   },
@@ -925,6 +926,8 @@
     "createUnconfirmed": "无法确认是否已创建。关闭对话框将清空草稿。请刷新列表，检查是否已有新记录。结果不明确时，请勿重复提交。",
     "workItemSaveFailed": "无法确认任务是否已保存。请检查任务的当前状态和负责人，再重试。",
     "approvalRequiredState": "此任务正在等待必要的人工审批。",
+    "allWork": "返回最近工作",
+    "linkedApprovalUnavailable": "当前审批无法用于执行。请先核对审批历史，再发起新的执行请求。",
     "approvedExecutionBound": "审批绑定到此执行意图。重新提交会复用原执行键。",
     "approvedExecutionKeyMissing": "审批已记录，但缺少可复用的执行键。请勿使用新的执行键提交。",
     "builtinRecordedOnly": "内置执行器只记录运行，不会交付任务成果。",
