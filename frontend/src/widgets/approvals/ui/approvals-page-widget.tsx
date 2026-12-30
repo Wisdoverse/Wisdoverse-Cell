@@ -9,6 +9,7 @@ import type { LucideIcon } from "lucide-react";
 
 import { ApprovalFilters } from "./approval-filters";
 import { ApprovalList, type ApprovalListItem } from "./approval-list";
+import { Button } from "@/shared/ui/button";
 import { PageHeader } from "@/shared/ui/page-header";
 import {
   isPendingExecutionApproval,
@@ -90,15 +91,22 @@ export function ApprovalsPageWidget() {
   const t = useTranslations("approvals");
   const tc = useTranslations("common");
   const [activeType, setActiveType] = useState<string>();
-  const [actionId, setActionId] = useState<string>();
+  const [cursor, setCursor] = useState<string>();
+  const [actionIds, setActionIds] = useState<ReadonlySet<string>>(() => new Set());
   const { data, error, isLoading, mutate } = useSWR(
-    ["control-plane-approvals", "pending"],
-    () => listControlPlaneApprovals({ status: "pending", limit: 200 }),
-    { refreshInterval: 15000 },
+    ["approval-inbox", cursor],
+    () => listControlPlaneApprovals({ status: "pending", limit: 200, cursor }),
+    { refreshInterval: 15000, keepPreviousData: false },
   );
+  const page = error || isLoading ? undefined : data;
+  const nextCursor = page?.next_cursor;
+  const olderCursor = typeof nextCursor === "string" && nextCursor.trim()
+    ? nextCursor
+    : undefined;
+  const hasPagination = Boolean(cursor || olderCursor);
   const approvals = useMemo(
-    () => (data?.approvals ?? []).map(toApprovalListItem),
-    [data?.approvals],
+    () => (page?.approvals ?? []).map(toApprovalListItem),
+    [page?.approvals],
   );
 
   const filtered = useMemo(
@@ -124,8 +132,8 @@ export function ApprovalsPageWidget() {
 
   const handleDecision = useCallback(
     async (id: string, decision: "approve" | "reject", reviewedIntentHash?: string) => {
-      if (actionId === id) return;
-      setActionId(id);
+      if (actionIds.has(id)) return;
+      setActionIds((current) => new Set(current).add(id));
       try {
         try {
           await resolveApproval(id, decision, reviewedIntentHash);
@@ -134,15 +142,19 @@ export function ApprovalsPageWidget() {
         }
         toast.success(t(decision === "approve" ? "approved" : "rejected"));
       } catch (error) {
-        const approval = data?.approvals.find((record) => record.approval_id === id);
+        const approval = page?.approvals.find((record) => record.approval_id === id);
         toast.error(decision === "approve" && isWorkItemApprovalOwnerConflict(approval, error)
           ? t("workItemOwnerChanged")
           : tc("error"));
       } finally {
-        setActionId((current) => current === id ? undefined : current);
+        setActionIds((current) => {
+          const next = new Set(current);
+          next.delete(id);
+          return next;
+        });
       }
     },
-    [actionId, data?.approvals, mutate, t, tc],
+    [actionIds, page?.approvals, mutate, t, tc],
   );
 
   return (
@@ -173,6 +185,23 @@ export function ApprovalsPageWidget() {
         onTypeChange={setActiveType}
         counts={counts}
       />
+      {hasPagination && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-sm text-muted-foreground">{t("pageScope")}</p>
+          <div className="flex flex-wrap gap-2">
+            {cursor && (
+              <Button type="button" size="sm" variant="outline" disabled={actionIds.size > 0} onClick={() => setCursor(undefined)}>
+                {t("latestRequests")}
+              </Button>
+            )}
+            {olderCursor && (
+              <Button type="button" size="sm" variant="outline" disabled={actionIds.size > 0} onClick={() => setCursor(olderCursor)}>
+                {t("olderRequests")}
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
       {isLoading ? (
         <div className="flex items-center justify-center py-16 text-muted-foreground">
           {tc("loading")}
@@ -184,7 +213,8 @@ export function ApprovalsPageWidget() {
       ) : (
         <ApprovalList
           approvals={filtered}
-          actionId={actionId}
+          actionIds={actionIds}
+          emptyMessage={t(hasPagination || activeType ? "noMatchingApprovals" : "noApprovals")}
           onApprove={(id, hash) => void handleDecision(id, "approve", hash)}
           onReject={(id) => void handleDecision(id, "reject")}
         />

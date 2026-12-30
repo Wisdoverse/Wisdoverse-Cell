@@ -683,6 +683,9 @@
     "waitingSummary": "判断待ち",
     "urgentSummary": "緊急",
     "readySummary": "現在の表示",
+    "pageScope": "件数表示と絞り込みはこのページ内に限られます。",
+    "latestRequests": "最新の申請",
+    "olderRequests": "以前の申請",
     "wakeupTitle": "定期ウェイクアップの確認",
     "manualWakeReviewNotice": "手動起動。承認前に元のリクエストを確認してください。この概要には入力内容を含みません。",
     "approvalId": "承認 ID",
@@ -725,6 +728,7 @@
     "reject": "却下",
     "ask": "質問",
     "noApprovals": "承認待ちの項目はありません",
+    "noMatchingApprovals": "このページに該当する承認申請はありません",
     "approved": "承認しました",
     "rejected": "却下しました"
   },

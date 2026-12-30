@@ -683,6 +683,9 @@
     "waitingSummary": "Waiting for decision",
     "urgentSummary": "Urgent",
     "readySummary": "Shown in current view",
+    "pageScope": "Counts and filters apply to this page.",
+    "latestRequests": "Latest requests",
+    "olderRequests": "Older requests",
     "wakeupTitle": "Scheduled wakeup review",
     "manualWakeReviewNotice": "Manual wake. Check the original request before approving. This summary omits the input.",
     "approvalId": "Approval ID",
@@ -725,6 +728,7 @@
     "reject": "Reject",
     "ask": "Ask",
     "noApprovals": "No pending approvals",
+    "noMatchingApprovals": "No matching approvals on this page",
     "approved": "Approved successfully",
     "rejected": "Rejected successfully"
   },

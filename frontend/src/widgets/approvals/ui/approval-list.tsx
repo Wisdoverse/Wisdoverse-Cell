@@ -22,7 +22,8 @@ export type ApprovalListItem = ApprovalRequest & {
 
 interface ApprovalListProps {
   approvals: ApprovalListItem[];
-  actionId?: string;
+  actionIds: ReadonlySet<string>;
+  emptyMessage: string;
   onApprove: (id: string, reviewedIntentHash?: string) => void;
   onReject: (id: string) => void;
 }
@@ -31,7 +32,8 @@ const URGENCY_ORDER = ["urgent", "normal", "low"] as const;
 
 export function ApprovalList({
   approvals,
-  actionId,
+  actionIds,
+  emptyMessage,
   onApprove,
   onReject,
 }: ApprovalListProps) {
@@ -40,7 +42,7 @@ export function ApprovalList({
   if (approvals.length === 0) {
     return (
       <div className="flex items-center justify-center py-16 text-muted-foreground">
-        {t("noApprovals")}
+        {emptyMessage}
       </div>
     );
   }
@@ -75,7 +77,7 @@ export function ApprovalList({
             <div className="space-y-3">
               {items.map((approval) => {
                 const decision = {
-                  disabled: actionId === approval.id,
+                  disabled: actionIds.has(approval.id),
                   onApprove: (hash: string) => onApprove(approval.id, hash),
                   onReject: () => onReject(approval.id),
                 };
@@ -105,7 +107,7 @@ export function ApprovalList({
                     key={approval.id}
                     approval={approval}
                     details={executionReview && <WorkItemApprovalDetails approval={approval.record} />}
-                    disabled={executionReview && decision.disabled}
+                    disabled={decision.disabled}
                     onApprove={() => onApprove(approval.id)}
                     onReject={decision.onReject}
                   />
