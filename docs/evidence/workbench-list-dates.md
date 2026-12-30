@@ -249,3 +249,63 @@ The shared host recorded 15.64% to 69.11% CPU pressure at batch boundaries.
 The acceptance timer includes browser work, backend work and host scheduling for this synthetic workload.
 
 The [badge sample file](workbench-list-badges-2026-12-30.json) uses the same fields, units and run order.
+
+## Whole-row trial on #744
+
+**Keep the current rows.** The second control batch failed before a comparison with the candidate.
+The trial gives no estimate of the speed change.
+
+### Renderer cost
+
+Use tree `e1c3c9f3514c5d94eec94f71f26e854a638c3d0b` and the [operator mix](../../scripts/measure_operator_mix.py) with `--size wide`.
+A used the original runner. B used the same build with Chromium performance counters on both acceptance paths.
+Open a fresh DevTools session on the page and enable `Performance` with `timeDomain` set to `threadTicks`.
+Subtract the `Performance.getMetrics` reading before the first Run timer from the reading after the acceptance receipt timer.
+Each batch used a fresh fixture, one warmup round and six measured rounds.
+All 240 measured cases passed the outcome checks, including 96 accepted and closed items and 144 refusals.
+Each p50 below pools the 12 accepted cases in one batch.
+
+| Pair | Order | A p50 (ms) | B p50 (ms) | B/A |
+|-----:|:------|-----------:|-----------:|----:|
+| 1 | AB | 1,964.60 | 2,161.10 | 1.10002 |
+| 2 | BA | 2,241.34 | 2,169.84 | 0.96810 |
+| 3 | BA | 2,135.56 | 2,013.53 | 0.94286 |
+| 4 | AB | 2,010.67 | 2,113.17 | 1.05098 |
+
+The median ratio was 1.00954, within the preset range of 0.90 to 1.10.
+Median renderer thread time was 1,295.34 ms across the 48 instrumented acceptances.
+It exceeded the 200 ms threshold for a separate CPU profile.
+Thread time includes the browser test code. The other counters overlap.
+
+A separate wide smoke test requested a 1,000-microsecond sampling interval on the two measured acceptance paths.
+Exclude idle and system ticks. Count each remaining sample once.
+Attribute a stack to the application if it contains a local Next.js bundle, including React.
+Otherwise count a stack with a Playwright-injected script as harness work.
+The last two columns count samples inside each list function, including callees. They are subsets of the application column.
+
+| Path | Active | Application | Harness | Unknown | Goal list | Work queue |
+|------|-------:|------------:|--------:|--------:|----------:|-----------:|
+| Normal | 565 | 261 | 298 | 6 | 10 | 11 |
+| Lost reply | 1043 | 298 | 730 | 15 | 11 | 12 |
+
+The React bundle appeared outside those list stacks in 227 and 248 application samples.
+These counts cannot assign that work to the lists or convert samples to elapsed time.
+
+### Input and response timing
+
+The candidate reused unchanged buttons across renders. It compared scalar display values, including the formatted date.
+Across English, Chinese and Japanese at widths of 390 and 1,440 pixels, 12 snapshots matched the control.
+Those checks used intercepted data for 100 goals and 100 work items.
+
+For the live fixture, measure both receipt latency and the union of input-to-readiness intervals.
+Start at button click or tab mouse-down. End at the first animation frame with the expected layout and enabled control where applicable.
+Check the approval request, approval controls, bound execution, blocked state and review form.
+On reply loss also check that resend becomes available and then disappears.
+A layout read can force layout. It cannot establish when a person saw the result.
+
+The plan required two control batches within 10% on both medians before four paired comparisons.
+Each metric then needed three wins and a median paired saving of at least 200 ms.
+The first control completed 30 cases. Its 12 acceptances had median receipt latency of 3,424.21 ms
+and median combined readiness time of 1,905.20 ms.
+The second control failed. At its start, the host recorded 46.61% CPU pressure and 50.19% I/O pressure.
+The cause remains unknown. The paired comparisons and the uninstrumented confirmation did not run.
