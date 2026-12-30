@@ -66,7 +66,11 @@ from shared.control_plane.tables import (
     AgentRunTable,
     ApprovalRequestTable,
     ArtifactTable,
+    AuditEventTable,
     BudgetUsageTable,
+    CompanyContextTable,
+    ControlPlaneEventOutboxTable,
+    GoalTable,
     WorkItemTable,
 )
 from shared.middleware import internal_auth as _internal_auth_mod
@@ -84,8 +88,9 @@ def _session_provider(db_session: AsyncSession):
 
 
 class _TrackingSession:
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(self, session: AsyncSession, *, fail_next_commit: bool = False) -> None:
         self._session = session
+        self._fail_next_commit = fail_next_commit
         self.commits = 0
         self.rollbacks = 0
 
@@ -94,6 +99,10 @@ class _TrackingSession:
 
     async def commit(self) -> None:
         self.commits += 1
+        if self._fail_next_commit:
+            await self._session.flush()
+            self._fail_next_commit = False
+            raise RuntimeError("Injected commit failure")
         await self._session.commit()
 
     async def rollback(self) -> None:
@@ -199,6 +208,85 @@ async def test_control_plane_commands_commit_success_and_rollback_failure(
     assert created.status_code == 201
     assert duplicate.status_code == 409
     assert tracking_session.commits == 1
+    assert tracking_session.rollbacks == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("route", "target_type", "table", "label_field", "action"),
+    [
+        ("companies", "company", CompanyContextTable, "name", EventTypes.COMPANY_CREATED),
+        ("goals", "goal", GoalTable, "title", EventTypes.GOAL_CREATED),
+        ("work-items", "work_item", WorkItemTable, "title", EventTypes.WORK_ITEM_CREATED),
+    ],
+    ids=["company", "goal", "work-item"],
+)
+async def test_control_plane_create_command_rolls_back_after_commit_failure(
+    db_session: AsyncSession,
+    route: str,
+    target_type: str,
+    table: type[CompanyContextTable | GoalTable | WorkItemTable],
+    label_field: str,
+    action: str,
+):
+    company_id = "cmp_command_failure"
+    companies = ControlPlaneStores(db_session).companies
+    if target_type != "company":
+        await companies.create_company(CompanyContext(company_id=company_id, name="Command Test"))
+        await db_session.commit()
+
+    tracking_session = _TrackingSession(db_session, fail_next_commit=True)
+    app = FastAPI()
+    app.include_router(
+        create_control_plane_router(session_provider=_tracking_session_provider(tracking_session))
+    )
+    readers = async_sessionmaker(db_session.bind, expire_on_commit=False)
+    entity_query = select(table).where(table.company_id == company_id)
+    audit_query = select(AuditEventTable)
+    outbox_query = select(ControlPlaneEventOutboxTable)
+    payload = {"company_id": company_id, label_field: "Create after commit failure"}
+    path = f"/api/v1/control-plane/{route}"
+
+    transport = ASGITransport(app=app, raise_app_exceptions=False)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        failed = await client.post(path, json=payload)
+        assert failed.status_code == 500
+        assert tracking_session.commits == 1
+
+        # Reuse the session so its next commit would persist any unrolled-back writes.
+        unrelated_id = "cmp_unrelated_commit"
+        await companies.create_company(CompanyContext(company_id=unrelated_id, name="Unrelated"))
+        await db_session.commit()
+        async with readers() as reader:
+            assert await reader.get(CompanyContextTable, unrelated_id) is not None
+            assert (await reader.scalars(entity_query)).all() == []
+            assert (await reader.scalars(audit_query)).all() == []
+            assert (await reader.scalars(outbox_query)).all() == []
+        assert tracking_session.rollbacks == 1
+
+        retried = await client.post(path, json=payload)
+        assert retried.status_code == 201
+
+    id_field = f"{target_type}_id"
+    target_id = retried.json()[id_field]
+    async with readers() as reader:
+        entity, = (await reader.scalars(entity_query)).all()
+        audit, = (await reader.scalars(audit_query)).all()
+        assert getattr(entity, id_field) == target_id
+        assert getattr(entity, label_field) == payload[label_field]
+        assert (audit.company_id, audit.action, audit.target_type, audit.target_id) == (
+            company_id, action, target_type, target_id,
+        )
+        events = (await reader.scalars(outbox_query)).all()
+        if target_type == "company":
+            event, = events
+            assert (event.event_type, event.status) == (action, "pending")
+            assert event.payload["audit_event_id"] == audit.audit_event_id
+            assert event.payload["company_id"] == company_id
+            assert event.payload["target_id"] == target_id
+        else:
+            assert events == []
+    assert tracking_session.commits == 2
     assert tracking_session.rollbacks == 1
 
 
