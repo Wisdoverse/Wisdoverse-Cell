@@ -303,6 +303,9 @@ local development servers on port 3000 cannot leak stale environment variables
 into E2E runs. Use `PLAYWRIGHT_PORT=<port>` for a different isolated port, or
 `PLAYWRIGHT_BASE_URL=<url>` when intentionally reusing an external server.
 
+In browser tests, find **Owner agent** inside the **New Work** or **Edit Work** dialog by name.
+Both fields can remain in the page while the first dialog closes.
+
 For UI changes, verify desktop and mobile layouts, text wrapping, loading
 states, error states, and empty states. Keep route-level experiences dense and
 operator-focused rather than marketing-oriented.
