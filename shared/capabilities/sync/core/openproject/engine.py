@@ -5,6 +5,7 @@ from typing import Any, Callable
 
 from shared.core import EventPublisher, OpenProjectWorkPackageCollectionPort
 from shared.core.integration_ports import BitableCreateRejected, BitableProjectionPort
+from shared.core.openproject_records import openproject_assignee_user_id
 from shared.schemas.event import Event, EventTypes
 from shared.utils.logger import get_logger
 
@@ -274,8 +275,7 @@ class OpenProjectSyncEngine:
             return None
 
         project_name = wp.get("_links", {}).get("project", {}).get("title", "")
-        assignee_href = wp.get("_links", {}).get("assignee", {}).get("href", "")
-        assignee_id = int(assignee_href.split("/")[-1]) if assignee_href else None
+        assignee_id = openproject_assignee_user_id(wp.get("_links", {}).get("assignee", {}))
 
         return Event.create(
             event_type=EventTypes.SYNC_TASK_NEEDS_DECOMPOSE,
