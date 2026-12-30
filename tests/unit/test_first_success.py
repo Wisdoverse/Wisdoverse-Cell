@@ -30,6 +30,7 @@ DELIVERY_PATH = "/work-items/work_fixture/delivery"
 URL_MARKER = "fixture-private-url"
 BODY_MARKER = "fixture-private-body"
 EVIDENCE_MARKER = "fixture-private-evidence"
+COMPANY_ID = "cmp_demo"
 RUN_PATH = "/work-items/work_1/run"
 ACCEPT_PATH = "/work-items/work_1/accept"
 CLOSE_PATH = "/work-items/work_1/close"
@@ -69,6 +70,7 @@ class FakeControlPlaneApi:
         if path == "/runs":
             return {"runs": [self.run] if self.run else []}
         if path.startswith("/runs/"):
+            assert params.get("company_id") == COMPANY_ID
             return self._found(self.run, "run")
         if path == "/artifacts":
             return {"artifacts": list(self.artifacts.values())}
@@ -196,7 +198,7 @@ class FakeControlPlaneApi:
 def _options(tmp_path: Path, **overrides: Any) -> first_success.RunOptions:
     values: dict[str, Any] = {
         "base_url": "http://localhost:8000",
-        "company_id": "cmp_demo",
+        "company_id": COMPANY_ID,
         "run_key": "sample-report",
         "checkpoint": tmp_path / "first-success.json",
     }

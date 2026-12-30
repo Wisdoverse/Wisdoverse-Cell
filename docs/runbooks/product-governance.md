@@ -893,10 +893,17 @@ It stops without repeating the review or closing the work.
 
 If the checkpoint says `review_unconfirmed`, inspect the current work item and its review history.
 Check the reviewer, reason, run and artifact.
+To find the reason, call `GET /api/v1/control-plane/audit-events` with the checkpoint's `company_id`, `work_item_id` and `run_id`.
+Find the `outcome.accepted` entry for the current `detail.acceptance_id` and check its `actor_id`, `target_id` and `detail.reason`.
 If no acceptance exists, resolve the review in the workbench first.
 If you approve the current acceptance, repeat the command with `--review-reason` and `--confirm-acceptance-id`.
 Supply the exact acceptance ID that you checked.
 The CLI rechecks the report, cost and current acceptance before it closes the work or confirms completion.
+
+Use `--confirm-acceptance-id` only while the checkpoint says `review_unconfirmed`.
+If the close response is also lost, read the checkpoint again.
+For `awaiting_closure` or `completed`, omit both review options and check the status.
+If closure is still pending, verify the saved acceptance ID before repeating the command with only `--review-reason`.
 
 Keep the private checkpoint until you verify completion.
 Older checkpoints and lost files cannot identify this interruption.

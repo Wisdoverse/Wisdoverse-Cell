@@ -782,7 +782,7 @@ def _ensure_run_and_evidence(
     run_id = checkpoint.get("run_id")
     run: dict[str, Any] | None
     if run_id:
-        run = api.get(f"/runs/{run_id}")
+        run = api.get(f"/runs/{run_id}", params={"company_id": company_id})
         _require_id(run, "run_id", run_id)
     else:
         run = _find_prior_run(api, company_id, work_item_id, run_key)
