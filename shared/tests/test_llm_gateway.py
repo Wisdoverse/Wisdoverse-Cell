@@ -8,16 +8,52 @@ Coverage:
 4. Cost tracking
 """
 import json
-from unittest.mock import AsyncMock, MagicMock, Mock, patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, call, patch
 
 import pytest
 
+from shared.infra import llm_gateway
 from shared.infra.circuit_breaker import CircuitBreakerError, CircuitState
 from shared.infra.llm_gateway import RETRYABLE_STATUS_CODES, LLMGateway
 from tests.helpers.provider_errors import anthropic_like as anthropic
 
 APIStatusError = anthropic.APIStatusError
 RateLimitError = anthropic.RateLimitError
+
+
+@pytest.fixture(autouse=True)
+def isolate_gateway():
+    with (
+        patch.object(LLMGateway, "_get_redis", new_callable=AsyncMock, return_value=None),
+        patch.object(llm_gateway, "settings") as settings,
+        patch.object(llm_gateway, "logger"),
+    ):
+        settings.anthropic_api_key = "test-key"
+        settings.default_model = "claude-sonnet-4-20250514"
+        settings.chat_model = settings.default_model
+        settings.anthropic_base_url = ""
+        settings.require_anthropic_proxy = False
+        settings.llm_daily_budget_usd = 100.0
+        settings.llm_per_request_cost_cap_usd = 5.0
+        settings.control_plane_llm_budget_enforced = False
+        yield
+
+
+@pytest.fixture
+def gateway():
+    return LLMGateway(api_key="test-key")
+
+
+@pytest.fixture
+def backoff_sleep(monkeypatch):
+    sleep = AsyncMock()
+    monkeypatch.setattr(
+        llm_gateway, "asyncio",
+        SimpleNamespace(sleep=sleep, create_task=llm_gateway.asyncio.create_task),
+    )
+    monkeypatch.setattr(llm_gateway, "random", SimpleNamespace(uniform=lambda _a, _b: 0))
+    return sleep
 
 
 class MockResponse:
@@ -30,22 +66,6 @@ class MockResponse:
 
 class TestLLMGatewayBasic:
     """Basic behavior tests."""
-
-    @pytest.fixture
-    def gateway(self):
-        """Create a gateway for tests."""
-        with patch('shared.infra.llm_gateway.settings') as mock_settings:
-            mock_settings.anthropic_api_key = "test-key"
-            mock_settings.default_model = "claude-sonnet-4-20250514"
-            mock_settings.chat_model = "claude-sonnet-4-20250514"
-            mock_settings.anthropic_base_url = ""
-            mock_settings.require_anthropic_proxy = False
-            mock_settings.llm_daily_budget_usd = 100.0
-            mock_settings.llm_per_request_cost_cap_usd = 5.0
-            mock_settings.control_plane_llm_budget_enforced = False
-            mock_settings.redis_url = "redis://localhost:6379"
-            gateway = LLMGateway(api_key="test-key")
-            yield gateway
 
     @pytest.mark.asyncio
     async def test_successful_call(self, gateway):
@@ -121,25 +141,24 @@ class TestLLMGatewayBasic:
         """Conversation-history payloads are sanitized before provider calls."""
         gateway.async_client.messages.create = AsyncMock(return_value=MockResponse("OK"))
 
-        with patch.object(gateway, "_get_redis", new_callable=AsyncMock, return_value=None):
-            await gateway.create_messages(
-                agent_id="test-agent",
-                system=[{"type": "text", "text": "client_secret=raw-secret"}],
-                messages=[
-                    {
-                        "role": "user",
-                        "content": [
-                            {
-                                "type": "text",
-                                "text": (
-                                    "Email admin@example.com and phone 13800138000. "
-                                    "Use Authorization: Bearer ghp_1234567890abcdefghij"
-                                ),
-                            }
-                        ],
-                    }
-                ],
-            )
+        await gateway.create_messages(
+            agent_id="test-agent",
+            system=[{"type": "text", "text": "client_secret=raw-secret"}],
+            messages=[
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": (
+                                "Email admin@example.com and phone 13800138000. "
+                                "Use Authorization: Bearer ghp_1234567890abcdefghij"
+                            ),
+                        }
+                    ],
+                }
+            ],
+        )
 
         payload = json.dumps(
             gateway.async_client.messages.create.call_args.kwargs,
@@ -157,20 +176,8 @@ class TestLLMGatewayBasic:
 class TestLLMGatewayRetry:
     """Retry behavior tests."""
 
-    @pytest.fixture
-    def gateway(self):
-        mock_logger = MagicMock()
-        with patch('shared.infra.llm_gateway.settings') as mock_settings, \
-             patch('shared.infra.llm_gateway.logger', mock_logger):
-            mock_settings.anthropic_api_key = "test-key"
-            mock_settings.default_model = "claude-sonnet-4-20250514"
-            mock_settings.anthropic_base_url = ""
-            mock_settings.require_anthropic_proxy = False
-            gateway = LLMGateway(api_key="test-key")
-            yield gateway
-
     @pytest.mark.asyncio
-    async def test_retries_on_rate_limit(self, gateway):
+    async def test_retries_on_rate_limit(self, gateway, backoff_sleep):
         """429 errors are retried."""
         # First two calls fail, third call succeeds.
         gateway.async_client.messages.create = AsyncMock(
@@ -185,9 +192,10 @@ class TestLLMGatewayRetry:
 
         assert result == "Success after retry"
         assert gateway.async_client.messages.create.call_count == 3
+        assert backoff_sleep.await_args_list == [call(2), call(4)]
 
     @pytest.mark.asyncio
-    async def test_retries_on_500_error(self, gateway):
+    async def test_retries_on_500_error(self, gateway, backoff_sleep):
         """500 errors are retried."""
         error_response = Mock(status_code=500)
         gateway.async_client.messages.create = AsyncMock(
@@ -201,9 +209,10 @@ class TestLLMGatewayRetry:
 
         assert result == "Success"
         assert gateway.async_client.messages.create.call_count == 2
+        backoff_sleep.assert_awaited_once_with(5)
 
     @pytest.mark.asyncio
-    async def test_no_retry_on_400_error(self, gateway):
+    async def test_no_retry_on_400_error(self, gateway, backoff_sleep):
         """400 errors are not retried."""
         error_response = Mock(status_code=400)
         gateway.async_client.messages.create = AsyncMock(
@@ -217,11 +226,11 @@ class TestLLMGatewayRetry:
         with pytest.raises(APIStatusError):
             await gateway.complete(prompt="Test", agent_id="test-agent")
 
-        # Called once with no retry.
         assert gateway.async_client.messages.create.call_count == 1
+        backoff_sleep.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_max_retries_exceeded(self, gateway):
+    async def test_max_retries_exceeded(self, gateway, backoff_sleep):
         """Exceeding max retries raises the original error."""
         gateway.async_client.messages.create = AsyncMock(
             side_effect=RateLimitError(
@@ -231,13 +240,12 @@ class TestLLMGatewayRetry:
             )
         )
 
-        with patch("shared.infra.llm_gateway.asyncio.sleep", new_callable=AsyncMock), \
-             patch("shared.infra.llm_gateway.random.uniform", return_value=0):
-            with pytest.raises(RateLimitError):
-                await gateway.complete(prompt="Test", agent_id="test-agent")
+        with pytest.raises(RateLimitError):
+            await gateway.complete(prompt="Test", agent_id="test-agent")
 
-        # rate_limit classification defaults to 6 total attempts.
         assert gateway.async_client.messages.create.call_count == 6
+        assert backoff_sleep.await_args_list == [call(2), call(4), call(8), call(16), call(32)]
+        assert gateway.get_circuit_breaker_stats()["failure_count"] == 1
 
 
 class TestLLMGatewayCircuitBreaker:
@@ -245,23 +253,10 @@ class TestLLMGatewayCircuitBreaker:
 
     @pytest.fixture
     def gateway(self):
-        mock_logger = MagicMock()
-        with patch('shared.infra.llm_gateway.settings') as mock_settings, \
-             patch('shared.infra.llm_gateway.logger', mock_logger):
-            mock_settings.anthropic_api_key = "test-key"
-            mock_settings.default_model = "claude-sonnet-4-20250514"
-            mock_settings.anthropic_base_url = ""
-            mock_settings.require_anthropic_proxy = False
-            # Low threshold for tests.
-            gateway = LLMGateway(
-                api_key="test-key",
-                failure_threshold=2,
-                recovery_timeout=60
-            )
-            yield gateway
+        return LLMGateway(api_key="test-key", failure_threshold=2, recovery_timeout=60)
 
     @pytest.mark.asyncio
-    async def test_circuit_opens_after_failures(self, gateway):
+    async def test_circuit_opens_after_failures(self, gateway, backoff_sleep):
         """Circuit opens after repeated failures."""
         # Use InternalServerError instead of APIConnectionError because the
         # latter has changed constructor signatures across SDK versions.
@@ -270,35 +265,37 @@ class TestLLMGatewayCircuitBreaker:
             side_effect=anthropic.InternalServerError("Server error", response=error_response, body={})
         )
 
-        # Trigger failures. Each call retries internally.
-        for _ in range(2):
-            try:
+        for failures, state in [(1, "closed"), (2, "open")]:
+            with pytest.raises(anthropic.InternalServerError):
                 await gateway.complete(prompt="Test", agent_id="test-agent")
-            except Exception:
-                pass
+            stats = gateway.get_circuit_breaker_stats()
+            assert stats["failure_count"] == failures
+            assert stats["state"] == state
+            assert backoff_sleep.await_args_list == [call(5), call(10)] * (2 * failures)
 
-        # Circuit should be open.
-        stats = gateway.get_circuit_breaker_stats()
-        assert stats["state"] == "open"
+        model_attempts = ["claude-sonnet-4-20250514"] * 3 + ["claude-haiku-4-5-20251001"] * 3
+        assert [
+            attempt.kwargs["model"] for attempt in gateway.async_client.messages.create.await_args_list
+        ] == model_attempts * 2
 
     @pytest.mark.asyncio
-    async def test_rejects_when_circuit_open(self, gateway):
+    async def test_rejects_when_circuit_open(self, gateway, backoff_sleep):
         """Open circuit rejects requests."""
         error_response = Mock(status_code=500)
         gateway.async_client.messages.create = AsyncMock(
             side_effect=anthropic.InternalServerError("Server error", response=error_response, body={})
         )
 
-        # Trigger open circuit.
         for _ in range(2):
-            try:
+            with pytest.raises(anthropic.InternalServerError):
                 await gateway.complete(prompt="Test", agent_id="test-agent")
-            except Exception:
-                pass
 
-        # Subsequent request should be rejected.
         with pytest.raises(CircuitBreakerError):
             await gateway.complete(prompt="Test", agent_id="test-agent")
+
+        assert gateway.async_client.messages.create.await_count == 12
+        assert backoff_sleep.await_count == 8
+        assert gateway.get_circuit_breaker_stats()["failure_count"] == 2
 
     @pytest.mark.asyncio
     async def test_circuit_closes_on_success(self, gateway):
