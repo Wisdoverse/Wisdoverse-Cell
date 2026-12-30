@@ -882,8 +882,25 @@ Repeat the original command without a review reason to check a recorded run.
 | Status | Meaning | Next action |
 | --- | --- | --- |
 | `awaiting_explicit_review` | Evidence is available. The work has no recorded acceptance. | Review the report before supplying a reason. |
+| `review_unconfirmed` | The CLI has no verified reply to the review request. | Check the current review before you confirm an acceptance ID. |
 | `awaiting_closure` | The service recorded acceptance. Closure remains pending. | Check the acceptance ID. Repeat the reviewed command to close the work. |
 | `completed` | The service confirms the same acceptance and completed work. | Keep the checkpoint for later checks. |
+
+Before the CLI sends a review, it saves `review_unconfirmed`.
+An interruption can leave this status even if the request never reached the service.
+The CLI cannot tell which review took effect from the artifact ID alone.
+It stops without repeating the review or closing the work.
+
+If the checkpoint says `review_unconfirmed`, inspect the current work item and its review history.
+Check the reviewer, reason, run and artifact.
+If no acceptance exists, resolve the review in the workbench first.
+If you approve the current acceptance, repeat the command with `--review-reason` and `--confirm-acceptance-id`.
+Supply the exact acceptance ID that you checked.
+The CLI rechecks the report, cost and current acceptance before it closes the work or confirms completion.
+
+Keep the private checkpoint until you verify completion.
+Older checkpoints and lost files cannot identify this interruption.
+After an earlier interruption, check the review history before you resume with an older checkpoint.
 
 Upgrade the Control Plane before you rely on the CLI to stop a concurrent retry.
 Older servers ignore the `require_open_work_item` field.

@@ -811,11 +811,9 @@ def test_interrupted_acceptance_requires_explicit_confirmation(
     options = _options(tmp_path, review_reason=review_reason)
     counts = dict(api.post_counts)
 
-    try:
-        with pytest.raises(first_success.FirstSuccessError):
-            first_success.run_first_success(options, api)
-    finally:
-        assert api.post_counts == counts
+    with pytest.raises(first_success.FirstSuccessError):
+        first_success.run_first_success(options, api)
+    assert api.post_counts == counts
 
     assert counts[RUN_PATH] == counts[ACCEPT_PATH] == 1
     assert CLOSE_PATH not in counts
@@ -832,7 +830,9 @@ def test_interrupted_acceptance_requires_explicit_confirmation(
 def test_interrupted_acceptance_confirmation_requires_a_checkpoint(
     tmp_path: Path, workflow: str, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(first_success, "agent_workflow_pending", lambda *a, **kw: pytest.fail("unexpected probe"))
+    monkeypatch.setattr(
+        first_success, "agent_workflow_pending", lambda *a, **kw: pytest.fail("unexpected probe")
+    )
     api = FakeControlPlaneApi()
     options = _options(
         tmp_path, workflow=workflow, review_reason=REVIEW_REASON, confirm_acceptance_id="acc_1"
@@ -841,6 +841,30 @@ def test_interrupted_acceptance_confirmation_requires_a_checkpoint(
         first_success.run_first_success(options, api)
     assert not options.checkpoint.exists()
     assert not api.post_counts
+
+
+@pytest.mark.parametrize(
+    "missing",
+    [
+        "company_step_complete", "goal_id", "agent_id", "budget_id",
+        "work_item_id", "run_id", "artifact_id", "budget_usage_id",
+    ],
+)
+def test_interrupted_acceptance_refuses_an_incomplete_checkpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing: str
+) -> None:
+    api, saved = _interrupt_acceptance(tmp_path, monkeypatch, "accepted")
+    options = _options(tmp_path, review_reason=REVIEW_REASON, confirm_acceptance_id="acc_1")
+    checkpoint = json.loads(saved)
+    del checkpoint[missing]
+    incomplete = json.dumps(checkpoint).encode()
+    options.checkpoint.write_bytes(incomplete)
+    counts = dict(api.post_counts)
+
+    with pytest.raises(first_success.FirstSuccessError, match="checkpoint"):
+        first_success.run_first_success(options, api)
+    assert api.post_counts == counts
+    assert options.checkpoint.read_bytes() == incomplete
 
 
 def test_interrupted_acceptance_confirmation_revalidates_then_closes_exact_id(
@@ -888,11 +912,9 @@ def test_interrupted_acceptance_refuses_invalid_confirmation(
     options = _options(tmp_path, review_reason=review_reason, confirm_acceptance_id="acc_1")
     counts = dict(api.post_counts)
 
-    try:
-        with pytest.raises(first_success.FirstSuccessError):
-            first_success.run_first_success(options, api)
-    finally:
-        assert api.post_counts == counts
+    with pytest.raises(first_success.FirstSuccessError):
+        first_success.run_first_success(options, api)
+    assert api.post_counts == counts
     assert options.checkpoint.read_bytes() == checkpoint_at_request
 
 

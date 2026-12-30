@@ -97,6 +97,7 @@ class RunOptions:
     review_reason: str | None = None
     workflow: str = "synthetic-report"
     runtime_urls: dict[str, str | None] | None = None
+    confirm_acceptance_id: str | None = None
 
 
 class _RejectRedirects(HTTPErrorProcessor):
@@ -181,6 +182,15 @@ def headers_from_environment(environment: dict[str, str] | None = None) -> dict[
 def run_first_success(options: RunOptions, api: JsonApi | None = None) -> dict[str, Any]:
     """Run the synthetic fixture path or return honest agent-flow status."""
 
+    confirmation = options.confirm_acceptance_id
+    if confirmation is not None and (
+        options.workflow != "synthetic-report"
+        or not confirmation.strip()
+        or not (options.review_reason or "").strip()
+    ):
+        raise FirstSuccessError(
+            "--confirm-acceptance-id requires a nonblank ID and --review-reason for synthetic-report."
+        )
     if options.workflow == "agent-http":
         return agent_workflow_pending(
             options.base_url,
@@ -200,7 +210,29 @@ def run_first_success(options: RunOptions, api: JsonApi | None = None) -> dict[s
         run_key=options.run_key,
         origin_fingerprint=origin_fingerprint,
     )
-    checkpoint["_checkpoint_path"] = str(options.checkpoint)
+    review_unconfirmed = checkpoint.get("status") == "review_unconfirmed"
+    if review_unconfirmed:
+        if confirmation is None:
+            raise FirstSuccessError(
+                "The review is unconfirmed. Verify the current acceptance and supply "
+                "--confirm-acceptance-id and --review-reason."
+            )
+        anchor_ids = (
+            "budget_id",
+            "goal_id",
+            "agent_id",
+            "work_item_id",
+            "run_id",
+            "artifact_id",
+            "budget_usage_id",
+        )
+        if checkpoint.get("company_step_complete") is not True or not all(
+            isinstance(checkpoint.get(field), str) and checkpoint[field].strip() for field in anchor_ids
+        ):
+            raise FirstSuccessError("The unconfirmed review checkpoint is missing required IDs.")
+    elif confirmation is not None:
+        raise FirstSuccessError("--confirm-acceptance-id requires an unconfirmed review checkpoint.")
+    checkpoint["_checkpoint_path"] = None if review_unconfirmed else str(options.checkpoint)
     api = api or ControlPlaneApi(options.base_url, headers_from_environment())
     fixture = _load_fixture()
     started = time.perf_counter()
@@ -210,9 +242,9 @@ def run_first_success(options: RunOptions, api: JsonApi | None = None) -> dict[s
     goal = _ensure_goal(api, checkpoint, company, options.run_key)
     agent = _ensure_agent(api, checkpoint, company, options.run_key, budget["budget_id"])
     work_item = _ensure_work_item(api, checkpoint, company, goal, agent, options.run_key)
-    if not checkpoint["timings"].get("setup_time_seconds"):
+    if not review_unconfirmed and not checkpoint["timings"].get("setup_time_seconds"):
         checkpoint["timings"]["setup_time_seconds"] = round(time.perf_counter() - started, 6)
-    _save_checkpoint(options.checkpoint, checkpoint)
+    _save_checkpoint_from_run(checkpoint)
 
     run_started = time.perf_counter()
     run_id, artifact_id, safe_output = _ensure_run_and_evidence(
@@ -221,7 +253,7 @@ def run_first_success(options: RunOptions, api: JsonApi | None = None) -> dict[s
     budget_usage = _ensure_budget_usage(
         api, checkpoint, company["company_id"], budget["budget_id"], run_id
     )
-    if not checkpoint["timings"].get("output_time_seconds"):
+    if not review_unconfirmed and not checkpoint["timings"].get("output_time_seconds"):
         checkpoint["timings"]["output_time_seconds"] = round(time.perf_counter() - run_started, 6)
 
     work_item = api.get(
@@ -236,6 +268,11 @@ def run_first_success(options: RunOptions, api: JsonApi | None = None) -> dict[s
         acceptance_id = _validate_completed_work(work_item, checkpoint, artifact_id)
     else:
         acceptance_id = _validate_recorded_acceptance(work_item, checkpoint, artifact_id)
+
+    if confirmation is not None:
+        if acceptance_id != confirmation:
+            raise FirstSuccessError("The confirmation does not match the current acceptance ID.")
+        checkpoint["_checkpoint_path"] = str(options.checkpoint)
 
     if options.review_reason and not closed:
         acceptance_id = _review_and_close(
@@ -903,7 +940,7 @@ def _review_and_close(
     company_id = checkpoint["company_id"]
     work_item_id = checkpoint["work_item_id"]
     if acceptance_id is None:
-        _record_review_state(checkpoint, None, closed=False)
+        checkpoint.update(status="review_unconfirmed", accepted=False, closed=False)
         _save_checkpoint_from_run(checkpoint)
         response = api.post(
             f"/work-items/{work_item_id}/accept",
@@ -1221,6 +1258,10 @@ def _parser() -> argparse.ArgumentParser:
         "--review-reason",
         help="Explicitly accept the linked artifact and close the work item after review.",
     )
+    parser.add_argument(
+        "--confirm-acceptance-id",
+        help="Confirm the current acceptance ID after an interrupted review. Requires --review-reason.",
+    )
     parser.add_argument("--fixture-executor", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument(
         "--requirement-manager-url", default=os.getenv("FIRST_SUCCESS_REQUIREMENT_MANAGER_URL")
@@ -1248,6 +1289,7 @@ def main(argv: list[str] | None = None) -> int:
                 run_key=args.run_key,
                 checkpoint=args.checkpoint,
                 review_reason=args.review_reason,
+                confirm_acceptance_id=args.confirm_acceptance_id,
                 workflow=args.workflow,
                 runtime_urls={
                     "requirement_manager": args.requirement_manager_url,
