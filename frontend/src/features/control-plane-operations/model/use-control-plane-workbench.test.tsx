@@ -76,7 +76,10 @@ const createdWork = {
   work_item_id: "work_followup",
   title: "Verify follow-up checks",
   status: "ready",
+  owner_agent_id: null,
 } satisfies ControlPlaneWorkItem;
+const createdOwners = { owner_agent_id: "qa-agent", owner_user_id: "operator_1" };
+const createOwnerOptions = { owner_agent_id: " qa-agent ", owner_user_id: " operator_1 " };
 const creationCases = [
   {
     create: "createGoal",
@@ -302,7 +305,7 @@ describe("useControlPlaneWorkbench", () => {
     expect(post).toHaveBeenCalledWith(endpoint, expect.objectContaining({ title: reply.title }));
   });
 
-  it.each(creationCases)("$create accepts spaces in the company ID and title", async ({ create, reply, id, activeId }) => {
+  it.each(creationCases)("$create accepts spaces in the company ID and title and trims owners", async ({ create, reply, id, activeId }) => {
     const company = "研发 一组";
     const title = "确认 交付结果";
     const get = vi.mocked(apiClient.get);
@@ -312,10 +315,10 @@ describe("useControlPlaneWorkbench", () => {
       if (path === "/control-plane/work-items") return { work_items: [], total: 0 };
       return defaultGet(path, filters);
     });
-    vi.mocked(apiClient.post).mockResolvedValueOnce({ ...reply, company_id: company, title });
+    vi.mocked(apiClient.post).mockResolvedValueOnce({ ...reply, ...createdOwners, company_id: company, title });
     const { result } = renderWorkbench();
     await waitFor(() => expect(result.current.selectedGoal?.company_id).toBe(company));
-    await act(async () => result.current[create]({ title }));
+    await act(async () => result.current[create]({ title, ...createOwnerOptions }));
     expect(result.current[activeId]).toBe(id);
   });
 
@@ -335,6 +338,12 @@ describe("useControlPlaneWorkbench", () => {
     ["work with a spaced ID", "createWorkItem", { ...createdWork, work_item_id: "work followup" }],
     ["goal with a different title", "createGoal", createdGoal, { title: "A different release" }],
     ["work missing required approval", "createWorkItem", createdWork, { approval_required: true }],
+    ...creationCases.flatMap(({ create, reply }) => [
+      [`${create} receipt without an agent owner`, create, { ...reply, ...createdOwners, owner_agent_id: null }, createOwnerOptions],
+      [`${create} receipt with the wrong agent owner`, create, { ...reply, ...createdOwners, owner_agent_id: "other-agent" }, createOwnerOptions],
+      [`${create} receipt without a user owner`, create, { ...reply, ...createdOwners, owner_user_id: null }, createOwnerOptions],
+      [`${create} receipt with the wrong user owner`, create, { ...reply, ...createdOwners, owner_user_id: "operator_2" }, createOwnerOptions],
+    ] as const),
   ] as const)("rejects an unconfirmed %s creation without selecting the response", async (
     _case, create, reply, options = { company_id: companyId },
   ) => {
@@ -403,7 +412,7 @@ describe("useControlPlaneWorkbench", () => {
     expect(result.current.selectedWorkItem).toEqual(workB);
   });
 
-  it("keeps the work creation goal when the goal list reorders during a pending POST", async () => {
+  it.each(["before submission", "during a pending POST"])("keeps the work creation goal when the goal list reorders %s", async (phase) => {
     const otherGoal = { ...goal, goal_id: "goal_other", title: "Review operations" };
     const get = vi.mocked(apiClient.get);
     const defaultGet = get.getMockImplementation()!;
@@ -415,8 +424,15 @@ describe("useControlPlaneWorkbench", () => {
     vi.mocked(apiClient.post).mockReturnValueOnce(request.promise);
     const { result } = renderWorkbench();
     await waitFor(() => expect(result.current).toMatchObject({ selectedGoal: goal, selectedWorkItem: workA }));
+    act(() => result.current.selectWorkItem(workB.work_item_id));
+    await waitFor(() => expect(result.current.activeRunId).toBe(latestRunB.run_id));
+    act(() => result.current.selectRun(runB.run_id));
     let completion!: Promise<unknown>;
     act(() => {
+      if (phase === "before submission") {
+        result.current.pinActiveGoal();
+        return;
+      }
       completion = result.current.createWorkItem({ title: createdWork.title }).catch((error: unknown) => error);
     });
 
@@ -424,6 +440,12 @@ describe("useControlPlaneWorkbench", () => {
     act(() => result.current.refresh());
     await waitFor(() => expect(result.current.goals[0]).toEqual(otherGoal));
     expect(result.current.activeGoalId).toBe(goal.goal_id);
+    expect(result.current.selectedWorkItem).toEqual(workB);
+    expect(result.current.activeRunId).toBe(runB.run_id);
+    if (phase === "before submission") {
+      expect(apiClient.post).not.toHaveBeenCalled();
+      return;
+    }
     const failure = new ApiClientError(422, "invalid_work_item");
     await act(async () => {
       request.reject(failure);

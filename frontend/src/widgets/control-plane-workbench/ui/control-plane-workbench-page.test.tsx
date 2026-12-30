@@ -224,6 +224,7 @@ function buildWorkbenchState(): ControlPlaneWorkbenchState {
     activeWorkItemId: "work_alpha",
     activeRunId: "run_alpha",
     selectedRunId: undefined,
+    pinActiveGoal: vi.fn(),
     selectGoal: vi.fn(),
     selectWorkItem: vi.fn(),
     selectRun: vi.fn(),
@@ -552,6 +553,8 @@ describe("ControlPlaneWorkbenchPage", () => {
     render(<ControlPlaneWorkbenchPage />, englishMessages);
 
     await user.click(screen.getByRole("button", { name: "New Work" }));
+    expect(state.pinActiveGoal).toHaveBeenCalledTimes(1);
+    expect(state.selectGoal).not.toHaveBeenCalled();
     const label = "Require human approval for all executions";
     const checkbox = screen.getByRole("checkbox", { name: label });
     expect(checkbox).not.toBeChecked();
