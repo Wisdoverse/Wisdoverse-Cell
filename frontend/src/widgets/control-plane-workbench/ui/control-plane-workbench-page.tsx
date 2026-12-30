@@ -160,6 +160,7 @@ const workItemStatuses: WorkItemStatus[] = [
   "running",
   "blocked",
   "awaiting_approval",
+  "completed",
   "failed",
   "cancelled",
 ];
@@ -488,13 +489,14 @@ function UpdateWorkItemDialog({ workbench }: { workbench: Workbench }) {
   const t = useTranslations("controlPlane");
   const [open, setOpen] = useState(false);
   const [saveState, setSaveState] = useState<"saving" | "failed">();
-  const [status, setStatus] = useState<WorkItemStatus>(
-    workbench.selectedWorkItem?.status ?? "ready",
-  );
-  const [ownerAgentId, setOwnerAgentId] = useState(
-    workbench.selectedWorkItem?.owner_agent_id ?? "",
-  );
   const selectedWorkItem = workbench.selectedWorkItem;
+  const currentStatus = selectedWorkItem?.status ?? "ready";
+  const [status, setStatus] = useState<WorkItemStatus>(currentStatus);
+  const [ownerAgentId, setOwnerAgentId] = useState(selectedWorkItem?.owner_agent_id ?? "");
+  const allowedTargets = workbench.workItemStatusTransitions?.[currentStatus] ?? workItemStatuses;
+  const statusOptions = workItemStatuses.filter(
+    (option) => option === currentStatus || (option !== "completed" && allowedTargets.includes(option)),
+  );
   const ownerAgent = ownerAgentId.trim();
   const isClearingOwner = Boolean(selectedWorkItem?.owner_agent_id && !ownerAgent);
   const isSaving = saveState === "saving" || (
@@ -503,6 +505,7 @@ function UpdateWorkItemDialog({ workbench }: { workbench: Workbench }) {
       workbench.workItemAction === selectedWorkItem.work_item_id
     )
   );
+  const isSaveDisabled = !selectedWorkItem || isSaving || isClearingOwner || !statusOptions.includes(status);
 
   function resetForm(workItem: ControlPlaneWorkItem | undefined) {
     setSaveState(undefined);
@@ -512,7 +515,7 @@ function UpdateWorkItemDialog({ workbench }: { workbench: Workbench }) {
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!selectedWorkItem || isSaving || isClearingOwner) return;
+    if (isSaveDisabled) return;
     const newOwner = ownerAgent !== selectedWorkItem.owner_agent_id ? ownerAgent : "";
     setSaveState("saving");
     try {
@@ -561,7 +564,7 @@ function UpdateWorkItemDialog({ workbench }: { workbench: Workbench }) {
             <PolicySelect
               id="control-plane-work-status"
               value={status}
-              values={workItemStatuses}
+              values={statusOptions}
               onChange={setStatus}
               labelForValue={(value) => t(`statusLabels.${value}`)}
             />
@@ -581,7 +584,7 @@ function UpdateWorkItemDialog({ workbench }: { workbench: Workbench }) {
             <p role="alert" className="text-sm text-destructive">{t("workItemSaveFailed")}</p>
           )}
           <DialogFooter>
-            <Button type="submit" disabled={isSaving || isClearingOwner || !selectedWorkItem}>
+            <Button type="submit" disabled={isSaveDisabled}>
               {isSaving ? (
                 <Loader2 className="size-4 animate-spin" />
               ) : (

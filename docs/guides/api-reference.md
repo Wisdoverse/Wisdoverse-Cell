@@ -284,6 +284,12 @@ The name check ignores surrounding whitespace and case. Neither conflict replace
 | `GET` | `/operating-metrics?company_id=...` | Read company-scoped operating metrics with `control-plane:read` |
 | `GET` | `/operating-metrics/prometheus?company_id=...` | Render company-scoped Prometheus text exposition; omit high-cardinality identifiers as labels |
 
+The response to `GET /work-items` includes `status_transitions` alongside `work_items` and `total`.
+Each of the eight source states maps to a sorted array of possible next states from the [work item lifecycle](../../shared/control_plane/domain/work_item.py).
+For example, `cancelled` maps to an empty array.
+The mapping describes the lifecycle across all pages.
+The service still checks authorization, active executions and evidence when a command arrives.
+
 The `block` and `reassign` commands return HTTP 409 with `execution_control_or_recovery_required`
 while an execution is running or awaiting recovery. The status and assignment stay unchanged.
 [Check the run before retrying](../runbooks/product-governance.md#check-a-previous-work-item-execution).

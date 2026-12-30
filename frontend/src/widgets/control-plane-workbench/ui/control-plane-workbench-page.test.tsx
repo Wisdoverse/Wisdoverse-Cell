@@ -68,6 +68,17 @@ function selectReadyWorkStatus() {
   fireEvent.keyDown(screen.getByRole("option", { name: "statusLabels.ready" }), { key: "Enter" });
 }
 
+const workItemStatusTransitions: NonNullable<ControlPlaneWorkbenchState["workItemStatusTransitions"]> = {
+  queued: [],
+  ready: [],
+  running: [],
+  blocked: ["ready", "completed"],
+  awaiting_approval: [],
+  completed: ["ready"],
+  failed: [],
+  cancelled: [],
+};
+
 function buildWorkbenchState(): ControlPlaneWorkbenchState {
   const goal = {
     goal_id: "goal_alpha",
@@ -207,6 +218,7 @@ function buildWorkbenchState(): ControlPlaneWorkbenchState {
     ],
     selectedGoal: goal,
     selectedWorkItem: workItem,
+    workItemStatusTransitions: undefined,
     activeRun: run,
     activeGoalId: "goal_alpha",
     activeWorkItemId: "work_alpha",
@@ -588,6 +600,64 @@ describe("ControlPlaneWorkbenchPage", () => {
     expect(state.reassignWorkItem).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["blocked", "ready"],
+    ["completed", "ready"],
+    ["cancelled", undefined],
+  ] as const)("shows the current status and API choices for %s work", async (status, option) => {
+    const user = userEvent.setup();
+    const state = buildWorkbenchState();
+    state.selectedWorkItem!.status = status;
+    state.workItemStatusTransitions = workItemStatusTransitions;
+    useControlPlaneWorkbenchMock.mockReturnValue(state);
+    render(<ControlPlaneWorkbenchPage />);
+
+    await user.click(screen.getByRole("button", { name: "editWorkItem" }));
+    const select = screen.getByRole("combobox", { name: "workStatus" });
+    expect(select).toHaveTextContent(`statusLabels.${status}`);
+    fireEvent.keyDown(select, { key: "Enter" });
+    expect(screen.getAllByRole("option")).toHaveLength(option ? 2 : 1);
+    expect(screen.getByRole("option", { name: `statusLabels.${status}` })).toBeVisible();
+    if (option) expect(screen.getByRole("option", { name: `statusLabels.${option}` })).toBeVisible();
+  });
+
+  it("blocks a status draft removed by a list refresh", async () => {
+    const user = userEvent.setup();
+    const state = buildWorkbenchState();
+    state.selectedWorkItem!.status = "cancelled";
+    useControlPlaneWorkbenchMock.mockReturnValue(state);
+    const { rerender } = render(<ControlPlaneWorkbenchPage />);
+
+    await user.click(screen.getByRole("button", { name: "editWorkItem" }));
+    selectReadyWorkStatus();
+    const owner = screen.getByLabelText("ownerAgent");
+    fireEvent.change(owner, { target: { value: "qa-agent" } });
+    const save = screen.getByRole<HTMLButtonElement>("button", { name: "save" });
+    expect(save).toBeEnabled();
+
+    useControlPlaneWorkbenchMock.mockReturnValue({ ...state, workItemStatusTransitions });
+    rerender(<ControlPlaneWorkbenchPage />);
+
+    expect(owner).toHaveValue("qa-agent");
+    expect(save).toBeDisabled();
+    fireEvent.submit(save.form!);
+    expect(state.updateWorkItemStatus).not.toHaveBeenCalled();
+    expect(state.reassignWorkItem).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "workStatus" }), { key: "Enter" });
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+    fireEvent.keyDown(screen.getByRole("option", { name: "statusLabels.cancelled" }), { key: "Enter" });
+    expect(save).toBeEnabled();
+    await user.click(save);
+
+    expect(state.reassignWorkItem).toHaveBeenCalledExactlyOnceWith("work_alpha", {
+      company_id: "company_1",
+      owner_agent_id: "qa-agent",
+      actor_id: "human:operator",
+    });
+    expect(state.updateWorkItemStatus).not.toHaveBeenCalled();
+  });
+
   it("saves the status and agent in one update without copying the user owner", async () => {
     const user = userEvent.setup();
     const state = buildWorkbenchState();
@@ -616,7 +686,8 @@ describe("ControlPlaneWorkbenchPage", () => {
   ] as const)("keeps the draft and allows retry after rejecting %s", async (_label, changeStatus) => {
     const user = userEvent.setup();
     const state = buildWorkbenchState();
-    state.selectedWorkItem!.status = "failed";
+    state.selectedWorkItem!.status = changeStatus ? "blocked" : "cancelled";
+    state.workItemStatusTransitions = workItemStatusTransitions;
     const pending = Promise.withResolvers<never>();
     const saveRequest = vi.mocked(changeStatus ? state.updateWorkItemStatus : state.reassignWorkItem);
     saveRequest.mockReturnValueOnce(pending.promise);
@@ -643,7 +714,7 @@ describe("ControlPlaneWorkbenchPage", () => {
     expect(document.body).not.toHaveTextContent("private API error detail");
     expect(owner).toHaveValue("qa-agent");
     expect(dialog.getByRole("combobox", { name: "workStatus" })).toHaveTextContent(
-      changeStatus ? "statusLabels.ready" : "statusLabels.failed",
+      changeStatus ? "statusLabels.ready" : "statusLabels.cancelled",
     );
     expect(save).toBeEnabled();
 

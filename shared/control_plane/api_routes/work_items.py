@@ -15,7 +15,7 @@ from ..audit_timeline_use_cases import (
     build_work_item_activity as build_work_item_activity_from_store,
 )
 from ..domain.execution_policy import ExecutionDenied
-from ..domain.work_item import InvalidWorkItemTransitionError
+from ..domain.work_item import STATE_MACHINE, InvalidWorkItemTransitionError
 from ..models import WorkItem, WorkItemPriority, WorkItemStatus
 from ..operator_auth import OperatorPrincipal, require_operator
 from ..store_factory import ControlPlaneStores
@@ -53,6 +53,10 @@ from .dependencies import (
 _EXECUTION_CONFLICT = (
     "A running execution or one awaiting recovery returns execution_control_or_recovery_required."
 )
+_WORK_ITEM_STATUS_TRANSITIONS = {
+    status.value: sorted(target.value for target in STATE_MACHINE.allowed_targets(status))
+    for status in WorkItemStatus
+}
 
 
 class WorkItemCreateRequest(BaseModel):
@@ -202,7 +206,11 @@ def create_work_item_router(
             search=search,
             limit=limit,
         )
-        return {"work_items": [row_to_dict(row) for row in rows], "total": len(rows)}
+        return {
+            "work_items": [row_to_dict(row) for row in rows],
+            "total": len(rows),
+            "status_transitions": _WORK_ITEM_STATUS_TRANSITIONS,
+        }
 
     @router.post(
         "/work-items",

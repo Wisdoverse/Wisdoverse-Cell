@@ -35,6 +35,7 @@ from shared.control_plane.domain.lifecycle.agent_run_lifecycle import (
     start_agent_wakeup_run,
 )
 from shared.control_plane.domain.parent_delivery import verify_intake
+from shared.control_plane.domain.work_item import STATE_MACHINE as WORK_ITEM_STATE_MACHINE
 from shared.control_plane.evolution_proposal_use_cases import (
     EvolutionProposalApprovalNotFoundError,
     apply_approval_resolution_event_to_linked_proposal,
@@ -58,6 +59,7 @@ from shared.control_plane.models import (
     EvolutionTier,
     Goal,
     WorkItem,
+    WorkItemStatus,
 )
 from shared.control_plane.store_factory import ControlPlaneStores
 from shared.control_plane.tables import (
@@ -618,6 +620,12 @@ async def test_control_plane_api_manages_goals_and_work_items(
     assert created_work.json()["goal_id"] == goal_id
     assert listed_work.status_code == 200
     assert listed_work.json()["work_items"][0]["work_item_id"] == work_item_id
+    transitions = listed_work.json()["status_transitions"]
+    assert set(transitions) == {status.value for status in WorkItemStatus}
+    for status in WorkItemStatus:
+        assert transitions[status.value] == sorted(
+            target.value for target in WORK_ITEM_STATE_MACHINE.allowed_targets(status)
+        )
     assert fetched_work.status_code == 200
     assert fetched_work.json()["work_item_id"] == work_item_id
     assert updated_work.status_code == 200
