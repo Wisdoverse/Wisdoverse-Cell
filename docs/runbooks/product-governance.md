@@ -565,6 +565,12 @@ Keep callbacks paused if a rollback would restore a consumer that accepts unsign
 
 ## Recover an OpenProject projection
 
+If a projection fails before reservation, check the [assignee link](../guides/event-catalog.md) on work that needs decomposition.
+The batch check also skips tasks with unsupported links. Confirm the intended user with the project owner before retrying.
+Earlier events can contain only the numeric ID. That ID cannot tell you whether the original link named a user or a group.
+If the assignment is uncertain, pause approval and recovery. Check the original provider evidence before you continue.
+Do not infer the original assignment from the current parent.
+
 Sync reserves each new work package in PostgreSQL before it sends a Bitable create request.
 The reservation identifies the original Bitable destination. A later sync can recover a record after an acknowledgement or a local commit fails.
 
