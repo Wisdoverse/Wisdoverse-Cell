@@ -1,6 +1,7 @@
 """Check the OpenProject work-package collection contract."""
 
 from functools import partial
+from itertools import product
 from unittest.mock import AsyncMock
 
 import httpx
@@ -9,6 +10,7 @@ import pytest
 from scripts import batch_task_check
 from shared.integrations.openproject.client import OpenProjectClient, OpenProjectCollectionError
 from shared.schemas.event import EventTypes
+from shared.schemas.event_payloads import SyncTaskNeedsDecomposePayload
 
 
 @pytest.fixture
@@ -252,6 +254,44 @@ async def test_batch_skips_invalid_assignees_and_publishes_later_tasks(
     output = captured.out + captured.err
     assert "synthetic-private" not in output
     assert invalid_href not in output
+
+
+@pytest.mark.parametrize("published", product((False, True), repeat=3))
+async def test_batch_preserves_user_ids_and_counts_publications(
+    openproject_client, monkeypatch, capsys, published
+):
+    page = collection([101, 102, 103], page_size=3)
+    links = [
+        {"href": None, "title": None},
+        {"href": "/api/v3/users/42", "title": None},
+        {"href": "/api/v3/users/43", "title": "synthetic-private-assignee"},
+    ]
+    for row, link in zip(page["_embedded"]["elements"], links, strict=True):
+        row.update(
+            subject="synthetic-private-subject",
+            _links={"type": {"title": "Task"}, "assignee": link},
+        )
+    client = openproject_client(lambda request: httpx.Response(200, json=page))
+    bus = AsyncMock()
+    bus.publish.side_effect = published
+    monkeypatch.setattr(batch_task_check, "get_op_client", lambda: client)
+    monkeypatch.setattr(batch_task_check, "event_bus", bus)
+
+    await batch_task_check.main()
+
+    bus.disconnect.assert_awaited_once()
+    captured = capsys.readouterr()
+    assert "synthetic-private" not in captured.out + captured.err
+    assert f"Total: {sum(published)} task check events published" in captured.out
+    payloads = [
+        SyncTaskNeedsDecomposePayload.model_validate(call.args[0].payload)
+        for call in bus.publish.await_args_list
+    ]
+    assert [(p.wp_id, p.assignee, p.assignee_id) for p in payloads] == [
+        (101, "", None),
+        (102, "", 42),
+        (103, "synthetic-private-assignee", 43),
+    ]
 
 
 async def test_project_types_are_scoped_to_the_project(openproject_client):
