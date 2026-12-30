@@ -509,6 +509,71 @@ describe("ControlPlaneWorkbenchPage", () => {
     expect(state.rejectApproval).toHaveBeenCalledExactlyOnceWith(approval.approval_id);
   });
 
+  it.each([true, false])("shows a safe manual wake summary in the Approvals tab (linked work: %s)", async (linked) => {
+    const user = userEvent.setup();
+    const state = buildWorkbenchState();
+    const intentHash = "a".repeat(64);
+    const artifactLink = "https://example.test/unverified-manual-wake";
+    const approval = {
+      ...state.approvals[0],
+      approval_id: "apr_manual_wake_review",
+      proposed_action: "Execute the agent using process",
+      work_item_id: linked ? state.approvals[0].work_item_id : null,
+      goal_id: linked ? state.approvals[0].goal_id : null,
+      artifact_links: [artifactLink],
+      expires_at: "2030-07-15T14:00:41+00:00",
+      metadata: {
+        execution_namespace: "manual_wakeup",
+        execution_key: "private-manual-wake-key",
+        execution_intent_hash: intentHash,
+        reviewed_adapter_type: "process",
+        cost_ceiling_usd: "42.123456",
+        reviewed_parameters: { note: "private runtime input" },
+        ...(linked && {
+          execution_work_owner: { owner_agent_id: "reviewed-agent", owner_user_id: "reviewed-user" },
+        }),
+      },
+    };
+    state.approvals = [approval];
+    useControlPlaneWorkbenchMock.mockReturnValue(state);
+    render(<ControlPlaneWorkbenchPage />, englishMessages);
+    await user.click(screen.getByRole("tab", { name: englishMessages.controlPlane.approvals }));
+    const panelElement = screen.getByRole("tabpanel", { name: englishMessages.controlPlane.approvals });
+    const panel = within(panelElement);
+    const labels = englishMessages.approvals;
+
+    expect(panel.getByText("Manual wake. Check the original request before approving. This summary omits the input.")).toBeVisible();
+    for (const [label, value] of [
+      [labels.approvalId, approval.approval_id],
+      [labels.workItemCompany, approval.company_id],
+      [labels.workItemReviewExecutor, approval.source_agent_id],
+      [labels.workItemReviewAdapter, "process"],
+      [labels.workItemReviewCeiling, "42.123456 (USD)"],
+    ] as const) {
+      expect(panel.getByText(label).nextElementSibling).toHaveTextContent(value);
+    }
+    expect(panel.getByText(labels.workItemReviewExpiry).nextElementSibling?.firstChild)
+      .toHaveAttribute("datetime", approval.expires_at);
+    if (linked) {
+      for (const value of [approval.work_item_id!, approval.goal_id!, "reviewed-agent", "reviewed-user"]) {
+        expect(panel.getByText(value)).toBeVisible();
+      }
+    } else {
+      for (const label of [labels.workItemId, labels.workItemReviewAgentOwner, labels.workItemReviewUserOwner]) {
+        expect(panel.queryByText(label)).not.toBeInTheDocument();
+      }
+    }
+    for (const value of ["private-manual-wake-key", intentHash, "private runtime input", artifactLink]) {
+      expect(panelElement).not.toHaveTextContent(value);
+    }
+    expect(panel.queryAllByRole("link").map((link) => link.getAttribute("href"))).not.toContain(artifactLink);
+    expect(state.approveApproval).not.toHaveBeenCalled();
+
+    await user.click(panel.getByRole("button", { name: englishMessages.controlPlane.approve }));
+    expect(state.approveApproval).toHaveBeenCalledExactlyOnceWith(approval.approval_id);
+    expect(state.runWorkItem).not.toHaveBeenCalled();
+  });
+
   it("lets operators create goals and work items from the workbench", async () => {
     const user = userEvent.setup();
     const state = buildWorkbenchState();
@@ -1636,6 +1701,11 @@ describe("ControlPlaneWorkbenchPage", () => {
     ["another company", { company_id: "company_2", metadata: { execution_key: "unused" } }],
     ["another work item", { work_item_id: "work_beta", metadata: { execution_key: "unused" } }],
     ["the previous owner", { source_agent_id: "qa-agent", metadata: { execution_key: "unused" } }],
+    ["a manual wake", { metadata: {
+      execution_namespace: "manual_wakeup",
+      execution_key: "private-manual-wake-key",
+      execution_work_owner: { owner_agent_id: "dev-agent", owner_user_id: null },
+    } }],
   ] as const)("keeps work awaiting approval when the approval belongs to %s", (_scope, changes) => {
     const state = workbenchWithConsumedApproval("awaiting_approval");
     Object.assign(state.approvals[0], changes);

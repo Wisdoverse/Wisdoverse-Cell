@@ -553,6 +553,60 @@ describe("ApprovalsPageWidget", () => {
     expect(container).not.toHaveTextContent(/REDACTED|private adapter|Infinity|2030-02-31/);
   });
 
+  it.each([true, false])("shows a safe manual wake summary (linked work: %s)", async (linked) => {
+    const approval: ControlPlaneApproval = {
+      ...workApproval,
+      approval_id: "apr_manual_wake_review",
+      requested_by: "human:operator",
+      work_item_id: linked ? workApproval.work_item_id : null,
+      goal_id: linked ? "gol_manual_wake_review" : null,
+      metadata: {
+        execution_namespace: "manual_wakeup",
+        execution_key: "private-manual-wake-key",
+        execution_intent_hash: firstHash,
+        reviewed_adapter_type: "process",
+        cost_ceiling_usd: "0.123456",
+        reviewed_parameters: { note: "private runtime input" },
+        ...(linked && { execution_work_owner: workApproval.metadata.execution_work_owner }),
+      },
+    };
+    pending = [approval];
+    const { container } = renderInbox();
+    const labels = messages.approvals;
+    const approve = await screen.findByRole("button", { name: labels.approve });
+
+    expect(screen.getByText("Manual wake. Check the original request before approving. This summary omits the input.")).toBeVisible();
+    for (const [label, value] of [
+      [labels.approvalId, approval.approval_id],
+      [labels.workItemCompany, approval.company_id],
+      [labels.workItemReviewExecutor, approval.source_agent_id],
+      [labels.workItemReviewAdapter, "process"],
+      [labels.workItemReviewCeiling, "0.123456 (USD)"],
+    ] as const) {
+      expect(screen.getByText(label).nextElementSibling).toHaveTextContent(value);
+    }
+    expect(screen.getByText(labels.workItemReviewExpiry).nextElementSibling?.firstChild)
+      .toHaveAttribute("datetime", approval.expires_at);
+    if (linked) {
+      for (const value of [approval.work_item_id!, approval.goal_id!, "reviewed-agent", "reviewed-user"]) {
+        expect(screen.getByText(value)).toBeVisible();
+      }
+    } else {
+      for (const label of [labels.workItemId, labels.workItemReviewAgentOwner, labels.workItemReviewUserOwner]) {
+        expect(screen.queryByText(label)).not.toBeInTheDocument();
+      }
+    }
+    for (const value of ["private-manual-wake-key", firstHash, "private runtime input", ...approval.artifact_links]) {
+      expect(container).not.toHaveTextContent(value);
+    }
+    expect(screen.queryAllByRole("link").map((link) => link.getAttribute("href")))
+      .not.toContain(approval.artifact_links[0]);
+    expect(decisionRequests()).toHaveLength(0);
+
+    await act(async () => fireEvent.click(approve));
+    expect(decisionBody(approval, "approve")).toEqual({ resolved_by: "human:operator" });
+  });
+
   it("refreshes a stale work approval and keeps rejection available", async () => {
     pending = [workApproval];
     const defaultFetch = fetchMock.getMockImplementation()!;
