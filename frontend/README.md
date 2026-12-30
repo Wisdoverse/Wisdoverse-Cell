@@ -217,7 +217,9 @@ Selecting a role suggests its domain and a title. A custom title survives a role
 In the editor, typing a custom ID such as `qa-lead` keeps the input open when the text reaches `qa`.
 Choosing a catalog entry switches back to that role.
 
-The [edit tests](src/features/agent-definition/ui/agent-edit-dialog.test.tsx) check the submitted role and saved settings.
+The [create tests](src/features/agent-definition/ui/agent-create-dialog.test.tsx) check how labeled fields map to the submitted definition.
+The [edit tests](src/features/agent-definition/ui/agent-edit-dialog.test.tsx) check that subscriptions and published events stay separate when you save.
+The [configuration tests](src/widgets/agent-detail/ui/agent-config.test.tsx) cover empty lists, translated labels and unfamiliar identifiers.
 The [catalog test](src/entities/agent/model/registry.test.ts) checks each registered role against the available choices.
 
 ### Knowledge review

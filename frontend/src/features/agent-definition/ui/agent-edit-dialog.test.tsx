@@ -127,6 +127,50 @@ describe("AgentEditDialog", () => {
     expect(screen.getByText("budgetRequirement")).toBeInTheDocument();
   });
 
+  it("keeps edit field IDs and submits changed text", async () => {
+    const currentAgent = {
+      ...agent,
+      adapter_config: { ...agent.adapter_config, prompt_template: "Original technical prompt" },
+    };
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(currentAgent));
+    vi.stubGlobal("fetch", fetchMock);
+    const onUpdated = vi.fn();
+    render(<AgentEditDialog agent={currentAgent} availableAgents={[]} onUpdated={onUpdated} />);
+
+    fireEvent.click(screen.getByText("editAgent", { selector: "button" }));
+    fireEvent.click(screen.getByText("showAdvanced", { selector: "button" }));
+    for (const [label, id, initial, value] of [
+      ["capabilities", "capabilities", "architecture"],
+      ["responsibilities", "responsibilities", "own technical strategy"],
+      ["contextSources", "context", "control_plane"],
+      ["subscribedEvents", "subscribed", "work_item.created", "plan.proposed"],
+      ["publishedEvents", "published", "architecture.decision-proposed", "plan.reviewed"],
+      ["promptTemplate", "prompt-template", "Original technical prompt"],
+    ]) {
+      const fieldId = `edit-agent-${id}`;
+      const field = document.getElementById(fieldId)!;
+      expect(field).toBeInTheDocument();
+      expect(document.querySelector(`label[for="${fieldId}"]`)).toHaveTextContent(label);
+      expect(field).not.toHaveAttribute("rows");
+      expect(field).toHaveClass("min-h-24");
+      expect(field).toHaveValue(initial);
+      if (value) fireEvent.change(field, { target: { value } });
+    }
+    expect(document.getElementById("edit-agent-context")).not.toHaveAttribute("placeholder");
+    expect(document.getElementById("edit-agent-prompt-template")).toHaveClass("font-mono");
+    fireEvent.change(screen.getByLabelText("maxCostLabel"), { target: { value: "0" } });
+
+    await act(async () => { fireEvent.click(screen.getByText("saveAgent", { selector: "button" })); });
+
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({
+      subscribed_events: ["plan.proposed"],
+      published_events: ["plan.reviewed"],
+      adapter_config: { ...agent.adapter_config, prompt_template: "Original technical prompt", max_cost_usd: 0 },
+    });
+    expect(onUpdated).toHaveBeenCalledExactlyOnceWith(currentAgent);
+  });
+
   it("shows built-in runtime agent roles as selectable labels", async () => {
     const user = userEvent.setup(userOptions);
 

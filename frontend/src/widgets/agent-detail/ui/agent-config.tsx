@@ -108,6 +108,29 @@ function formatUpdatedAt(value: string | null | undefined, locale: string): stri
   }).format(new Date(value));
 }
 
+function ConfigRow({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="flex flex-col gap-1 sm:flex-row sm:items-start sm:justify-between">
+      <dt className="text-muted-foreground shrink-0 text-sm font-medium sm:w-40">{label}</dt>
+      <dd className="text-sm">{children}</dd>
+    </div>
+  );
+}
+
+function badgeList<T extends string>(
+  values: T[],
+  variant: "secondary" | "outline" = "secondary",
+  label: (value: T) => string = (value) => value,
+) {
+  return (
+    <div className="flex flex-wrap gap-1">
+      {values.map((value) => (
+        <Badge key={value} variant={variant}>{label(value)}</Badge>
+      ))}
+    </div>
+  );
+}
+
 interface AgentConfigProps {
   agentMeta: AgentMeta;
 }
@@ -148,215 +171,7 @@ export function AgentConfig({ agentMeta }: AgentConfigProps) {
     setEditedPrompt(null);
   }
 
-  const operatorEntries: {
-    label: string;
-    value: ReactNode;
-  }[] = [
-    {
-      label: t("domain"),
-      value: <AgentDomainBadge domain={agentMeta.domain} />,
-    },
-    ...(agentMeta.agentKind
-      ? [
-          {
-            label: t("agentKind"),
-            value: (
-              <Badge variant="outline" className="rounded-md">
-                {ta(`agentKinds.${agentMeta.agentKind}`)}
-              </Badge>
-            ),
-          },
-        ]
-      : []),
-    ...(agentMeta.interactionMode
-      ? [
-          {
-            label: t("interactionMode"),
-            value: (
-              <Badge variant="outline" className="rounded-md">
-                {ta(`interactionModes.${agentMeta.interactionMode}`)}
-              </Badge>
-            ),
-          },
-        ]
-      : []),
-    ...(agentMeta.role
-      ? [
-          {
-            label: t("role"),
-            value: translateKnownValue(agentMeta.role, AGENT_ROLE_LABEL_KEYS, ta),
-          },
-        ]
-      : []),
-    ...(agentMeta.title
-      ? [
-          {
-            label: t("titleField"),
-            value: agentMeta.title,
-          },
-        ]
-      : []),
-    ...(agentMeta.capabilities && agentMeta.capabilities.length > 0
-      ? [
-          {
-            label: t("capabilities"),
-            value: (
-              <div className="flex flex-wrap gap-1">
-                {agentMeta.capabilities.map((capability) => (
-                  <Badge key={capability} variant="secondary">
-                    {capability}
-                  </Badge>
-                ))}
-              </div>
-            ),
-          },
-        ]
-      : []),
-    ...(agentMeta.contextSources && agentMeta.contextSources.length > 0
-      ? [
-          {
-            label: t("contextSources"),
-            value: (
-              <div className="flex flex-wrap gap-1">
-                {agentMeta.contextSources.map((source) => (
-                  <Badge key={source} variant="secondary">
-                    {translateKnownValue(source, CONTEXT_SOURCE_LABEL_KEYS, t)}
-                  </Badge>
-                ))}
-              </div>
-            ),
-          },
-        ]
-      : []),
-    {
-      label: t("approvalTypes"),
-      value:
-        agentMeta.approvalTypes && agentMeta.approvalTypes.length > 0 ? (
-          <div className="flex flex-wrap gap-1">
-            {agentMeta.approvalTypes.map((approvalType) => (
-              <Badge key={approvalType} variant="secondary">
-                {translateKnownValue(approvalType, APPROVAL_TYPE_LABEL_KEYS, t)}
-              </Badge>
-            ))}
-          </div>
-        ) : (
-          <span className="text-muted-foreground">{EMPTY_VALUE}</span>
-        ),
-    },
-    {
-      label: t("upstream"),
-      value:
-        agentMeta.upstream.length > 0 ? (
-          <div className="flex flex-wrap gap-1">
-            {agentMeta.upstream.map((id) => (
-              <Badge key={id} variant="outline">
-                {formatAgentName(id)}
-              </Badge>
-            ))}
-          </div>
-        ) : (
-          <span className="text-muted-foreground">{t("noConnections")}</span>
-        ),
-    },
-    {
-      label: t("downstream"),
-      value:
-        agentMeta.downstream.length > 0 ? (
-          <div className="flex flex-wrap gap-1">
-            {agentMeta.downstream.map((id) => (
-              <Badge key={id} variant="outline">
-                {formatAgentName(id)}
-              </Badge>
-            ))}
-          </div>
-        ) : (
-          <span className="text-muted-foreground">{t("noConnections")}</span>
-        ),
-    },
-  ];
-
-  const advancedEntries: {
-    label: string;
-    value: ReactNode;
-  }[] = [
-    {
-      label: t("agentId"),
-      value: (
-        <code className="bg-muted rounded px-1.5 py-0.5 font-mono text-xs">{agentMeta.id}</code>
-      ),
-    },
-    ...(agentMeta.adapterType
-      ? [
-          {
-            label: t("adapterType"),
-            value: (
-              <Badge variant="outline" className="rounded-md">
-                {translateKnownValue(agentMeta.adapterType, ADAPTER_TYPE_LABEL_KEYS, t)}
-              </Badge>
-            ),
-          },
-        ]
-      : []),
-    ...(agentMeta.subscribedEvents && agentMeta.subscribedEvents.length > 0
-      ? [
-          {
-            label: t("subscribedEvents"),
-            value: (
-              <div className="flex flex-wrap gap-1">
-                {agentMeta.subscribedEvents.map((eventType) => (
-                  <Badge key={eventType} variant="secondary">
-                    {eventType}
-                  </Badge>
-                ))}
-              </div>
-            ),
-          },
-        ]
-      : []),
-    ...(agentMeta.publishedEvents && agentMeta.publishedEvents.length > 0
-      ? [
-          {
-            label: t("publishedEvents"),
-            value: (
-              <div className="flex flex-wrap gap-1">
-                {agentMeta.publishedEvents.map((eventType) => (
-                  <Badge key={eventType} variant="secondary">
-                    {eventType}
-                  </Badge>
-                ))}
-              </div>
-            ),
-          },
-        ]
-      : []),
-    {
-      label: t("tabs"),
-      value: (
-        <div className="flex flex-wrap gap-1">
-          {agentMeta.tabs.map((tab) => (
-            <Badge key={tab} variant="secondary">
-              {t(TAB_LABEL_KEYS[tab])}
-            </Badge>
-          ))}
-        </div>
-      ),
-    },
-    {
-      label: t("widgets"),
-      value:
-        agentMeta.customWidgets && agentMeta.customWidgets.length > 0 ? (
-          <div className="flex flex-wrap gap-1">
-            {agentMeta.customWidgets.map((w) => (
-              <Badge key={w} variant="outline">
-                {translateKnownValue(w, WIDGET_LABEL_KEYS, t)}
-              </Badge>
-            ))}
-          </div>
-        ) : (
-          <span className="text-muted-foreground">{EMPTY_VALUE}</span>
-        ),
-    },
-  ];
+  const emptyValue = <span className="text-muted-foreground">{EMPTY_VALUE}</span>;
 
   return (
     <Card>
@@ -366,17 +181,48 @@ export function AgentConfig({ agentMeta }: AgentConfigProps) {
       </CardHeader>
       <CardContent className="space-y-6">
         <dl className="space-y-4">
-          {operatorEntries.map((entry) => (
-            <div
-              key={entry.label}
-              className="flex flex-col gap-1 sm:flex-row sm:items-start sm:justify-between"
-            >
-              <dt className="text-muted-foreground shrink-0 text-sm font-medium sm:w-40">
-                {entry.label}
-              </dt>
-              <dd className="text-sm">{entry.value}</dd>
-            </div>
-          ))}
+          <ConfigRow label={t("domain")}>
+            <AgentDomainBadge domain={agentMeta.domain} />
+          </ConfigRow>
+          {agentMeta.agentKind && (
+            <ConfigRow label={t("agentKind")}>
+              <Badge variant="outline" className="rounded-md">{ta(`agentKinds.${agentMeta.agentKind}`)}</Badge>
+            </ConfigRow>
+          )}
+          {agentMeta.interactionMode && (
+            <ConfigRow label={t("interactionMode")}>
+              <Badge variant="outline" className="rounded-md">{ta(`interactionModes.${agentMeta.interactionMode}`)}</Badge>
+            </ConfigRow>
+          )}
+          {agentMeta.role && (
+            <ConfigRow label={t("role")}>{translateKnownValue(agentMeta.role, AGENT_ROLE_LABEL_KEYS, ta)}</ConfigRow>
+          )}
+          {agentMeta.title && <ConfigRow label={t("titleField")}>{agentMeta.title}</ConfigRow>}
+          {agentMeta.capabilities?.length ? (
+            <ConfigRow label={t("capabilities")}>{badgeList(agentMeta.capabilities)}</ConfigRow>
+          ) : null}
+          {agentMeta.contextSources?.length ? (
+            <ConfigRow label={t("contextSources")}>
+              {badgeList(agentMeta.contextSources, "secondary", (source) =>
+                translateKnownValue(source, CONTEXT_SOURCE_LABEL_KEYS, t))}
+            </ConfigRow>
+          ) : null}
+          <ConfigRow label={t("approvalTypes")}>
+            {agentMeta.approvalTypes?.length
+              ? badgeList(agentMeta.approvalTypes, "secondary", (type) =>
+                  translateKnownValue(type, APPROVAL_TYPE_LABEL_KEYS, t))
+              : emptyValue}
+          </ConfigRow>
+          <ConfigRow label={t("upstream")}>
+            {agentMeta.upstream.length
+              ? badgeList(agentMeta.upstream, "outline", formatAgentName)
+              : <span className="text-muted-foreground">{t("noConnections")}</span>}
+          </ConfigRow>
+          <ConfigRow label={t("downstream")}>
+            {agentMeta.downstream.length
+              ? badgeList(agentMeta.downstream, "outline", formatAgentName)
+              : <span className="text-muted-foreground">{t("noConnections")}</span>}
+          </ConfigRow>
         </dl>
         <details className="bg-muted/20 rounded-lg border p-4">
           <summary className="cursor-pointer text-sm font-medium">
@@ -386,17 +232,31 @@ export function AgentConfig({ agentMeta }: AgentConfigProps) {
             {t("advancedRuntimeDetailsDescription")}
           </p>
           <dl className="mt-4 space-y-4">
-            {advancedEntries.map((entry) => (
-              <div
-                key={entry.label}
-                className="flex flex-col gap-1 sm:flex-row sm:items-start sm:justify-between"
-              >
-                <dt className="text-muted-foreground shrink-0 text-sm font-medium sm:w-40">
-                  {entry.label}
-                </dt>
-                <dd className="text-sm">{entry.value}</dd>
-              </div>
-            ))}
+            <ConfigRow label={t("agentId")}>
+              <code className="bg-muted rounded px-1.5 py-0.5 font-mono text-xs">{agentMeta.id}</code>
+            </ConfigRow>
+            {agentMeta.adapterType && (
+              <ConfigRow label={t("adapterType")}>
+                <Badge variant="outline" className="rounded-md">
+                  {translateKnownValue(agentMeta.adapterType, ADAPTER_TYPE_LABEL_KEYS, t)}
+                </Badge>
+              </ConfigRow>
+            )}
+            {agentMeta.subscribedEvents?.length ? (
+              <ConfigRow label={t("subscribedEvents")}>{badgeList(agentMeta.subscribedEvents)}</ConfigRow>
+            ) : null}
+            {agentMeta.publishedEvents?.length ? (
+              <ConfigRow label={t("publishedEvents")}>{badgeList(agentMeta.publishedEvents)}</ConfigRow>
+            ) : null}
+            <ConfigRow label={t("tabs")}>
+              {badgeList(agentMeta.tabs, "secondary", (tab) => t(TAB_LABEL_KEYS[tab]))}
+            </ConfigRow>
+            <ConfigRow label={t("widgets")}>
+              {agentMeta.customWidgets?.length
+                ? badgeList(agentMeta.customWidgets, "outline", (widget) =>
+                    translateKnownValue(widget, WIDGET_LABEL_KEYS, t))
+                : emptyValue}
+            </ConfigRow>
           </dl>
         </details>
         <div className="space-y-3 border-t pt-6">

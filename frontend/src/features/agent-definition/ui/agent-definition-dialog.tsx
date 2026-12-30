@@ -71,6 +71,14 @@ const CONTEXT_SOURCE_OPTIONS = [
   "scratchpad",
 ] as const;
 
+const BASIC_TEXTAREAS = ["capabilities", "responsibilities"] as const;
+const ADVANCED_TEXTAREAS = [
+  ["contextSources", "context-sources", "context"],
+  ["subscribedEvents", "subscribed-events", "subscribed"],
+  ["publishedEvents", "published-events", "published"],
+  ["promptTemplate", "prompt-template", "prompt-template"],
+] as const;
+
 const CUSTOM_TEMPLATE_VALUE = "custom";
 
 const CUSTOM_ROLE_VALUE = "__custom_role__";
@@ -352,21 +360,26 @@ function AgentDefinitionDialog(props: AgentDefinitionDialogProps) {
     }
   }
 
-  const titleField = (
-    <div className="space-y-2">
-      <Label htmlFor={fieldId("title")}>{t("titleField")}</Label>
-      <Input
-        id={fieldId("title")}
-        value={form.title}
-        onChange={(event) =>
-          setForm((current) => ({
-            ...current,
-            title: event.target.value,
-          }))
-        }
-      />
-    </div>
-  );
+  function inputField(
+    field: "title" | "model" | "baseUrl" | "path" | "cwd" | "command",
+    name: string,
+    label: string,
+    className = "space-y-2",
+  ) {
+    const id = fieldId(name);
+    return (
+      <div className={className}>
+        <Label htmlFor={id}>{label}</Label>
+        <Input
+          id={id}
+          value={form[field]}
+          onChange={(event) => setForm((current) => ({ ...current, [field]: event.target.value }))}
+        />
+      </div>
+    );
+  }
+
+  const titleField = inputField("title", "title", t("titleField"));
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
@@ -537,40 +550,23 @@ function AgentDefinitionDialog(props: AgentDefinitionDialogProps) {
                 </SelectContent>
               </Select>
             </div>
-            <div className="space-y-2">
-              <Label htmlFor={fieldId("capabilities")}>{t("capabilities")}</Label>
-              <Textarea
-                id={fieldId("capabilities")}
-                value={form.capabilities}
-                onChange={(event) =>
-                  setForm((current) => ({
-                    ...current,
-                    capabilities: event.target.value,
-                  }))
-                }
-                rows={editing ? undefined : 4}
-                className={editing ? "min-h-24" : undefined}
-                placeholder={t("capabilitiesPlaceholder")}
-              />
-              <FieldNote>{t("onePerLine")}</FieldNote>
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor={fieldId("responsibilities")}>{t("responsibilities")}</Label>
-              <Textarea
-                id={fieldId("responsibilities")}
-                value={form.responsibilities}
-                onChange={(event) =>
-                  setForm((current) => ({
-                    ...current,
-                    responsibilities: event.target.value,
-                  }))
-                }
-                rows={editing ? undefined : 4}
-                className={editing ? "min-h-24" : undefined}
-                placeholder={t("responsibilitiesPlaceholder")}
-              />
-              <FieldNote>{t("onePerLine")}</FieldNote>
-            </div>
+            {BASIC_TEXTAREAS.map((field) => {
+              const id = fieldId(field);
+              return (
+                <div key={field} className="space-y-2">
+                  <Label htmlFor={id}>{t(field)}</Label>
+                  <Textarea
+                    id={id}
+                    value={form[field]}
+                    onChange={(event) => setForm((current) => ({ ...current, [field]: event.target.value }))}
+                    rows={editing ? undefined : 4}
+                    className={editing ? "min-h-24" : undefined}
+                    placeholder={t(`${field}Placeholder`)}
+                  />
+                  <FieldNote>{t("onePerLine")}</FieldNote>
+                </div>
+              );
+            })}
           </FormSection>
 
           <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
@@ -694,132 +690,27 @@ function AgentDefinitionDialog(props: AgentDefinitionDialogProps) {
                     onHeartbeatIntervalChange={(heartbeatIntervalSeconds) => setForm((current) => ({ ...current, heartbeatIntervalSeconds }))}
                     onApprovalRequiredChange={(approvalRequired) => setForm((current) => ({ ...current, approvalRequired }))}
                   />
-                  <div className="space-y-2">
-                    <Label htmlFor={fieldId("model")}>{t("model")}</Label>
-                    <Input
-                      id={fieldId("model")}
-                      value={form.model}
-                      onChange={(event) =>
-                        setForm((current) => ({
-                          ...current,
-                          model: event.target.value,
-                        }))
-                      }
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <Label htmlFor={fieldId("base-url")}>{t("baseUrl")}</Label>
-                    <Input
-                      id={fieldId("base-url")}
-                      value={form.baseUrl}
-                      onChange={(event) =>
-                        setForm((current) => ({
-                          ...current,
-                          baseUrl: event.target.value,
-                        }))
-                      }
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <Label htmlFor={fieldId("path")}>{t("requestPath")}</Label>
-                    <Input
-                      id={fieldId("path")}
-                      value={form.path}
-                      onChange={(event) =>
-                        setForm((current) => ({
-                          ...current,
-                          path: event.target.value,
-                        }))
-                      }
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <Label htmlFor={fieldId("cwd")}>{t("workingDirectory")}</Label>
-                    <Input
-                      id={fieldId("cwd")}
-                      value={form.cwd}
-                      onChange={(event) =>
-                        setForm((current) => ({
-                          ...current,
-                          cwd: event.target.value,
-                        }))
-                      }
-                    />
-                  </div>
-                  <div className="space-y-2 md:col-span-2">
-                    <Label htmlFor={fieldId("command")}>{t("command")}</Label>
-                    <Input
-                      id={fieldId("command")}
-                      value={form.command}
-                      onChange={(event) =>
-                        setForm((current) => ({
-                          ...current,
-                          command: event.target.value,
-                        }))
-                      }
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <Label htmlFor={editing ? fieldId("context") : fieldId("context-sources")}>{t("contextSources")}</Label>
-                    <Textarea
-                      id={editing ? fieldId("context") : fieldId("context-sources")}
-                      placeholder={editing ? undefined : CONTEXT_SOURCE_OPTIONS.join("\n")}
-                      value={form.contextSources}
-                      onChange={(event) =>
-                        setForm((current) => ({
-                          ...current,
-                          contextSources: event.target.value,
-                        }))
-                      }
-                      rows={editing ? undefined : 4}
-                      className={editing ? "min-h-24 font-mono text-sm" : undefined}
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <Label htmlFor={editing ? fieldId("subscribed") : fieldId("subscribed-events")}>{t("subscribedEvents")}</Label>
-                    <Textarea
-                      id={editing ? fieldId("subscribed") : fieldId("subscribed-events")}
-                      value={form.subscribedEvents}
-                      onChange={(event) =>
-                        setForm((current) => ({
-                          ...current,
-                          subscribedEvents: event.target.value,
-                        }))
-                      }
-                      rows={editing ? undefined : 4}
-                      className={editing ? "min-h-24 font-mono text-sm" : undefined}
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <Label htmlFor={editing ? fieldId("published") : fieldId("published-events")}>{t("publishedEvents")}</Label>
-                    <Textarea
-                      id={editing ? fieldId("published") : fieldId("published-events")}
-                      value={form.publishedEvents}
-                      onChange={(event) =>
-                        setForm((current) => ({
-                          ...current,
-                          publishedEvents: event.target.value,
-                        }))
-                      }
-                      rows={editing ? undefined : 4}
-                      className={editing ? "min-h-24 font-mono text-sm" : undefined}
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <Label htmlFor={fieldId("prompt-template")}>{t("promptTemplate")}</Label>
-                    <Textarea
-                      id={fieldId("prompt-template")}
-                      value={form.promptTemplate}
-                      onChange={(event) =>
-                        setForm((current) => ({
-                          ...current,
-                          promptTemplate: event.target.value,
-                        }))
-                      }
-                      rows={editing ? undefined : 4}
-                      className={editing ? "min-h-24 font-mono text-sm" : undefined}
-                    />
-                  </div>
+                  {inputField("model", "model", t("model"))}
+                  {inputField("baseUrl", "base-url", t("baseUrl"))}
+                  {inputField("path", "path", t("requestPath"))}
+                  {inputField("cwd", "cwd", t("workingDirectory"))}
+                  {inputField("command", "command", t("command"), "space-y-2 md:col-span-2")}
+                  {ADVANCED_TEXTAREAS.map(([field, createName, editName]) => {
+                    const id = fieldId(editing ? editName : createName);
+                    return (
+                      <div key={field} className="space-y-2">
+                        <Label htmlFor={id}>{t(field)}</Label>
+                        <Textarea
+                          id={id}
+                          value={form[field]}
+                          onChange={(event) => setForm((current) => ({ ...current, [field]: event.target.value }))}
+                          rows={editing ? undefined : 4}
+                          className={editing ? "min-h-24 font-mono text-sm" : undefined}
+                          placeholder={!editing && field === "contextSources" ? CONTEXT_SOURCE_OPTIONS.join("\n") : undefined}
+                        />
+                      </div>
+                    );
+                  })}
                 </div>
               </CollapsibleContent>
             </section>

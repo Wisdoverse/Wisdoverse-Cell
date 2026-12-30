@@ -97,6 +97,66 @@ describe("AgentCreateDialog", () => {
     });
   }, 45_000);
 
+  it("submits distinct values from definition fields", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({}));
+    vi.stubGlobal("fetch", fetchMock);
+    render(<AgentCreateDialog availableAgents={[]} />);
+
+    fireEvent.click(screen.getByText("createAgent", { selector: "button" }));
+    fireEvent.click(screen.getByText("showAdvanced", { selector: "button" }));
+    for (const [label, id, value] of [
+      ["agentName", "name", "Reviewer"],
+      ["titleField", "title", "Review Lead"],
+      ["model", "model", "m"],
+      ["baseUrl", "base-url", "https://review.example"],
+      ["requestPath", "path", "/review"],
+      ["workingDirectory", "cwd"],
+      ["command", "command"],
+      ["maxCostLabel", "execution-max-cost", "0"],
+    ]) {
+      const fieldId = `agent-${id}`;
+      const field = document.getElementById(fieldId)!;
+      expect(field).toBeInTheDocument();
+      expect(document.querySelector(`label[for="${fieldId}"]`)).toHaveTextContent(label);
+      if (value) fireEvent.change(field, { target: { value } });
+    }
+    for (const [label, id, value] of [
+      ["capabilities", "capabilities", "design\n\n review "],
+      ["responsibilities", "responsibilities", "approve changes"],
+      ["contextSources", "context-sources"],
+      ["subscribedEvents", "subscribed-events"],
+      ["publishedEvents", "published-events"],
+      ["promptTemplate", "prompt-template"],
+    ]) {
+      const fieldId = `agent-${id}`;
+      const field = document.getElementById(fieldId)!;
+      expect(field).toBeInTheDocument();
+      expect(document.querySelector(`label[for="${fieldId}"]`)).toHaveTextContent(label);
+      expect(field).toHaveAttribute("rows", "4");
+      if (value) fireEvent.change(field, { target: { value } });
+    }
+
+    expect(document.getElementById("agent-context-sources")).toHaveAttribute(
+      "placeholder", "control_plane\nfeishu\nopenproject\ngitlab\nagentforge\nevent_bus\nscratchpad",
+    );
+
+    await act(async () => { fireEvent.click(screen.getByText("save", { selector: "button" })); });
+
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({
+      agent_id: "reviewer",
+      display_name: "Reviewer",
+      title: "Review Lead",
+      capabilities: ["design", "review"],
+      responsibilities: ["approve changes"],
+      adapter_config: {
+        model: "m",
+        base_url: "https://review.example",
+        path: "/review",
+      },
+    });
+  });
+
   it("keeps a custom ID in a canceled draft and resets it after creation", async () => {
     const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({}));
     vi.stubGlobal("fetch", fetchMock);
