@@ -464,6 +464,7 @@ async def test_openproject_sync_requires_canonical_user_links_for_decomposition(
         work_package(202, wp_type="Epic", parent=parent, assignee=invalid_link),
         work_package(203, wp_type="Bug", assignee=invalid_link),
         work_package(204, project_id=2, assignee=invalid_link),
+        work_package(205, project={}, assignee={"href": "/api/v3/users/42"}),
     ]
     valid_rows = [
         work_package(301, parent=parent, assignee={"href": "/api/v3/users/42"}),
@@ -479,7 +480,7 @@ async def test_openproject_sync_requires_canonical_user_links_for_decomposition(
         op_client=mock_op_client,
         bitable=mock_bitable,
         event_publisher=mock_event_bus,
-        decompose_filter=lambda project_id: project_id == 1,
+        decompose_filter=lambda project_id: project_id != 2,
     )
 
     result = await engine.sync_to_bitable()
