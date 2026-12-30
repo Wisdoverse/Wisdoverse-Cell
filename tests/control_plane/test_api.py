@@ -3067,6 +3067,64 @@ async def test_manual_wake_rejects_conflicting_work_item_goal(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("fail", [False, True], ids=["succeeded", "failed"])
+@pytest.mark.parametrize("goal_link", ["omitted", "null", "matched"])
+async def test_manual_wake_settles_linked_work_item(
+    closed_claim_runner: tuple[AsyncClient, Path], fail: bool, goal_link: str,
+) -> None:
+    client, marker = closed_claim_runner
+    agent_id = "closed-claim-runner"
+    owners = {"owner_agent_id": "other-owner", "owner_user_id": "work-owner"}
+    goal = (await client.post("goals", json={"title": "Review manual wake"})).raise_for_status().json()
+    work = (await client.post("work-items", json={
+        "title": "Review manual wake", "status": "ready", "goal_id": goal["goal_id"], **owners,
+    })).raise_for_status().json()
+    work_item_id = work["work_item_id"]
+    payload = {"fail": fail, "work_item": {"title": "Caller input"}}
+    request = {"work_item_id": work_item_id, "input": payload, "actor_id": "claimed-operator"}
+    if goal_link != "omitted":
+        request["goal_id"] = work["goal_id"] if goal_link == "matched" else None
+
+    response = await client.post(f"agents/{agent_id}/wake", json=request)
+
+    # Find the run and work item without a receipt from the wake request.
+    runs = await client.get("runs", params={"work_item_id": work_item_id})
+    run, = runs.raise_for_status().json()["runs"]
+    current = (await client.get(f"work-items/{work_item_id}")).raise_for_status().json()
+    assert run["agent_id"] == agent_id
+    assert run["work_item_id"] == work_item_id
+    assert run["goal_id"] == request.get("goal_id")
+    assert run["status"] == ("failed" if fail else "succeeded")
+    event = run["input_event"]["payload"]
+    assert event["input"] == payload
+    assert event["trigger"] == "manual_wakeup"
+    assert event["actor_id"] == _REVIEW_ACTOR
+    assert marker.read_text(encoding="utf-8").splitlines() == ["dispatch"]
+
+    result = response.json()
+    if fail:
+        assert (response.status_code, result["detail"]) == (502, "local_adapter_failed")
+    else:
+        assert response.status_code == 200
+        assert set(result) == {"run", "output", "evidence_artifact_id"}
+        assert result["run"] == run
+        assert result["output"]["status"] == "recorded"
+        assert result["evidence_artifact_id"]
+
+    final_status = "failed" if fail else "blocked"
+    assert current["status"] == final_status
+    assert current["goal_id"] == work["goal_id"]
+    assert {field: current[field] for field in owners} == owners
+    audits = await client.get("audit-events", params={"target_type": "work_item", "target_id": work_item_id})
+    updates = [
+        (audit["detail"]["status"], audit["actor_id"])
+        for audit in audits.raise_for_status().json()["audit_events"]
+        if audit["action"] == EventTypes.WORK_ITEM_UPDATED
+    ]
+    assert sorted(updates) == [(final_status, _REVIEW_ACTOR), ("running", _REVIEW_ACTOR)]
+
+
+@pytest.mark.asyncio
 async def test_approval_blocked_matches_owner_before_execution_lock(
     approval_review_client: AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
 ):
