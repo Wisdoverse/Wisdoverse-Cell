@@ -7,6 +7,9 @@ import json
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
+from urllib.parse import quote
+
+MANUAL_WAKEUP = "manual_wakeup"
 
 
 class ExecutionDenied(ValueError):
@@ -18,9 +21,13 @@ class ExecutionDenied(ValueError):
 
 
 def execution_identifier(company_id: str, key: str, *, namespace: str = "") -> str:
-    value = f"{company_id}:{key}"
-    if namespace:
-        value = f"{namespace}:{value}"
+    if namespace == MANUAL_WAKEUP:
+        # Keep new IDs separate from every legacy colon-delimited ID.
+        value = f"{namespace}/{quote(company_id, safe='')}/{quote(key, safe='')}"
+    else:
+        value = f"{company_id}:{key}"
+        if namespace:
+            value = f"{namespace}:{value}"
     return hashlib.sha256(value.encode()).hexdigest()
 
 

@@ -23,7 +23,7 @@ from .domain.approval_request import (
     HEARTBEAT_REVIEW_MISMATCH,
     NATIVE_WBS_REVIEW,
     NATIVE_WBS_REVIEW_MISMATCH,
-    WORK_ITEM_EXECUTION_REVIEW,
+    WORK_OWNER_REVIEW_NAMESPACES,
     ApprovalRequiredError,
     ApprovalReviewMismatchError,
     HeartbeatReviewMismatchError,
@@ -32,7 +32,7 @@ from .domain.approval_request import (
     reviewed_execution_work_owner,
 )
 from .domain.approval_request import ApprovalRequest as ApprovalRequestAggregate
-from .domain.execution_policy import ExecutionDenied
+from .domain.execution_policy import MANUAL_WAKEUP, ExecutionDenied
 from .domain.parent_delivery import verify_intake
 from .domain_event_audit import DomainEventAuditContext, append_control_plane_domain_event_audits
 from .domain_records import agent_run_record, approval_request_record
@@ -167,8 +167,9 @@ class SqlAlchemyControlPlaneApprovalStore(ControlPlaneApprovalStore):
             .where(
                 ApprovalRequestTable.approval_id == approval_id,
                 ApprovalRequestTable.work_item_id.is_not(None),
-                ApprovalRequestTable.metadata_json["execution_namespace"].as_string()
-                == WORK_ITEM_EXECUTION_REVIEW,
+                ApprovalRequestTable.metadata_json["execution_namespace"]
+                .as_string()
+                .in_(WORK_OWNER_REVIEW_NAMESPACES),
             )
             .with_for_update(of=CompanyContextTable, key_share=True)
         )
@@ -213,7 +214,9 @@ class SqlAlchemyControlPlaneApprovalStore(ControlPlaneApprovalStore):
             raise ApprovalRequiredError("approval_expired")
         if not requires_heartbeat_review_confirmation(metadata):
             reviewed_owner = reviewed_execution_work_owner(metadata)
-            if row.work_item_id is not None and reviewed_owner is not None:
+            if row.work_item_id is not None and (
+                reviewed_owner is not None or metadata.get("execution_namespace") == MANUAL_WAKEUP
+            ):
                 current_owner = (await self._session.execute(
                     select(WorkItemTable.owner_agent_id, WorkItemTable.owner_user_id).where(
                         WorkItemTable.work_item_id == row.work_item_id,

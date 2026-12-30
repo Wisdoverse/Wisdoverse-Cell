@@ -26,6 +26,7 @@ class ExecutionGovernanceStore(Protocol):
         goal_id: str | None,
         actor_id: str,
         idempotency_key: str,
+        namespace: str = "",
         scheduled_heartbeat: bool = False,
         work_owner: tuple[str | None, str | None] | None = None,
         require_open_work_item: bool = False,

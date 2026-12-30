@@ -252,7 +252,7 @@ The name check ignores surrounding whitespace and case. Neither conflict replace
 | `GET` | `/agents/{agent_id}/prompt-config` | Read the persisted system-prompt override |
 | `PUT` | `/agents/{agent_id}/prompt-config` | Update the persisted system-prompt override |
 | `PATCH` | `/agents/{agent_id}/status` | Change agent role status |
-| `POST` | `/agents/{agent_id}/wake` | Start a manual wakeup through the configured adapter. A supplied `goal_id` that conflicts with the work item's goal returns HTTP 400 `link_mismatch` |
+| `POST` | `/agents/{agent_id}/wake` | Start a manual wakeup through the configured adapter. See [manual wakeup retries](#retry-a-manual-wakeup). A supplied `goal_id` that conflicts with the work item's goal returns HTTP 400 `link_mismatch` |
 | `POST` | `/scheduler/heartbeats/run-once` | Run due heartbeat wakeups once |
 | `GET` | `/approvals` | List approval requests |
 | `POST` | `/approvals/{approval_id}/approve` | Approve one request |
@@ -425,9 +425,43 @@ reads a versioned skill configuration. Control Plane release/reconcile
 endpoints call this receiver over HTTP; they do not access Evolution-owned
 tables.
 
+### Retry a manual wakeup
+
+Direct clients can send an `Idempotency-Key` header on `POST /agents/{agent_id}/wake`.
+Use a fresh opaque value of 1 to 128 printable ASCII characters without spaces for each intended execution.
+Keep personal data and secrets out of the key. An invalid value returns HTTP 422.
+Upgrade all API replicas first and verify that the proxy forwards the header.
+Older servers ignore it. Calls without the header start separate requests.
+
+Keep the same company, key, operator, agent, work item, goal and input when you retry.
+An omitted goal and a null goal are equivalent.
+When you supply a goal or work item ID, use a nonempty ID without leading or trailing whitespace.
+The service returns HTTP 422 `invalid_wakeup_link` for blank or padded IDs on keyed calls.
+A trace ID helps locate the request. It does not deduplicate calls.
+Keys belong to the company and the manual wakeup route.
+The work item `/run` and `/retry` routes cannot consume a manual wakeup approval.
+
+If you receive HTTP 403 `execution_approval_required`, inspect the pending `manual_wakeup` approval.
+Check the parameters, owners, adapter, cost ceiling and expiry before you approve.
+Resolve the review in the Control Plane. Generic sensitive actions cannot approve, reject or reuse it.
+A retry that finds the same pending review leaves the linked work and its status unchanged.
+After approval, repeat the original POST with the same header.
+An unexpired pending or approved request reserves the key for that intent.
+Using the key for a different request returns HTTP 409 `idempotency_key_conflict`.
+If the approval expires or an operator rejects it before execution, a new attempt can request a new review.
+A linked request whose owners cannot be recorded for review returns HTTP 409 `work_item_owner_unreviewable`.
+
+Once the service claims the execution, the key identifies that attempt while its lease record exists.
+Changing the request or the executor configuration can return HTTP 409 `idempotency_key_conflict`.
+A matching retry can return the stored success or HTTP 409 `previous_attempt_failed`.
+For `execution_in_progress`, check the existing run.
+For `execution_recovery_required`, [reconcile the run](../runbooks/product-governance.md#check-a-previous-work-item-execution) before another attempt.
+Do not switch keys to bypass a conflict or an uncertain result.
+
 ### Approve a work item execution
 
 New `/run` and `/retry` requests with a complete, unredacted owner snapshot set `metadata.execution_namespace` to `work_item_run`.
+A keyed manual wakeup linked to work sets this field to `manual_wakeup`.
 The `execution_work_owner` object records the agent and user owners at submission.
 Either value can be null. The requested executor in `source_agent_id` can differ from the agent owner.
 
@@ -440,7 +474,7 @@ The service records `approval.review_denied` and leaves the approval pending. Th
 If approval commits first, the service checks the execution request again before dispatch.
 
 The comparison uses owner values. It cannot detect a change that restores both original values before the check.
-The owner check does not apply to earlier records without the marker, manual wakeups, scheduled heartbeats or native plan reviews.
+The owner check does not apply to earlier records without the marker, unkeyed manual wakeups, scheduled heartbeats or native plan reviews.
 
 ### Review a native OpenProject plan
 

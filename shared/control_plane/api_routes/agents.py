@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Header, Query
 from fastapi import status as http_status
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -400,14 +400,37 @@ def create_agent_router(
         "/agents/{agent_id}/wake",
         dependencies=[Depends(verify_internal_key)],
         responses={
-            400: {"description": "A goal conflict with the work item returns `link_mismatch`."}
+            400: {"description": "A goal conflict with the work item returns `link_mismatch`."},
+            403: {
+                "description": "The execution needs operator approval (`execution_approval_required`).",
+            },
+            409: {
+                "description": (
+                    "A change to the request or executor configuration for a bound key can return "
+                    "`idempotency_key_conflict`. "
+                    "If the service cannot record the work item owners for review, "
+                    "it returns `work_item_owner_unreviewable`. "
+                    "A running execution returns `execution_in_progress`. "
+                    "Uncertain executor effects can return `executor_effects_uncertain`. "
+                    "A pending recovery or unreadable result returns `execution_recovery_required`. "
+                    "A replay of a failed execution returns `previous_attempt_failed`."
+                ),
+            },
         },
     )
     async def wake_agent(
         agent_id: str,
         body: AgentWakeupRequest,
         uow: ControlPlaneUnitOfWork = Depends(get_uow),
+        idempotency_key: str | None = Header(
+            default=None, alias="Idempotency-Key", min_length=1, max_length=128, pattern=r"^[!-~]+$",
+        ),
     ):
+        if idempotency_key is not None and any(
+            link is not None and (not link or link != link.strip())
+            for link in (body.goal_id, body.work_item_id)
+        ):
+            raise_control_plane_api_error(status_code=422, detail="invalid_wakeup_link")
         stores = uow.stores
         try:
             result, _ = await wake_agent_with_work_item_status(
@@ -420,6 +443,7 @@ def create_agent_router(
                 trace_id=body.trace_id,
                 goal_id=body.goal_id,
                 work_item_id=body.work_item_id,
+                idempotency_key=idempotency_key,
             )
         except AgentDefinitionNotFoundError:
             raise_control_plane_api_error(status_code=404, detail="agent_not_found")

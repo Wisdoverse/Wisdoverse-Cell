@@ -9,6 +9,7 @@ from shared.core.identifiers import AgentRoleId, CompanyId
 
 from .agent_operation_ports import ControlPlaneAgentOperationStore
 from .agent_runner import AgentWakeupResult, ControlPlaneAgentRunner
+from .domain.execution_policy import MANUAL_WAKEUP
 from .models import AgentRun
 from .scheduler import AgentHeartbeatPage, ControlPlaneHeartbeatScheduler
 
@@ -40,7 +41,7 @@ async def wake_agent_definition(
     goal_id: str | None = None,
     work_item_id: str | None = None,
     idempotency_key: str | None = None,
-    trigger: str = "manual_wakeup",
+    trigger: str = MANUAL_WAKEUP,
     require_open_work_item: bool = False,
 ) -> AgentWakeupUseCaseResult:
     """Wake a persisted agent definition through its configured adapter."""
@@ -59,6 +60,7 @@ async def wake_agent_definition(
         goal_id=goal_id,
         work_item_id=work_item_id,
         idempotency_key=idempotency_key,
+        namespace=MANUAL_WAKEUP if trigger == MANUAL_WAKEUP and idempotency_key is not None else "",
         trigger=trigger,
         require_open_work_item=require_open_work_item,
     )

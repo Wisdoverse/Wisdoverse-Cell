@@ -852,6 +852,9 @@ When the wakeup claims a work item, success leaves it `blocked` for review.
 A confirmed failure leaves it `failed`. Cancellation leaves it `cancelled`.
 If the executor outcome is unknown, reconcile the execution before retrying.
 A lost wakeup response does not authorize another run. Check the work item and its activity first.
+For a [keyed manual wakeup](api-reference.md#retry-a-manual-wakeup), keep the original request and key.
+After human approval, send that same request again to start the approved execution.
+Do not assume the browser buttons or older servers preserve a key.
 
 For a manual wakeup, supply the work item's `goal_id` to link the run to that goal.
 If you omit `goal_id` or send null, the run keeps its work item link and has no goal.

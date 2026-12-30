@@ -55,6 +55,7 @@ export function selectWorkItemExecutionReview(
     if (review.company_id !== item.company_id || review.work_item_id !== item.work_item_id) continue;
 
     const { metadata } = review;
+    if (metadata.execution_namespace === "manual_wakeup") continue;
     const key = metadata.execution_key;
     const consumed = Object.hasOwn(metadata, "consumed_execution_id");
     if (typeof key !== "string" || !key) {

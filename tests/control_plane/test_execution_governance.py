@@ -325,6 +325,21 @@ def _append_marker_command(marker: str) -> list[str]:
     return [sys.executable, "-c", source]
 
 
+def test_manual_wake_keys_keep_company_and_work_item_scopes_separate() -> None:
+    requests = [
+        ("acme", "west:daily"),
+        ("acme:west", "daily"),
+        ("acme", "west/daily"),
+        ("acme/west", "daily"),
+        ("acme%2Fwest", "daily"),
+    ]
+    manual = {
+        execution_identifier(company, key, namespace="manual_wakeup") for company, key in requests
+    }
+    assert len(manual) == len(requests)
+    assert execution_identifier("manual_wakeup:acme", "west:daily") not in manual
+
+
 @pytest.mark.asyncio
 async def test_guarded_dispatch_requires_work_and_governance(
     execution_session_factory: async_sessionmaker[AsyncSession],

@@ -35,10 +35,11 @@ from .domain.agent_wakeup_adapter import (
     requires_heartbeat_review_confirmation,
     scheduled_http_wakeup_review_hash,
 )
-from .domain.approval_request import WORK_ITEM_EXECUTION_REVIEW
+from .domain.approval_request import WORK_ITEM_EXECUTION_REVIEW, reviewed_execution_work_owner
 from .domain.audit_retention import audit_detail_for_storage
 from .domain.budget_amount import BUDGET_AMOUNT_CONTEXT
 from .domain.execution_policy import (
+    MANUAL_WAKEUP,
     ExecutionDenied,
     authorize_adapter,
     execution_identifier,
@@ -268,8 +269,19 @@ class SqlAlchemyExecutionGovernanceStore:
         now = datetime.now(UTC)
         current = agent_role_record(row)
         ceiling = authorize_adapter(current)
-        digest = intent_hash(current, payload, work_item_id)
-        if digest != intent_hash(agent, payload, work_item_id):
+        manual_wakeup = namespace == MANUAL_WAKEUP
+        intent_payload = payload
+        if manual_wakeup:
+            work_owner = None
+            intent_payload = {
+                "execution_namespace": namespace,
+                "execution_key": idempotency_key,
+                "actor_id": actor_id,
+                "goal_id": goal_id,
+                "input": payload,
+            }
+        digest = intent_hash(current, intent_payload, work_item_id)
+        if digest != intent_hash(agent, intent_payload, work_item_id):
             raise ExecutionDenied("execution_configuration_changed")
         heartbeat_review = None
         http_wakeup_ceiling = None
@@ -299,7 +311,10 @@ class SqlAlchemyExecutionGovernanceStore:
                     _, idempotency_key, payload = heartbeat_review
                     digest = intent_hash(current, payload, None)
 
-        digest = _bound_intent(digest, idempotency_key, actor_id, scheduled_heartbeat=scheduled_heartbeat)
+        if not manual_wakeup:
+            digest = _bound_intent(
+                digest, idempotency_key, actor_id, scheduled_heartbeat=scheduled_heartbeat
+            )
         execution_id = execution_identifier(agent.company_id, idempotency_key, namespace=namespace)
         existing = await self._session.get(
             ExecutionLeaseTable, execution_id, with_for_update=True, populate_existing=True
@@ -331,6 +346,26 @@ class SqlAlchemyExecutionGovernanceStore:
             await self._deny_lease(
                 existing, current.agent_id, now, scheduled_heartbeat=scheduled_heartbeat
             )
+        approval_namespace = ApprovalRequestTable.metadata_json["execution_namespace"].as_string()
+        manual_reviews = []
+        if manual_wakeup:
+            # A live review reserves the key before any lease exists.
+            reviews = await self._session.scalars(
+                select(ApprovalRequestTable)
+                .where(
+                    ApprovalRequestTable.company_id == agent.company_id,
+                    approval_namespace == MANUAL_WAKEUP,
+                    ApprovalRequestTable.metadata_json["execution_key"].as_string() == idempotency_key,
+                    ApprovalRequestTable.status.in_(["pending", "approved"]),
+                    ApprovalRequestTable.expires_at > now,
+                )
+                .execution_options(populate_existing=True)
+            )
+            manual_reviews = [
+                review for review in reviews if not review.metadata_json.get("consumed_execution_id")
+            ]
+            if any(review.metadata_json.get("execution_intent_hash") != digest for review in manual_reviews):
+                raise ExecutionDenied("idempotency_key_conflict")
         resource = f"work:{work_item_id}" if work_item_id else f"agent:{agent.agent_id}"
         active = await self._session.scalar(
             select(ExecutionLeaseTable)
@@ -404,17 +439,28 @@ class SqlAlchemyExecutionGovernanceStore:
                 approved = review if review is not None and review.status == "approved" else None
                 needs_review = review is None
             else:
-                approvals = (
-                    await self._session.scalars(
+                if manual_wakeup:
+                    current_owner = (
+                        (work.owner_agent_id, work.owner_user_id) if work is not None else None
+                    )
+                    valid = [
+                        review for review in manual_reviews
+                        if review.source_agent_id == agent.agent_id
+                        and review.work_item_id == work_item_id
+                        and review.goal_id == goal_id
+                        and reviewed_execution_work_owner(review.metadata_json) == current_owner
+                    ]
+                else:
+                    approvals = await self._session.scalars(
                         select(ApprovalRequestTable).where(
                             ApprovalRequestTable.company_id == agent.company_id,
                             ApprovalRequestTable.source_agent_id == agent.agent_id,
                             ApprovalRequestTable.metadata_json["execution_intent_hash"].as_string()
                             == digest,
+                            approval_namespace.is_distinct_from(MANUAL_WAKEUP),
                         )
                     )
-                ).all()
-                valid = [a for a in approvals if a.expires_at and _utc(a.expires_at) > now]
+                    valid = [a for a in approvals if a.expires_at and _utc(a.expires_at) > now]
                 approved = next(
                     (
                         a
@@ -446,8 +492,12 @@ class SqlAlchemyExecutionGovernanceStore:
                             "owner_user_id": owner_user_id,
                         }
                         metadata["execution_work_owner"] = audit_detail_for_storage(owner)
+                        if manual_wakeup and metadata["execution_work_owner"] != owner:
+                            raise ExecutionDenied("work_item_owner_unreviewable")
                         if work_owner is not None and metadata["execution_work_owner"] == owner:
                             metadata["execution_namespace"] = WORK_ITEM_EXECUTION_REVIEW
+                    if manual_wakeup:
+                        metadata["execution_namespace"] = MANUAL_WAKEUP
                     if scheduled_heartbeat:
                         metadata["execution_namespace"] = SCHEDULED_HEARTBEAT
                         if http_wakeup_ceiling is not None:
@@ -477,7 +527,7 @@ class SqlAlchemyExecutionGovernanceStore:
                     )
                     if scheduled_heartbeat:
                         row.heartbeat_approval_id = requested.approval_id
-                if work:
+                if work and (needs_review or not manual_wakeup):
                     await self._transition_work(work, "awaiting_approval", actor_id)
                 await self._audit(
                     agent.company_id,
