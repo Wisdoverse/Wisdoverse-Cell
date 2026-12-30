@@ -1204,12 +1204,18 @@ async def test_cost_reconciliation_preserves_coverage_and_company_scope(
     started_at = now - timedelta(minutes=1)
     await _add_company(cost_session, COMPANY)
     await _add_company(cost_session, OTHER_COMPANY)
+    work_id = "work-reconciliation"
+    cost_session.add(WorkItemTable(work_item_id=work_id, company_id=COMPANY, title="Reconcile"))
+    await cost_session.flush()
     cost_session.add_all(
         [
-            _run(COMPANY, "run-reported-higher", started_at, cost=8, status="failed"),
-            _run(COMPANY, "run-usage-higher", started_at, cost=1),
-            _run(COMPANY, "run-zero-metered", started_at, cost=0),
-            _run(COMPANY, "run-zero-unmetered", started_at, cost=0),
+            _run(
+                COMPANY, "run-reported-higher", started_at, cost=8, status="failed",
+                work_item_id=work_id,
+            ),
+            _run(COMPANY, "run-usage-higher", started_at, cost=1, work_item_id=work_id),
+            _run(COMPANY, "run-zero-metered", started_at, cost=0, work_item_id=work_id),
+            _run(COMPANY, "run-zero-unmetered", started_at, cost=0, work_item_id=work_id),
             _run(OTHER_COMPANY, "run-foreign", started_at, cost=64, status="failed"),
             BudgetPolicyTable(
                 budget_id="budget-a", company_id=COMPANY, scope="company", period="daily",
@@ -1255,3 +1261,98 @@ async def test_cost_reconciliation_preserves_coverage_and_company_scope(
     assert foreign_costs["failed_run_budget_charges_usd"] == 0
     assert foreign_costs["budget_usage_run_coverage"] == 0
     assert foreign_costs["run_cost_coverage"] == 1
+
+    assert await store.get_work_item_cost_summary(
+        company_id=COMPANY, work_item_id=work_id,
+    ) == {
+        "run_count": 4,
+        "cost_usd": 14,
+        "estimated_run_count": 0,
+        "unmetered_run_count": 1,
+    }
+
+
+@pytest.mark.asyncio
+async def test_work_item_cost_summary_attributes_charges_and_estimates(
+    db_session: AsyncSession,
+) -> None:
+    now = datetime(2025, 1, 1, 12, tzinfo=UTC)
+    await _add_company(db_session, COMPANY)
+    await _add_company(db_session, OTHER_COMPANY)
+    work_id = "work-cost"
+    other_work_id = "work-other"
+    db_session.add_all([
+        WorkItemTable(work_item_id=work_id, company_id=COMPANY, title="Count attempts"),
+        WorkItemTable(work_item_id=other_work_id, company_id=COMPANY, title="Other work"),
+        BudgetPolicyTable(
+            budget_id="budget-company", company_id=COMPANY, scope="company", period="daily",
+            limit_usd=100,
+        ),
+        BudgetPolicyTable(
+            budget_id="budget-agent", company_id=COMPANY, scope="agent", scope_id="agent-test",
+            period="daily", limit_usd=100,
+        ),
+        BudgetPolicyTable(
+            budget_id="budget-foreign", company_id=OTHER_COMPANY, scope="company", period="daily",
+            limit_usd=256,
+        ),
+    ])
+    await db_session.flush()
+    store = SqlAlchemyOperatingMetricsStore(db_session)
+    scope = {"company_id": COMPANY, "work_item_id": work_id}
+    assert await store.get_work_item_cost_summary(**scope) == {
+        "run_count": 0,
+        "cost_usd": 0,
+        "estimated_run_count": 0,
+        "unmetered_run_count": 0,
+    }
+
+    failed = _run(COMPANY, "run-failed", now, cost=1, status="failed", work_item_id=work_id)
+    retry = _run(COMPANY, "run-retry", now + timedelta(hours=1), cost=3, work_item_id=work_id)
+    retry.metadata_json = {"cost_is_estimate": False}
+    no_budget = _run(COMPANY, "run-no-budget", now, cost=8, work_item_id=work_id)
+    no_budget.metadata_json = {"cost_is_estimate": True}
+    both_sources = _run(COMPANY, "run-both-sources", now, cost=2, work_item_id=work_id)
+    both_sources.metadata_json = {"cost_is_estimate": True}
+    db_session.add_all([
+        failed,
+        retry,
+        no_budget,
+        both_sources,
+        _run(COMPANY, "run-zero-metered", now, cost=0, work_item_id=work_id),
+        _run(COMPANY, "run-unmetered", now, cost=0, work_item_id=work_id),
+        _run(COMPANY, "run-other-work", now, cost=32, work_item_id=other_work_id),
+        _run(OTHER_COMPANY, "run-foreign", now, cost=64, work_item_id=work_id),
+        _lease("unmetered", now),
+    ])
+    await db_session.flush()
+    db_session.add(_reservation("unmetered", "budget-company", 16, now))
+    charges = (
+        ("run-failed", "budget-company", 4, {"execution_id": "exec-failed"}),
+        ("run-failed", "budget-agent", 2, {"execution_id": "exec-failed", "charged_ceiling": True}),
+        ("run-failed", "budget-company", 1, {"execution_id": "exec-extra"}),
+        ("run-retry", "budget-company", 2, {}),
+        ("run-retry", "budget-company", 2, {}),
+        ("run-both-sources", "budget-company", 1, {"charged_ceiling": True}),
+        ("run-both-sources", "budget-company", 0.5, {"charged_ceiling": True}),
+        ("run-zero-metered", "budget-company", 0, {}),
+        ("run-other-work", "budget-company", 32, {"charged_ceiling": True}),
+        (None, "budget-company", 64, {"charged_ceiling": True}),
+        ("run-unmetered", "budget-foreign", 128, {"charged_ceiling": True}),
+    )
+    db_session.add_all(
+        BudgetUsageTable(
+            usage_id=f"usage-{index}", run_id=run_id, budget_id=budget_id,
+            company_id=OTHER_COMPANY if budget_id == "budget-foreign" else COMPANY,
+            cost_usd=cost, metadata_json=metadata, model="m", trace_id="trace-cost", created_at=now,
+        )
+        for index, (run_id, budget_id, cost, metadata) in enumerate(charges)
+    )
+    await db_session.flush()
+
+    assert await store.get_work_item_cost_summary(**scope) == {
+        "run_count": 6,
+        "cost_usd": 5 + 4 + 8 + 2,
+        "estimated_run_count": 3,
+        "unmetered_run_count": 1,
+    }

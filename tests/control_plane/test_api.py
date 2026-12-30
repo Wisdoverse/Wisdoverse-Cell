@@ -4714,3 +4714,57 @@ async def test_control_plane_api_rejects_unknown_adapter_definition(
     assert created.status_code == 400
     assert created.json()["detail"] == "unsupported_adapter_type"
     assert created.headers[ERROR_CODE_HEADER] == "control_plane.unsupported_adapter_type"
+
+
+@pytest.mark.asyncio
+async def test_work_item_activity_cost_summary_includes_attempts_outside_limit(
+    db_session: AsyncSession,
+) -> None:
+    company_id = "cmp_work_cost"
+    stores = ControlPlaneStores(db_session)
+    await stores.companies.create_company(CompanyContext(company_id=company_id, name="Work Cost"))
+    work = await stores.work_items.create_work_item(
+        WorkItem(company_id=company_id, work_item_id="work-cost", title="Report cost")
+    )
+    path = f"/api/v1/control-plane/work-items/{work.work_item_id}/activity"
+    params = {"company_id": company_id, "limit": 1}
+    app = FastAPI()
+    app.include_router(create_control_plane_router(session_provider=_session_provider(db_session)))
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        empty = await client.get(path, params=params)
+        now = datetime(2025, 1, 1, 12, tzinfo=UTC)
+        await stores.agent_runs.create_agent_run(
+            AgentRun(
+                run_id="run-cost-failed", company_id=company_id, agent_id="ops-runner",
+                work_item_id=work.work_item_id, status=AgentRunStatus.FAILED,
+                started_at=now, completed_at=now + timedelta(seconds=5), cost_usd=0.10,
+                metadata={"cost_is_estimate": True},
+            )
+        )
+        await stores.agent_runs.create_agent_run(
+            AgentRun(
+                run_id="run-cost-retry", company_id=company_id, agent_id="ops-runner",
+                work_item_id=work.work_item_id, status=AgentRunStatus.SUCCEEDED,
+                started_at=now + timedelta(minutes=1), cost_usd=0.02,
+            )
+        )
+        activity = await client.get(path, params=params)
+
+    assert empty.status_code == 200
+    assert empty.json()["cost_summary"] == {
+        "run_count": 0,
+        "cost_usd": 0,
+        "estimated_run_count": 0,
+        "unmetered_run_count": 0,
+    }
+    assert activity.status_code == 200
+    body = activity.json()
+    assert [item["data"]["run_id"] for item in body["activity"]] == ["run-cost-retry"]
+    assert body["cost_summary"] == {
+        "run_count": 2,
+        "cost_usd": pytest.approx(0.12),
+        "estimated_run_count": 1,
+        "unmetered_run_count": 0,
+    }
