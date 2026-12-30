@@ -5,6 +5,8 @@ Each revision closed 48 accepted items and refused 72 requests in 120 measured c
 Each charged $0.96 in synthetic costs, or $0.02 per accepted outcome, and reported zero tokens.
 The mix delivered 613.1 verified acceptances per hour on A and 558.4 on B.
 
+The [list date pilot](workbench-list-dates.md) compares one rendering change on #726 with both small and full lists.
+
 ## Latency in milliseconds
 
 The primary result measures time through the acceptance response.
