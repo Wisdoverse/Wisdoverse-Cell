@@ -113,7 +113,8 @@ defaults in `public`.
 
 The [execution tests](../../tests/control_plane/test_execution_governance.py) switch an agent between process and HTTP after a run starts.
 They check pause, resume and terminate with the saved adapter, the start audit or both.
-A fresh SQLite session verifies the stored action and checks who requested it.
+A fresh SQLite session checks the original lease, owner, run, stored action and requesting operator.
+The poll result alone cannot distinguish a termination request from a lost lease.
 Each refusal preserves the previous action without recording a control request.
 These checks stop at the store. They do not signal a live process.
 

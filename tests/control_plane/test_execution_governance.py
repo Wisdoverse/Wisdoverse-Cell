@@ -1684,9 +1684,13 @@ async def test_sqlite_execution_control_uses_starting_adapter_after_role_edit(
 
     async with execution_session_factory() as session:
         stores = ControlPlaneStores(session)
-        assert await stores.executions.control_action(ticket) == (
-            action if original == "process" else prior_action
-        )
+        expected_action = action if original == "process" else prior_action
+        assert await stores.executions.control_action(ticket) == expected_action
+        lease = await session.get(ExecutionLeaseTable, ticket.execution_id)
+        assert lease is not None
+        assert lease.owner_id == ticket.owner_id
+        assert lease.run_id == ticket.run_id
+        assert lease.control_action == expected_action
         audits = await stores.audit_events.list_audit_events(company_id=role.company_id)
         requests = [
             (audit.action, audit.detail["run_id"], audit.actor_id)
