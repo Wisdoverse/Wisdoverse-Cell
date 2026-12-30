@@ -88,24 +88,36 @@ export function isPendingWorkItemApproval(approval: ControlPlaneApproval): boole
   return approval.status === "pending" && approval.metadata.execution_namespace === "work_item_run";
 }
 
+export function isPendingExecutionApproval(approval: ControlPlaneApproval): boolean {
+  return isPendingWorkItemApproval(approval) ||
+    (approval.status === "pending" && approval.metadata.execution_namespace === "manual_wakeup");
+}
+
 function readIdentifier(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() && !withheldValue.test(value) ? value : undefined;
 }
 
 export function readWorkItemApprovalDetails(approval: ControlPlaneApproval) {
-  if (!isPendingWorkItemApproval(approval)) return undefined;
+  if (!isPendingExecutionApproval(approval)) return undefined;
 
-  const owner = readRecord(approval.metadata.execution_work_owner);
+  const isManualWake = approval.metadata.execution_namespace === "manual_wakeup";
+  const workItemId = readIdentifier(approval.work_item_id);
+  const owner = isManualWake && !workItemId ? undefined : readRecord(approval.metadata.execution_work_owner);
   const agentId = owner?.owner_agent_id === null ? null : readIdentifier(owner?.owner_agent_id);
   const userId = owner?.owner_user_id === null ? null : readIdentifier(owner?.owner_user_id);
+  const owners = owner && agentId !== undefined && userId !== undefined && (!isManualWake || Object.keys(owner).length === 2)
+    ? { agentId, userId }
+    : undefined;
   const { reviewed_adapter_type: adapter, cost_ceiling_usd: ceiling } = approval.metadata;
 
   return {
+    isManualWake,
     approvalId: readIdentifier(approval.approval_id),
     companyId: readIdentifier(approval.company_id),
-    workItemId: readIdentifier(approval.work_item_id),
+    workItemId,
+    goalId: isManualWake ? readIdentifier(approval.goal_id) : undefined,
     executorId: readIdentifier(approval.source_agent_id),
-    owners: agentId !== undefined && userId !== undefined ? { agentId, userId } : undefined,
+    owners,
     adapter: typeof adapter === "string" && /^[a-z][a-z0-9_-]*$/.test(adapter) ? adapter : undefined,
     ceiling: typeof ceiling === "string" && /^(?:\d+(?:\.\d+)?|-0(?:\.0+)?)(?:[eE][+-]?\d+)?$/.test(ceiling) &&
       Number.isFinite(Number(ceiling)) ? ceiling : undefined,

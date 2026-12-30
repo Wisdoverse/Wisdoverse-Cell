@@ -345,6 +345,19 @@ If the service rejects the transition, neither change takes effect.
 If the reply does not arrive, check the current status and owners before you try again.
 The dialog discards unsaved edits if the company, work item, status or either owner changes.
 
+## Reviewing manual wakeups
+
+Open **Approvals** to review a manual wakeup sent with an `Idempotency-Key` header.
+The agent page omits this header for **Start** and **Restart**. Only keyed requests have this review summary.
+Workflow Desk also shows pending reviews for the selected work item.
+Check the company, executor, adapter, cost ceiling and expiry against the original request.
+Compare the goal and both owners when the request includes those links.
+The summary omits the input and request key. Check the original input before you approve.
+
+Approval alone leaves the executor idle. The requesting client must [repeat the original manual wakeup](../docs/guides/api-reference.md#retry-a-manual-wakeup).
+**Run work** and **Retry** use separate approvals.
+If either owner changes, check the new assignment and request a fresh review.
+
 ## Execution approvals after reassignment
 
 Workflow Desk checks up to 50 reviews for the selected work item.

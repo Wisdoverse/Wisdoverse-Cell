@@ -684,6 +684,7 @@
     "urgentSummary": "緊急",
     "readySummary": "現在の表示",
     "wakeupTitle": "定期ウェイクアップの確認",
+    "manualWakeReviewNotice": "手動起動。承認前に元のリクエストを確認してください。この概要には入力内容を含みません。",
     "approvalId": "承認 ID",
     "workItemCompany": "会社 ID",
     "workItemId": "作業項目 ID",
