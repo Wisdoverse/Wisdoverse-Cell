@@ -223,6 +223,8 @@ Live platform delivery requires separate evidence.
   (`anthropic.*`, `openai.*`) is forbidden — go through the gateway port.
 - In [gateway unit tests](../../shared/tests/test_llm_gateway.py), isolate usage counters from Redis.
   A simulated model response can still trigger a background counter update.
+  For retry tests, record the requested delays with jitter set to zero.
+  Check the attempts on each model and count one breaker failure per exhausted call.
 
 ### 2.10 Test Data Strategy
 

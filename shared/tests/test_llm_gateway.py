@@ -9,7 +9,7 @@ Coverage:
 """
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, Mock, call, patch
+from unittest.mock import AsyncMock, Mock, call, patch
 
 import pytest
 
@@ -23,9 +23,26 @@ RateLimitError = anthropic.RateLimitError
 
 
 @pytest.fixture(autouse=True)
-def disable_redis():
-    with patch.object(LLMGateway, "_get_redis", new_callable=AsyncMock, return_value=None):
+def isolate_gateway():
+    with (
+        patch.object(LLMGateway, "_get_redis", new_callable=AsyncMock, return_value=None),
+        patch.object(llm_gateway, "settings") as settings,
+        patch.object(llm_gateway, "logger"),
+    ):
+        settings.anthropic_api_key = "test-key"
+        settings.default_model = "claude-sonnet-4-20250514"
+        settings.chat_model = settings.default_model
+        settings.anthropic_base_url = ""
+        settings.require_anthropic_proxy = False
+        settings.llm_daily_budget_usd = 100.0
+        settings.llm_per_request_cost_cap_usd = 5.0
+        settings.control_plane_llm_budget_enforced = False
         yield
+
+
+@pytest.fixture
+def gateway():
+    return LLMGateway(api_key="test-key")
 
 
 @pytest.fixture
@@ -49,21 +66,6 @@ class MockResponse:
 
 class TestLLMGatewayBasic:
     """Basic behavior tests."""
-
-    @pytest.fixture
-    def gateway(self):
-        """Create a gateway for tests."""
-        with patch('shared.infra.llm_gateway.settings') as mock_settings:
-            mock_settings.anthropic_api_key = "test-key"
-            mock_settings.default_model = "claude-sonnet-4-20250514"
-            mock_settings.chat_model = "claude-sonnet-4-20250514"
-            mock_settings.anthropic_base_url = ""
-            mock_settings.require_anthropic_proxy = False
-            mock_settings.llm_daily_budget_usd = 100.0
-            mock_settings.llm_per_request_cost_cap_usd = 5.0
-            mock_settings.control_plane_llm_budget_enforced = False
-            gateway = LLMGateway(api_key="test-key")
-            yield gateway
 
     @pytest.mark.asyncio
     async def test_successful_call(self, gateway):
@@ -174,19 +176,6 @@ class TestLLMGatewayBasic:
 class TestLLMGatewayRetry:
     """Retry behavior tests."""
 
-    @pytest.fixture
-    def gateway(self):
-        mock_logger = MagicMock()
-        with patch('shared.infra.llm_gateway.settings') as mock_settings, \
-             patch('shared.infra.llm_gateway.logger', mock_logger):
-            mock_settings.anthropic_api_key = "test-key"
-            mock_settings.default_model = "claude-sonnet-4-20250514"
-            mock_settings.anthropic_base_url = ""
-            mock_settings.require_anthropic_proxy = False
-            mock_settings.control_plane_llm_budget_enforced = False
-            gateway = LLMGateway(api_key="test-key")
-            yield gateway
-
     @pytest.mark.asyncio
     async def test_retries_on_rate_limit(self, gateway, backoff_sleep):
         """429 errors are retried."""
@@ -264,21 +253,7 @@ class TestLLMGatewayCircuitBreaker:
 
     @pytest.fixture
     def gateway(self):
-        mock_logger = MagicMock()
-        with patch('shared.infra.llm_gateway.settings') as mock_settings, \
-             patch('shared.infra.llm_gateway.logger', mock_logger):
-            mock_settings.anthropic_api_key = "test-key"
-            mock_settings.default_model = "claude-sonnet-4-20250514"
-            mock_settings.anthropic_base_url = ""
-            mock_settings.require_anthropic_proxy = False
-            mock_settings.control_plane_llm_budget_enforced = False
-            # Low threshold for tests.
-            gateway = LLMGateway(
-                api_key="test-key",
-                failure_threshold=2,
-                recovery_timeout=60
-            )
-            yield gateway
+        return LLMGateway(api_key="test-key", failure_threshold=2, recovery_timeout=60)
 
     @pytest.mark.asyncio
     async def test_circuit_opens_after_failures(self, gateway, backoff_sleep):
