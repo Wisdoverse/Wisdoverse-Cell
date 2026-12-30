@@ -2806,6 +2806,9 @@ async def test_approval_inbox_cursor_preserves_order_and_scope(
     first = (await client.get("approvals", params=params)).raise_for_status().json()
     assert [row["approval_id"] for row in first["approvals"]] == ["apr_c", anchor]
     assert first["next_cursor"] == anchor
+    unfiltered = (await client.get("approvals")).raise_for_status().json()
+    empty_filters = await client.get("approvals", params={"trace_id": "", "run_id": "", "work_item_id": ""})
+    assert empty_filters.raise_for_status().json() == unfiltered
 
     rejected = await client.post(f"approvals/{anchor}/reject", json={})
     assert rejected.raise_for_status().json()["approved"] is False

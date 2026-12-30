@@ -254,7 +254,7 @@ The name check ignores surrounding whitespace and case. Neither conflict replace
 | `PATCH` | `/agents/{agent_id}/status` | Change agent role status |
 | `POST` | `/agents/{agent_id}/wake` | Start a manual wakeup through the configured adapter. See [manual wakeup retries](#retry-a-manual-wakeup). A supplied `goal_id` that conflicts with the work item's goal returns HTTP 400 `link_mismatch` |
 | `POST` | `/scheduler/heartbeats/run-once` | Run due heartbeat wakeups once |
-| `GET` | `/approvals` | List approval requests |
+| `GET` | `/approvals` | [Page through approval requests](#page-through-approval-requests) |
 | `POST` | `/approvals/{approval_id}/approve` | Approve one request |
 | `POST` | `/approvals/{approval_id}/reject` | Reject one request |
 | `GET` | `/budgets/policies` | List budget policies by scope, period, status, or scope id |
@@ -484,6 +484,24 @@ A matching retry can return the stored success or HTTP 409 `previous_attempt_fai
 For `execution_in_progress`, check the existing run.
 For `execution_recovery_required`, [reconcile the run](../runbooks/product-governance.md#check-a-previous-work-item-execution) before another attempt.
 Do not switch keys to bypass a conflict or an uncertain result.
+
+### Page through approval requests
+
+Use `GET /approvals?status=pending&limit=200` to read the newest pending requests.
+The default limit is 50. Each request accepts a limit from 1 to 200.
+The response keeps the `approvals` array and adds `next_cursor`.
+Pass that value as `cursor` with the same company and filters to read the next page.
+Stop at `null`. Older servers omit the field and return only the first page.
+
+The server orders requests by creation time, then approval ID, both descending.
+It returns only rows strictly below the last pair on the previous page.
+The ID breaks ties, so a fixed set of requests appears exactly once across a complete scan.
+Each page reads current data. A decision can remove a request from the pending list.
+The cursor still works after a decision. Restart from the first page to see new arrivals.
+
+An unknown cursor or one outside the selected company or supplied `run_id`, `trace_id` or `work_item_id` returns HTTP 400 with `approval_cursor_invalid`.
+An empty cursor, a cursor longer than 48 characters or one containing a null character returns HTTP 422.
+Listing requests grants no permission to approve them.
 
 ### Approve a work item execution
 

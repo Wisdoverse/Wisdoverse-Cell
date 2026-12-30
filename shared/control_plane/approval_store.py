@@ -4,14 +4,14 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import select, tuple_
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.core.identifiers import ApprovalRequestId, CompanyId
 
-from .approval_ports import ControlPlaneApprovalStore
+from .approval_ports import ApprovalCursorError, ControlPlaneApprovalStore
 from .company_store import SqlAlchemyControlPlaneCompanyStore
 from .domain.agent_wakeup_adapter import (
     SCHEDULED_HEARTBEAT,
@@ -101,24 +101,34 @@ class SqlAlchemyControlPlaneApprovalStore(ControlPlaneApprovalStore):
         run_id: str | None = None,
         trace_id: str | None = None,
         work_item_id: str | None = None,
+        cursor: ApprovalRequestId | None = None,
         limit: int = 50,
     ) -> list[ApprovalRequest]:
-        query = select(ApprovalRequestTable).where(
-            ApprovalRequestTable.company_id == company_id
-        )
-        if status:
-            query = query.where(ApprovalRequestTable.status == status)
-        query = query.order_by(ApprovalRequestTable.created_at.desc())
+        approval = ApprovalRequestTable
+        filters = [approval.company_id == company_id]
         if run_id:
-            query = query.where(ApprovalRequestTable.run_id == run_id).order_by(
-                ApprovalRequestTable.approval_id.desc()
-            )
+            filters.append(approval.run_id == run_id)
         if trace_id:
-            query = query.where(ApprovalRequestTable.trace_id == trace_id)
+            filters.append(approval.trace_id == trace_id)
         if work_item_id:
-            query = query.where(ApprovalRequestTable.work_item_id == work_item_id)
-        result = await self._session.execute(query.limit(limit))
-        return [approval_request_record(row) for row in result.scalars().all()]
+            filters.append(approval.work_item_id == work_item_id)
+        if cursor is not None:
+            # A resolved approval can still anchor a pending page.
+            created_at = await self._session.scalar(
+                select(approval.created_at).where(approval.approval_id == cursor, *filters)
+            )
+            if created_at is None:
+                raise ApprovalCursorError("approval_cursor_invalid")
+            filters.append(tuple_(approval.created_at, approval.approval_id) < (created_at, cursor))
+        if status:
+            filters.append(approval.status == status)
+        rows = await self._session.scalars(
+            select(approval)
+            .where(*filters)
+            .order_by(approval.created_at.desc(), approval.approval_id.desc())
+            .limit(limit)
+        )
+        return [approval_request_record(row) for row in rows]
 
     async def resolve_approval(
         self,
