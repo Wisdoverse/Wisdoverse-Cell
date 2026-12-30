@@ -678,6 +678,10 @@
   "approvals": {
     "title": "承認センター",
     "description": "依頼内容、リスク、ロールバック手順、影響範囲を確認してから判断します。",
+    "pendingRequests": "承認待ちの申請",
+    "approvedWorkHistory": "承認済みの作業履歴",
+    "approvedWorkHistoryDescription": "承認済みの実行申請に対応する作業項目を確認できます。",
+    "noApprovedWork": "このページに承認済みの作業項目はありません",
     "all": "すべて",
     "finance": "財務",
     "legal": "法務",
@@ -695,6 +699,7 @@
     "wakeupTitle": "定期ウェイクアップの確認",
     "manualWakeReviewNotice": "手動起動。承認前に元のリクエストを確認してください。この概要には入力内容を含みません。",
     "approvalId": "承認 ID",
+    "goalId": "目標 ID",
     "workItemCompany": "会社 ID",
     "workItemId": "作業項目 ID",
     "workItemReviewExecutor": "実行エージェント ID",

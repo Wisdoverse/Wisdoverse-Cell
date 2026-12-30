@@ -678,6 +678,10 @@
   "approvals": {
     "title": "Approvals",
     "description": "Review the request, risk, rollback plan, and affected resources before deciding.",
+    "pendingRequests": "Pending requests",
+    "approvedWorkHistory": "Approved work history",
+    "approvedWorkHistoryDescription": "Find work items from approved run requests.",
+    "noApprovedWork": "No approved work on this page",
     "all": "All",
     "finance": "Finance",
     "legal": "Legal",
@@ -695,6 +699,7 @@
     "wakeupTitle": "Scheduled wakeup review",
     "manualWakeReviewNotice": "Manual wake. Check the original request before approving. This summary omits the input.",
     "approvalId": "Approval ID",
+    "goalId": "Goal ID",
     "workItemCompany": "Company ID",
     "workItemId": "Work item ID",
     "workItemReviewExecutor": "Executing agent ID",

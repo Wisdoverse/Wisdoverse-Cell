@@ -477,6 +477,138 @@ describe("ApprovalsPageWidget", () => {
     expect(decisionRequests()[0][0]).toBe(`${approvalsPath}/${approval.approval_id}/approve`);
   });
 
+  it("finds previously approved work across read-only history pages after reopening the inbox", async () => {
+    const approval: ControlPlaneApproval = {
+      ...workItemRunApproval,
+      proposed_action: "Run the reviewed work item",
+      metadata: { ...workItemRunApproval.metadata, execution_key: "reviewed-work-key" },
+    };
+    pending = [approval];
+    mockDecisionReceipt({ approval_id: approval.approval_id, status: "approved", approved: true });
+    const firstInbox = renderInbox();
+    fireEvent.click(await screen.findByRole("button", { name: messages.approvals.approve }));
+    await screen.findByRole("link", { name: messages.approvals.viewWorkItem });
+    await waitFor(() => expect(screen.queryByText(approval.proposed_action)).not.toBeInTheDocument());
+    expect(decisionRequests()).toHaveLength(1);
+    firstInbox.unmount();
+
+    const past: ControlPlaneApproval = {
+      ...approval,
+      status: "approved",
+      resolved_by: "human:operator",
+      resolved_at: approval.updated_at,
+    };
+    const unrelated = Array.from({ length: 200 }, (_, index): ControlPlaneApproval => ({
+      ...past,
+      approval_id: `apr_unrelated_${index}`,
+      work_item_id: `wrk_unrelated_${index}`,
+      goal_id: `gol_unrelated_${index}`,
+      metadata: { execution_namespace: "manual_wakeup" },
+    }));
+    pending = [scheduledApproval];
+    fetchMock.mockClear();
+    const defaultFetch = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, options) => {
+      const url = new URL(String(input), "http://localhost");
+      if (url.pathname === approvalsPath && url.searchParams.get("status") === "approved") {
+        const cursor = url.searchParams.get("cursor");
+        if (cursor === null) return Response.json({ approvals: unrelated, next_cursor: olderCursor });
+        if (cursor === olderCursor) return Response.json({ approvals: [past], next_cursor: null });
+      }
+      return defaultFetch(input, options);
+    });
+    renderInbox();
+
+    const pendingQuery = { status: "pending", limit: "200" };
+    const approvedQuery = { status: "approved", limit: "200" };
+    expect(await screen.findByText(scheduledApproval.approval_id)).toBeVisible();
+    expect(screen.queryByText(approval.proposed_action)).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: messages.approvals.viewWorkItem })).not.toBeInTheDocument();
+    expect(approvalQueries()).toEqual([pendingQuery]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Approved work history" }));
+    const older = await screen.findByRole("button", { name: messages.approvals.olderRequests });
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: messages.approvals.approve })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: messages.approvals.reject })).not.toBeInTheDocument();
+    fireEvent.click(older);
+
+    const link = await screen.findByRole("link", { name: messages.approvals.viewWorkItem });
+    expect(link).toHaveAttribute(
+      "href",
+      `/en/workflows?goal_id=${past.goal_id}&work_item_id=${past.work_item_id}&approval_id=${past.approval_id}`,
+    );
+    expect(screen.queryByRole("button", { name: messages.approvals.approve })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: messages.approvals.reject })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: messages.approvals.olderRequests })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Pending requests" }));
+    expect(await screen.findByText(scheduledApproval.approval_id)).toBeVisible();
+    expect(screen.queryByRole("link", { name: messages.approvals.viewWorkItem })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: messages.approvals.latestRequests })).not.toBeInTheDocument();
+    expect(approvalQueries()).toEqual([pendingQuery, approvedQuery, { ...approvedQuery, cursor: olderCursor }, pendingQuery]);
+    expect(decisionRequests()).toHaveLength(0);
+  });
+
+  it("ignores an approved history response after returning to pending requests", async () => {
+    renderInbox();
+    await screen.findByText(scheduledApproval.approval_id);
+    const history = Promise.withResolvers<Response>();
+    fetchMock.mockReturnValueOnce(history.promise);
+    fireEvent.click(screen.getByRole("button", { name: "Approved work history" }));
+    await waitFor(() => expect(approvalQueries().at(-1)).toEqual({ status: "approved", limit: "200" }));
+    expect(screen.queryByRole("button", { name: messages.approvals.approve })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Pending requests" }));
+    expect(await screen.findByText(scheduledApproval.approval_id)).toBeVisible();
+
+    const approvedWork: ControlPlaneApproval = { ...workItemRunApproval, status: "approved" };
+    await act(async () => history.resolve(Response.json({ approvals: [approvedWork], next_cursor: olderCursor })));
+    expect(screen.getByText(scheduledApproval.approval_id)).toBeVisible();
+    expect(screen.queryByRole("link", { name: messages.approvals.viewWorkItem })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: messages.approvals.olderRequests })).not.toBeInTheDocument();
+    expect(approvalQueries().at(-1)).toEqual({ status: "pending", limit: "200" });
+    expect(decisionRequests()).toHaveLength(0);
+  });
+
+  it("limits approved history links to valid work item run approvals (#749)", async () => {
+    const statuses = ["pending", "approved", "rejected", "expired", "cancelled"] as const;
+    const namespaces = ["work_item_run", "manual_wakeup", undefined] as const;
+    const goalScopes = ["goal", "nil"] as const;
+    const workScopes = ["work", "nil"] as const;
+    const approvalScopes = ["valid", "bad/id"] as const;
+    const approvals = statuses.flatMap((status) =>
+      namespaces.flatMap((namespace) =>
+        goalScopes.flatMap((goal) =>
+          workScopes.flatMap((work) =>
+            approvalScopes.map((approval): ControlPlaneApproval => ({
+              ...workItemRunApproval,
+              status,
+              goal_id: goal === "goal" ? "gol_history" : null,
+              work_item_id: work === "work" ? "wrk_history" : null,
+              approval_id: `apr_${status}_${namespace ?? "none"}_${goal}_${work}_${approval}`,
+              metadata: { execution_namespace: namespace, execution_key: "history-fixture-key" },
+            })),
+          ),
+        ),
+      ),
+    );
+
+    renderInbox();
+    await screen.findByText(scheduledApproval.approval_id);
+    fetchMock.mockResolvedValueOnce(Response.json({ approvals, next_cursor: null }));
+    fireEvent.click(screen.getByRole("button", { name: messages.approvals.approvedWorkHistory }));
+
+    const link = await screen.findByRole("link", { name: messages.approvals.viewWorkItem });
+    expect(screen.getAllByRole("link")).toEqual([link]);
+    expect(link).toHaveAttribute(
+      "href",
+      "/en/workflows?goal_id=gol_history&work_item_id=wrk_history&approval_id=apr_approved_work_item_run_goal_work_valid",
+    );
+    expect(screen.queryByRole("button", { name: messages.approvals.approve })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: messages.approvals.reject })).not.toBeInTheDocument();
+    expect(decisionRequests()).toHaveLength(0);
+  });
+
   const approved = { approval_id: workItemRunApproval.approval_id, status: "approved", approved: true };
   it("keeps each decision linked to its own work when replies arrive in reverse order", async () => {
     const first = workItemRunApproval;
