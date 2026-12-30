@@ -6,6 +6,7 @@ import asyncio
 import os
 import signal
 import sys
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
@@ -367,3 +368,175 @@ async def test_process_can_exit_successfully_while_pause_is_polled(
     )
     assert result["status"] == "ok"
     assert result["stdout"].strip() == "complete"
+
+
+@asynccontextmanager
+async def _polled_process(monkeypatch, release, output, timeout, control, observe=None):
+    source = f"""
+from pathlib import Path
+from time import sleep
+
+while not Path({str(release)!r}).exists():
+    sleep(0.01)
+{output}
+"""
+    spawn = asyncio.create_subprocess_exec
+    spawned = asyncio.get_running_loop().create_future()
+
+    async def capture_process(*args, **kwargs):
+        process = await spawn(*args, **kwargs)
+        spawned.set_result((process, Path(kwargs["cwd"])))
+        if observe is not None:
+            observe(process)
+        return process
+
+    class Governance:
+        async def control_action(self, _ticket: ExecutionTicket) -> str:
+            process, _ = spawned.result()
+            return await control(process)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", capture_process)
+    runner = ControlPlaneAgentRunner(repo=object())
+    runner._ticket = ExecutionTicket(
+        execution_id="execution-process-poll",
+        run_id="run-process-poll",
+        owner_id="process-owner",
+        ceiling_usd=0,
+    )
+    runner._governance = Governance()
+    execution = asyncio.create_task(
+        runner._execute_process(_process_config(source=source, timeout=timeout), {"run_id": "run-process-poll"})
+    )
+    try:
+        yield execution, spawned
+    finally:
+        if not execution.done():
+            execution.cancel()
+        await asyncio.gather(execution, return_exceptions=True)
+        if spawned.done():
+            process, _ = spawned.result()
+            if process.returncode is None:
+                with suppress(ProcessLookupError):
+                    process.kill()
+                await process.wait()
+
+
+@pytest.mark.parametrize(
+    ("action", "stall_cleanup"),
+    [("pause", False), ("resume", False), (None, False), (None, True)],
+    ids=["late-pause", "late-resume", "pending", "pending-cleanup"],
+)
+@pytest.mark.asyncio
+async def test_process_deadline_covers_control_poll(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str | None, stall_cleanup: bool
+) -> None:
+    release = tmp_path / "allow-process-output"
+    loop = asyncio.get_running_loop()
+    real_time = loop.time
+    clock_offset = 0.0
+    monkeypatch.setattr(loop, "time", lambda: real_time() + clock_offset)
+    polling = asyncio.Event()
+    returned = asyncio.Event()
+    poll_cancelled = asyncio.Event()
+    release_cleanup = asyncio.Event()
+
+    async def delayed_control(process: asyncio.subprocess.Process) -> str:
+        nonlocal clock_offset
+        polling.set()
+        try:
+            if action is None:
+                await asyncio.Future()
+                raise AssertionError("The blocked poll has no result")
+            assert await process.wait() == 0
+            clock_offset = 2.0
+            returned.set()
+            return action
+        except asyncio.CancelledError:
+            poll_cancelled.set()
+            if stall_cleanup:
+                await release_cleanup.wait()
+                return "resume"
+            raise
+
+    async with _polled_process(monkeypatch, release, 'print("complete")', 1, delayed_control) as (execution, spawned):
+        try:
+            await asyncio.wait_for(polling.wait(), timeout=4)
+            process, workspace = spawned.result()
+            assert process.returncode is None
+            if action is None:
+                clock_offset = 2.0
+            else:
+                release.touch()
+            if stall_cleanup:
+                await asyncio.wait_for(poll_cancelled.wait(), timeout=4)
+                assert await asyncio.wait_for(process.wait(), timeout=4) == -signal.SIGKILL
+                assert not execution.done()
+                assert workspace.is_dir()
+                release_cleanup.set()
+            with pytest.raises(AgentWakeupError, match="local_adapter_timeout") as failure:
+                await asyncio.wait_for(asyncio.shield(execution), timeout=4)
+            assert failure.value.status_code == 504
+            assert failure.value.error_category == "timeout"
+            assert process.returncode is not None
+            assert not workspace.exists()
+            if action is None:
+                assert poll_cancelled.is_set()
+                assert process.returncode == -signal.SIGKILL
+            else:
+                assert returned.is_set()
+                assert process.returncode == 0
+        finally:
+            release_cleanup.set()
+
+
+@pytest.mark.parametrize("stream_name", ["stdout", "stderr"])
+@pytest.mark.asyncio
+async def test_process_output_limit_interrupts_pending_control_poll(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stream_name: str
+) -> None:
+    release = tmp_path / "allow-process-output"
+    source = f"""
+import signal
+import sys
+
+output = getattr(sys, {stream_name!r}).buffer
+output.write(b"x" * 1_000_001)
+output.flush()
+signal.pause()
+"""
+    crossed_limit = asyncio.Event()
+    poll_finished = asyncio.Event()
+
+    def observe_pipe(process: asyncio.subprocess.Process) -> None:
+        stream = getattr(process, stream_name)
+        assert stream is not None
+        read = stream.read
+        seen = 0
+
+        async def observe_read(size: int) -> bytes:
+            nonlocal seen
+            chunk = await read(size)
+            seen += len(chunk)
+            if seen > 1_000_000:
+                crossed_limit.set()
+            return chunk
+
+        monkeypatch.setattr(stream, "read", observe_read)
+
+    async def blocked_control(_process: asyncio.subprocess.Process) -> str:
+        release.touch()
+        try:
+            await asyncio.Future()
+        finally:
+            poll_finished.set()
+        raise AssertionError("The blocked poll has no result")
+
+    async with _polled_process(monkeypatch, release, source, 5, blocked_control, observe_pipe) as (execution, spawned):
+        await asyncio.wait_for(crossed_limit.wait(), timeout=4)
+        with pytest.raises(AgentWakeupError, match="^executor_output_limit_exceeded$") as failure:
+            await asyncio.wait_for(asyncio.shield(execution), timeout=6)
+        assert failure.value.status_code == 502
+        assert poll_finished.is_set()
+        process, workspace = spawned.result()
+        assert process.returncode == -signal.SIGKILL
+        assert not workspace.exists()

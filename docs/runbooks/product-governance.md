@@ -271,14 +271,18 @@ It reads stdout and stderr while sending the request.
 If the input pipe has already closed, the runner skips the write and still validates the result.
 Each output stream has a separate 1,000,000-byte limit.
 Overflow returns HTTP 502 with `executor_output_limit_exceeded`.
-During communication, a timeout, termination, cancellation or error stops the process group even if its leader already exited.
-If the group disappears during a pause or resume check, the runner preserves the process result.
-Explicit termination still takes precedence.
+A pending control poll cannot delay detection of this limit.
+Pipe communication and execution control polls share one deadline after launch.
+A delayed pause or resume cannot extend it. A timeout returns HTTP 504 with `local_adapter_timeout`.
+The runner stops the process group on timeout, termination, cancellation or error, even if its leader already exited.
+If the group disappears during a pause or resume check, the runner can still accept the result before the deadline.
+An observed termination still takes precedence over a successful result.
 
 On interruption, the runner closes the output pipes before waiting for the process to exit.
 The runner waits directly for exit before removing the workspace, even when loop shutdown cancels the original wait task.
 Repeated cancellation during this wait propagates after the runner observes exit.
-Cleanup can outlast the execution timeout if the operating system delays exit notification.
+Cleanup can outlast the execution timeout. The runner stops the group before waiting for a cancelled poll
+to release its database session. Settlement waits for that cleanup and for the operating system to report exit.
 This cleanup uses the asyncio subprocess transport because paused pipes can block that wait.
 Run the pipe and process group checks when changing Python or the event loop.
 
