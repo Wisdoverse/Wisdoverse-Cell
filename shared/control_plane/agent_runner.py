@@ -573,32 +573,48 @@ class ControlPlaneAgentRunner:
             asyncio.create_task(process.wait()),
         )
         communication = asyncio.gather(*tasks)
+        poll: asyncio.Task[str] | None = None
         try:
             loop = asyncio.get_running_loop()
             deadline = loop.time() + timeout
             paused = False
-            while not communication.done():
+            async with asyncio.timeout_at(deadline):
+                while not communication.done():
+                    if loop.time() >= deadline:
+                        raise asyncio.TimeoutError
+                    if self._ticket and self._governance:
+                        poll = asyncio.create_task(self._governance.control_action(self._ticket))
+                        await asyncio.wait((poll, communication), return_when=asyncio.FIRST_COMPLETED)
+                        if not poll.done() and communication.exception() is not None:
+                            await communication
+                        # Stop the process before waiting for a cancelled poll to release its session.
+                        action = await asyncio.shield(poll)
+                        poll = None
+                        if action == "terminate":
+                            raise AgentWakeupError(
+                                "execution_terminated", status_code=409, error_category="cancelled"
+                            )
+                        if communication.done():
+                            break
+                        if loop.time() >= deadline:
+                            raise asyncio.TimeoutError
+                        if action == "pause" and not paused:
+                            signal_process_group(signal.SIGSTOP)
+                            paused = True
+                        elif action == "resume" and paused:
+                            signal_process_group(signal.SIGCONT)
+                            paused = False
+                    await asyncio.wait({communication}, timeout=0.25)
+                _, stdout, stderr, _ = await communication
                 if loop.time() >= deadline:
                     raise asyncio.TimeoutError
-                if self._ticket and self._governance:
-                    action = await self._governance.control_action(self._ticket)
-                    if action == "terminate":
-                        raise AgentWakeupError(
-                            "execution_terminated", status_code=409, error_category="cancelled"
-                        )
-                    if communication.done():
-                        break
-                    if action == "pause" and not paused:
-                        signal_process_group(signal.SIGSTOP)
-                        paused = True
-                    elif action == "resume" and paused:
-                        signal_process_group(signal.SIGCONT)
-                        paused = False
-                await asyncio.wait({communication}, timeout=0.25)
-            _, stdout, stderr, _ = await communication
         except BaseException as exc:
             # Descendants can hold the output pipes open after the group leader exits.
             signal_process_group(signal.SIGKILL)
+            poll_cleanup = None
+            if poll is not None:
+                poll.cancel()
+                poll_cleanup = asyncio.gather(poll, return_exceptions=True)
             # A paused output pipe can block wait() after the leader exits.
             stdin.close()
             if stdin.transport.get_write_buffer_size():
@@ -611,9 +627,11 @@ class ControlPlaneAgentRunner:
             while True:
                 try:
                     await process.wait()
+                    if poll_cleanup is not None:
+                        await asyncio.shield(poll_cleanup)
                     break
                 except asyncio.CancelledError as cancelled:
-                    # Keep the workspace until the group leader's exit is observed.
+                    # Preserve cancellation after the process and poll stop.
                     wait_cancellation = cancelled
             if wait_cancellation is not None:
                 raise wait_cancellation
