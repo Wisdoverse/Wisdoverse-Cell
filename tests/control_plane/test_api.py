@@ -3125,6 +3125,152 @@ async def test_manual_wake_settles_linked_work_item(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("fail", [False, True], ids=["succeeded", "failed"])
+async def test_keyed_manual_wake_replays_review_and_run(
+    closed_claim_runner: tuple[AsyncClient, Path], monkeypatch: pytest.MonkeyPatch, fail: bool,
+) -> None:
+    client, marker = closed_claim_runner
+    work = await _work_for_approval(client, "other-owner", "work-owner")
+    work_item_id = work["work_item_id"]
+    work_path = f"work-items/{work_item_id}"
+    wake_path = "agents/closed-claim-runner/wake"
+    headers = {"Idempotency-Key": "k" * 128}
+    payload = {"fail": fail, "work_item": {"owner_agent_id": "closed-claim-runner"}}
+    request = {"work_item_id": work_item_id, "input": payload, "actor_id": "claimed-operator"}
+    pending = {"status": "pending"}
+
+    for submission in (request, {**request, "goal_id": None}):
+        response = await client.post(wake_path, headers=headers, json=submission)
+        assert (response.status_code, response.json()["detail"]) == (403, "execution_approval_required")
+    review, = (await client.get("approvals", params=pending)).raise_for_status().json()["approvals"]
+    assert review["requested_by"] == _REVIEW_ACTOR
+    assert review["metadata"]["execution_namespace"] == "manual_wakeup"
+    assert review["metadata"]["execution_work_owner"] == {
+        "owner_agent_id": "other-owner", "owner_user_id": "work-owner",
+    }
+    assert not marker.exists()
+    approved = await client.post(f"approvals/{review['approval_id']}/approve", json={})
+    assert approved.raise_for_status().json()["status"] == "approved"
+
+    original = await client.post(wake_path, headers=headers, json=request)
+    settled = (await client.get(work_path)).raise_for_status().json()
+    evidence = {"work_item_id": work_item_id}
+    work_audit = {"target_type": "work_item", "target_id": work_item_id}
+    audits = (await client.get("audit-events", params=work_audit)).raise_for_status().json()
+    charges = (await client.get("budgets/usage")).raise_for_status().json()["usage"]
+
+    replay = await client.post(
+        wake_path, headers=headers, json={**request, "goal_id": None, "actor_id": "another-claim"},
+    )
+    run, = (await client.get("runs", params=evidence)).raise_for_status().json()["runs"]
+    assert run["input_event"]["payload"]["input"] == payload
+    assert run["input_event"]["payload"]["actor_id"] == _REVIEW_ACTOR
+    assert run["goal_id"] is None
+    if fail:
+        assert (original.status_code, original.json()["detail"]) == (502, "local_adapter_failed")
+        assert (replay.status_code, replay.json()["detail"]) == (409, "previous_attempt_failed")
+        assert settled["status"] == run["status"] == "failed"
+    else:
+        receipt = replay.raise_for_status().json()
+        assert receipt == original.raise_for_status().json()
+        assert receipt["run"] == run
+        assert receipt["evidence_artifact_id"]
+        assert run["status"] == "succeeded"
+        assert settled["status"] == "blocked"
+
+    grant, = json.loads(settings.control_plane_operators_json)
+    other_token = "synthetic-second-review-operator"
+    second_grant = {
+        **grant, "actor_id": "second-review-operator",
+        "token_sha256": hashlib.sha256(other_token.encode()).hexdigest(),
+    }
+    monkeypatch.setattr(settings, "control_plane_operators_json", json.dumps([grant, second_grant]))
+    for submission, credentials in (
+        ({**request, "goal_id": work["goal_id"]}, headers),
+        ({**request, "input": {**payload, "work_item": {"owner_agent_id": "another-agent"}}}, headers),
+        (request, {**headers, "X-Control-Plane-Operator-Token": other_token}),
+    ):
+        conflict = await client.post(wake_path, headers=credentials, json=submission)
+        assert (conflict.status_code, conflict.json()["detail"]) == (409, "idempotency_key_conflict")
+
+    assert (await client.get("approvals", params=pending)).raise_for_status().json()["approvals"] == []
+    assert (await client.get("runs", params=evidence)).raise_for_status().json()["runs"] == [run]
+    assert (await client.get(work_path)).raise_for_status().json() == settled
+    assert (await client.get("audit-events", params=work_audit)).raise_for_status().json() == audits
+    assert len(charges) == 1
+    assert (await client.get("budgets/usage")).raise_for_status().json()["usage"] == charges
+    assert marker.read_text(encoding="utf-8").splitlines() == ["dispatch"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reassign_at", ["before_approval", "before_claim"])
+async def test_keyed_manual_wake_requires_review_of_current_owners(
+    closed_claim_runner: tuple[AsyncClient, Path], db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch, reassign_at: str,
+) -> None:
+    client, marker = closed_claim_runner
+    work = await _work_for_approval(client, "other-owner", "work-owner")
+    work_item_id = work["work_item_id"]
+    wake_path = "agents/closed-claim-runner/wake"
+    owners = {"owner_agent_id": "closed-claim-runner", "owner_user_id": "next-owner"}
+    request = {
+        "headers": {"Idempotency-Key": "owner-review"},
+        "json": {"work_item_id": work_item_id, "input": {"work_item": owners}},
+    }
+    pending = {"status": "pending"}
+    first = await client.post(wake_path, **request)
+    assert (first.status_code, first.json()["detail"]) == (403, "execution_approval_required")
+    old, = (await client.get("approvals", params=pending)).raise_for_status().json()["approvals"]
+    approval_path = f"approvals/{old['approval_id']}/approve"
+
+    if reassign_at == "before_approval":
+        (await client.post(f"work-items/{work_item_id}/reassign", json=owners)).raise_for_status()
+        stale = await client.post(approval_path, json={})
+        assert (stale.status_code, stale.json()["detail"]) == (409, "work_item_owner_changed")
+    else:
+        (await client.post(approval_path, json={})).raise_for_status()
+        claim = SqlAlchemyExecutionGovernanceStore.claim
+
+        async def reassign_then_claim(store, *args, **kwargs):
+            await db_session.execute(
+                update(WorkItemTable).where(WorkItemTable.work_item_id == work_item_id).values(**owners)
+            )
+            return await claim(store, *args, **kwargs)
+
+        with monkeypatch.context() as claim_window:
+            claim_window.setattr(SqlAlchemyExecutionGovernanceStore, "claim", reassign_then_claim)
+            stale = await client.post(wake_path, **request)
+        assert stale.status_code in {403, 409}, stale.text
+
+    refreshed = await client.post(wake_path, **request)
+    assert (refreshed.status_code, refreshed.json()["detail"]) == (403, "execution_approval_required")
+    reviews = (await client.get("approvals", params=pending)).raise_for_status().json()["approvals"]
+    current, = [review for review in reviews if review["approval_id"] != old["approval_id"]]
+    assert current["metadata"]["execution_work_owner"] == owners
+    assert not marker.exists()
+    assert (await client.get("runs")).raise_for_status().json()["runs"] == []
+
+    (await client.post(f"approvals/{current['approval_id']}/approve", json={})).raise_for_status()
+    result = await client.post(wake_path, **request)
+    assert result.raise_for_status().json()["run"]["status"] == "succeeded"
+    assert marker.read_text(encoding="utf-8").splitlines() == ["dispatch"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["", " ", "two words", "a\tb", "k" * 129])
+async def test_keyed_manual_wake_rejects_invalid_idempotency_key(
+    closed_claim_runner: tuple[AsyncClient, Path], key: str,
+) -> None:
+    client, marker = closed_claim_runner
+    response = await client.post(
+        "agents/closed-claim-runner/wake", headers={"Idempotency-Key": key}, json={},
+    )
+    assert response.status_code == 422
+    assert not marker.exists()
+    assert (await client.get("runs")).raise_for_status().json()["runs"] == []
+
+
+@pytest.mark.asyncio
 async def test_approval_blocked_matches_owner_before_execution_lock(
     approval_review_client: AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
 ):
