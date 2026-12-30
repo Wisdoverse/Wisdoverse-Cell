@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
 import useSWR, { SWRConfig } from "swr";
@@ -116,6 +116,7 @@ function ApprovalInboxPage({
 }) {
   const t = useTranslations("approvals");
   const tc = useTranslations("common");
+  const inboxRef = useRef<HTMLDivElement>(null);
   const [actionIds, setActionIds] = useState<ReadonlySet<string>>(() => new Set());
   const { data, error, isLoading, mutate } = useSWR(
     "approval-inbox",
@@ -162,7 +163,7 @@ function ApprovalInboxPage({
         try {
           await resolveApproval(id, decision, reviewedIntentHash);
         } finally {
-          await mutate();
+          if (inboxRef.current) await mutate();
         }
         toast.success(t(decision === "approve" ? "approved" : "rejected"));
       } catch (error) {
@@ -182,7 +183,7 @@ function ApprovalInboxPage({
   );
 
   return (
-    <div className="space-y-4">
+    <div ref={inboxRef} className="space-y-4">
       <PageHeader title={t("title")} description={t("description")} />
       <div className="grid gap-3 md:grid-cols-3">
         <SummaryTile
