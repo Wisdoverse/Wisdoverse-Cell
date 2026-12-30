@@ -26,7 +26,6 @@ Design notes:
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import sys
@@ -53,15 +52,6 @@ def _generate(module_path: str, runtime: str, out_dir: Path) -> Path:
     module = import_module(module_path)
     app = module.app
     schema = app.openapi()
-    # The compatibility redirect handles multiple methods; FastAPI derives its
-    # ID from unordered method sets. Give those operations stable, unique IDs.
-    for path, operations in schema.get("paths", {}).items():
-        for method, operation in operations.items():
-            if isinstance(operation, dict) and operation.get("operationId", "").startswith(
-                "api_v1_redirect"
-            ):
-                suffix = hashlib.sha256(path.encode()).hexdigest()[:12]
-                operation["operationId"] = f"api_v1_redirect_{method}_{suffix}"
     out_path = out_dir / f"{runtime}-v1.json"
     out_path.write_text(
         json.dumps(schema, indent=2, sort_keys=True, ensure_ascii=False) + "\n",

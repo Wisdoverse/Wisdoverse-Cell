@@ -1,4 +1,6 @@
+import json
 from collections.abc import AsyncIterator
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
@@ -44,6 +46,8 @@ async def routing_client(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Async
     api_key = "synthetic-requirement-manager-key"
     monkeypatch.setattr(settings, "pm_api_key", api_key)
     monkeypatch.setattr(RateLimitMiddleware, "_get_redis", AsyncMock(return_value=None))
+    # Each client needs its own in-memory rate limit window.
+    monkeypatch.setattr(app, "middleware_stack", None)
     async with AsyncClient(
         transport=ASGITransport(app=app, client=("192.0.2.1", 0)),
         base_url="http://test",
@@ -87,17 +91,51 @@ def test_api_v1_redirect_openapi_response(path: str, method: str) -> None:
     assert "content" not in redirect
 
 
+@pytest.mark.parametrize("path", ["/api", "/api/", "/api/{path}"])
+def test_api_v1_redirect_openapi_operation_ids_match_snapshot(path: str) -> None:
+    from agents.requirement_manager.app.main import app
+
+    snapshot = Path(__file__).resolve().parents[3] / "docs/api/openapi/requirement-manager-v1.json"
+    published_operations = json.loads(snapshot.read_text(encoding="utf-8"))["paths"][path]
+    live_operations = app.openapi()["paths"][path]
+
+    assert {method: operation["operationId"] for method, operation in live_operations.items()} == {
+        method: operation["operationId"] for method, operation in published_operations.items()
+    }
+
+
 @pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["/api", "/api/", "/api/requirements"])
+async def test_api_v1_redirect_preserves_allowed_methods(
+    routing_client: AsyncClient, path: str
+) -> None:
+    canonical = await routing_client.options("/api/v1")
+    assert canonical.status_code == 405
+    framework_methods = set(canonical.headers["allow"].split(", "))
+
+    response = await routing_client.options(path)
+    assert response.status_code == 405
+    assert set(response.headers["allow"].split(", ")) == framework_methods | {
+        "GET", "POST", "PUT", "DELETE", "PATCH"
+    }
+
+    head = await routing_client.head(path)
+    assert head.status_code == (307 if "HEAD" in framework_methods else 405)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["GET", "POST", "PUT", "DELETE", "PATCH"])
 @pytest.mark.parametrize(
     "identifier", ["req%3Fpart", "req%23part", "req%253Fpart", "req%20%E4%B8%AD+part"]
 )
 async def test_api_v1_redirect_preserves_encoded_identifier(
-    routing_client: AsyncClient, identifier: str
+    routing_client: AsyncClient, method: str, identifier: str
 ) -> None:
-    query = "?tag=first&tag=second&empty="
-    response = await routing_client.get(f"/api/requirements/{identifier}{query}")
-    assert response.status_code == 307
-    assert response.headers["location"] == f"http://test/api/v1/requirements/{identifier}{query}"
+    expected = f"http://test/api/v1/requirements/{identifier}"
+    for query in ("", "?tag=first&tag=second&empty=", "?encoded=%3F%23%26&plus=a+b"):
+        response = await routing_client.request(method, f"/api/requirements/{identifier}{query}")
+        assert response.status_code == 307
+        assert response.headers["location"] == expected + query
 
 
 @pytest.mark.asyncio
