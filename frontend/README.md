@@ -293,6 +293,13 @@ For UI changes, verify desktop and mobile layouts, text wrapping, loading
 states, error states, and empty states. Keep route-level experiences dense and
 operator-focused rather than marketing-oriented.
 
+## Creating goals, work and budgets in Workflow Desk
+
+The [creation dialogs](src/widgets/control-plane-workbench/ui/control-plane-workbench-page.tsx) keep separate drafts while the page stays open.
+Closing a dialog preserves its draft. A successful creation restores its defaults.
+Select a goal before you create work. If you leave the approval box clear, the form omits `approval_required`.
+Choose a budget scope and period when you create a policy. Editing the policy leaves both unchanged.
+
 ## Execution recovery in Workflow Desk
 
 The [operating metrics panel](src/widgets/control-plane-workbench/ui/operating-metrics-panel.tsx) hides the cards and recovery controls if a refresh fails or the response belongs to a different selected company.

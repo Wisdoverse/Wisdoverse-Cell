@@ -516,24 +516,32 @@ describe("ControlPlaneWorkbenchPage", () => {
     render(<ControlPlaneWorkbenchPage />);
 
     await user.click(screen.getByRole("button", { name: "newGoal" }));
-    await user.type(screen.getByLabelText("goalTitle"), "Goal Beta");
+    expect(screen.getByLabelText("ownerAgent")).toHaveValue("pjm-agent");
+    fireEvent.change(screen.getByLabelText("goalTitle"), { target: { value: " Goal Beta " } });
+    await user.keyboard("{Escape}");
+    expect(state.createGoal).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "newGoal" }));
+    expect(screen.getByLabelText("goalTitle")).toHaveValue(" Goal Beta ");
     await user.click(screen.getByRole("button", { name: "create" }));
 
-    expect(state.createGoal).toHaveBeenCalledWith({
+    expect(state.createGoal).toHaveBeenCalledExactlyOnceWith({
       title: "Goal Beta",
       description: "",
       owner_agent_id: "pjm-agent",
     });
 
     await user.click(screen.getByRole("button", { name: "newWorkItem" }));
-    await user.type(screen.getByLabelText("workItemTitle"), "Work Beta");
+    fireEvent.change(screen.getByLabelText("workItemTitle"), { target: { value: "Work Beta" } });
     await user.click(screen.getByRole("button", { name: "create" }));
 
-    expect(state.createWorkItem).toHaveBeenCalledWith({
+    expect(vi.mocked(state.createWorkItem).mock.calls).toStrictEqual([[{
       title: "Work Beta",
       description: "",
       owner_agent_id: "dev-agent",
-    });
+    }]]);
+    await user.click(screen.getByRole("button", { name: "newGoal" }));
+    expect(screen.getByLabelText("goalTitle")).toHaveValue("");
+    expect(screen.getByLabelText("ownerAgent")).toHaveValue("pjm-agent");
   });
 
   it("opts a new work item into approval and resets the option after creation", async () => {
@@ -1568,9 +1576,8 @@ describe("ControlPlaneWorkbenchPage", () => {
     expect(screen.getAllByText("dev-agent").length).toBeGreaterThan(0);
 
     await user.click(screen.getByRole("button", { name: "newBudgetPolicy" }));
-    await user.clear(screen.getByLabelText("budgetLimit"));
-    await user.type(screen.getByLabelText("budgetLimit"), "25");
-    await user.type(screen.getByLabelText("modelAllowlist"), "gpt-5.2, gpt-5.4");
+    fireEvent.change(screen.getByLabelText("budgetLimit"), { target: { value: "25" } });
+    fireEvent.change(screen.getByLabelText("modelAllowlist"), { target: { value: "gpt-5.2, gpt-5.4" } });
     await user.click(screen.getByRole("button", { name: "create" }));
 
     expect(state.createBudgetPolicy).toHaveBeenCalledWith({
@@ -1590,8 +1597,13 @@ describe("ControlPlaneWorkbenchPage", () => {
     });
 
     await user.click(screen.getByRole("button", { name: "edit" }));
-    await user.clear(screen.getByLabelText("budgetLimit"));
-    await user.type(screen.getByLabelText("budgetLimit"), "18");
+    const edit = within(screen.getByRole("dialog", { name: "editBudgetPolicy" }));
+    expect(edit.queryByLabelText("scope")).not.toBeInTheDocument();
+    expect(edit.queryByLabelText("period")).not.toBeInTheDocument();
+    expect(edit.queryByLabelText("scopeId")).not.toBeInTheDocument();
+    expect(edit.getByLabelText("budgetLimit")).toHaveValue(12);
+    expect(edit.getByLabelText("modelAllowlist")).toHaveValue("gpt-5.2");
+    fireEvent.change(screen.getByLabelText("budgetLimit"), { target: { value: "18" } });
     await user.click(screen.getByRole("button", { name: "save" }));
 
     expect(state.updateBudgetPolicy).toHaveBeenCalledWith("budget_alpha", {
@@ -1600,5 +1612,45 @@ describe("ControlPlaneWorkbenchPage", () => {
       warning_threshold: 0.8,
       model_allowlist: ["gpt-5.2"],
     });
+    await user.click(screen.getByRole("button", { name: "edit" }));
+    expect(screen.getByLabelText("budgetLimit")).toHaveValue(18);
+  });
+
+  it("keeps a budget draft after cancellation and restores defaults after creation", async () => {
+    const state = buildWorkbenchState();
+    useControlPlaneWorkbenchMock.mockReturnValue(state);
+    render(<ControlPlaneWorkbenchPage />);
+
+    const open = () => fireEvent.click(screen.getByText("newBudgetPolicy", { selector: "button" }));
+    open();
+    const limit = screen.getByLabelText("budgetLimit");
+    const scope = screen.getByLabelText("scope");
+    fireEvent.change(limit, { target: { value: "-1" } });
+    expect(screen.getByText("create", { selector: "button" })).toBeDisabled();
+    fireEvent.submit(limit.closest("form")!);
+    expect(state.createBudgetPolicy).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(scope, { key: "Enter" });
+    fireEvent.keyDown(screen.getByRole("option", { name: "scopeLabels.company" }), { key: "Enter" });
+    fireEvent.keyDown(document, { key: "Escape" });
+    open();
+    expect(screen.getByLabelText("budgetLimit")).toHaveValue(-1);
+    expect(screen.getByLabelText("scopeId")).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("budgetLimit"), { target: { value: "25" } });
+    await act(async () => { fireEvent.click(screen.getByText("create", { selector: "button" })); });
+    expect(vi.mocked(state.createBudgetPolicy).mock.calls).toStrictEqual([[{
+      scope: "company",
+      scope_id: undefined,
+      period: "daily",
+      status: "active",
+      limit_usd: 25,
+      warning_threshold: 0.8,
+      model_allowlist: [],
+    }]]);
+
+    open();
+    expect(screen.getByLabelText("scope")).toHaveTextContent("scopeLabels.agent");
+    expect(screen.getByLabelText("scopeId")).toHaveValue("dev-agent");
+    expect(screen.getByLabelText("budgetLimit")).toHaveValue(10);
   });
 });
