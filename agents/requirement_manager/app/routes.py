@@ -4,6 +4,7 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Request
 from fastapi.routing import APIRoute
+from starlette.datastructures import URL
 from starlette.exceptions import HTTPException
 from starlette.responses import RedirectResponse
 from starlette.routing import Match
@@ -25,7 +26,7 @@ class _LegacyAPIRoute(APIRoute):
         try:
             await super().handle(scope, receive, send)
         except HTTPException as exc:
-            # FastAPI builds Allow from the first matching route.
+            # The first partial route match supplies Allow.
             if exc.status_code == 405 and exc.headers and "Allow" in exc.headers:
                 methods = set(exc.headers["Allow"].split(", ")).union(_LEGACY_METHODS)
                 exc.headers = {**exc.headers, "Allow": ", ".join(sorted(methods))}
@@ -76,7 +77,9 @@ async def api_v1_redirect(request: Request, path: str = "") -> RedirectResponse:
     else:
         target_path = f"/api/v1/{normalized_path}"
 
-    new_url = request.url.replace(path=quote(target_path, safe="/:@!$&'()*+,;="))
+    # Build from the scope because decoded identifiers can contain URL delimiters.
+    encoded_path = quote(target_path, safe="/:@!$&'()*+,;=")
+    new_url = URL(scope={**request.scope, "path": encoded_path})
     return RedirectResponse(url=str(new_url), status_code=307)
 
 

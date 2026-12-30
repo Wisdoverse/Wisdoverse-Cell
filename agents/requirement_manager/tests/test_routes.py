@@ -122,16 +122,18 @@ async def test_api_v1_redirect_preserves_allowed_methods(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["GET", "POST", "PUT", "DELETE", "PATCH"])
 @pytest.mark.parametrize(
     "identifier", ["req%3Fpart", "req%23part", "req%253Fpart", "req%20%E4%B8%AD+part"]
 )
 async def test_api_v1_redirect_preserves_encoded_identifier(
-    routing_client: AsyncClient, identifier: str
+    routing_client: AsyncClient, method: str, identifier: str
 ) -> None:
-    query = "?tag=first&tag=second&empty="
-    response = await routing_client.get(f"/api/requirements/{identifier}{query}")
-    assert response.status_code == 307
-    assert response.headers["location"] == f"http://test/api/v1/requirements/{identifier}{query}"
+    expected = f"http://test/api/v1/requirements/{identifier}"
+    for query in ("", "?tag=first&tag=second&empty=", "?encoded=%3F%23%26&plus=a+b"):
+        response = await routing_client.request(method, f"/api/requirements/{identifier}{query}")
+        assert response.status_code == 307
+        assert response.headers["location"] == expected + query
 
 
 @pytest.mark.asyncio

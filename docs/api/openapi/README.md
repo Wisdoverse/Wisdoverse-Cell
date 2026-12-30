@@ -34,6 +34,8 @@ The script:
 No network or DB call is required.
 
 The Requirement Manager routes define the operation IDs for legacy redirects.
+Each path and method has its own ID in the live schema and the snapshot.
+The [route tests](../../../agents/requirement_manager/tests/test_routes.py) compare all 15 IDs and check the encoded path and query in each redirect.
 
 ## Coverage
 
