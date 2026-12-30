@@ -6,9 +6,10 @@ import math
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import and_, case, func, or_, select, true, tuple_
+from sqlalchemy import ColumnElement, and_, case, func, or_, select, true, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.sql.selectable import ScalarSelect, Subquery
+from sqlalchemy.orm import InstrumentedAttribute
+from sqlalchemy.sql.selectable import CTE, ScalarSelect, Subquery
 
 from .domain.agent_wakeup_adapter import SCHEDULED_HEARTBEAT
 from .domain.approval_request import NATIVE_WBS_REVIEW
@@ -27,6 +28,11 @@ from .tables import (
 METRICS_EXPORT_RETENTION_DAYS = 90
 WORK_ITEM_QUEUE_SAMPLE_LIMIT = 1000
 TERMINAL_RUN_STATUSES = ("succeeded", "failed", "cancelled", "timed_out")
+# Match String.trim() in the workbench when deciding whether an execution ID is blank.
+_TRIM_CHARS = (
+    " \t\n\v\f\r\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008"
+    "\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+)
 
 
 def _utc(value: datetime) -> datetime:
@@ -241,11 +247,110 @@ def _work_item_totals(company_id: str, captured_at: datetime) -> Subquery:
     )
 
 
+def _json_flag_is_true(
+    metadata: InstrumentedAttribute[dict], key: str, *, postgresql: bool
+) -> ColumnElement[bool]:
+    if postgresql:
+        flag = metadata[key]
+        return and_(func.json_typeof(flag) == "boolean", flag.as_string() == "true")
+    return func.json_type(metadata, f"$.{key}") == "true"
+
+
+def _deduplicated_usage(
+    company_id: str, *, postgresql: bool, run_filter: ColumnElement[bool] | None = None
+) -> CTE:
+    usage = BudgetUsageTable
+    key = usage.metadata_json["execution_id"]
+    text_id = (
+        func.json_typeof(key) == "string" if postgresql
+        else func.json_type(usage.metadata_json, "$.execution_id") == "text"
+    )
+    execution_id = key.as_string()
+    linked = and_(text_id, func.trim(execution_id, _TRIM_CHARS) != "")
+    # An execution ID and an unrelated usage ID can have the same text.
+    charge_key = case((linked, "execution:" + execution_id), else_="usage:" + usage.usage_id)
+    filters: list[ColumnElement[bool]] = [usage.company_id == company_id]
+    estimated = _json_flag_is_true(usage.metadata_json, "charged_ceiling", postgresql=postgresql)
+    if run_filter is not None:
+        filters.append(run_filter)
+        # Work activity also counts estimates from paid calls. Company ceiling totals exclude them.
+        estimated = or_(
+            estimated,
+            _json_flag_is_true(usage.metadata_json, "cost_is_estimate", postgresql=postgresql),
+        )
+    return (
+        select(
+            usage.run_id.label("run_id"),
+            func.max(usage.cost_usd).label("cost_usd"),
+            func.max(case((estimated, 1), else_=0)).label("has_estimate"),
+        )
+        .where(*filters)
+        .group_by(usage.run_id, charge_key)
+        .cte()
+    )
+
+
+def _reconcile_run_costs(
+    usage: CTE,
+) -> tuple[Subquery, ColumnElement[float], ColumnElement[bool]]:
+    totals_by_run = (
+        select(
+            usage.c.run_id,
+            func.sum(usage.c.cost_usd).label("usage_cost_usd"),
+            func.max(usage.c.has_estimate).label("has_estimate"),
+        )
+        .where(usage.c.run_id.is_not(None))
+        .group_by(usage.c.run_id)
+        .subquery()
+    )
+    reported_cost = AgentRunTable.cost_usd
+    usage_cost = func.coalesce(totals_by_run.c.usage_cost_usd, 0)
+    reconciled_cost = case((reported_cost > usage_cost, reported_cost), else_=usage_cost)
+    unmetered = and_(reported_cost <= 0, totals_by_run.c.run_id.is_(None))
+    return totals_by_run, reconciled_cost, unmetered
+
+
 class SqlAlchemyOperatingMetricsStore:
-    """Read aggregate health and outcome measures for one company."""
+    """Read company operating metrics and work-item cost summaries."""
 
     def __init__(self, session: AsyncSession):
         self._session = session
+
+    async def get_work_item_cost_summary(
+        self, *, company_id: str, work_item_id: str
+    ) -> dict[str, int | float]:
+        run = AgentRunTable
+        scope = (run.company_id == company_id, run.work_item_id == work_item_id)
+        postgresql = self._session.get_bind().dialect.name == "postgresql"
+        usage = _deduplicated_usage(
+            company_id,
+            postgresql=postgresql,
+            run_filter=BudgetUsageTable.run_id.in_(select(run.run_id).where(*scope)),
+        )
+        usage_by_run, reconciled_cost, unmetered = _reconcile_run_costs(usage)
+        estimated = or_(
+            _json_flag_is_true(run.metadata_json, "cost_is_estimate", postgresql=postgresql),
+            usage_by_run.c.has_estimate == 1,
+        )
+        totals = (
+            await self._session.execute(
+                select(
+                    func.count().label("run_count"),
+                    func.coalesce(func.sum(reconciled_cost), 0).label("cost_usd"),
+                    func.count().filter(estimated).label("estimated_run_count"),
+                    func.count().filter(unmetered).label("unmetered_run_count"),
+                )
+                .select_from(run)
+                .outerjoin(usage_by_run, usage_by_run.c.run_id == run.run_id)
+                .where(*scope)
+            )
+        ).one()
+        return {
+            "run_count": totals.run_count,
+            "cost_usd": float(totals.cost_usd),
+            "estimated_run_count": totals.estimated_run_count,
+            "unmetered_run_count": totals.unmetered_run_count,
+        }
 
     async def get_metrics(self, company_id: str, *, now: datetime | None = None) -> dict[str, Any]:
         captured_at = _utc(now or datetime.now(UTC))
@@ -345,23 +450,10 @@ class SqlAlchemyOperatingMetricsStore:
             .subquery()
         )
 
-        # Explicit execution_id identifies overlapping policy-budget charges. Rows
-        # without it remain distinct by usage_id, even when trace_id is shared.
-        execution_key = BudgetUsageTable.metadata_json["execution_id"].as_string()
-        charge_key = func.coalesce(execution_key, BudgetUsageTable.usage_id)
-        charged_ceiling = BudgetUsageTable.metadata_json["charged_ceiling"].as_boolean()
-        deduplicated_usage = (
-            select(
-                BudgetUsageTable.run_id.label("run_id"),
-                func.max(BudgetUsageTable.cost_usd).label("cost_usd"),
-                func.max(case((charged_ceiling.is_(True), 1), else_=0)).label("charged_ceiling"),
-            )
-            .where(BudgetUsageTable.company_id == company_id)
-            .group_by(BudgetUsageTable.run_id, charge_key)
-            .cte()
-        )
+        postgresql = self._session.get_bind().dialect.name == "postgresql"
+        deduplicated_usage = _deduplicated_usage(company_id, postgresql=postgresql)
         failed_run = AgentRunTable.status == "failed"
-        ceiling_charge = deduplicated_usage.c.charged_ceiling == 1
+        ceiling_charge = deduplicated_usage.c.has_estimate == 1
         usage_run_id = deduplicated_usage.c.run_id
         usage_cost = deduplicated_usage.c.cost_usd
         usage_totals = (
@@ -387,15 +479,8 @@ class SqlAlchemyOperatingMetricsStore:
             )
             .subquery()
         )
-        usage_cost_by_run = (
-            select(usage_run_id, func.sum(usage_cost).label("usage_cost_usd"))
-            .where(usage_run_id.is_not(None))
-            .group_by(usage_run_id)
-            .subquery()
-        )
+        usage_cost_by_run, reconciled_run_cost, unmetered = _reconcile_run_costs(deduplicated_usage)
         run_cost = AgentRunTable.cost_usd
-        run_usage_cost = func.coalesce(usage_cost_by_run.c.usage_cost_usd, 0)
-        reconciled_run_cost = case((run_cost > run_usage_cost, run_cost), else_=run_usage_cost)
         run_totals = (
             select(
                 func.coalesce(func.sum(run_cost), 0).label("run_cost_total"),
@@ -404,9 +489,7 @@ class SqlAlchemyOperatingMetricsStore:
                 ),
                 func.coalesce(func.sum(reconciled_run_cost), 0).label("full_run_cost_total"),
                 func.count().filter(run_cost > 0).label("run_cost_coverage"),
-                func.count()
-                .filter(run_cost <= 0, usage_cost_by_run.c.run_id.is_(None))
-                .label("unmetered_run_count"),
+                func.count().filter(unmetered).label("unmetered_run_count"),
             )
             .select_from(AgentRunTable)
             .outerjoin(usage_cost_by_run, usage_cost_by_run.c.run_id == AgentRunTable.run_id)

@@ -541,6 +541,10 @@ def create_work_item_router(
             work_item_id=work_item_id,
             limit=limit,
         )
+        cost_summary = await stores.operating_metrics.get_work_item_cost_summary(
+            company_id=resolved_company_id,
+            work_item_id=work_item_id,
+        )
         return {
             "work_item": row_to_dict(work_item),
             "activity": [
@@ -552,6 +556,7 @@ def create_work_item_router(
                 for item in items
             ],
             "total": len(items),
+            "cost_summary": cost_summary,
         }
 
     return router

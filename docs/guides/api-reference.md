@@ -222,7 +222,7 @@ The name check ignores surrounding whitespace and case. Neither conflict replace
 | `POST` | `/work-items` | Create a work item |
 | `GET` | `/work-items/{work_item_id}` | Read one work item |
 | `PATCH` | `/work-items/{work_item_id}/status` | Update work item status and owner |
-| `GET` | `/work-items/{work_item_id}/activity` | Read a work-item activity feed across runs, artifacts, decisions, approvals, and audit events |
+| `GET` | `/work-items/{work_item_id}/activity` | Read activity and [costs across attempts](#read-costs-across-attempts) |
 | `POST` | `/work-items/{work_item_id}/run` | Execute a work item through its owner agent or a supplied agent |
 | `POST` | `/work-items/{work_item_id}/retry` | Re-run a work item through its owner agent or a supplied agent |
 | `POST` | `/work-items/{work_item_id}/reassign` | Change work-item ownership without changing lifecycle status |
@@ -424,6 +424,33 @@ reads release state, and `GET /skill-configs/{skill_id}/versions/{version}`
 reads a versioned skill configuration. Control Plane release/reconcile
 endpoints call this receiver over HTTP; they do not access Evolution-owned
 tables.
+
+### Read costs across attempts
+
+`GET /work-items/{work_item_id}/activity` returns the work item, activity entries and their page count in `total`.
+The `limit` parameter applies to activity entries.
+The `cost_summary` covers every run linked to this work item in this company, including failures and retries.
+
+| Field | Meaning |
+|---|---|
+| `run_count` | All linked runs, including runs still in progress |
+| `cost_usd` | Sum of the larger of each run's recorded cost and its deduplicated usage in USD |
+| `estimated_run_count` | Runs flagged by JSON `true` in `cost_is_estimate` on the run or a matching usage row, or in `charged_ceiling` on a matching charge |
+| `unmetered_run_count` | Runs with no positive reported cost and no matching usage row. A zero-cost usage row counts as evidence. |
+
+Within each run, the highest charge for one execution ID counts once across budgets.
+Only nonblank JSON strings identify executions. The comparison uses the original text.
+Usage rows without an execution ID count separately, even with the same trace ID.
+An execution ID cannot merge a charge with a separate usage record whose ID has the same text.
+The total excludes reservations, charges without a matching run and costs on other work items.
+Company metrics also include usage without a run. Their ceiling charge count excludes paid calls marked only with `cost_is_estimate`.
+A run with several estimates counts once. A flagged run can also lack metering, so the two counts can overlap.
+Some calls without a budget record only an amount. Zero flagged runs cannot establish that a provider measured every cost.
+
+A failed $0.10 estimated attempt and a $0.02 measured retry give two runs, one estimate and $0.12 in recorded costs.
+A zero total with unmetered runs leaves the final cost unknown.
+All four fields share one database read. Activity entries can reflect an earlier read during a concurrent update.
+Older servers omit `cost_summary`. Treat a missing summary as unknown.
 
 ### Retry a manual wakeup
 
