@@ -14,6 +14,7 @@ import type {
   ControlPlaneTimelineItem,
   ControlPlaneWorkItem,
   ControlPlaneWorkItemAcceptRequest,
+  ControlPlaneWorkItemFilters,
 } from "@/entities/control-plane";
 import { apiClient, ApiClientError } from "@/lib/api/client";
 
@@ -52,6 +53,48 @@ const workA: ControlPlaneWorkItem = {
   updated_at: createdAt,
 };
 const workB = { ...workA, work_item_id: "work_b", title: "Verify UI changes" };
+
+const createdGoal: ControlPlaneGoal = {
+  ...goal,
+  goal_id: "goal_followup",
+  title: "Confirm follow-up release",
+  description: "",
+  parent_goal_id: null,
+  owner_agent_id: null,
+  owner_user_id: null,
+  success_metric: "",
+  target_value: null,
+  current_value: null,
+  due_at: null,
+  tags: [],
+  metadata: {},
+  created_at: createdAt,
+  updated_at: createdAt,
+};
+const createdWork = {
+  ...workA,
+  work_item_id: "work_followup",
+  title: "Verify follow-up checks",
+  status: "ready",
+} satisfies ControlPlaneWorkItem;
+const creationCases = [
+  {
+    create: "createGoal",
+    endpoint: "/control-plane/goals",
+    reply: createdGoal,
+    id: createdGoal.goal_id,
+    activeId: "activeGoalId",
+    selected: "selectedGoal",
+  },
+  {
+    create: "createWorkItem",
+    endpoint: "/control-plane/work-items",
+    reply: createdWork,
+    id: createdWork.work_item_id,
+    activeId: "activeWorkItemId",
+    selected: "selectedWorkItem",
+  },
+] as const;
 
 function makeRun(runId: string, workItem: ControlPlaneWorkItem, startedAt: string): ControlPlaneAgentRun {
   return {
@@ -211,6 +254,90 @@ describe("useControlPlaneWorkbench", () => {
       if (!listResponses.has(path)) throw new Error(`Unexpected GET ${path}`);
       return listResponses.get(path);
     });
+  });
+
+  it.each(creationCases)("$create keeps the saved selection when its list refresh fails", async ({
+    create, endpoint, reply, id, activeId, selected,
+  }) => {
+    const refreshError = new ApiClientError(503, "list_unavailable");
+    const get = vi.mocked(apiClient.get);
+    const defaultGet = get.getMockImplementation()!;
+    const post = vi.mocked(apiClient.post);
+    let persisted = false;
+    get.mockImplementation(async (path, filters) => {
+      if (persisted && path === endpoint) throw refreshError;
+      return defaultGet(path, filters);
+    });
+    post.mockImplementationOnce(async () => {
+      persisted = true;
+      return reply;
+    });
+
+    const { result } = renderWorkbench();
+    await waitFor(() => expect(result.current).toMatchObject({ selectedGoal: goal, selectedWorkItem: workA }));
+
+    await act(async () => {
+      await result.current[create]({ title: reply.title });
+    });
+
+    await waitFor(() => expect(result.current.error).toBe(refreshError));
+    expect(result.current[activeId]).toBe(id);
+    expect(result.current[selected]).toEqual(reply);
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post).toHaveBeenCalledWith(endpoint, expect.objectContaining({ title: reply.title }));
+  });
+
+  it.each([
+    ["goal without an ID", "createGoal", { title: createdGoal.title, company_id: companyId }],
+    ["goal with a blank ID", "createGoal", { ...createdGoal, goal_id: "  " }],
+    ["work without an ID", "createWorkItem", { title: createdWork.title, company_id: companyId, goal_id: goal.goal_id }],
+    ["work with a blank ID", "createWorkItem", { ...createdWork, work_item_id: "  " }],
+    ["work from a different goal", "createWorkItem", { ...createdWork, goal_id: createdGoal.goal_id }],
+  ] as const)("rejects an unconfirmed %s creation without selecting the response", async (_case, create, reply) => {
+    const post = vi.mocked(apiClient.post);
+    post.mockResolvedValueOnce(reply);
+    const { result } = renderWorkbench();
+    await waitFor(() => expect(result.current).toMatchObject({ selectedGoal: goal, selectedWorkItem: workA }));
+
+    await act(async () => {
+      await expect(result.current[create]({ title: reply.title, company_id: companyId })).rejects.toThrow(/unconfirmed/i);
+    });
+
+    expect(result.current.selectedGoal).toEqual(goal);
+    expect(result.current.selectedWorkItem).toEqual(workA);
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(creationCases)("$create keeps the goal and work selected while its reply was pending", async ({ create, reply }) => {
+    const otherGoal = { ...goal, goal_id: "goal_other", title: "Review operations" };
+    const otherWork = { ...workA, work_item_id: "work_other", goal_id: otherGoal.goal_id };
+    const get = vi.mocked(apiClient.get);
+    const defaultGet = get.getMockImplementation()!;
+    get.mockImplementation(async (path, filters) => {
+      if (path === "/control-plane/goals") return { goals: [goal, otherGoal], total: 2 };
+      if (path === "/control-plane/work-items" && (filters as ControlPlaneWorkItemFilters)?.goal_id === otherGoal.goal_id) {
+        return { work_items: [otherWork], total: 1 };
+      }
+      return defaultGet(path, filters);
+    });
+    const request = Promise.withResolvers<typeof reply>();
+    vi.mocked(apiClient.post).mockReturnValueOnce(request.promise);
+    const { result } = renderWorkbench();
+    await waitFor(() => expect(result.current).toMatchObject({ selectedGoal: goal, selectedWorkItem: workA }));
+    let completion!: Promise<unknown>;
+    act(() => {
+      completion = result.current[create]({ title: reply.title });
+    });
+
+    act(() => result.current.selectGoal(otherGoal.goal_id));
+    await waitFor(() => expect(result.current.selectedWorkItem).toEqual(otherWork));
+    await act(async () => {
+      request.resolve(reply);
+      await completion;
+    });
+
+    expect(result.current.selectedGoal).toEqual(otherGoal);
+    expect(result.current.selectedWorkItem).toEqual(otherWork);
   });
 
   it("loads read-only work activity on demand", async () => {
