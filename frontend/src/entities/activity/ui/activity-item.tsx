@@ -1,7 +1,7 @@
 import { useLocale } from "next-intl";
 
 import type { ActivityEvent } from "@/lib/api/types";
-import { AgentDisplayAvatar, AGENT_REGISTRY, DomainBadge } from "@/entities/agent";
+import { AgentDisplayAvatar, AGENT_REGISTRY, DomainBadge } from "@/entities/agent/@x/activity";
 import { cn } from "@/lib/utils";
 
 interface ActivityItemProps {
