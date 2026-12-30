@@ -695,39 +695,36 @@ async def test_distinct_usage_rows_with_same_trace_are_both_counted(
         ]
     )
     await cost_session.flush()
-    cost_session.add_all(
-        [
-            _acceptance("accept-a", COMPANY, "work-a", "artifact-a", "run-a", "accepted", now),
-            BudgetUsageTable(
-                usage_id="usage-a",
-                company_id=COMPANY,
-                budget_id="budget-a",
-                cost_usd=0.5,
-                model="m",
-                run_id="run-a",
-                trace_id="shared-trace",
-                metadata_json={},
-                created_at=now,
-            ),
-            BudgetUsageTable(
-                usage_id="usage-b",
-                company_id=COMPANY,
-                budget_id="budget-a",
-                cost_usd=0.75,
-                model="m",
-                run_id="run-a",
-                trace_id="shared-trace",
-                metadata_json={},
-                created_at=now,
-            ),
-        ]
-    )
-    await cost_session.flush()
-
-    metrics = await SqlAlchemyOperatingMetricsStore(cost_session).get_metrics(COMPANY, now=now)
-    assert metrics["costs"]["deduplicated_budget_usage_usd_total"] == 1.25
-    assert metrics["costs"]["full_cost_usd_per_accepted_outcome"] == 1.25
-    assert metrics["costs"]["unmetered_run_count"] == 0
+    cost_session.add(_acceptance("accept-a", COMPANY, "work-a", "artifact-a", "run-a", "accepted", now))
+    charges = [
+        BudgetUsageTable(
+            usage_id=usage_id, company_id=COMPANY, budget_id="budget-a", cost_usd=amount,
+            model="m", run_id="run-a", trace_id="shared-trace", metadata_json={}, created_at=now,
+        )
+        for usage_id, amount in (("usage-a", 0.5), ("usage-b", 0.75))
+    ]
+    cost_session.add_all(charges)
+    store = SqlAlchemyOperatingMetricsStore(cost_session)
+    for metadata, total in [
+        ({}, 1.25),
+        ({"execution_id": None}, 1.25),
+        ({"execution_id": ""}, 1.25),
+        ({"execution_id": " \t\n\u00a0\ufeff"}, 1.25),
+        ({"execution_id": False}, 1.25),
+        ({"execution_id": 7}, 1.25),
+        ({"execution_id": ["exec"]}, 1.25),
+        ({"execution_id": {"id": "exec"}}, 1.25),
+        ({"execution_id": "exec"}, 0.75),
+    ]:
+        for charge in charges:
+            charge.metadata_json = metadata
+        await cost_session.flush()
+        metrics = await store.get_metrics(COMPANY, now=now)
+        assert metrics["costs"]["deduplicated_budget_usage_usd_total"] == total, metadata
+        assert metrics["costs"]["full_cost_usd_per_accepted_outcome"] == total
+        assert metrics["costs"]["unmetered_run_count"] == 0
+        summary = await store.get_work_item_cost_summary(company_id=COMPANY, work_item_id="work-a")
+        assert summary["cost_usd"] == total, metadata
 
 
 @pytest.mark.asyncio
