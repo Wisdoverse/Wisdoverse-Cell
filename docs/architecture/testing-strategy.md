@@ -145,6 +145,11 @@ The [template import tests](../../tests/control_plane/test_company_template_rout
 Each request must return 422 and preserve the row counts in five tables. A corrected retry must succeed.
 The [field tests](../../shared/control_plane/tests/test_company_template.py) isolate blank values from reference checks.
 
+The [execution tests](../../tests/control_plane/test_execution_governance.py) make SQLite reject the final `execution.denied` audit.
+The failed transaction must leave no pending approval, heartbeat review link, work status change, audit or pending event.
+Retrying after the fault returns 403 and records one approval and both execution audits.
+Neither attempt may start an executor or reserve budget.
+
 ### 2.5 Message Consumer Tests
 
 - Location: `tests/contract/events/<runtime>/`.

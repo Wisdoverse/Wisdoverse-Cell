@@ -409,30 +409,28 @@ async def test_approval_required_rolls_back_when_denial_audit_fails(
 
     monkeypatch.setattr(ControlPlaneAgentRunner, "_execute_adapter", unexpected_dispatch)
     work_id = work.work_item_id if work is not None else None
-    wake_args = {
-        "input_payload": payload,
-        "work_item_id": work_id,
-        "trigger": SCHEDULED_HEARTBEAT if scheduled_heartbeat else "work_item_run",
-        "idempotency_key": key,
-        "scheduled_heartbeat": scheduled_heartbeat,
-        "require_open_work_item": not scheduled_heartbeat,
-    }
 
-    async def assert_not_dispatched(session):
+    async def wake(session: AsyncSession) -> None:
+        await ControlPlaneAgentRunner(ControlPlaneStores(session).agent_operations).wake(
+            agent, input_payload=payload, work_item_id=work_id, idempotency_key=key,
+            trigger=SCHEDULED_HEARTBEAT if scheduled_heartbeat else "work_item_run",
+            scheduled_heartbeat=scheduled_heartbeat, require_open_work_item=not scheduled_heartbeat,
+        )
+
+    async def assert_not_dispatched(session: AsyncSession) -> None:
         for table in (AgentRunTable, ExecutionLeaseTable, ExecutionReservationTable):
             assert await session.scalar(select(table)) is None
 
     async with execution_session_factory() as session:
         with pytest.raises(IntegrityError, match="denial audit unavailable"):
-            await ControlPlaneAgentRunner(ControlPlaneStores(session).agent_operations).wake(
-                agent, **wake_args,
-            )
+            await wake(session)
         await session.rollback()
 
     async with execution_session_factory() as reader:
         stores = ControlPlaneStores(reader)
         assert await stores.approvals.list_approvals(company_id=company_id) == []
         assert await stores.audit_events.list_audit_events(company_id=company_id) == []
+        assert await stores.event_outbox.list_pending() == []
         assert (await reader.get(AgentRoleTable, agent.role_id)).heartbeat_approval_id is None
         if work_id is not None:
             assert (await reader.get(WorkItemTable, work_id)).status == WorkItemStatus.READY
@@ -442,9 +440,7 @@ async def test_approval_required_rolls_back_when_denial_audit_fails(
 
     async with execution_session_factory() as session:
         with pytest.raises(AgentWakeupError, match="execution_approval_required") as refusal:
-            await ControlPlaneAgentRunner(ControlPlaneStores(session).agent_operations).wake(
-                agent, **wake_args,
-            )
+            await wake(session)
         assert refusal.value.status_code == 403
 
     async with execution_session_factory() as reader:
@@ -459,11 +455,10 @@ async def test_approval_required_rolls_back_when_denial_audit_fails(
         )
         if work_id is not None:
             assert (await reader.get(WorkItemTable, work_id)).status == WorkItemStatus.AWAITING_APPROVAL
+        events = [EventTypes.WORK_ITEM_UPDATED] if work_id is not None else []
+        assert [event.event_type for event in await stores.event_outbox.list_pending()] == events
         audits = await stores.audit_events.list_audit_events(company_id=company_id)
-        assert sorted(audit.action for audit in audits) == [
-            "execution.approval_required", "execution.denied",
-            *([EventTypes.WORK_ITEM_UPDATED] if work_id is not None else []),
-        ]
+        assert sorted(audit.action for audit in audits) == ["execution.approval_required", "execution.denied", *events]
         await assert_not_dispatched(reader)
 
 
