@@ -1815,8 +1815,11 @@ describe("ControlPlaneWorkbenchPage", () => {
     const edit = within(dialog);
     const limit = edit.getByLabelText("budgetLimit");
     fireEvent.change(limit, { target: { value: "18" } });
-    const save = edit.getByRole("button", { name: "save" });
-    await user.click(save);
+    const save = edit.getByRole<HTMLButtonElement>("button", { name: "save" });
+    act(() => {
+      fireEvent.submit(save.form!);
+      fireEvent.submit(save.form!);
+    });
     useControlPlaneWorkbenchMock.mockReturnValue({ ...state, budgetPolicyActionId: policy.budget_id });
     rerender(<ControlPlaneWorkbenchPage />);
 
@@ -1840,6 +1843,16 @@ describe("ControlPlaneWorkbenchPage", () => {
     await user.click(screen.getByRole("button", { name: "edit" }));
     expect(screen.getByLabelText("budgetLimit")).toHaveValue(18);
     expect(screen.getByLabelText("budgetLimit")).toBeEnabled();
+
+    request.mockRejectedValueOnce(new Error("Update rejected"));
+    vi.mocked(toast.error).mockClear();
+    const models = screen.getByLabelText("modelAllowlist");
+    fireEvent.change(models, { target: { value: "draft-model" } });
+    await user.click(screen.getByRole("button", { name: "save" }));
+    expect(toast.error).toHaveBeenCalledOnce();
+    expect(models).toHaveValue("draft-model");
+    expect(models).toBeEnabled();
+    expect(request).toHaveBeenCalledTimes(2);
   });
 
   it.each([0.9, 0.835])("keeps a budget limit draft after a refresh to threshold %s", async (warningThreshold) => {

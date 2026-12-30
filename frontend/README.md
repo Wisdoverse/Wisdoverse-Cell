@@ -308,6 +308,10 @@ Editing the policy leaves both unchanged.
 The budget editor sends only the fields you change.
 For example, a limit change leaves a paused policy paused.
 A refresh updates untouched fields and preserves your edits.
+The editor accepts fractional limits and warning thresholds such as 0.835.
+During a save, the editor locks its inputs and stays open until the request and refresh finish.
+If either step fails, the editor keeps your draft.
+Check the stored policy before trying again because the update may have succeeded.
 Closing the editor discards unsaved changes to an existing policy.
 
 If two operators change the same field, the last successful write sets its value.
