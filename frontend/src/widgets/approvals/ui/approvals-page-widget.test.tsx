@@ -14,6 +14,7 @@ import { ApprovalsPageWidget } from "./approvals-page-widget";
 vi.unmock("next-intl");
 
 const approvalsPath = "/api/operator/control-plane/approvals";
+const olderCursor = "server/page+anchor=1";
 const firstHash = "a".repeat(64);
 const nextHash = "b".repeat(64);
 const scheduledApproval: ControlPlaneApproval = {
@@ -114,7 +115,7 @@ let pending: ControlPlaneApproval[];
 
 function renderInbox(locale = "en", catalog = messages) {
   return render(
-    <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0, focusThrottleInterval: 0 }}>
+    <SWRConfig value={{ provider: () => new Map(), focusThrottleInterval: 0 }}>
       <NextIntlClientProvider locale={locale} messages={catalog} timeZone="UTC">
         <ApprovalsPageWidget />
       </NextIntlClientProvider>
@@ -124,6 +125,25 @@ function renderInbox(locale = "en", catalog = messages) {
 
 function decisionRequests() {
   return fetchMock.mock.calls.filter(([, options]) => options?.method === "POST");
+}
+
+function approvalQueries() {
+  return fetchMock.mock.calls
+    .map(([input]) => new URL(String(input), "http://localhost"))
+    .filter((url) => url.pathname === approvalsPath)
+    .map((url) => Object.fromEntries(url.searchParams));
+}
+
+function mockOlderPage(readOlder: () => Response) {
+  const defaultFetch = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (input, options) => {
+    const url = new URL(String(input), "http://localhost");
+    if (url.pathname !== approvalsPath) return defaultFetch(input, options);
+    const cursor = url.searchParams.get("cursor");
+    if (cursor === olderCursor) return readOlder();
+    if (cursor === null) return Response.json({ approvals: pending, next_cursor: olderCursor });
+    return Response.json({ detail: "Unknown cursor" }, { status: 400 });
+  });
 }
 
 function decisionBody(approval: ControlPlaneApproval, action: "approve" | "reject") {
@@ -157,6 +177,131 @@ describe("ApprovalsPageWidget", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+
+  it.each([
+    { label: "missing", pagination: {} },
+    { label: "null", pagination: { next_cursor: null } },
+  ])(
+    "loads bounded pending approvals with a $label cursor",
+    async ({ pagination }) => {
+      fetchMock.mockResolvedValueOnce(Response.json({ approvals: pending, ...pagination }));
+      renderInbox();
+
+      expect(await screen.findByText(scheduledApproval.approval_id)).toBeVisible();
+      expect(approvalQueries()).toEqual([{ status: "pending", limit: "200" }]);
+      expect(screen.queryByRole("button", { name: "Older requests" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Latest requests" })).not.toBeInTheDocument();
+    },
+  );
+
+  it("uses the server cursor and refreshes the same page after a reviewed decision", async () => {
+    const urgentNative = { ...nativeApproval, metadata: { ...nativeApproval.metadata, urgency: "urgent" } };
+    const olderApproval = {
+      ...scheduledApproval,
+      approval_id: "apr_older_scheduled_review",
+      metadata: { ...scheduledApproval.metadata, execution_intent_hash: nextHash },
+    };
+    pending = [scheduledApproval, urgentNative];
+    let olderPending = [olderApproval];
+    mockOlderPage(() => Response.json({ approvals: olderPending, next_cursor: null }));
+    renderInbox();
+
+    await screen.findByText(scheduledApproval.approval_id);
+    expect(screen.getByRole("tab", { name: /^All\s*2$/ })).toBeVisible();
+    expect(screen.getAllByRole("article")[0]).toHaveTextContent(urgentNative.approval_id);
+    fireEvent.keyDown(screen.getByRole("tab", { name: /^Technical\s*1$/ }), { key: "Enter" });
+    expect(screen.getByRole("tab", { name: /^Technical\s*1$/, selected: true })).toBeVisible();
+    expect(screen.queryByText(urgentNative.approval_id)).not.toBeInTheDocument();
+    expect(screen.getByText(messages.approvals.waitingSummary).previousElementSibling).toHaveTextContent(/^2$/);
+    expect(screen.getByText(messages.approvals.readySummary).previousElementSibling).toHaveTextContent(/^1$/);
+    fireEvent.click(screen.getByRole("button", { name: "Older requests" }));
+
+    expect(await screen.findByText(olderApproval.approval_id)).toBeVisible();
+    expect(screen.queryByText(scheduledApproval.approval_id)).not.toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /^All\s*1$/ })).toBeVisible();
+    expect(screen.getByRole("tab", { name: /^Technical\s*1$/, selected: true })).toBeVisible();
+    expect(screen.getByRole("tab", { name: /^Customer\s*0$/ })).toBeVisible();
+    expect(screen.getByText("Counts and filters apply to this page.")).toBeVisible();
+    expect(screen.getByText(messages.approvals.waitingSummary).previousElementSibling).toHaveTextContent(/^1$/);
+    expect(screen.getByText(messages.approvals.readySummary).previousElementSibling).toHaveTextContent(/^1$/);
+    expect(screen.queryByRole("button", { name: "Older requests" })).not.toBeInTheDocument();
+    const newestQuery = { status: "pending", limit: "200" };
+    const olderQuery = { ...newestQuery, cursor: olderCursor };
+    expect(approvalQueries()).toEqual([newestQuery, olderQuery]);
+
+    const decision = Promise.withResolvers<Response>();
+    fetchMock.mockReturnValueOnce(decision.promise);
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(approveButton());
+    expect(decisionBody(olderApproval, "approve")).toEqual({ reviewed_intent_hash: nextHash });
+    const latest = screen.getByRole("button", { name: "Latest requests" });
+    expect(latest).toBeDisabled();
+    fireEvent.click(latest);
+    expect(approvalQueries()).toEqual([newestQuery, olderQuery]);
+
+    olderPending = [];
+    await act(async () => decision.resolve(Response.json({})));
+    expect(await screen.findByText("No matching approvals on this page")).toBeVisible();
+    expect(approvalQueries()).toEqual([newestQuery, olderQuery, olderQuery]);
+    fireEvent.click(screen.getByRole("button", { name: "Latest requests" }));
+    expect(await screen.findByText(scheduledApproval.approval_id)).toBeVisible();
+  });
+
+  it.each([false, true])(
+    "reloads the latest page without stale actions (refresh in progress: %s)",
+    async (refreshing) => {
+      mockOlderPage(() => Response.json({ approvals: [], next_cursor: null }));
+      renderInbox();
+      const older = await screen.findByRole("button", { name: "Older requests" });
+      const slow = Promise.withResolvers<Response>();
+      if (refreshing) {
+        fetchMock.mockReturnValueOnce(slow.promise);
+        fireEvent.focus(window);
+        await waitFor(() => expect(approvalQueries()).toHaveLength(2));
+      }
+      fireEvent.click(older);
+      expect(await screen.findByText("No matching approvals on this page")).toBeVisible();
+
+      const latest = Promise.withResolvers<Response>();
+      fetchMock.mockReturnValueOnce(latest.promise);
+      fireEvent.click(screen.getByRole("button", { name: "Latest requests" }));
+      expect(screen.queryByText(scheduledApproval.approval_id)).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Older requests" })).not.toBeInTheDocument();
+      const fresh = { ...scheduledApproval, approval_id: "apr_fresh" };
+      await act(async () => latest.resolve(Response.json({ approvals: [fresh], next_cursor: null })));
+      expect(await screen.findByText(fresh.approval_id)).toBeVisible();
+      if (refreshing) {
+        await act(async () => slow.resolve(Response.json({ approvals: pending, next_cursor: olderCursor })));
+        expect(screen.getByText(fresh.approval_id)).toBeVisible();
+        expect(screen.queryByText(scheduledApproval.approval_id)).not.toBeInTheDocument();
+      }
+      const newest = { status: "pending", limit: "200" };
+      expect(approvalQueries().slice(-2)).toEqual([{ ...newest, cursor: olderCursor }, newest]);
+    },
+  );
+
+  it("reports a completed approval when the operator leaves during submission", async () => {
+    const { unmount } = renderInbox();
+    fireEvent.click(await screen.findByRole("checkbox"));
+    const reply = Promise.withResolvers<Response>();
+    fetchMock.mockReturnValueOnce(reply.promise);
+    fireEvent.click(approveButton());
+    expect(decisionRequests()).toHaveLength(1);
+    unmount();
+    await act(async () => reply.resolve(Response.json({})));
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(toast.success).toHaveBeenCalledWith(messages.approvals.approved);
+    expect(approvalQueries()).toHaveLength(1);
+  });
+  it("offers a return to the latest requests after an older page fails", async () => {
+    mockOlderPage(() => Response.json({ detail: "Page unavailable" }, { status: 404 }));
+    renderInbox();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Older requests" }));
+    expect(await screen.findByText(messages.common.error)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Latest requests" }));
+    expect(await screen.findByText(scheduledApproval.approval_id)).toBeVisible();
   });
 
   it("shows the reviewed scheduled wakeup evidence", async () => {

@@ -294,6 +294,7 @@ export interface ControlPlaneApproval {
 
 export interface ControlPlaneApprovalListResponse {
   approvals: ControlPlaneApproval[];
+  next_cursor?: string | null;
 }
 
 export interface ControlPlaneBudgetPolicy {

@@ -358,7 +358,7 @@ export function listControlPlaneApprovals(
   filters?: Pick<
     ControlPlaneEvidenceFilters,
     "status" | "run_id" | "trace_id" | "work_item_id" | "limit"
-  > & { company_id?: string },
+  > & { company_id?: string; cursor?: string },
 ): Promise<ControlPlaneApprovalListResponse> {
   return apiClient.get<ControlPlaneApprovalListResponse>(
     "/control-plane/approvals",

@@ -683,6 +683,9 @@
     "waitingSummary": "等待决策",
     "urgentSummary": "紧急",
     "readySummary": "当前视图",
+    "pageScope": "计数与筛选仅适用于当前页。",
+    "latestRequests": "最新请求",
+    "olderRequests": "较早的请求",
     "wakeupTitle": "定时唤醒审核",
     "manualWakeReviewNotice": "手动唤醒。批准前请核对原始请求。此摘要不含输入内容。",
     "approvalId": "审批 ID",
@@ -725,6 +728,7 @@
     "reject": "拒绝",
     "ask": "追问",
     "noApprovals": "暂无待审批项",
+    "noMatchingApprovals": "当前页没有符合条件的审批请求",
     "approved": "审批通过",
     "rejected": "已拒绝"
   },
