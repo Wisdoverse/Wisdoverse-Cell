@@ -125,6 +125,11 @@ Each phase varies only these fields on the original artifact, leaving the eviden
 Only a PJM walkthrough passes delivery lookup, first acceptance, identical replay and closure.
 For each invalid pair, the tests compare saved work, review records and audit identifiers before and after the request.
 
+The [execution tests](../../tests/control_plane/test_execution_governance.py) make SQLite reject the final `execution.denied` audit.
+The failed transaction must leave no pending approval, heartbeat review link, work status change, audit or pending event.
+On retry, the runner raises `AgentWakeupError` with status code 403 and records one approval and both execution audits.
+Neither attempt may start an executor or reserve budget.
+
 ### 2.4 API Contract Tests
 
 - Location: `tests/contract/http/<runtime>/`.
@@ -144,11 +149,6 @@ A fresh reader checks the retry and its recorded effects.
 The [template import tests](../../tests/control_plane/test_company_template_routes.py) vary 11 required fields across 12 invalid requests.
 Each request must return 422 and preserve the row counts in five tables. A corrected retry must succeed.
 The [field tests](../../shared/control_plane/tests/test_company_template.py) isolate blank values from reference checks.
-
-The [execution tests](../../tests/control_plane/test_execution_governance.py) make SQLite reject the final `execution.denied` audit.
-The failed transaction must leave no pending approval, heartbeat review link, work status change, audit or pending event.
-Retrying after the fault returns 403 and records one approval and both execution audits.
-Neither attempt may start an executor or reserve budget.
 
 ### 2.5 Message Consumer Tests
 
