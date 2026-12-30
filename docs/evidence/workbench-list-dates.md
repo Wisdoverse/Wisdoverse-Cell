@@ -104,18 +104,14 @@ The [sample file](workbench-list-dates-2026-12-30.json) records one object per m
 Times are integer nanoseconds. `elapsed` is batch time. `normal` and `replay` are acceptance times. `workflow` includes all five scenarios.
 `cpu` gives ten-second average CPU pressure at the start and end of the batch, in percent.
 
-Run this Python code from the repository root. The p50 averages the two middle values when the count is even.
+Run this Python code from the repository root to compare dates, counts and badges in that order.
+The p50 averages the two middle values when the count is even.
 The p95 uses the nearest rank. The code prints p50 and p95 for A and B, with ratios in the same order.
 
 ```python
 import json
 from pathlib import Path
 from statistics import median
-
-batches = json.loads(Path("docs/evidence/workbench-list-dates-2026-12-30.json").read_text())
-assert len(batches) == 24
-assert all((len(row["normal"]), len(row["replay"]), len(row["workflow"])) == (6, 6, 30)
-           for row in batches)
 
 def samples(row, key):
     if key == "pooled":
@@ -130,23 +126,30 @@ def throughput(rows):
     accepted = sum(len(samples(row, "pooled")) for row in rows)
     return accepted * 3.6e12 / sum(row["elapsed"] for row in rows)
 
-for width in ("wide", "tiny"):
-    arms = {arm: [row for row in batches if row["size"] == width and row["arm"] == arm]
-            for arm in "ab"}
-    assert all([row["block"] for row in rows] == list(range(6)) for rows in arms.values())
-    for key in ("normal", "replay", "pooled", "workflow"):
-        a, b = [percentiles(v for row in rows for v in samples(row, key)) for rows in arms.values()]
-        print(width, key, "A", *(f"{v / 1e6:.2f}" for v in a), "B", *(f"{v / 1e6:.2f}" for v in b),
-              "B/A", *(f"{new / old:.4f}" for old, new in zip(a, b)))
-    ratios = [median(samples(b, "pooled")) / median(samples(a, "pooled"))
-              for a, b in zip(arms["a"], arms["b"])]
-    print(width, "paired B/A", *(f"{ratio:.4f}" for ratio in ratios),
-          f"median {median(ratios):.4f}, wins {sum(ratio < 1 for ratio in ratios)}/6")
-    a, b = map(throughput, arms.values())
-    print(width, f"verified acceptances/hour A {a:.2f} B {b:.2f} B/A {b / a:.4f}")
+for name in ("workbench-list-dates", "workbench-metric-counts", "workbench-list-badges"):
+    print(name)
+    batches = json.loads(Path(f"docs/evidence/{name}-2026-12-30.json").read_text())
+    assert len(batches) == 24
+    assert all((len(row["normal"]), len(row["replay"]), len(row["workflow"])) == (6, 6, 30)
+               for row in batches)
 
-pressure = [value for row in batches for value in row["cpu"]]
-print(f"CPU pressure {min(pressure):.2f}% to {max(pressure):.2f}%")
+    for width in ("wide", "tiny"):
+        arms = {arm: [row for row in batches if row["size"] == width and row["arm"] == arm]
+                for arm in "ab"}
+        assert all([row["block"] for row in rows] == list(range(6)) for rows in arms.values())
+        for key in ("normal", "replay", "pooled", "workflow"):
+            a, b = [percentiles(v for row in rows for v in samples(row, key)) for rows in arms.values()]
+            print(width, key, "A", *(f"{v / 1e6:.2f}" for v in a), "B", *(f"{v / 1e6:.2f}" for v in b),
+                  "B/A", *(f"{new / old:.4f}" for old, new in zip(a, b)))
+        ratios = [median(samples(b, "pooled")) / median(samples(a, "pooled"))
+                  for a, b in zip(arms["a"], arms["b"])]
+        print(width, "paired B/A", *(f"{ratio:.4f}" for ratio in ratios),
+              f"median {median(ratios):.4f}, wins {sum(ratio < 1 for ratio in ratios)}/6")
+        a, b = map(throughput, arms.values())
+        print(width, f"verified acceptances/hour A {a:.2f} B {b:.2f} B/A {b / a:.4f}")
+
+    pressure = [value for row in batches for value in row["cpu"]]
+    print(f"CPU pressure {min(pressure):.2f}% to {max(pressure):.2f}%")
 ```
 
 ## Follow-up decision on metrics counts
@@ -178,7 +181,6 @@ At both widths, aggregate p50 and p95 fell for both acceptance paths, pooled acc
 The shared host recorded 16.89% to 57.88% CPU pressure at batch boundaries.
 The timing includes browser work, backend work and host scheduling for this synthetic workload.
 
-To recalculate the count results, use `docs/evidence/workbench-metric-counts-2026-12-30.json` in the Python code above.
 The [count sample file](workbench-metric-counts-2026-12-30.json) uses the same fields, units and run order.
 
 ## Follow-up decision on status and priority badges
@@ -205,6 +207,23 @@ Each browser contributed its median group time per width.
 The first two browsers form the calibration pair. The calibration ratio divides the second A median by the first A median.
 The next 12 browsers form six adjacent pairs. The trial statistic takes the median of their B/A ratios.
 
+```python
+import json
+from pathlib import Path
+from statistics import median
+
+screen = json.loads(Path("docs/evidence/workbench-list-badge-screen-2026-12-30.json").read_text())
+assert len(screen) == 14 and [row["arm"] for row in screen[:2]] == ["a", "a"]
+for width in ("wide", "tiny"):
+    assert all(len(row[width]) == 6 for row in screen)
+    calibration = median(screen[1][width]) / median(screen[0][width])
+    ratios = []
+    for i in range(2, 14, 2):
+        pair = {row["arm"]: median(row[width]) for row in screen[i:i+2]}
+        ratios.append(pair["b"] / pair["a"])
+    print(width, f"A/A {calibration:.4f}, B/A {median(ratios):.4f}, wins {sum(r < 1 for r in ratios)}/6")
+```
+
 | Preset gate | Wide limit | Wide observed | Tiny limit | Tiny observed |
 |-------------|-----------:|--------------:|-----------:|--------------:|
 | A/A calibration ratio | 0.90 to 1.10 | 1.0044 | 0.85 to 1.15 | 0.9626 |
@@ -229,5 +248,4 @@ Tiny pooled p95 rose 29.25%, from 2,959.31 to 3,824.81 ms. Tiny throughput fell 
 The shared host recorded 15.64% to 69.11% CPU pressure at batch boundaries.
 The acceptance timer includes browser work, backend work and host scheduling for this synthetic workload.
 
-To recalculate the acceptance results, use `docs/evidence/workbench-list-badges-2026-12-30.json` in the Python code above.
 The [badge sample file](workbench-list-badges-2026-12-30.json) uses the same fields, units and run order.
