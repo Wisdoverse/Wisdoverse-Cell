@@ -1743,9 +1743,10 @@ describe("ControlPlaneWorkbenchPage", () => {
   it("lets operators manage budget policies from the workbench", async () => {
     const user = userEvent.setup();
     const state = buildWorkbenchState();
+    const [policy] = state.budgetPolicies;
     useControlPlaneWorkbenchMock.mockReturnValue(state);
 
-    render(<ControlPlaneWorkbenchPage />);
+    const { rerender } = render(<ControlPlaneWorkbenchPage />);
 
     expect(screen.getByText("budgetPolicies")).toBeInTheDocument();
     expect(screen.getAllByText("dev-agent").length).toBeGreaterThan(0);
@@ -1770,25 +1771,104 @@ describe("ControlPlaneWorkbenchPage", () => {
     expect(state.updateBudgetPolicy).toHaveBeenCalledWith("budget_alpha", {
       status: "paused",
     });
+    const pausedPolicy = { ...policy, status: "paused" as const, updated_at: "2026-05-01T10:20:00Z" };
+    useControlPlaneWorkbenchMock.mockReturnValue({ ...state, budgetPolicies: [pausedPolicy] });
+    rerender(<ControlPlaneWorkbenchPage />);
 
     await user.click(screen.getByRole("button", { name: "edit" }));
     const edit = within(screen.getByRole("dialog", { name: "editBudgetPolicy" }));
     expect(edit.queryByLabelText("scope")).not.toBeInTheDocument();
     expect(edit.queryByLabelText("period")).not.toBeInTheDocument();
     expect(edit.queryByLabelText("scopeId")).not.toBeInTheDocument();
+    expect(edit.getByLabelText("status")).toHaveTextContent("statusLabels.paused");
     expect(edit.getByLabelText("budgetLimit")).toHaveValue(12);
     expect(edit.getByLabelText("modelAllowlist")).toHaveValue("gpt-5.2");
-    fireEvent.change(screen.getByLabelText("budgetLimit"), { target: { value: "18" } });
-    await user.click(screen.getByRole("button", { name: "save" }));
+    fireEvent.change(edit.getByLabelText("budgetLimit"), { target: { value: "18" } });
+    await user.click(edit.getByRole("button", { name: "save" }));
 
-    expect(state.updateBudgetPolicy).toHaveBeenCalledWith("budget_alpha", {
-      status: "active",
-      limit_usd: 18,
-      warning_threshold: 0.8,
-      model_allowlist: ["gpt-5.2"],
+    expect(vi.mocked(state.updateBudgetPolicy).mock.calls).toStrictEqual([
+      ["budget_alpha", { status: "paused" }],
+      ["budget_alpha", { limit_usd: 18 }],
+    ]);
+    useControlPlaneWorkbenchMock.mockReturnValue({
+      ...state,
+      budgetPolicies: [{ ...pausedPolicy, limit_usd: 18, updated_at: "2026-05-01T10:21:00Z" }],
     });
+    rerender(<ControlPlaneWorkbenchPage />);
     await user.click(screen.getByRole("button", { name: "edit" }));
     expect(screen.getByLabelText("budgetLimit")).toHaveValue(18);
+    expect(screen.getByLabelText("status")).toHaveTextContent("statusLabels.paused");
+  });
+
+  it("keeps a budget limit draft when the same policy refreshes", async () => {
+    const user = userEvent.setup();
+    const state = buildWorkbenchState();
+    const [policy] = state.budgetPolicies;
+    useControlPlaneWorkbenchMock.mockReturnValue(state);
+    const { rerender } = render(<ControlPlaneWorkbenchPage />);
+
+    await user.click(screen.getByRole("button", { name: "edit" }));
+    const edit = within(screen.getByRole("dialog", { name: "editBudgetPolicy" }));
+    fireEvent.change(edit.getByLabelText("budgetLimit"), { target: { value: "18" } });
+    useControlPlaneWorkbenchMock.mockReturnValue({
+      ...state,
+      budgetPolicies: [{
+        ...policy,
+        status: "paused",
+        limit_usd: 20,
+        warning_threshold: 0.9,
+        model_allowlist: ["gpt-5.4"],
+        updated_at: "2026-05-01T10:20:00Z",
+      }],
+    });
+    rerender(<ControlPlaneWorkbenchPage />);
+
+    expect(edit.getByLabelText("budgetLimit")).toHaveValue(18);
+    expect(edit.getByLabelText("status")).toHaveTextContent("statusLabels.paused");
+    expect(edit.getByLabelText("warningThreshold")).toHaveValue(0.9);
+    expect(edit.getByLabelText("modelAllowlist")).toHaveValue("gpt-5.4");
+    await user.click(edit.getByRole("button", { name: "save" }));
+    expect(vi.mocked(state.updateBudgetPolicy).mock.calls).toStrictEqual([["budget_alpha", { limit_usd: 18 }]]);
+  });
+
+  it.each([
+    { name: "an untouched limit", limits: [] },
+    { name: "an equivalent limit", limits: ["12.00"] },
+    { name: "a restored limit", limits: ["18", "12"] },
+    { name: "an empty limit", limits: [""] },
+  ])("blocks budget saves with $name", async ({ limits }) => {
+    const state = buildWorkbenchState();
+    useControlPlaneWorkbenchMock.mockReturnValue(state);
+    render(<ControlPlaneWorkbenchPage />);
+
+    fireEvent.click(screen.getByRole("button", { name: "edit" }));
+    const edit = within(screen.getByRole("dialog", { name: "editBudgetPolicy" }));
+    const limit = edit.getByLabelText("budgetLimit");
+    for (const value of limits) {
+      fireEvent.change(limit, { target: { value } });
+    }
+    await act(async () => { fireEvent.submit(limit.closest("form")!); });
+    expect(state.updateBudgetPolicy).not.toHaveBeenCalled();
+    expect(edit.getByRole("button", { name: "save" })).toBeDisabled();
+  });
+
+  it("saves an explicit budget status and an empty model allowlist", async () => {
+    const user = userEvent.setup();
+    const state = buildWorkbenchState();
+    useControlPlaneWorkbenchMock.mockReturnValue(state);
+    render(<ControlPlaneWorkbenchPage />);
+
+    await user.click(screen.getByRole("button", { name: "edit" }));
+    const edit = within(screen.getByRole("dialog", { name: "editBudgetPolicy" }));
+    fireEvent.keyDown(edit.getByLabelText("status"), { key: "Enter" });
+    fireEvent.keyDown(screen.getByRole("option", { name: "statusLabels.paused" }), { key: "Enter" });
+    fireEvent.change(edit.getByLabelText("modelAllowlist"), { target: { value: "" } });
+    await user.click(edit.getByRole("button", { name: "save" }));
+
+    expect(vi.mocked(state.updateBudgetPolicy).mock.calls).toStrictEqual([[
+      "budget_alpha",
+      { status: "paused", model_allowlist: [] },
+    ]]);
   });
 
   it("keeps a budget draft after cancellation and restores defaults after creation", async () => {
