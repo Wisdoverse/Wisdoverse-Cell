@@ -258,7 +258,10 @@ company operations as well as software delivery.
 - [QA lifecycle tests](../evidence/roadmap-engineering-baseline-2026-12-01.md#qa-completion-and-retry) cover 729 action sequences.
   Invalid durations and failed copies of findings or source evidence leave the running aggregate available for retry.
 - Dev leaves a task in review when a QA pass conflicts with failure counts or blocking findings.
-  The [PostgreSQL callback cases](../../tests/integration/test_dev_qa_delivery.py) check correction and replay for the same trigger.
+  The [PostgreSQL cases](../../tests/integration/test_dev_qa_delivery.py) cover three conflicts separately and together on one handoff.
+  The combined case repeats the first event, then sends two more conflicts for the same run.
+  Each rejection preserves the handoff and retry count. A correction and its replay produce one stored completion.
+  These cases call Dev directly and simulate publication and notification.
   Cancellation and lost acknowledgements preserve the committed verdict.
   A missing [publication receipt](../guides/event-catalog.md#8-dev-agent-events) can cause redelivery with the same event ID.
 - The [native evidence tests](../../tests/control_plane/test_parent_delivery.py) check all 24 type and creator combinations on SQLite and PostgreSQL.
