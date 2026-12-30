@@ -1236,7 +1236,7 @@ async def test_cost_reconciliation_preserves_coverage_and_company_scope(
         BudgetUsageTable(
             usage_id=f"usage-{index}", company_id=COMPANY, budget_id="budget-a",
             cost_usd=amount, model="m", run_id=run_id, created_at=now,
-            metadata_json={"charged_ceiling": flag},
+            metadata_json={"charged_ceiling": flag, "cost_is_estimate": run_id == "run-reported-higher"},
         )
         for index, (run_id, amount, flag) in enumerate(charges)
     )
@@ -1270,7 +1270,7 @@ async def test_cost_reconciliation_preserves_coverage_and_company_scope(
     ) == {
         "run_count": 4,
         "cost_usd": 14,
-        "estimated_run_count": 1,
+        "estimated_run_count": 2,
         "unmetered_run_count": 1,
     }
 
