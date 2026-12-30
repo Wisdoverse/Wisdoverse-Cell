@@ -49,22 +49,57 @@ async def run_work_item_with_agent(
     if not resolved_agent_id:
         raise WorkItemExecutionAgentRequiredError(work_item_id)
 
+    wakeup, updated = await wake_agent_with_work_item_status(
+        work_items,
+        agent_operations,
+        company_id=company_id,
+        agent_id=resolved_agent_id,
+        input_payload=_build_agent_input_payload(work_item, input_payload),
+        actor_id=actor_id,
+        trace_id=trace_id,
+        goal_id=work_item.goal_id,
+        work_item_id=work_item.work_item_id,
+        idempotency_key=idempotency_key,
+        trigger="work_item_run",
+        require_open_work_item=require_open_work_item,
+    )
+    if updated is None:
+        updated = await get_work_item(work_items, company_id=company_id, work_item_id=work_item_id)
+    return WorkItemExecutionResult(work_item=updated, agent_wakeup=wakeup)
+
+
+async def wake_agent_with_work_item_status(
+    work_items: ControlPlaneWorkItemStore,
+    agent_operations: ControlPlaneAgentOperationStore,
+    *,
+    company_id: str,
+    agent_id: str,
+    input_payload: dict[str, Any] | None = None,
+    actor_id: str = "api",
+    trace_id: str | None = None,
+    goal_id: str | None = None,
+    work_item_id: str | None = None,
+    idempotency_key: str | None = None,
+    trigger: str = "manual_wakeup",
+    require_open_work_item: bool = False,
+) -> tuple[AgentWakeupUseCaseResult, WorkItem | None]:
+    """Wake an agent and record the confirmed outcome on its linked work item."""
     try:
         wakeup = await wake_agent_definition(
             agent_operations,
             company_id=company_id,
-            agent_id=resolved_agent_id,
-            input_payload=_build_agent_input_payload(work_item, input_payload),
+            agent_id=agent_id,
+            input_payload=input_payload,
             actor_id=actor_id,
             trace_id=trace_id,
-            goal_id=work_item.goal_id,
-            work_item_id=work_item.work_item_id,
+            goal_id=goal_id,
+            work_item_id=work_item_id,
             idempotency_key=idempotency_key,
-            trigger="work_item_run",
+            trigger=trigger,
             require_open_work_item=require_open_work_item,
         )
     except AgentWakeupError as exc:
-        if exc.replay or exc.error_category in {"execution_denied", "uncertain_effects"}:
+        if not work_item_id or exc.replay or exc.error_category in {"execution_denied", "uncertain_effects"}:
             raise
         await update_work_item_status_with_audit(
             work_items,
@@ -77,11 +112,13 @@ async def run_work_item_with_agent(
         )
         raise
 
-    if wakeup.wakeup.replay:
-        current = await get_work_item(work_items, company_id=company_id, work_item_id=work_item_id)
-        return WorkItemExecutionResult(work_item=current, agent_wakeup=wakeup)
+    if not work_item_id or wakeup.wakeup.replay:
+        return wakeup, None
 
     final_status = _work_item_status_from_run(wakeup)
+    if final_status == WorkItemStatus.RUNNING:
+        return wakeup, None
+
     updated = await update_work_item_status_with_audit(
         work_items,
         company_id=company_id,
@@ -91,7 +128,7 @@ async def run_work_item_with_agent(
         owner_user_id=None,
         actor_id=actor_id,
     )
-    return WorkItemExecutionResult(work_item=updated, agent_wakeup=wakeup)
+    return wakeup, updated
 
 
 def _build_agent_input_payload(
@@ -131,4 +168,5 @@ __all__ = [
     "WorkItemExecutionAgentRequiredError",
     "WorkItemExecutionResult",
     "run_work_item_with_agent",
+    "wake_agent_with_work_item_status",
 ]

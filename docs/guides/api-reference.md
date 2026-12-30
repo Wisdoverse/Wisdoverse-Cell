@@ -299,6 +299,10 @@ Omit it to use the assigned agent. Supply it to choose another executor or when 
 Success and failure both preserve the agent and user owners.
 Use `/reassign` to change the assignment.
 
+A manual `POST /agents/{agent_id}/wake` with a work item also preserves both owners.
+After success, the work item waits in `blocked` for evidence review.
+A confirmed failure sets `failed`. Cancellation sets `cancelled`.
+
 Set the top-level JSON field `require_open_work_item` to `true` on `/run` or `/retry` to refuse a new execution after a failed close.
 The service checks the work item under the company lock before requesting approval or reserving funds.
 It returns HTTP 409 with `work_item_closed` and records a denial without launching the executor.

@@ -13,7 +13,6 @@ from shared.middleware.internal_auth import verify_internal_key
 from ..agent_operation_use_cases import (
     AgentDefinitionNotFoundError,
     AgentOperationCompanyNotFoundError,
-    wake_agent_definition,
 )
 from ..agent_operation_use_cases import (
     run_heartbeat_scheduler_once as run_heartbeat_scheduler_once_from_store,
@@ -49,6 +48,7 @@ from ..operator_auth import OperatorPrincipal, require_operator
 from ..scheduler import AgentHeartbeatResult
 from ..store_factory import ControlPlaneStores
 from ..unit_of_work import ControlPlaneUnitOfWork
+from ..work_item_execution_use_cases import wake_agent_with_work_item_status
 from .dependencies import (
     CompanyResolver,
     StoresDependency,
@@ -409,10 +409,10 @@ def create_agent_router(
         uow: ControlPlaneUnitOfWork = Depends(get_uow),
     ):
         stores = uow.stores
-        store = stores.agent_operations
         try:
-            result = await wake_agent_definition(
-                store,
+            result, _ = await wake_agent_with_work_item_status(
+                stores.work_items,
+                stores.agent_operations,
                 company_id=resolve_company(body.company_id),
                 agent_id=agent_id,
                 input_payload=body.input,
