@@ -37,7 +37,7 @@ async def main() -> None:
                 else:
                     print("Skipped a work package with an invalid assignee link.")
                 continue
-            assignee_title = assignee_link.get("title", "")
+            assignee_title = assignee_link.get("title") or ""
             desc_raw = wp.get("description", {})
             description = desc_raw.get("raw", "") if isinstance(desc_raw, dict) else ""
             project_name = links.get("project", {}).get("title", "")
@@ -56,8 +56,8 @@ async def main() -> None:
                     "assignee_id": assignee_id,
                 },
             )
-            await event_bus.publish(evt)
-            count += 1
+            if await event_bus.publish(evt):
+                count += 1
 
     await event_bus.disconnect()
     print("\nTotal: " + str(count) + " task check events published")

@@ -365,7 +365,9 @@ PJM stores this value as a signed integer and uses it to request a user.
 Cell rejects [group links](https://www.openproject.org/docs/api/endpoints/principals/) even when the numeric ID fits.
 
 Sync rejects the affected row before it writes to Bitable or stages the event.
-The batch check skips that task and continues. The event format stays the same.
+The batch check skips that task and continues.
+It sends an empty string for a missing or null assignee name and keeps any valid user ID.
+Its total counts successful publications. It does not confirm that PJM processed each task.
 
 Example `sync.trigger` payload:
 
