@@ -260,13 +260,18 @@ describe("useControlPlaneWorkbench", () => {
     create, endpoint, reply, id, activeId, selected,
   }) => {
     const refreshError = new ApiClientError(503, "list_unavailable");
+    const listedRecord = { ...reply, title: "Follow-up verified by the list" };
     const get = vi.mocked(apiClient.get);
     const defaultGet = get.getMockImplementation()!;
     const post = vi.mocked(apiClient.post);
     let persisted = false;
+    let recovered = false;
     get.mockImplementation(async (path, filters) => {
-      if (persisted && path === endpoint) throw refreshError;
-      return defaultGet(path, filters);
+      if (!persisted || path !== endpoint) return defaultGet(path, filters);
+      if (!recovered) throw refreshError;
+      return path === "/control-plane/goals"
+        ? { goals: [goal, listedRecord], total: 2 }
+        : { work_items: [workA, workB, listedRecord], total: 3 };
     });
     post.mockImplementationOnce(async () => {
       persisted = true;
@@ -282,9 +287,36 @@ describe("useControlPlaneWorkbench", () => {
 
     await waitFor(() => expect(result.current.error).toBe(refreshError));
     expect(result.current[activeId]).toBe(id);
-    expect(result.current[selected]).toEqual(reply);
+    expect(result.current[selected]).toBeUndefined();
+    if (create === "createGoal") expect(result.current.goals).toEqual([goal]);
+    else expect(result.current.workItems).toEqual([workA, workB]);
+
+    recovered = true;
+    act(() => result.current.refresh());
+    await waitFor(() => {
+      expect(result.current.error).toBeUndefined();
+      expect(result.current[selected]).toEqual(listedRecord);
+    });
+    expect(result.current[activeId]).toBe(id);
     expect(post).toHaveBeenCalledTimes(1);
     expect(post).toHaveBeenCalledWith(endpoint, expect.objectContaining({ title: reply.title }));
+  });
+
+  it.each(creationCases)("$create accepts spaces in the company ID and title", async ({ create, reply, id, activeId }) => {
+    const company = "研发 一组";
+    const title = "确认 交付结果";
+    const get = vi.mocked(apiClient.get);
+    const defaultGet = get.getMockImplementation()!;
+    get.mockImplementation(async (path, filters) => {
+      if (path === "/control-plane/goals") return { goals: [{ ...goal, company_id: company }], total: 1 };
+      if (path === "/control-plane/work-items") return { work_items: [], total: 0 };
+      return defaultGet(path, filters);
+    });
+    vi.mocked(apiClient.post).mockResolvedValueOnce({ ...reply, company_id: company, title });
+    const { result } = renderWorkbench();
+    await waitFor(() => expect(result.current.selectedGoal?.company_id).toBe(company));
+    await act(async () => result.current[create]({ title }));
+    expect(result.current[activeId]).toBe(id);
   });
 
   it.each([
@@ -293,14 +325,26 @@ describe("useControlPlaneWorkbench", () => {
     ["work without an ID", "createWorkItem", { title: createdWork.title, company_id: companyId, goal_id: goal.goal_id }],
     ["work with a blank ID", "createWorkItem", { ...createdWork, work_item_id: "  " }],
     ["work from a different goal", "createWorkItem", { ...createdWork, goal_id: createdGoal.goal_id }],
-  ] as const)("rejects an unconfirmed %s creation without selecting the response", async (_case, create, reply) => {
+    ["goal from a different company", "createGoal", { ...createdGoal, company_id: "company_other" }],
+    ["work from a different company", "createWorkItem", { ...createdWork, company_id: "company_other" }],
+    ["goal from a different default company", "createGoal", { ...createdGoal, company_id: "company_other" }, {}],
+    ["work outside the selected goal's company", "createWorkItem", { ...createdWork, company_id: "company_other" }, {}],
+    ["goal without a company", "createGoal", { ...createdGoal, company_id: undefined }, {}],
+    ["goal with a blank company", "createGoal", { ...createdGoal, company_id: "  " }, {}],
+    ["goal with a numeric ID", "createGoal", { ...createdGoal, goal_id: 42 }],
+    ["work with a spaced ID", "createWorkItem", { ...createdWork, work_item_id: "work followup" }],
+    ["goal with a different title", "createGoal", createdGoal, { title: "A different release" }],
+    ["work missing required approval", "createWorkItem", createdWork, { approval_required: true }],
+  ] as const)("rejects an unconfirmed %s creation without selecting the response", async (
+    _case, create, reply, options = { company_id: companyId },
+  ) => {
     const post = vi.mocked(apiClient.post);
     post.mockResolvedValueOnce(reply);
     const { result } = renderWorkbench();
     await waitFor(() => expect(result.current).toMatchObject({ selectedGoal: goal, selectedWorkItem: workA }));
 
     await act(async () => {
-      await expect(result.current[create]({ title: reply.title, company_id: companyId })).rejects.toThrow(/unconfirmed/i);
+      await expect(result.current[create]({ title: reply.title, ...options })).rejects.toThrow(/unconfirmed/i);
     });
 
     expect(result.current.selectedGoal).toEqual(goal);
@@ -338,6 +382,54 @@ describe("useControlPlaneWorkbench", () => {
 
     expect(result.current.selectedGoal).toEqual(otherGoal);
     expect(result.current.selectedWorkItem).toEqual(otherWork);
+  });
+
+  it("keeps explicitly selected work when an earlier work creation finishes", async () => {
+    const request = Promise.withResolvers<ControlPlaneWorkItem>();
+    vi.mocked(apiClient.post).mockReturnValueOnce(request.promise);
+    const { result } = renderWorkbench();
+    await waitFor(() => expect(result.current).toMatchObject({ selectedGoal: goal, selectedWorkItem: workA }));
+    let completion!: Promise<unknown>;
+    act(() => {
+      completion = result.current.createWorkItem({ title: createdWork.title });
+    });
+
+    act(() => result.current.selectWorkItem(workB.work_item_id));
+    await act(async () => {
+      request.resolve(createdWork);
+      await completion;
+    });
+
+    expect(result.current.selectedWorkItem).toEqual(workB);
+  });
+
+  it("keeps the work creation goal when the goal list reorders during a pending POST", async () => {
+    const otherGoal = { ...goal, goal_id: "goal_other", title: "Review operations" };
+    const get = vi.mocked(apiClient.get);
+    const defaultGet = get.getMockImplementation()!;
+    let reordered = false;
+    get.mockImplementation(async (path, filters) => path === "/control-plane/goals"
+      ? { goals: reordered ? [otherGoal, goal] : [goal, otherGoal], total: 2 }
+      : defaultGet(path, filters));
+    const request = Promise.withResolvers<never>();
+    vi.mocked(apiClient.post).mockReturnValueOnce(request.promise);
+    const { result } = renderWorkbench();
+    await waitFor(() => expect(result.current).toMatchObject({ selectedGoal: goal, selectedWorkItem: workA }));
+    let completion!: Promise<unknown>;
+    act(() => {
+      completion = result.current.createWorkItem({ title: createdWork.title }).catch((error: unknown) => error);
+    });
+
+    reordered = true;
+    act(() => result.current.refresh());
+    await waitFor(() => expect(result.current.goals[0]).toEqual(otherGoal));
+    expect(result.current.activeGoalId).toBe(goal.goal_id);
+    const failure = new ApiClientError(422, "invalid_work_item");
+    await act(async () => {
+      request.reject(failure);
+      expect(await completion).toBe(failure);
+    });
+    expect(result.current.selectedGoal).toEqual(goal);
   });
 
   it("loads read-only work activity on demand", async () => {

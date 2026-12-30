@@ -66,8 +66,31 @@ const OPEN_WORK_STATUSES: WorkItemStatus[] = [
   "failed",
 ];
 const BUDGET_USAGE_LIMIT = 50;
+const CREATION_UNCONFIRMED = "Creation unconfirmed";
 // Match BudgetAmount's precision across the full range of finite USD charges.
 const BudgetDecimal = Decimal.clone({ precision: 660 });
+
+function isReceiptId(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && !/\s/.test(value);
+}
+
+function confirmCreation(
+  receipt: { company_id: unknown; title: unknown },
+  id: unknown,
+  title: string,
+  companyId?: string,
+): string {
+  if (
+    !isReceiptId(id) ||
+    typeof receipt?.company_id !== "string" ||
+    !receipt.company_id.trim() ||
+    (companyId !== undefined && receipt.company_id !== companyId) ||
+    receipt.title !== title.trim()
+  ) {
+    throw new Error(CREATION_UNCONFIRMED);
+  }
+  return id;
+}
 
 type ReviewedAcceptance = { acceptanceId: string; artifactId: string };
 type WorkRequestCommand = "run" | "retry";
@@ -195,6 +218,8 @@ export function useControlPlaneWorkbench(showWorkActivity = false) {
   const [goalActionId, setGoalActionId] = useState<string>();
   const [workItemActionId, setWorkItemActionId] = useState<string>();
   const [budgetPolicyActionId, setBudgetPolicyActionId] = useState<string>();
+  const [refreshError, setRefreshError] = useState<unknown>();
+  const selectionRevision = useRef(0);
   const [workItemActions, setWorkItemActions] = useState(
     () => new Map<string, { pending: number; error?: string }>(),
   );
@@ -224,6 +249,7 @@ export function useControlPlaneWorkbench(showWorkActivity = false) {
 
   const goalsQuery = useControlPlaneGoals({ limit: 100 });
   const goals = useMemo(() => goalsQuery.data?.goals ?? [], [goalsQuery.data]);
+  const defaultCompanyId = goals[0]?.company_id;
   const activeGoalId = selectedGoalId ?? goals[0]?.goal_id;
   const selectedGoal = goals.find((goal) => goal.goal_id === activeGoalId);
 
@@ -345,12 +371,14 @@ export function useControlPlaneWorkbench(showWorkActivity = false) {
   );
 
   const selectGoal = useCallback((goalId: string) => {
+    selectionRevision.current += 1;
     setSelectedGoalId(goalId);
     setSelectedWorkItemId(undefined);
     setSelectedRunId(undefined);
   }, []);
 
   const selectWorkItem = useCallback((workItemId: string) => {
+    selectionRevision.current += 1;
     setSelectedWorkItemId(workItemId);
     setSelectedRunId(undefined);
   }, []);
@@ -384,7 +412,10 @@ export function useControlPlaneWorkbench(showWorkActivity = false) {
   ]);
 
   const refresh = useCallback(() => {
-    void refreshAll();
+    void refreshAll().then(
+      () => setRefreshError(undefined),
+      (error: unknown) => setRefreshError(() => error),
+    );
   }, [refreshAll]);
 
   const refreshApprovals = approvalsQuery.mutate;
@@ -445,6 +476,7 @@ export function useControlPlaneWorkbench(showWorkActivity = false) {
 
   const createGoal = useCallback(
     async (payload: ControlPlaneGoalCreateRequest) => {
+      const revision = selectionRevision.current;
       setGoalActionId("create");
       try {
         const goal = await createControlPlaneGoal({
@@ -452,19 +484,23 @@ export function useControlPlaneWorkbench(showWorkActivity = false) {
           created_by: "human:operator",
           ...payload,
         });
-        setSelectedGoalId(goal.goal_id);
-        setSelectedWorkItemId(undefined);
-        setSelectedRunId(undefined);
-        await refreshAll();
+        const goalId = confirmCreation(goal, goal?.goal_id, payload.title, payload.company_id ?? defaultCompanyId);
+        if (revision === selectionRevision.current) selectGoal(goalId);
+        refresh();
       } finally {
         setGoalActionId(undefined);
       }
     },
-    [refreshAll],
+    [defaultCompanyId, refresh, selectGoal],
   );
 
   const createWorkItem = useCallback(
     async (payload: ControlPlaneWorkItemCreateRequest) => {
+      const revision = selectionRevision.current;
+      const goalId = (payload.goal_id ?? activeGoalId)?.trim() || undefined;
+      const goalCompanyId = goals.find((goal) => goal.goal_id === goalId)?.company_id;
+      // Reordering the goal list must not change the open work creation scope.
+      if (goalId === activeGoalId) setSelectedGoalId(goalId);
       setWorkItemActionId("create");
       try {
         const workItem = await createControlPlaneWorkItem({
@@ -473,16 +509,25 @@ export function useControlPlaneWorkbench(showWorkActivity = false) {
           source: "manual",
           created_by: "human:operator",
           ...payload,
-          goal_id: payload.goal_id ?? activeGoalId,
+          goal_id: goalId,
         });
-        setSelectedWorkItemId(workItem.work_item_id);
-        setSelectedRunId(undefined);
-        await refreshAll();
+        const workItemId = confirmCreation(
+          workItem, workItem?.work_item_id, payload.title, payload.company_id ?? defaultCompanyId,
+        );
+        if (workItem.goal_id !== (goalId ?? null) ||
+            (goalCompanyId !== undefined && workItem.company_id !== goalCompanyId) ||
+            (payload.approval_required === true && workItem.approval_required !== true)) {
+          throw new Error(CREATION_UNCONFIRMED);
+        }
+        if (revision === selectionRevision.current && goalId === activeGoalId) {
+          selectWorkItem(workItemId);
+        }
+        refresh();
       } finally {
         setWorkItemActionId(undefined);
       }
     },
-    [activeGoalId, refreshAll],
+    [activeGoalId, defaultCompanyId, goals, refresh, selectWorkItem],
   );
 
   const updateWorkItemStatus = useCallback(
@@ -743,7 +788,8 @@ export function useControlPlaneWorkbench(showWorkActivity = false) {
       budgetPoliciesQuery.error ||
       budgetUsageQuery.error ||
       timelineQuery.error ||
-      evolutionProposalsQuery.error,
+      evolutionProposalsQuery.error ||
+      refreshError,
   };
 }
 

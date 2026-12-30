@@ -580,8 +580,16 @@ describe("ControlPlaneWorkbenchPage", () => {
       return within(screen.getByRole("dialog", { name }));
     }
 
+    it("waits for the selected goal before allowing new work", () => {
+      const state = buildWorkbenchState();
+      useControlPlaneWorkbenchMock.mockReturnValue({ ...state, activeGoalId: "pending", selectedGoal: undefined });
+      render(<ControlPlaneWorkbenchPage />);
+      expect(screen.getByRole("button", { name: "newWorkItem" })).toBeDisabled();
+    });
+
     it.each(dialogs)("keeps the $kind draft after rejection and clears it after a successful retry", async ({ name, titleLabel, action, owner }) => {
       const state = buildWorkbenchState();
+      vi.mocked(toast.success).mockClear();
       const request = vi.mocked(state[action]);
       const detail = "private validation detail";
       request.mockRejectedValueOnce(new ApiClientError(422, detail));
@@ -602,6 +610,7 @@ describe("ControlPlaneWorkbenchPage", () => {
       await user.click(create);
 
       expect(dialog.getByRole("alert")).toHaveTextContent(/^createRejected$/);
+      expect(toast.success).not.toHaveBeenCalled();
       expect(document.body).not.toHaveTextContent(detail);
       expect(title).toHaveValue(" Draft title ");
       expect(description).toHaveValue(" Draft details ");
@@ -616,6 +625,7 @@ describe("ControlPlaneWorkbenchPage", () => {
         ...(action === "createWorkItem" && { approval_required: true }),
       };
       expect(request.mock.calls).toStrictEqual([[payload], [payload]]);
+      expect(toast.success).toHaveBeenCalledExactlyOnceWith(action === "createWorkItem" ? "workCreated" : "goalCreated");
       expect(screen.queryByRole("dialog")).toBeNull();
 
       const reopened = await openDialog(user, name);
@@ -628,28 +638,46 @@ describe("ControlPlaneWorkbenchPage", () => {
       }
     });
 
-    it.each(dialogs)("keeps the $kind draft and blocks resubmission when the outcome is unknown", async ({ name, titleLabel, action }) => {
+    it.each([
+      ...dialogs.map((dialog) => ({ ...dialog, failure: "a network error", error: new TypeError("Failed to fetch") })),
+      { ...dialogs[0], failure: "a timeout", error: new ApiClientError(408, "Request timeout") },
+      { ...dialogs[1], failure: "a gateway error", error: new ApiClientError(503, "Service unavailable") },
+      { ...dialogs[0], failure: "an invalid success body", error: new ApiClientError(201, "Invalid JSON response") },
+      { ...dialogs[1], failure: "an invalid receipt", error: new Error("Unconfirmed work item receipt") },
+    ])("keeps the $kind draft and blocks resubmission after $failure", async ({ name, titleLabel, action, error }) => {
       const state = buildWorkbenchState();
       const request = vi.mocked(state[action]);
-      const detail = "Failed to fetch";
-      request.mockRejectedValueOnce(new TypeError(detail));
+      request.mockRejectedValueOnce(error);
       useControlPlaneWorkbenchMock.mockReturnValue(state);
       const user = userEvent.setup();
       render(<ControlPlaneWorkbenchPage />);
 
       const dialog = await openDialog(user, name);
       const title = dialog.getByLabelText(titleLabel);
+      const approval = dialog.queryByRole("checkbox", { name: "approvalRequired" });
+      if (approval) await user.click(approval);
       fireEvent.change(title, { target: { value: "Draft title" } });
       const create = dialog.getByRole<HTMLButtonElement>("button", { name: "create" });
       await user.click(create);
 
       expect(dialog.getByRole("alert")).toHaveTextContent(/^createUnconfirmed$/);
-      expect(document.body).not.toHaveTextContent(detail);
+      expect(title).toBeDisabled();
+      expect(dialog.getByLabelText("description")).toBeDisabled();
+      expect(dialog.getByLabelText("ownerAgent")).toBeDisabled();
+      if (approval) expect(approval).toBeDisabled();
+      expect(document.body).not.toHaveTextContent(error.message);
       expect(title).toHaveValue("Draft title");
+      if (approval) expect(approval).toBeChecked();
       expect(create).toBeDisabled();
       await user.click(create);
-      await act(async () => { fireEvent.submit(create.form!); });
+      await act(async () => { create.form!.requestSubmit(); });
       expect(request).toHaveBeenCalledTimes(1);
+
+      await user.click(dialog.getByRole("button", { name: "Close" }));
+      const reopened = await openDialog(user, name);
+      expect(reopened.getByLabelText(titleLabel)).toHaveValue("");
+      expect(reopened.queryByRole("alert")).toBeNull();
+      if (approval) expect(reopened.getByRole("checkbox", { name: "approvalRequired" })).not.toBeChecked();
     });
 
     it.each(dialogs)("locks the $kind draft and submits once while creation is pending", async ({ name, titleLabel, action }) => {
@@ -678,6 +706,9 @@ describe("ControlPlaneWorkbenchPage", () => {
       if (action === "createWorkItem") {
         expect(dialog.getByRole("checkbox", { name: "approvalRequired" })).toBeDisabled();
       }
+      expect(dialog.queryByRole("button", { name: "Close" })).toBeNull();
+      await user.keyboard("{Escape}");
+      expect(screen.getByRole("dialog", { name })).toBeVisible();
       await act(async () => pending.resolve(undefined));
       expect(screen.queryByRole("dialog")).toBeNull();
     });
@@ -693,6 +724,11 @@ describe("ControlPlaneWorkbenchPage", () => {
       await user.click(dialog.getByRole("checkbox", { name: "approvalRequired" }));
       await user.keyboard("{Escape}");
       expect(screen.queryByRole("dialog")).toBeNull();
+
+      const sameGoal = await openDialog(user, "newWorkItem");
+      expect(sameGoal.getByLabelText("workItemTitle")).toHaveValue("Work for Goal Alpha");
+      expect(sameGoal.getByRole("checkbox", { name: "approvalRequired" })).toBeChecked();
+      await user.keyboard("{Escape}");
 
       const goal = { ...state.goals[0], goal_id: "goal_beta", title: "Goal Beta" };
       useControlPlaneWorkbenchMock.mockReturnValue({ ...state, goals: [...state.goals, goal], activeGoalId: goal.goal_id, selectedGoal: goal });

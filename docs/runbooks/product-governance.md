@@ -20,6 +20,23 @@ access. Audit export requires `audit:export` and applies an exact company
 filter. The HTTP adapter allowlist defaults to empty, so remote HTTP execution
 is disabled until an operator configures an explicit allowlist.
 
+## Confirm a new goal or work item
+
+In **New Work**, check the selected goal before you submit the draft.
+Changing the goal clears the work draft, including the approval choice.
+If the server rejects the request, correct the draft in the same dialog.
+If creation succeeds but the list fails to load, retry the read.
+Do not submit the draft again.
+
+A timeout or a lost reply can hide a successful save.
+If the dialog cannot confirm creation, it blocks another submission.
+Note the title and owner before you close the dialog.
+Closing the dialog discards this unconfirmed draft.
+Refresh the list.
+For work items, check the original goal.
+If the result remains unclear, ask the company administrator to check the audit history.
+A new submission can create a duplicate.
+
 ## Execution decisions and recovery
 
 Execution approvals are bound to the intended inputs and request payload. A
