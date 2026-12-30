@@ -96,8 +96,12 @@ export function ApprovalsPageWidget() {
   const { data, error, isLoading, mutate } = useSWR(
     ["approval-inbox", cursor],
     () => listControlPlaneApprovals({ status: "pending", limit: 200, cursor }),
-    { refreshInterval: 15000, keepPreviousData: false },
+    { refreshInterval: 15000, keepPreviousData: false, dedupingInterval: 0 },
   );
+  function showPage(next?: string) {
+    void mutate(undefined, { revalidate: false });
+    setCursor(next);
+  }
   const page = error || isLoading ? undefined : data;
   const nextCursor = page?.next_cursor;
   const olderCursor = typeof nextCursor === "string" && nextCursor.trim()
@@ -190,12 +194,12 @@ export function ApprovalsPageWidget() {
           <p className="text-sm text-muted-foreground">{t("pageScope")}</p>
           <div className="flex flex-wrap gap-2">
             {cursor && (
-              <Button type="button" size="sm" variant="outline" disabled={actionIds.size > 0} onClick={() => setCursor(undefined)}>
+              <Button type="button" size="sm" variant="outline" disabled={actionIds.size > 0} onClick={() => showPage(undefined)}>
                 {t("latestRequests")}
               </Button>
             )}
             {olderCursor && (
-              <Button type="button" size="sm" variant="outline" disabled={actionIds.size > 0} onClick={() => setCursor(olderCursor)}>
+              <Button type="button" size="sm" variant="outline" disabled={actionIds.size > 0} onClick={() => showPage(olderCursor)}>
                 {t("olderRequests")}
               </Button>
             )}
