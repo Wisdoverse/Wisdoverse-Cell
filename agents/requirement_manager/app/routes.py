@@ -4,9 +4,12 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Request
 from fastapi.routing import APIRoute
+from starlette.exceptions import HTTPException
 from starlette.responses import RedirectResponse
 from starlette.routing import Match
-from starlette.types import Scope
+from starlette.types import Receive, Scope, Send
+
+_LEGACY_METHODS = ("GET", "POST", "PUT", "DELETE", "PATCH")
 
 
 class _LegacyAPIRoute(APIRoute):
@@ -17,6 +20,16 @@ class _LegacyAPIRoute(APIRoute):
             if first_segment == "v1":
                 return Match.NONE, {}
         return match, child_scope
+
+    async def handle(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().handle(scope, receive, send)
+        except HTTPException as exc:
+            # FastAPI builds Allow from the first matching route.
+            if exc.status_code == 405 and exc.headers and "Allow" in exc.headers:
+                methods = set(exc.headers["Allow"].split(", ")).union(_LEGACY_METHODS)
+                exc.headers = {**exc.headers, "Allow": ", ".join(sorted(methods))}
+            raise
 
 
 api_info_router = APIRouter()
@@ -51,11 +64,6 @@ async def api_info() -> dict[str, str | dict[str, str]]:
     }
 
 
-@api_v1_redirect_router.api_route("/api", methods=["GET", "POST", "PUT", "DELETE", "PATCH"])
-@api_v1_redirect_router.api_route("/api/", methods=["GET", "POST", "PUT", "DELETE", "PATCH"])
-@api_v1_redirect_router.api_route(
-    "/api/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH"]
-)
 async def api_v1_redirect(request: Request, path: str = "") -> RedirectResponse:
     """Redirect unversioned /api/* to /api/v1/* for backward compatibility."""
     captured_path = request.path_params.get("path", "")
@@ -70,3 +78,18 @@ async def api_v1_redirect(request: Request, path: str = "") -> RedirectResponse:
 
     new_url = request.url.replace(path=quote(target_path, safe="/:@!$&'()*+,;="))
     return RedirectResponse(url=str(new_url), status_code=307)
+
+
+# Preserve the operation IDs published in the OpenAPI snapshot.
+for path, suffix in (
+    ("/api/{path:path}", "b9108f717c16"),
+    ("/api/", "4d3a663efc0a"),
+    ("/api", "702acf7c08d3"),
+):
+    for method in _LEGACY_METHODS:
+        api_v1_redirect_router.add_api_route(
+            path,
+            api_v1_redirect,
+            methods=[method],
+            operation_id=f"api_v1_redirect_{method.lower()}_{suffix}",
+        )
