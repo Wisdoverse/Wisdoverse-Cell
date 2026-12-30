@@ -564,6 +564,7 @@ An ordinary sync cannot reopen a failure after PJM discovers a closed approval d
 The [retry procedure](../runbooks/product-governance.md#recover-an-exhausted-pjm-retry) covers exhausted deliveries and requires another human review.
 Both Feishu handlers pass the proposal ID and the reviewer ID to PJM.
 PJM saves one marker before each request and verifies the provider's child IDs.
+When PJM requests an assignee, it checks the user link on creation and recovery before releasing work to Dev.
 An interrupted write resumes the same approval. An uncertain create requires a unique matching receipt.
 Only a complete set of children permits a Dev event.
 PJM owns this release. The Coordinator can observe progress and request QA.

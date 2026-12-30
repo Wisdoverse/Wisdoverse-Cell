@@ -84,22 +84,18 @@ class OPWriterService:
     async def verify_receipt(self, target: OpenProjectWriteTarget, wp_id: WorkPackageId) -> None:
         await self._verify_receipt(target.project_id, self._operation_data(target), wp_id)
 
-    async def create_once(
-        self, target: OpenProjectWriteTarget, assignee_id: int | None
-    ) -> WorkPackageId:
-        data = self._operation_data(target, assignee_id)
+    async def create_once(self, target: OpenProjectWriteTarget) -> WorkPackageId:
+        data = self._operation_data(target)
         return await self._create_verified(target.project_id, data)
 
-    def _operation_data(
-        self, target: OpenProjectWriteTarget, assignee_id: int | None = None
-    ) -> dict:
+    def _operation_data(self, target: OpenProjectWriteTarget) -> dict:
         operation = target.operation
         data = _package_data(
             operation.subject,
             operation.estimated_hours,
             target.parent_wp_id,
             self._user_story_type_id if operation.is_story else self._task_type_id,
-            assignee_id if operation.parent_position is None else None,
+            target.assignee_id,
         )
         data["description"] = {"raw": target.marker}
         return data
@@ -256,6 +252,8 @@ def _verify_package(
         ("_links", "type", "href"): data["_links"]["type"]["href"],
         ("subject",): data["subject"],
     }
+    if "assignee" in data["_links"]:
+        fields[("_links", "assignee", "href")] = data["_links"]["assignee"]["href"]
     if "description" in data:
         fields[("description", "raw")] = data["description"]["raw"]
     complete = True

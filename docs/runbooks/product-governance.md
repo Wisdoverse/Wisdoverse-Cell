@@ -723,6 +723,11 @@ Require a new human review. Never release Dev manually from a retry receipt.
 
 PJM verifies the confirmed children before it continues.
 For a pending marker, it checks the exact description, project, parent, type and subject.
+If PJM requested an assignee, verify the user link on each direct child against the approved assignee ID.
+This applies to stories and direct refinement tasks. A nested task can have its own assignee.
+A short create response can omit the link. PJM then reads the work package by ID.
+If the link conflicts or the read cannot confirm it, preserve the journal. Ask the project owner to verify the assignment.
+After an authorized correction, retry the same write. Do not create a replacement child.
 A missing or ambiguous match keeps the write unresolved. A timeout does not establish that the provider refused a create.
 If the sender is still active, an unsuccessful lookup leaves its reservation and `writing` state intact.
 Check the state again after the sender finishes.

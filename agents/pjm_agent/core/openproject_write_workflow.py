@@ -42,9 +42,7 @@ class PJMOpenProjectWritePort(Protocol):
         self, target: OpenProjectWriteTarget, wp_id: WorkPackageId
     ) -> None: ...
 
-    async def create_once(
-        self, target: OpenProjectWriteTarget, assignee_id: int | None
-    ) -> WorkPackageId: ...
+    async def create_once(self, target: OpenProjectWriteTarget) -> WorkPackageId: ...
 
     async def reconcile(self, target: OpenProjectWriteTarget) -> WorkPackageId: ...
 
@@ -59,7 +57,7 @@ class _AuthorizedWrite:
     result: dict
 
     @property
-    def delivery_context(self) -> dict:
+    def delivery_context(self) -> object:
         return self.result.get("delivery_context", {})
 
     @property
@@ -90,7 +88,13 @@ class _AuthorizedWrite:
             if operation.parent_position is None
             else WorkPackageId(progress.confirmed_ids[operation.parent_position])
         )
-        return OpenProjectWriteTarget(self.project_id, parent, operation, marker)
+        return OpenProjectWriteTarget(
+            project_id=self.project_id,
+            parent_wp_id=parent,
+            operation=operation,
+            marker=marker,
+            assignee_id=self.assignee_id if operation.parent_position is None else None,
+        )
 
 
 @dataclass(frozen=True)
@@ -168,10 +172,10 @@ class OpenProjectWriteWorkflow:
                 request.project_id,
                 needs_story=request.result.get("type") != "task_refinement",
             )
-            for position, (wp_id, marker) in enumerate(
+            for position, (wp_id, confirmed_marker) in enumerate(
                 zip(progress.confirmed_ids, progress.confirmed_markers, strict=True)
             ):
-                target = request.target(plan, progress, position, marker)
+                target = request.target(plan, progress, position, confirmed_marker)
                 await self._op.verify_receipt(target, WorkPackageId(wp_id))
         except Exception:
             return await self._failed(request, plan, state, "provider_ancestry_unverified")
@@ -194,7 +198,7 @@ class OpenProjectWriteWorkflow:
                 wp_id = (
                     await self._op.reconcile(target)
                     if recover
-                    else await self._op.create_once(target, request.assignee_id)
+                    else await self._op.create_once(target)
                 )
                 if (
                     not is_valid_work_package_id(wp_id)
