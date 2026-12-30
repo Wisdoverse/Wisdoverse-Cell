@@ -589,10 +589,16 @@
           "cta": "Open workflow desk"
         },
         "reviewApprovals": {
-          "badge": "{count} approvals waiting",
+          "badge": "{count} pending",
           "title": "Review pending approvals",
           "description": "Agents are waiting for a human decision before they can continue. Review the request, risk, and rollback note before approving.",
           "cta": "Open approvals"
+        },
+        "checkWaitingWork": {
+          "badge": "Work waiting ({count})",
+          "title": "Check work awaiting approval",
+          "description": "Open the workflow desk. Check the owner and most recent decision.",
+          "cta": "Open workflow desk"
         },
         "assignWork": {
           "badge": "{count} items ready",

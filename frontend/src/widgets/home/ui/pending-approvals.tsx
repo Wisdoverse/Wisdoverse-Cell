@@ -7,13 +7,17 @@ import useSWR from "swr";
 
 import { ApprovalCard } from "@/entities/approval";
 import {
-  listControlPlaneApprovals,
   readNativeWbsReview,
   readScheduledWakeupReview,
   ScheduledWakeupReviewCard,
   type ControlPlaneApproval,
 } from "@/entities/control-plane";
 import type { ApprovalRequest } from "@/lib/api/types";
+import {
+  formatHomeApprovalCount,
+  HOME_PENDING_APPROVALS_KEY,
+  listHomePendingApprovals,
+} from "../model/control-plane-home";
 
 function approvalUrgency(approval: ControlPlaneApproval): ApprovalRequest["urgency"] {
   const urgency = approval.metadata.urgency;
@@ -43,12 +47,9 @@ export function PendingApprovals() {
   const t = useTranslations("home");
   const tc = useTranslations("common");
   const locale = useLocale();
-  const { data, error, isLoading } = useSWR(
-    ["home-control-plane-approvals", "pending"],
-    () => listControlPlaneApprovals({ status: "pending", limit: 200 }),
-  );
+  const { data, error, isLoading } = useSWR(HOME_PENDING_APPROVALS_KEY, listHomePendingApprovals);
 
-  const approvals = data?.approvals ?? [];
+  const approvals = data?.approvals.filter((approval) => approval.status === "pending") ?? [];
   const displayApprovals = approvals.slice(0, 3);
 
   return (
@@ -56,9 +57,9 @@ export function PendingApprovals() {
       <div className="flex items-center justify-between">
         <h2 className="text-lg font-semibold tracking-tight">
           {t("pendingApprovals")}
-          {!isLoading && approvals.length > 0 && (
+          {data && !isLoading && approvals.length > 0 && (
             <span className="ml-2 text-sm font-normal text-muted-foreground">
-              ({approvals.length})
+              ({formatHomeApprovalCount(approvals.length, data)})
             </span>
           )}
         </h2>

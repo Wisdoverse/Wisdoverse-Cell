@@ -20,7 +20,6 @@ import type { LucideIcon } from "lucide-react";
 
 import { useControlPlaneAgents } from "@/entities/agent";
 import {
-  listControlPlaneApprovals,
   listControlPlaneRuns,
   listControlPlaneWorkItems,
   type ControlPlaneAgentRun,
@@ -31,6 +30,9 @@ import { Button } from "@/shared/ui/button";
 import { Skeleton } from "@/shared/ui/skeleton";
 import { cn } from "@/lib/utils";
 import {
+  formatHomeApprovalCount,
+  HOME_PENDING_APPROVALS_KEY,
+  listHomePendingApprovals,
   selectHomeOperatorFocus,
   summarizeHomeCommandCenter,
   type HomeOperatorFocus,
@@ -112,6 +114,7 @@ function focusIconToneClass(tone: HomeOperatorFocus["tone"]) {
 const focusIconMap: Record<HomeOperatorFocus["kind"], LucideIcon> = {
   resolveBlockers: Workflow,
   reviewApprovals: ShieldCheck,
+  checkWaitingWork: ClipboardList,
   assignWork: ClipboardList,
   monitorRuns: Activity,
   startWork: Upload,
@@ -141,7 +144,7 @@ function MetricCell({
   );
 }
 
-function OperatorFocusPanel({ focus }: { focus: HomeOperatorFocus }) {
+function OperatorFocusPanel({ focus, count }: { focus: HomeOperatorFocus; count: string | number }) {
   const t = useTranslations("home.commandCenter");
   const locale = useLocale();
   const Icon = focusIconMap[focus.kind];
@@ -160,13 +163,13 @@ function OperatorFocusPanel({ focus }: { focus: HomeOperatorFocus }) {
           </div>
           <div className="min-w-0">
             <Badge variant="secondary" className="rounded-md">
-              {t(`focus.${focus.kind}.badge`, { count: focus.count })}
+              {t(`focus.${focus.kind}.badge`, { count })}
             </Badge>
             <h2 className="mt-2 text-lg font-semibold tracking-normal">
-              {t(`focus.${focus.kind}.title`, { count: focus.count })}
+              {t(`focus.${focus.kind}.title`, { count })}
             </h2>
             <p className="mt-1 max-w-3xl text-sm opacity-80">
-              {t(`focus.${focus.kind}.description`, { count: focus.count })}
+              {t(`focus.${focus.kind}.description`, { count })}
             </p>
           </div>
         </div>
@@ -313,9 +316,7 @@ function CommandCenterData() {
   const tc = useTranslations("common");
   const locale = useLocale();
   const agentsQuery = useControlPlaneAgents({ limit: 500 });
-  const approvalsQuery = useSWR(["home-control-plane-approvals", "pending"], () =>
-    listControlPlaneApprovals({ status: "pending", limit: 200 }),
-  );
+  const approvalsQuery = useSWR(HOME_PENDING_APPROVALS_KEY, listHomePendingApprovals);
   const runsQuery = useSWR(["home-control-plane-runs", 200], () =>
     listControlPlaneRuns({ limit: 200 }),
   );
@@ -335,11 +336,11 @@ function CommandCenterData() {
   }
 
   const agents = agentsQuery.data?.agents;
-  const approvals = approvalsQuery.data?.approvals;
+  const approvalPage = approvalsQuery.data;
   const runs = runsQuery.data?.runs;
   const workItems = workItemsQuery.data?.work_items;
 
-  if (!agents || !approvals || !runs || !workItems) {
+  if (!agents || !approvalPage || !runs || !workItems) {
     return (
       <div role="status" className="space-y-5">
         <span className="sr-only">{tc("loading")}</span>
@@ -357,8 +358,10 @@ function CommandCenterData() {
     );
   }
 
-  const summary = summarizeHomeCommandCenter({ agents, approvals, runs, workItems });
+  const summary = summarizeHomeCommandCenter({ agents, approvals: approvalPage.approvals, runs, workItems });
   const focus = selectHomeOperatorFocus(summary);
+  const pendingApprovalCount = formatHomeApprovalCount(summary.pendingApprovalCount, approvalPage);
+  const attentionCount = formatHomeApprovalCount(summary.attentionCount, approvalPage);
   const goalCoverage =
     summary.openWorkCount > 0
       ? Math.round((summary.goalLinkedWorkCount / summary.openWorkCount) * 100)
@@ -368,16 +371,19 @@ function CommandCenterData() {
     <>
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <MetricCell label={t("stats.running")} value={summary.runningCount} tone="emerald" />
-        <MetricCell label={t("stats.attention")} value={summary.attentionCount} tone="amber" />
+        <MetricCell label={t("stats.attention")} value={attentionCount} tone="amber" />
         <MetricCell label={t("stats.errors")} value={summary.errorCount} tone="rose" />
         <MetricCell
           label={t("stats.pendingApprovals")}
-          value={summary.pendingApprovalCount}
+          value={pendingApprovalCount}
           tone="indigo"
         />
       </div>
 
-      <OperatorFocusPanel focus={focus} />
+      <OperatorFocusPanel
+        focus={focus}
+        count={focus.kind === "reviewApprovals" ? pendingApprovalCount : focus.count}
+      />
 
       <div className="grid gap-4 lg:grid-cols-[1.15fr_0.9fr_0.95fr]">
         <div className="bg-background/80 rounded-lg border p-4">
