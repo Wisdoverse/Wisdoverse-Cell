@@ -363,6 +363,12 @@ export interface ControlPlaneWorkItemActivityResponse {
   work_item: ControlPlaneWorkItem;
   activity: ControlPlaneTimelineItem[];
   total: number;
+  cost_summary?: {
+    run_count: number;
+    cost_usd: number;
+    estimated_run_count: number;
+    unmetered_run_count: number;
+  };
 }
 
 export interface ControlPlaneWorkbenchSummary {

@@ -1366,7 +1366,14 @@ function EvidencePanel({ workbench, tab, onTabChange }: { workbench: Workbench; 
         ) : workbench.isWorkActivityLoading ? (
           <ListSkeleton />
         ) : (
-          <WorkActivityList items={workbench.workActivity} locale={locale} />
+          <div className="space-y-3">
+            {workbench.workActivityCost ? (
+              <WorkActivityCosts cost={workbench.workActivityCost} locale={locale} />
+            ) : workbench.selectedWorkItem && (
+              <p className="text-xs text-muted-foreground">{t("workActivityCostUnavailable")}</p>
+            )}
+            <WorkActivityList items={workbench.workActivity} locale={locale} />
+          </div>
         )}
       </TabsContent>
 
@@ -1445,6 +1452,40 @@ function TimelineList({
           </div>
         );
       })}
+    </div>
+  );
+}
+
+function WorkActivityCosts({ cost, locale }: { cost: NonNullable<Workbench["workActivityCost"]>; locale: string }) {
+  const t = useTranslations("controlPlane");
+  const number = new Intl.NumberFormat(locale);
+  const mayBePartial = cost.unmetered_run_count > 0;
+  const recordedCost = cost.cost_usd === 0 && mayBePartial
+    ? t("workActivityCostUnknown")
+    : formatCost(cost.cost_usd, locale);
+  const values = [
+    { label: t("workActivityRecordedCost"), value: recordedCost },
+    { label: t("workActivityRunCount"), value: number.format(cost.run_count) },
+    { label: t("workActivityEstimatedRuns"), value: number.format(cost.estimated_run_count) },
+    { label: t("workActivityUnmeteredRuns"), value: number.format(cost.unmetered_run_count) },
+  ];
+
+  return (
+    <div className="rounded-lg border border-zinc-200/80 bg-white/75 p-3 dark:border-white/10 dark:bg-white/[0.035]">
+      <dl className="grid grid-cols-2 gap-3 text-xs">
+        {values.map(({ label, value }) => (
+          <div key={label} className="min-w-0">
+            <dt className="text-muted-foreground">{label}</dt>
+            <dd className="wrap-anywhere text-sm font-semibold tabular-nums">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      {cost.run_count > 0 && (
+        <p className="mt-2 text-xs text-muted-foreground">{t("workActivityEstimateNote")}</p>
+      )}
+      {mayBePartial && (
+        <p className="mt-1 text-xs text-muted-foreground">{t("workActivityCostPartial")}</p>
+      )}
     </div>
   );
 }

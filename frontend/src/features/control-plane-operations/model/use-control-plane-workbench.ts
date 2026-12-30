@@ -362,6 +362,7 @@ export function useControlPlaneWorkbench(showWorkActivity = false) {
     ([, companyId, workItemId]) => getControlPlaneWorkItemActivity(workItemId, companyId),
     { keepPreviousData: false, shouldRetryOnError: false },
   );
+  const workActivity = workActivityKey && !workActivityQuery.error ? workActivityQuery.data : undefined;
   const refreshWorkActivity = workActivityQuery.mutate;
 
   const evolutionProposalsQuery =
@@ -741,8 +742,8 @@ export function useControlPlaneWorkbench(showWorkActivity = false) {
     approvals: approvalsQuery.data?.approvals ?? [],
     budgetUsage: budgetUsage?.usage ?? [],
     timeline: timelineQuery.data?.timeline ?? [],
-    workActivity:
-      workActivityKey && !workActivityQuery.error ? workActivityQuery.data?.activity ?? [] : [],
+    workActivity: workActivity?.activity ?? [],
+    workActivityCost: workActivity?.cost_summary,
     isWorkActivityLoading: Boolean(workActivityKey && workActivityQuery.isLoading),
     workActivityError: Boolean(workActivityKey && workActivityQuery.error),
     selectedGoal,
