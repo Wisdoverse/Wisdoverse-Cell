@@ -566,7 +566,7 @@ describe("ApprovalsPageWidget", () => {
         execution_intent_hash: firstHash,
         reviewed_adapter_type: "process",
         cost_ceiling_usd: "0.123456",
-        reviewed_parameters: { note: "private runtime input" },
+        reviewed_parameters: { note: "private runtime input", work_item: { owner_agent_id: "spoofed-owner", goal_id: "spoofed-goal" } },
         ...(linked && { execution_work_owner: workApproval.metadata.execution_work_owner }),
       },
     };
@@ -596,7 +596,7 @@ describe("ApprovalsPageWidget", () => {
         expect(screen.queryByText(label)).not.toBeInTheDocument();
       }
     }
-    for (const value of ["private-manual-wake-key", firstHash, "private runtime input", ...approval.artifact_links]) {
+    for (const value of ["private-manual-wake-key", firstHash, "private runtime input", "spoofed-owner", "spoofed-goal", ...approval.artifact_links]) {
       expect(container).not.toHaveTextContent(value);
     }
     expect(screen.queryAllByRole("link").map((link) => link.getAttribute("href")))
@@ -607,8 +607,8 @@ describe("ApprovalsPageWidget", () => {
     expect(decisionBody(approval, "approve")).toEqual({ resolved_by: "human:operator" });
   });
 
-  it("refreshes a stale work approval and keeps rejection available", async () => {
-    pending = [workApproval];
+  it.each(["work_item_run", "manual_wakeup"])("refreshes a stale %s approval and keeps rejection available", async (namespace) => {
+    pending = [{ ...workApproval, metadata: { ...workApproval.metadata, execution_namespace: namespace } }];
     const defaultFetch = fetchMock.getMockImplementation()!;
     fetchMock.mockImplementation(async (input, options) => {
       if (options?.method === "POST" && String(input).endsWith("/approve")) {
