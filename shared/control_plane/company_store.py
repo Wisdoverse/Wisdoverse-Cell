@@ -18,6 +18,10 @@ from .store_utils import model_values, now_utc, to_db_value
 from .tables import CompanyContextTable
 
 
+def _company_name_key(name: str) -> str:
+    return name.strip().casefold()
+
+
 class SqlAlchemyControlPlaneCompanySetupStore:
     """Session-scoped persistence for company setup and audit events."""
 
@@ -54,7 +58,7 @@ class SqlAlchemyControlPlaneCompanySetupStore:
         try:
             async with self._session.begin_nested():
                 self._session.add(CompanyTemplateNameTable(
-                    normalized_name=company.name.strip().casefold(), company_id=company.company_id))
+                    normalized_name=_company_name_key(company.name), company_id=company.company_id))
                 await self._session.flush()
         except IntegrityError as exc:
             raise CompanyTemplateNameCollisionError("company_template_name_collision") from exc
@@ -88,6 +92,19 @@ class SqlAlchemyControlPlaneCompanyStore(
             return False
         await self._reserve_template_name(company)
         return True
+
+    async def has_company_name(self, name: str) -> bool:
+        name_key = _company_name_key(name)
+        names = await self._session.stream_scalars(
+            select(CompanyContextTable.name).execution_options(yield_per=512)
+        )
+        try:
+            async for stored_name in names:
+                if _company_name_key(stored_name) == name_key:
+                    return True
+            return False
+        finally:
+            await names.close()
 
     async def list_companies(
         self,

@@ -30,8 +30,8 @@ class ExistingStoresCompanyTemplateAdapter(ControlPlaneCompanyTemplateStore):
     async def get_company(self, company_id: CompanyId) -> CompanyContext | None:
         return await self._companies.get_company(company_id)
 
-    async def list_companies(self, *, search: str, limit: int) -> list[CompanyContext]:
-        return await self._companies.list_companies(search=search, limit=limit)
+    async def has_company_name(self, name: str) -> bool:
+        return await self._companies.has_company_name(name)
 
     async def list_goals(self, *, company_id: CompanyId, limit: int) -> list[Goal]:
         return await self._goals.list_goals(company_id=company_id, limit=limit)
