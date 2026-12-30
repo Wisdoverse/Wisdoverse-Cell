@@ -191,18 +191,43 @@ async def test_http_v1_failed_result_is_an_explicit_execution_failure() -> None:
     assert failure.value.error_category == "wakeup_error"
 
 
+@pytest.mark.parametrize("contract_version", [None, "1.0"], ids=["legacy", "v1"])
+@pytest.mark.parametrize(
+    ("fault", "detail"),
+    [
+        ("malformed", "executor_contract_invalid"),
+        ("parser-limit", "executor_contract_invalid"),
+        ("encoding", "executor_effects_uncertain"),
+    ],
+)
 @pytest.mark.asyncio
-async def test_http_invalid_json_is_uncertain_and_not_retried() -> None:
+async def test_http_invalid_json_is_uncertain_and_not_retried(
+    contract_version: str | None, fault: str, detail: str,
+) -> None:
     runner = ControlPlaneAgentRunner(repo=object())
+    headers = {"content-type": "application/json"}
+    if fault == "encoding":
+        headers["content-encoding"] = "gzip"
+    response = httpx.Response(
+        200,
+        stream=httpx.ByteStream(b"{invalid json" if fault == "malformed" else b"{}"),
+        headers=headers,
+        request=httpx.Request("POST", "http://agent.test/agent/request"),
+    )
     with (
         patch("shared.control_plane.agent_runner.settings") as mock_settings,
-        _stream_patch(_response(content=b"{invalid json")) as mock_stream,
+        patch("shared.control_plane.agent_runner.json", wraps=json) as reader,
+        _stream_patch(response) as mock_stream,
     ):
         mock_settings.control_plane_http_adapter_allowlist = "http://agent.test"
-        with pytest.raises(AgentWakeupError, match="executor_contract_invalid") as failure:
+        if fault == "parser-limit":
+            reader.loads.side_effect = RecursionError("JSON nesting limit exceeded")
+        with pytest.raises(AgentWakeupError, match=detail) as failure:
             await runner._execute_http(
-                _config(contract_version="1.0"), {"run_id": "run-invalid-json", "action": "wakeup"}
+                _config(contract_version=contract_version),
+                {"run_id": "run-invalid-json", "action": "wakeup"},
             )
+    assert failure.value.status_code == 409
     assert failure.value.error_category == "uncertain_effects"
     assert mock_stream.call_count == 1
 
