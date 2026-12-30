@@ -1225,20 +1225,19 @@ async def test_cost_reconciliation_preserves_coverage_and_company_scope(
     )
     await cost_session.flush()
     charges = (
-        ("run-reported-higher", 2, "unknown"),
-        ("run-usage-higher", 2, 1),
-        ("run-usage-higher", 4, True),
-        ("run-zero-metered", 0, "true"),
-        (None, 8, None),
-        ("run-foreign", 16, False),
+        ("run-reported-higher", 2, {"charged_ceiling": "unknown", "cost_is_estimate": True}),
+        ("run-usage-higher", 2, {"charged_ceiling": 1}),
+        ("run-usage-higher", 4, {"charged_ceiling": True, "execution_id": "usage-1"}),
+        ("run-zero-metered", 0, {"charged_ceiling": "true"}),
+        (None, 8, {"charged_ceiling": None}),
+        ("run-foreign", 16, {"charged_ceiling": False}),
     )
     cost_session.add_all(
         BudgetUsageTable(
             usage_id=f"usage-{index}", company_id=COMPANY, budget_id="budget-a",
-            cost_usd=amount, model="m", run_id=run_id, created_at=now,
-            metadata_json={"charged_ceiling": flag, "cost_is_estimate": run_id == "run-reported-higher"},
+            cost_usd=amount, model="m", run_id=run_id, created_at=now, metadata_json=metadata,
         )
-        for index, (run_id, amount, flag) in enumerate(charges)
+        for index, (run_id, amount, metadata) in enumerate(charges)
     )
     await cost_session.flush()
 
