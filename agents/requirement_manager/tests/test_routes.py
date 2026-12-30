@@ -46,6 +46,8 @@ async def routing_client(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Async
     api_key = "synthetic-requirement-manager-key"
     monkeypatch.setattr(settings, "pm_api_key", api_key)
     monkeypatch.setattr(RateLimitMiddleware, "_get_redis", AsyncMock(return_value=None))
+    # Each client needs its own in-memory rate limit window.
+    monkeypatch.setattr(app, "middleware_stack", None)
     async with AsyncClient(
         transport=ASGITransport(app=app, client=("192.0.2.1", 0)),
         base_url="http://test",
