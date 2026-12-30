@@ -1633,50 +1633,77 @@ async def test_sqlite_running_wakeup_persists_adapter_type(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("original, edited", [("process", "http"), ("http", "process")])
-@pytest.mark.parametrize("legacy", [False, True], ids=["snapshot", "start-audit"])
+@pytest.mark.parametrize("provenance", ["snapshot-and-start-audit", "start-audit", "snapshot-only"])
+@pytest.mark.parametrize("action", ["pause", "resume", "terminate"])
 async def test_sqlite_execution_control_uses_starting_adapter_after_role_edit(
     execution_session_factory: async_sessionmaker[AsyncSession],
     original: str,
     edited: str,
-    legacy: bool,
+    provenance: str,
+    action: str,
 ) -> None:
     role, ticket = await _checkpoint_wakeup(execution_session_factory, original)
     await _edit_wakeup_adapter(execution_session_factory, role, edited)
-    if legacy:
-        async with execution_session_factory() as session:
-            run = await session.get(AgentRunTable, ticket.run_id)
-            assert run is not None
+    prior_action = "pause" if action == "resume" else "resume"
+    async with execution_session_factory() as session:
+        run = await session.get(AgentRunTable, ticket.run_id)
+        assert run is not None and run.metadata_json["adapter_type"] == original
+        started, = await ControlPlaneStores(session).audit_events.list_audit_events(
+            company_id=role.company_id, run_id=ticket.run_id, target_type="agent_run",
+        )
+        assert started.action == EventTypes.AGENT_RUN_STARTED
+        assert started.detail["adapter_type"] == original
+        if provenance == "start-audit":
             run.metadata_json = {}
-            await session.commit()
+        elif provenance == "snapshot-only":
+            start_audit = await session.get(AuditEventTable, started.audit_event_id)
+            assert start_audit is not None
+            await session.delete(start_audit)
+        if action == "resume":
+            lease = await session.get(ExecutionLeaseTable, ticket.execution_id)
+            assert lease is not None
+            lease.control_action = prior_action
+        await session.commit()
 
     async with execution_session_factory() as session:
         governance = ControlPlaneStores(session).executions
+        assert await governance.control_action(ticket) == prior_action
         request = dict(
-            run_id=ticket.run_id, company_id=role.company_id, action="pause",
+            run_id=ticket.run_id, company_id=role.company_id, action=action,
             reason="Inspect the workspace before continuing.", actor_id="human:operator",
         )
         if original == "process":
-            assert (await governance.request_control(**request))["state"] == "requested"
+            assert await governance.request_control(**request) == {
+                "run_id": ticket.run_id, "requested_action": action, "state": "requested",
+            }
         else:
-            with pytest.raises(ExecutionDenied, match="executor_control_not_supported"):
+            with pytest.raises(ExecutionDenied, match="executor_control_not_supported") as denied:
                 await governance.request_control(**request)
+            assert denied.value.status_code == 409
         await session.commit()
 
     async with execution_session_factory() as session:
         stores = ControlPlaneStores(session)
         assert await stores.executions.control_action(ticket) == (
-            "pause" if original == "process" else "resume"
+            action if original == "process" else prior_action
         )
         audits = await stores.audit_events.list_audit_events(company_id=role.company_id)
-        requests = [audit for audit in audits if audit.action == "execution.pause_requested"]
-        assert [audit.detail["run_id"] for audit in requests] == (
-            [ticket.run_id] if original == "process" else []
+        requests = [
+            (audit.action, audit.detail["run_id"], audit.actor_id)
+            for audit in audits
+            if audit.action.startswith("execution.") and audit.action.endswith("_requested")
+        ]
+        assert requests == (
+            [(f"execution.{action}_requested", ticket.run_id, request["actor_id"])]
+            if original == "process" else []
         )
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["pause", "resume", "terminate"])
 async def test_sqlite_execution_control_rejects_run_from_another_company(
     execution_session_factory: async_sessionmaker[AsyncSession],
+    action: str,
 ) -> None:
     role, ticket = await _checkpoint_wakeup(execution_session_factory, "process")
     async with execution_session_factory() as session:
@@ -1693,7 +1720,7 @@ async def test_sqlite_execution_control_rejects_run_from_another_company(
             await ControlPlaneStores(session).executions.request_control(
                 run_id=ticket.run_id,
                 company_id=role.company_id,
-                action="pause",
+                action=action,
                 reason="Inspect the workspace before continuing.",
                 actor_id="human:operator",
             )
