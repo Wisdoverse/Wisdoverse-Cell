@@ -28,6 +28,7 @@ from shared.control_plane.tables import (
     GoalTable,
 )
 from shared.control_plane.unit_of_work import ControlPlaneUnitOfWork
+from tests.control_plane.test_execution_governance import _postgres_schema_factory
 
 
 def _app(db_session: AsyncSession) -> FastAPI:
@@ -317,6 +318,62 @@ async def test_template_import_requires_permission_review_and_rejects_name_colli
     assert blocked.json()["detail"] == "company_template_permissions_review_required"
     assert collision.status_code == 409
     assert collision.json()["detail"] == "company_template_name_collision"
+
+
+async def _assert_template_import_preserves_expanded_name_keys(db_session: AsyncSession) -> None:
+    template = {
+        "schema_version": "1.0",
+        "company": {"name": "", "mission": ""},
+        "goals": [],
+        "roles": [],
+        "playbooks": [],
+    }
+    names_and_keys = (
+        ("ß" * 128 + "X", "ss" * 128 + "x"),
+        ("ß" * 128 + "Y", "ss" * 128 + "y"),
+        ("\ufb03" * 256, "ffi" * 256),
+    )
+    expected_names = {}
+    expected_reservations = {}
+    async with AsyncClient(
+        transport=ASGITransport(app=_app(db_session), raise_app_exceptions=False),
+        base_url="http://test",
+    ) as client:
+        for name, normalized_key in names_and_keys:
+            template["company"]["name"] = name
+            response = await client.post(
+                "/company-templates/import", json={"template": template, "permissions_reviewed": True}
+            )
+            assert response.status_code == 201, f"Expected to reserve a {len(normalized_key)}-character key"
+            company_id = response.json()["company_id"]
+            expected_names[company_id] = name
+            expected_reservations[normalized_key] = company_id
+        template["company"]["name"] = "ẞ" * 128 + "x"
+        collision = await client.post(
+            "/company-templates/import", json={"template": template, "permissions_reviewed": True}
+        )
+
+    assert collision.status_code == 409
+    assert collision.json() == {"detail": "company_template_name_collision"}
+    assert not db_session.in_transaction()
+    companies = await db_session.execute(select(CompanyContextTable.company_id, CompanyContextTable.name))
+    reservations = await db_session.execute(
+        select(CompanyTemplateNameTable.normalized_name, CompanyTemplateNameTable.company_id)
+    )
+    assert len(expected_names) == 3
+    assert dict(companies.all()) == expected_names
+    assert dict(reservations.all()) == expected_reservations
+
+
+@pytest.mark.asyncio
+async def test_sqlite_template_import_preserves_expanded_name_keys(db_session: AsyncSession) -> None:
+    await _assert_template_import_preserves_expanded_name_keys(db_session)
+
+
+@pytest.mark.asyncio
+async def test_postgres_template_import_preserves_expanded_name_keys() -> None:
+    async with _postgres_schema_factory("test_template_expanded_names") as factory, factory() as session:
+        await _assert_template_import_preserves_expanded_name_keys(session)
 
 
 @pytest.mark.asyncio

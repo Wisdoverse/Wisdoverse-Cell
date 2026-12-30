@@ -688,7 +688,7 @@ in production images.
 
 Use a disposable database for this check. Downgrading to the base revision removes tables.
 Before a planned rollback, stop writers and verify the backup and restore procedure.
-Keep the complete `migrations/` directory together. Six shared revisions use [the downgrade guard](../../migrations/downgrade.py).
+Keep the complete `migrations/` directory together. Seven shared revisions use [the downgrade guard](../../migrations/downgrade.py).
 
 Run guarded PostgreSQL downgrades in a transaction at `READ COMMITTED`.
 Put the target schema first in the search path and set a lock timeout for the maintenance window.
@@ -697,7 +697,7 @@ A transaction at `REPEATABLE READ` or `SERIALIZABLE` can miss a newly committed 
 The migration refuses those isolation levels. Application transactions keep their configured isolation.
 
 Run the Dev, delivery, retention and native receipt checks online.
-The budget hold and Sync target revisions also include their checks in generated PostgreSQL downgrade SQL.
+The budget hold, Sync target and template name revisions also include their checks in generated PostgreSQL downgrade SQL.
 Execute the whole script in one transaction. If a check fails, roll back and reconcile the reported data before retrying.
 Keep the ledger until its owner approves a separate retention decision.
 
@@ -712,8 +712,15 @@ At `READ COMMITTED`, each downgrade waited, rejected a commit and allowed a roll
 At the two higher isolation levels, the guard stopped before acquiring locks.
 Retention locks the run table before the tombstone table.
 Reversing this order deadlocked both writer outcomes in the two-session test.
-The [automated cases](../../tests/integration/test_guarded_downgrades.py) cover the three ledger revisions, including two schema controls.
+The [automated cases](../../tests/integration/test_guarded_downgrades.py) cover the three ledger revisions, two schema controls and concurrent template name writes.
 The [SQLite checks](../../tests/unit/test_downgrade_guards.py) use a second connection to verify writer exclusion.
+
+Apply [the template name migration](../../migrations/versions/20261230_control_plane_name_keys.py) before deploying the updated control plane.
+Template names still accept at most 256 characters. Case folding can expand a name, so PostgreSQL now stores the full comparison key.
+For example, 129 copies of `ß` produce 258 characters. SQLite already stores the full key.
+An application rollback can leave the wider column in place.
+The PostgreSQL downgrade refuses to narrow the column while any key exceeds 256 characters.
+Retain the wider column in that case. Truncating a key could make distinct companies share a name.
 
 Run before tagging a release that touches `migrations/versions/`:
 

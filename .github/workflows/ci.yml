@@ -186,6 +186,7 @@ jobs:
             tests/control_plane/test_tool_budget_registry.py \
             tests/control_plane/test_agent_run_store.py \
             tests/control_plane/test_company_use_cases.py \
+            tests/control_plane/test_company_template_routes.py \
             tests/control_plane/test_approval_gate.py \
             tests/control_plane/test_audit_event_store.py \
             tests/control_plane/test_operating_metrics.py \
@@ -202,7 +203,7 @@ jobs:
           import xml.etree.ElementTree as ET
 
           cases = ET.parse('/tmp/execution-concurrency.xml').findall('.//testcase')
-          if len(cases) != 158 or any(case.find('skipped') is not None for case in cases):
+          if len(cases) != 159 or any(case.find('skipped') is not None for case in cases):
               sys.exit('Execution concurrency or run evidence test was skipped or not collected')
           if any(case.find('failure') is not None or case.find('error') is not None for case in cases):
               sys.exit('Execution concurrency or run evidence test failed')
@@ -301,7 +302,7 @@ jobs:
           import xml.etree.ElementTree as ET
 
           cases = ET.parse('/tmp/downgrades.xml').findall('.//testcase')
-          if len(cases) != 10 or any(case.find('skipped') is not None for case in cases):
+          if len(cases) != 12 or any(case.find('skipped') is not None for case in cases):
               raise SystemExit('PostgreSQL downgrade tests were skipped or not collected')
           PYTEST_GATE
       - name: Owner fixtures and QA defaults on the migrated database

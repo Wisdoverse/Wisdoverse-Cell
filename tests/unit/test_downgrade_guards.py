@@ -17,6 +17,7 @@ _ONLINE = (
 )
 _BUDGET = "20261226_budget_holds"
 _SYNC = "20261225_sync_projection_target"
+_TEMPLATE_NAMES = "20261230_control_plane_name_keys"
 
 
 @pytest.mark.parametrize("revision", [*_ONLINE, _BUDGET])
@@ -44,7 +45,7 @@ def test_sqlite_excludes_competing_writes_before_the_first_check(tmp_path, revis
     engine.dispose()
 
 
-@pytest.mark.parametrize("revision", [*_ONLINE, _BUDGET, _SYNC])
+@pytest.mark.parametrize("revision", [*_ONLINE, _BUDGET, _SYNC, _TEMPLATE_NAMES])
 def test_offline_downgrade_checks_data_or_stops_before_removal(revision):
     sql = StringIO()
     context = MigrationContext.configure(dialect_name="postgresql", opts={"as_sql": True, "output_buffer": sql})
@@ -57,6 +58,9 @@ def test_offline_downgrade_checks_data_or_stops_before_removal(revision):
             return
         module.downgrade()
     script = sql.getvalue()
-    assert script.index("READ COMMITTED") < script.index("LOCK TABLE") < script.index("DROP ")
+    change = "TYPE VARCHAR(256)" if revision == _TEMPLATE_NAMES else "DROP "
+    assert script.index("READ COMMITTED") < script.index("LOCK TABLE") < script.index(change)
+    if revision == _TEMPLATE_NAMES:
+        assert script.index("LOCK TABLE") < script.index("char_length(normalized_name) > 256") < script.index(change)
     assert "RAISE EXCEPTION" in script.split("LOCK TABLE", 1)[1]
     assert "%%" not in script
