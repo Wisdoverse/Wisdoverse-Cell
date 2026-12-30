@@ -4,7 +4,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Query
 from fastapi import status as http_status
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 
 from shared.api import raise_control_plane_api_error
 
@@ -107,6 +107,7 @@ class WorkItemRunRequest(BaseModel):
     actor_id: str = Field(default="api", min_length=1, max_length=128)
     trace_id: str | None = Field(default=None, max_length=96)
     idempotency_key: str | None = Field(default=None, min_length=1, max_length=128)
+    require_open_work_item: StrictBool = False
 
     _clean_optional_string = field_validator("company_id", "agent_id", "trace_id", mode="before")(
         clean_optional_string
@@ -312,6 +313,7 @@ def create_work_item_router(
                 actor_id=body.actor_id,
                 trace_id=body.trace_id,
                 idempotency_key=body.idempotency_key or f"work:{work_item_id}:initial",
+                require_open_work_item=body.require_open_work_item,
             )
         except WorkItemNotFoundError:
             raise_control_plane_api_error(status_code=404, detail="work_item_not_found")
@@ -358,6 +360,7 @@ def create_work_item_router(
                 actor_id=body.actor_id,
                 trace_id=body.trace_id,
                 idempotency_key=body.idempotency_key or f"work:{work_item_id}:retry:{body.trace_id or 'default'}",
+                require_open_work_item=body.require_open_work_item,
             )
         except WorkItemNotFoundError:
             raise_control_plane_api_error(status_code=404, detail="work_item_not_found")

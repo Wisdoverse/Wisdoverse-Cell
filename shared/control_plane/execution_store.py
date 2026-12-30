@@ -45,6 +45,7 @@ from .domain.execution_policy import (
     intent_hash,
     period_start,
 )
+from .domain.work_item import WORK_ITEM_CLOSE_STATUSES
 from .domain.work_item import WorkItem as WorkItemAggregate
 from .domain_event_audit import DomainEventAuditContext, append_control_plane_domain_event_audits
 from .domain_records import agent_role_record, work_item_record
@@ -201,6 +202,7 @@ class SqlAlchemyExecutionGovernanceStore:
         namespace: str = "",
         scheduled_heartbeat: bool = False,
         work_owner: tuple[str | None, str | None] | None = None,
+        require_open_work_item: bool = False,
     ) -> ExecutionTicket:
         try:
             return await self._claim(
@@ -215,6 +217,7 @@ class SqlAlchemyExecutionGovernanceStore:
                 namespace=namespace,
                 scheduled_heartbeat=scheduled_heartbeat,
                 work_owner=work_owner,
+                require_open_work_item=require_open_work_item,
             )
         except ExecutionDenied as exc:
             if exc.reason in {"execution_approval_owned_by_another_actor", "heartbeat_occurrence_closed"}:
@@ -245,9 +248,12 @@ class SqlAlchemyExecutionGovernanceStore:
         namespace: str = "",
         scheduled_heartbeat: bool = False,
         work_owner: tuple[str | None, str | None] | None = None,
+        require_open_work_item: bool,
     ) -> ExecutionTicket:
         if not await self._lock_company(agent.company_id):
             raise ExecutionDenied("company_not_found", 404)
+        if require_open_work_item and not work_item_id:
+            raise ExecutionDenied("work_item_not_found", 404)
         row = await self._session.scalar(
             select(AgentRoleTable)
             .where(
@@ -366,7 +372,9 @@ class SqlAlchemyExecutionGovernanceStore:
         )
         if work_item_id and (work is None or work.company_id != agent.company_id):
             raise ExecutionDenied("work_item_not_found", 404)
-        if work and work.status in {"completed", "cancelled"}:
+        if work and work.status in WORK_ITEM_CLOSE_STATUSES and (
+            require_open_work_item or work.status != WorkItemStatus.FAILED
+        ):
             raise ExecutionDenied("work_item_closed")
         if work and (work.metadata_json or {}).get("native_delivery_run_id"):
             raise ExecutionDenied("work_item_bound_to_native_delivery")

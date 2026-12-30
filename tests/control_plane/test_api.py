@@ -2257,6 +2257,12 @@ async def test_control_plane_api_terminal_work_item_replay_preserves_current_out
         failed_work = await client.get(path, params=company)
         failed_work.raise_for_status()
         assert failed_work.json()["status"] == "failed"
+        failed_replay = await client.post(
+            f"{path}/run", json={**first_request, "require_open_work_item": True},
+        )
+        assert (failed_replay.status_code, failed_replay.json()["detail"]) == (
+            409, "previous_attempt_failed",
+        )
         retry = await client.post(f"{path}/retry", json=retry_request)
         retry.raise_for_status()
         original = retry.json()
@@ -2720,11 +2726,12 @@ async def test_guard_rejects_claim_after_failed_close(
     closed = await _close_work_before_claim(client, approval_required=approval_required)
     work_item_id = closed["work_item_id"]
     path = f"work-items/{work_item_id}"
+    before = (await client.get(path)).raise_for_status().json()
     denied = await client.post(f"{path}/{endpoint}", json={"require_open_work_item": True})
 
     assert (denied.status_code, denied.json().get("detail")) == (409, "work_item_closed")
     assert not marker.exists()
-    assert (await client.get(path)).raise_for_status().json() == closed
+    assert (await client.get(path)).raise_for_status().json() == before
     for column in (
         ApprovalRequestTable.approval_id, AgentRunTable.run_id, ExecutionLeaseTable.execution_id,
         BudgetUsageTable.usage_id, ExecutionReservationTable.execution_id, ArtifactTable.artifact_id,
