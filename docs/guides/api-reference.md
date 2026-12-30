@@ -443,6 +443,8 @@ The work item `/run` and `/retry` routes cannot consume a manual wakeup approval
 
 If you receive HTTP 403 `execution_approval_required`, inspect the pending `manual_wakeup` approval.
 Check the parameters, owners, adapter, cost ceiling and expiry before you approve.
+Resolve the review in the Control Plane. Generic sensitive actions cannot approve, reject or reuse it.
+A retry that finds the same pending review leaves the linked work and its status unchanged.
 After approval, repeat the original POST with the same header.
 An unexpired pending or approved request reserves the key for that intent.
 Using the key for a different request returns HTTP 409 `idempotency_key_conflict`.
