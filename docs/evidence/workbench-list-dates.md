@@ -104,18 +104,14 @@ The [sample file](workbench-list-dates-2026-12-30.json) records one object per m
 Times are integer nanoseconds. `elapsed` is batch time. `normal` and `replay` are acceptance times. `workflow` includes all five scenarios.
 `cpu` gives ten-second average CPU pressure at the start and end of the batch, in percent.
 
-Run this Python code from the repository root. The p50 averages the two middle values when the count is even.
+Run this Python code from the repository root to compare dates, counts and badges in that order.
+The p50 averages the two middle values when the count is even.
 The p95 uses the nearest rank. The code prints p50 and p95 for A and B, with ratios in the same order.
 
 ```python
 import json
 from pathlib import Path
 from statistics import median
-
-batches = json.loads(Path("docs/evidence/workbench-list-dates-2026-12-30.json").read_text())
-assert len(batches) == 24
-assert all((len(row["normal"]), len(row["replay"]), len(row["workflow"])) == (6, 6, 30)
-           for row in batches)
 
 def samples(row, key):
     if key == "pooled":
@@ -130,21 +126,126 @@ def throughput(rows):
     accepted = sum(len(samples(row, "pooled")) for row in rows)
     return accepted * 3.6e12 / sum(row["elapsed"] for row in rows)
 
-for width in ("wide", "tiny"):
-    arms = {arm: [row for row in batches if row["size"] == width and row["arm"] == arm]
-            for arm in "ab"}
-    assert all([row["block"] for row in rows] == list(range(6)) for rows in arms.values())
-    for key in ("normal", "replay", "pooled", "workflow"):
-        a, b = [percentiles(v for row in rows for v in samples(row, key)) for rows in arms.values()]
-        print(width, key, "A", *(f"{v / 1e6:.2f}" for v in a), "B", *(f"{v / 1e6:.2f}" for v in b),
-              "B/A", *(f"{new / old:.4f}" for old, new in zip(a, b)))
-    ratios = [median(samples(b, "pooled")) / median(samples(a, "pooled"))
-              for a, b in zip(arms["a"], arms["b"])]
-    print(width, "paired B/A", *(f"{ratio:.4f}" for ratio in ratios),
-          f"median {median(ratios):.4f}, wins {sum(ratio < 1 for ratio in ratios)}/6")
-    a, b = map(throughput, arms.values())
-    print(width, f"verified acceptances/hour A {a:.2f} B {b:.2f} B/A {b / a:.4f}")
+for name in ("workbench-list-dates", "workbench-metric-counts", "workbench-list-badges"):
+    print(name)
+    batches = json.loads(Path(f"docs/evidence/{name}-2026-12-30.json").read_text())
+    assert len(batches) == 24
+    assert all((len(row["normal"]), len(row["replay"]), len(row["workflow"])) == (6, 6, 30)
+               for row in batches)
 
-pressure = [value for row in batches for value in row["cpu"]]
-print(f"CPU pressure {min(pressure):.2f}% to {max(pressure):.2f}%")
+    for width in ("wide", "tiny"):
+        arms = {arm: [row for row in batches if row["size"] == width and row["arm"] == arm]
+                for arm in "ab"}
+        assert all([row["block"] for row in rows] == list(range(6)) for rows in arms.values())
+        for key in ("normal", "replay", "pooled", "workflow"):
+            a, b = [percentiles(v for row in rows for v in samples(row, key)) for rows in arms.values()]
+            print(width, key, "A", *(f"{v / 1e6:.2f}" for v in a), "B", *(f"{v / 1e6:.2f}" for v in b),
+                  "B/A", *(f"{new / old:.4f}" for old, new in zip(a, b)))
+        ratios = [median(samples(b, "pooled")) / median(samples(a, "pooled"))
+                  for a, b in zip(arms["a"], arms["b"])]
+        print(width, "paired B/A", *(f"{ratio:.4f}" for ratio in ratios),
+              f"median {median(ratios):.4f}, wins {sum(ratio < 1 for ratio in ratios)}/6")
+        a, b = map(throughput, arms.values())
+        print(width, f"verified acceptances/hour A {a:.2f} B {b:.2f} B/A {b / a:.4f}")
+
+    pressure = [value for row in batches for value in row["cpu"]]
+    print(f"CPU pressure {min(pressure):.2f}% to {max(pressure):.2f}%")
 ```
+
+## Follow-up decision on metrics counts
+
+The count formatter candidate failed the tiny-list win gate and was reverted.
+Its tiny paired median ratio was 0.8967, with four wins in six pairs.
+
+This pilot used the date pilot's B build as its control A.
+Candidate B created one integer formatter on the first finite count in each metrics panel render.
+It shared that formatter across 17 count fields.
+Both builds used the same backend, synthetic workload, timers, batch order and fresh schemas described above.
+
+The pilot timed 720 cases across 12 pairs.
+All 52 metrics Vitest tests passed.
+The separate browser check for exact count output and preservation of stale and invalid states was not run after the timing gate failed.
+
+| Preset gate | Wide limit | Wide observed | Tiny limit | Tiny observed |
+|-------------|-----------:|--------------:|-----------:|--------------:|
+| Paired median pooled p50 ratio | ≤ 1.05 | 0.9246 | ≤ 0.90 | 0.8967 |
+| Pairs with lower pooled p50 on B | | 5 of 6 | ≥ 5 of 6 | **4 of 6 (failed)** |
+| Pooled p95 ratio | ≤ 1.00 | 0.8759 | ≤ 1.00 | 0.9922 |
+| Normal and lost-reply p50 ratios | Both ≤ 1.05 | 0.8152 and 0.8410 | Both ≤ 1.05 | 0.8971 and 0.9621 |
+| Verified acceptance throughput ratio | ≥ 0.95 | 1.1946 | ≥ 0.95 | 1.0315 |
+
+Latency and throughput ratios divide B by A.
+The pooled p50 rose in block 2 on wide (1.1811) and blocks 3 and 4 on tiny (1.0981 and 1.0597).
+Block IDs start at zero.
+At both widths, aggregate p50 and p95 fell for both acceptance paths, pooled acceptance and the full workflow.
+The shared host recorded 16.89% to 57.88% CPU pressure at batch boundaries.
+The timing includes browser work, backend work and host scheduling for this synthetic workload.
+
+The [count sample file](workbench-metric-counts-2026-12-30.json) uses the same fields, units and run order.
+
+## Follow-up decision on status and priority badges
+
+The badge candidate failed the acceptance gates and was rejected.
+Control A used the date pilot's B build.
+Candidate B wrapped only `StatusBadge` and `WorkPriorityBadge` in `React.memo`.
+For each declaration, use `const Name = memo(function Name(...){...});` with the original signature, body and default comparison.
+Add `memo` before `useId` in the React import.
+The SHA-256 of the resulting workbench page was `0bf32a310a110c59d6dc4ac801e3b57a6c7f709970a589a6362c026c17f2c20c`.
+
+### Browser rendering screen
+
+The screen used authenticated Chromium production builds with mocked reads.
+Wide lists had 100 goals and 100 work items. Tiny lists had one goal and eight work items.
+Each browser warmed up with eight tab changes per width. It then measured six groups of 24 changes between **Decisions** and **Artifacts**.
+The screen checked tab selection after each change. Each measured browser also compared its English output with the control.
+Two smoke checks matched 12 snapshots across three locales after list updates and a shrink.
+The snapshots covered badge labels, classes, selection and approval indicators.
+
+The timer measured renderer thread CPU time with Chromium's `TaskDuration` in `threadTicks` mode.
+The [screen sample file](workbench-list-badge-screen-2026-12-30.json) records six group times in integer microseconds for each width and browser.
+Each browser contributed its median group time per width.
+The first two browsers form the calibration pair. The calibration ratio divides the second A median by the first A median.
+The next 12 browsers form six adjacent pairs. The trial statistic takes the median of their B/A ratios.
+
+```python
+import json
+from pathlib import Path
+from statistics import median
+
+screen = json.loads(Path("docs/evidence/workbench-list-badge-screen-2026-12-30.json").read_text())
+assert len(screen) == 14 and [row["arm"] for row in screen[:2]] == ["a", "a"]
+for width in ("wide", "tiny"):
+    assert all(len(row[width]) == 6 for row in screen)
+    calibration = median(screen[1][width]) / median(screen[0][width])
+    ratios = []
+    for i in range(2, 14, 2):
+        pair = {row["arm"]: median(row[width]) for row in screen[i:i+2]}
+        ratios.append(pair["b"] / pair["a"])
+    print(width, f"A/A {calibration:.4f}, B/A {median(ratios):.4f}, wins {sum(r < 1 for r in ratios)}/6")
+```
+
+| Preset gate | Wide limit | Wide observed | Tiny limit | Tiny observed |
+|-------------|-----------:|--------------:|-----------:|--------------:|
+| A/A calibration ratio | 0.90 to 1.10 | 1.0044 | 0.85 to 1.15 | 0.9626 |
+| Paired median B/A ratio | ≤ 0.90 | 0.8174 | ≤ 1.05 | 0.9848 |
+| Pairs with lower renderer time on B | ≥ 5 of 6 | 6 of 6 | | 3 of 6 |
+
+### Acceptance results
+
+Both builds used the backend, synthetic workload, timers, batch order and fresh schemas from the date pilot.
+All 24 batches passed the correctness checks. They covered 720 measured cases, with 288 verified acceptances and 432 refusals.
+
+| Preset gate | Wide limit | Wide observed | Tiny limit | Tiny observed |
+|-------------|-----------:|--------------:|-----------:|--------------:|
+| Paired median pooled p50 ratio | ≤ 0.90 | **0.9607 (failed)** | ≤ 1.05 | 1.0045 |
+| Pairs with lower pooled p50 on B | ≥ 5 of 6 | **4 of 6 (failed)** | | 3 of 6 |
+| Pooled p95 ratio | ≤ 1.05 | 0.6737 | ≤ 1.10 | **1.2925 (failed)** |
+| Normal and lost-reply p50 ratios | Both ≤ 1.05 | 1.0248 and 0.9768 | | 1.0437 and 0.9713 |
+| Verified acceptance throughput ratio | ≥ 0.95 | 1.1334 | ≥ 0.95 | **0.9373 (failed)** |
+
+Latency and throughput ratios divide B by A. The pair ratios ranged from 0.6004 to 1.0366 on wide and 0.8971 to 1.5963 on tiny.
+Tiny pooled p95 rose 29.25%, from 2,959.31 to 3,824.81 ms. Tiny throughput fell from 726.24 to 680.69 verified acceptances per hour.
+The shared host recorded 15.64% to 69.11% CPU pressure at batch boundaries.
+The acceptance timer includes browser work, backend work and host scheduling for this synthetic workload.
+
+The [badge sample file](workbench-list-badges-2026-12-30.json) uses the same fields, units and run order.
