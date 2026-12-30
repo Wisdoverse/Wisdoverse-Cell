@@ -1,6 +1,7 @@
 """HTTP acceptance for portable company-template import and export."""
 
 from collections.abc import AsyncGenerator
+from copy import deepcopy
 from typing import Literal
 
 import pytest
@@ -358,9 +359,36 @@ async def test_template_import_rejects_invalid_refs_and_unsupported_top_level_in
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("target", ["budget", "parent-goal", "role", "playbook-action"])
+@pytest.mark.parametrize(
+    ("path", "references"),
+    [
+        pytest.param(("company", "name"), (), id="company-name"),
+        pytest.param(("goals", 1, "local_key"), (("goals", 0, "parent_key"),), id="parent-goal"),
+        pytest.param(("goals", 0, "title"), (), id="goal-title"),
+        pytest.param(("roles", 1, "local_key"), (("roles", 0, "reports_to_key"),), id="manager"),
+        pytest.param(
+            ("roles", 0, "local_key"),
+            (
+                ("roles", 1, "reports_to_key"),
+                ("goals", 0, "owner_role_key"),
+                ("budgets", 0, "scope_key"),
+                ("playbooks", 0, "steps", 0, "role_key"),
+            ),
+            id="role",
+        ),
+        pytest.param(("roles", 0, "display_name"), (), id="role-display-name"),
+        pytest.param(("roles", 0, "role"), (), id="role-type"),
+        pytest.param(("budgets", 0, "local_key"), (("roles", 0, "budget_key"),), id="budget"),
+        pytest.param(("playbooks", 0, "key"), (), id="playbook-key"),
+        pytest.param(("playbooks", 0, "title"), (), id="playbook-title"),
+        pytest.param(("playbooks", 0, "steps", 0, "role_key"), (), id="playbook-role-key"),
+        pytest.param(("playbooks", 0, "steps", 0, "action"), (), id="playbook-action"),
+    ],
+)
 async def test_template_import_rejects_blank_values_without_writes(
-    db_session: AsyncSession, target: str
+    db_session: AsyncSession,
+    path: tuple[str | int, ...],
+    references: tuple[tuple[str | int, ...], ...],
 ) -> None:
     source = await _seed_export_company(db_session)
     tables = (
@@ -383,26 +411,29 @@ async def test_template_import_rejects_blank_values_without_writes(
         assert exported.status_code == 200
         template = exported.json()
         template["company"]["name"] = "Portable Blank Value Copy"
-        step = template["playbooks"][0]["steps"][0]
-        if target == "budget":
-            template["budgets"][0]["local_key"] = "\u00a0"
-            template["roles"][0]["budget_key"] = " \t"
-        elif target == "parent-goal":
-            template["goals"].append({"local_key": "\u00a0", "title": "Reporting program"})
-            template["goals"][0]["parent_key"] = " \t"
-        elif target == "role":
-            template["roles"][0].update(local_key="\u00a0", reports_to_key=None)
-            template["roles"][1]["reports_to_key"] = " \t"
-            template["goals"][0]["owner_role_key"] = " \t"
-            template["budgets"][0]["scope_key"] = " \t"
-            step["role_key"] = " \t"
-        else:
-            step["action"] = " \t"
+        template["goals"].append({"local_key": "reporting-program", "title": "Reporting program"})
+        template["goals"][0]["parent_key"] = "reporting-program"
+        invalid = deepcopy(template)
+        if path == ("roles", 0, "local_key"):
+            invalid["roles"][0]["reports_to_key"] = None
+        # Coupled references trim to the same value as their target key.
+        for field_path in (path, *references):
+            record = invalid
+            for part in field_path[:-1]:
+                record = record[part]
+            record[field_path[-1]] = "\u00a0" if references and field_path == path else " \t"
+
         rejected = await client.post(
-            "/company-templates/import", json={"template": template, "permissions_reviewed": True}
+            "/company-templates/import", json={"template": invalid, "permissions_reviewed": True}
         )
 
-    assert not db_session.in_transaction()
-    after = (await db_session.execute(counts)).one()
-    assert (rejected.status_code, after) == (422, before)
-    assert rejected.json() == {"detail": "invalid_company_template"}
+        assert not db_session.in_transaction()
+        after = (await db_session.execute(counts)).one()
+        assert (rejected.status_code, after) == (422, before)
+        assert rejected.json() == {"detail": "invalid_company_template"}
+        await db_session.rollback()
+
+        retry = await client.post(
+            "/company-templates/import", json={"template": template, "permissions_reviewed": True}
+        )
+        assert retry.status_code == 201

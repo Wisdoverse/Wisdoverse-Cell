@@ -137,6 +137,14 @@ For each invalid pair, the tests compare saved work, review records and audit id
   4. Tests cover the documented error envelope (code, message, trace_id,
      `X-Error-Code`, `X-Trace-ID`).
 
+The [command rollback tests](../../tests/control_plane/test_api.py) inject a commit failure after the database flush for company, goal and work item creation.
+An unrelated commit on the same session must leave the failed entity, its audit and any outbox entry absent.
+A fresh reader checks the retry and its recorded effects.
+
+The [template import tests](../../tests/control_plane/test_company_template_routes.py) vary 11 required fields across 12 invalid requests.
+Each request must return 422 and preserve the row counts in five tables. A corrected retry must succeed.
+The [field tests](../../shared/control_plane/tests/test_company_template.py) isolate blank values from reference checks.
+
 ### 2.5 Message Consumer Tests
 
 - Location: `tests/contract/events/<runtime>/`.
