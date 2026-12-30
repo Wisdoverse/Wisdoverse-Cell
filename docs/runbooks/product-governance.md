@@ -22,6 +22,8 @@ is disabled until an operator configures an explicit allowlist.
 
 ## Confirm a new goal or work item
 
+On the recent goals list, select a goal with **Enter** or **Space**.
+Keyboard focus stays on that goal while its work queue loads.
 Check the selected goal before you open **New Work**.
 The draft keeps that goal when a refresh reorders the list.
 Selecting a different goal clears the work draft, including the approval choice.

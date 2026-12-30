@@ -386,6 +386,42 @@ describe("ControlPlaneWorkbenchPage", () => {
     expectDate(/^Work Alpha\b/, formatter.format(new Date(workItem.updated_at)));
   });
 
+  it("keeps keyboard focus on the selected goal while its work queue loads", async () => {
+    const user = userEvent.setup();
+    const state = buildWorkbenchState();
+    const beta = { ...state.goals[0], goal_id: "goal_beta", title: "Goal Beta" };
+    state.goals.push(beta);
+    state.selectedWorkItem!.status = "ready";
+    useControlPlaneWorkbenchMock.mockReturnValue(state);
+    const { rerender } = render(<ControlPlaneWorkbenchPage />);
+    expect(screen.getByRole("button", { name: "runWork" })).toBeEnabled();
+
+    screen.getByRole("button", { name: /^Goal Alpha\b/ }).focus();
+    await user.tab();
+    const betaButton = screen.getByRole("button", { name: /^Goal Beta\b/ });
+    expect(betaButton).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(state.selectGoal).toHaveBeenCalledExactlyOnceWith(beta.goal_id);
+
+    useControlPlaneWorkbenchMock.mockReturnValue({
+      ...state,
+      selectedGoal: beta,
+      activeGoalId: beta.goal_id,
+      selectedWorkItem: undefined,
+      runs: [],
+      activeRun: undefined,
+      activeRunId: undefined,
+      isLoading: true,
+      isEvidenceLoading: true,
+    });
+    rerender(<ControlPlaneWorkbenchPage />);
+
+    expect(screen.getByRole("heading", { level: 1, name: beta.title })).toBeVisible();
+    expect(screen.queryByRole("button", { name: /^Work Alpha\b/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "runWork" })).not.toBeInTheDocument();
+    expect(betaButton).toHaveFocus();
+  });
+
   it("renders goal, work, and timeline lineage from the control-plane hook", async () => {
     const user = userEvent.setup();
     render(<ControlPlaneWorkbenchPage />);
