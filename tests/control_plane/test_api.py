@@ -2760,13 +2760,14 @@ async def test_manual_execution_can_restart_failed_work(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("endpoint", ["run", "retry"])
+@pytest.mark.parametrize("value", ["false", 1, None])
 async def test_open_work_guard_requires_boolean(
-    closed_claim_runner: tuple[AsyncClient, Path], endpoint: str,
+    closed_claim_runner: tuple[AsyncClient, Path], endpoint: str, value: object,
 ) -> None:
     client, marker = closed_claim_runner
     closed = await _close_work_before_claim(client)
     response = await client.post(
-        f"work-items/{closed['work_item_id']}/{endpoint}", json={"require_open_work_item": "false"},
+        f"work-items/{closed['work_item_id']}/{endpoint}", json={"require_open_work_item": value},
     )
 
     assert response.status_code == 422

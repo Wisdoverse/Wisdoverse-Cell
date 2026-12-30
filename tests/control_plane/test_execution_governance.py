@@ -326,8 +326,31 @@ def _append_marker_command(marker: str) -> list[str]:
 
 
 @pytest.mark.asyncio
+async def test_guarded_dispatch_requires_work_and_governance(
+    execution_session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with execution_session_factory() as session:
+        agent, _ = await _seed_agent(
+            session, company_id="cmp_guard", agent_id="guard", command=["unused"],
+        )
+        with pytest.raises(AgentWakeupError, match="execution_governance_unavailable") as absent:
+            await ControlPlaneAgentRunner(repo=object()).wake(
+                agent, work_item_id="work", require_open_work_item=True,
+            )
+        assert absent.value.status_code == 503
+        with pytest.raises(ExecutionDenied, match="work_item_not_found") as missing:
+            await SqlAlchemyExecutionGovernanceStore(session).claim(
+                agent, run_id="run", payload={}, work_item_id=None, goal_id=None,
+                actor_id="operator", idempotency_key="guard", require_open_work_item=True,
+            )
+        assert missing.value.status_code == 404
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("require_open", [False, True])
 async def test_bound_approval_survives_session_restart_and_allows_same_intent(
     execution_session_factory: async_sessionmaker[AsyncSession],
+    require_open: bool,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -351,6 +374,7 @@ async def test_bound_approval_survives_session_restart_and_allows_same_intent(
                 input_payload={"task": "publish report"},
                 actor_id="human:operator",
                 work_item_id=work.work_item_id,
+                require_open_work_item=require_open,
                 idempotency_key="approval-restart-key",
             )
 
@@ -379,6 +403,7 @@ async def test_bound_approval_survives_session_restart_and_allows_same_intent(
             input_payload={"task": "publish report"},
             actor_id="human:operator",
             work_item_id=work.work_item_id,
+            require_open_work_item=require_open,
             idempotency_key="approval-restart-key",
         )
         assert result.output["status"] == "ok"
