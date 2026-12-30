@@ -884,6 +884,12 @@ def test_interrupted_close_revalidates_report_and_acceptance(
 
     assert stat.S_IMODE(options.checkpoint.stat().st_mode) == 0o600
     target[key] = original
+    checked = first_success.run_first_success(_options(tmp_path), api)
+    assert checked["status"] == ("completed" if close_persisted else "awaiting_closure")
+    assert checked["acceptance_id"] == checkpoint["acceptance_id"]
+    assert checked["closed"] is close_persisted
+    assert api.post_counts == counts
+
     recovered = first_success.run_first_success(options, api)
     repeated = first_success.run_first_success(_options(tmp_path), api)
     completed_checkpoint = json.loads(options.checkpoint.read_text(encoding="utf-8"))
