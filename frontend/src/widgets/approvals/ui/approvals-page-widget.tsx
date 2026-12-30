@@ -3,7 +3,7 @@
 import { useCallback, useMemo, useState } from "react";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
-import useSWR from "swr";
+import useSWR, { SWRConfig } from "swr";
 import { AlertTriangle, Clock3, ShieldCheck } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
@@ -88,20 +88,40 @@ function SummaryTile({
 }
 
 export function ApprovalsPageWidget() {
-  const t = useTranslations("approvals");
-  const tc = useTranslations("common");
   const [activeType, setActiveType] = useState<string>();
   const [cursor, setCursor] = useState<string>();
+
+  return (
+    <SWRConfig key={cursor ?? ""} value={{ provider: () => new Map() }}>
+      <ApprovalInboxPage
+        cursor={cursor}
+        activeType={activeType}
+        onPageChange={setCursor}
+        onTypeChange={setActiveType}
+      />
+    </SWRConfig>
+  );
+}
+
+function ApprovalInboxPage({
+  cursor,
+  activeType,
+  onPageChange,
+  onTypeChange,
+}: {
+  cursor: string | undefined;
+  activeType: string | undefined;
+  onPageChange: (cursor: string | undefined) => void;
+  onTypeChange: (type: string | undefined) => void;
+}) {
+  const t = useTranslations("approvals");
+  const tc = useTranslations("common");
   const [actionIds, setActionIds] = useState<ReadonlySet<string>>(() => new Set());
   const { data, error, isLoading, mutate } = useSWR(
-    ["approval-inbox", cursor],
+    "approval-inbox",
     () => listControlPlaneApprovals({ status: "pending", limit: 200, cursor }),
-    { refreshInterval: 15000, keepPreviousData: false, dedupingInterval: 0 },
+    { refreshInterval: 15000, dedupingInterval: 0 },
   );
-  function showPage(next?: string) {
-    void mutate(undefined, { revalidate: false });
-    setCursor(next);
-  }
   const page = error || isLoading ? undefined : data;
   const nextCursor = page?.next_cursor;
   const olderCursor = typeof nextCursor === "string" && nextCursor.trim()
@@ -186,7 +206,7 @@ export function ApprovalsPageWidget() {
       </div>
       <ApprovalFilters
         activeType={activeType}
-        onTypeChange={setActiveType}
+        onTypeChange={onTypeChange}
         counts={counts}
       />
       {hasPagination && (
@@ -194,12 +214,12 @@ export function ApprovalsPageWidget() {
           <p className="text-sm text-muted-foreground">{t("pageScope")}</p>
           <div className="flex flex-wrap gap-2">
             {cursor && (
-              <Button type="button" size="sm" variant="outline" disabled={actionIds.size > 0} onClick={() => showPage(undefined)}>
+              <Button type="button" size="sm" variant="outline" disabled={actionIds.size > 0} onClick={() => onPageChange(undefined)}>
                 {t("latestRequests")}
               </Button>
             )}
             {olderCursor && (
-              <Button type="button" size="sm" variant="outline" disabled={actionIds.size > 0} onClick={() => showPage(olderCursor)}>
+              <Button type="button" size="sm" variant="outline" disabled={actionIds.size > 0} onClick={() => onPageChange(olderCursor)}>
                 {t("olderRequests")}
               </Button>
             )}

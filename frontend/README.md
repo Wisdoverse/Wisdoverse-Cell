@@ -192,6 +192,14 @@ Canceling the requirement confirmation dialog returns focus to the original acti
 The [pagination tests](src/shared/ui/data-table.test.tsx) select the previous and next buttons by their accessible names.
 Both names and the item count follow the active locale. A disabled button cannot request another page.
 
+The [approval inbox](src/widgets/approvals/ui/approvals-page-widget.tsx) shows up to 200 pending requests per page.
+Use **Older requests** to continue or **Latest requests** to return to the start.
+Counts and category filters cover the current page. An empty category can have matches on another page.
+The inbox keeps your filter as you move between pages.
+Each visit loads a fresh page before you can approve or reject a request.
+It pauses navigation while a decision and its refresh finish.
+Servers without approval pagination show only the first page.
+
 The [requirement checks](e2e/requirements.spec.ts) verify the dashboard link and the first filtered request.
 The list accepts a single `pending`, `confirmed` or `rejected` status and ignores unknown or repeated values.
 Clearing the filter removes it from the URL.
