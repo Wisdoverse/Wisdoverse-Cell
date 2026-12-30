@@ -932,10 +932,17 @@ The last two revisions postdate the command comparison.
 | `c4f625a5` | 157,624 | 151,774 | 42,611 | 18,983 | 337 | 17,207 | 388,536 |
 | `af3c2bd6` | 159,841 | 158,326 | 43,554 | 18,983 | 337 | 17,376 | 398,417 |
 | `73728f24` | 159,643 | 158,900 | 43,872 | 18,983 | 337 | 17,379 | 399,114 |
+| `820e933b` | 159,823 | 158,181 | 43,548 | 18,983 | 337 | 17,376 | 398,248 |
+| `c12ac080` | 159,551 | 161,574 | 44,486 | 19,563 | 337 | 17,451 | 402,962 |
 
 At #684, the 1,368 implementation files contained 159,643 lines.
 That leaves 85,312 lines to remove to reach 74,331.
 The 607 test lines removed in #684 do not count toward that target.
+
+The [mixed browser comparison](operator-mix.md) used the last two revisions.
+From #670 to #720, implementation code fell by 272 lines and test code rose from 157,711 to 161,104 lines.
+The Tests column also counts fixtures and other text in test directories.
+At #720, 1,372 implementation files contained 85,220 lines more than the target.
 
 The fixture requires a newly launched process to supply its report before
 acceptance. On this shared host, 64 warm CPython 3.12.12 subprocess launches
