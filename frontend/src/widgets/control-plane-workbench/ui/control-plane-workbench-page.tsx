@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { toast } from "sonner";
 import {
@@ -95,6 +95,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/shared/ui/table";
+import { ApiClientError } from "@/lib/api/client";
 import { cn } from "@/lib/utils";
 
 type Workbench = ControlPlaneWorkbenchState;
@@ -330,41 +331,73 @@ function CreateGoalOrWorkItemDialog({
   const [description, setDescription] = useState("");
   const [ownerAgentId, setOwnerAgentId] = useState(defaultOwner);
   const [approvalRequired, setApprovalRequired] = useState(false);
-  const isCreating = (isWorkItem ? workbench.workItemActionId : workbench.goalActionId) === "create";
+  const [createState, setCreateState] = useState<"pending" | "rejected" | "unconfirmed">();
+  const createStateRef = useRef<typeof createState>(undefined);
+  const isCreating = createState === "pending" || (
+    (isWorkItem ? workbench.workItemActionId : workbench.goalActionId) === "create"
+  );
+  const cleanedTitle = title.trim();
+  const cannotCreate = isCreating || (isWorkItem && !workbench.selectedGoal);
+  const draftLocked = cannotCreate || createState === "unconfirmed";
+
+  function updateCreateState(state: typeof createState) {
+    // Another submit or close can arrive before React renders the new state.
+    createStateRef.current = state;
+    setCreateState(state);
+  }
+
+  function resetDraft() {
+    setTitle("");
+    setDescription("");
+    setOwnerAgentId(defaultOwner);
+    setApprovalRequired(false);
+    updateCreateState(undefined);
+  }
+
+  function changeOpen(nextOpen: boolean) {
+    if (isCreating || createStateRef.current === "pending") return;
+    if (nextOpen && isWorkItem) workbench.pinActiveGoal();
+    if (!nextOpen && createStateRef.current === "unconfirmed") resetDraft();
+    setOpen(nextOpen);
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const cleanedTitle = title.trim();
-    if (!cleanedTitle) return;
+    if (!cleanedTitle || draftLocked || createStateRef.current === "pending" || createStateRef.current === "unconfirmed") return;
+    updateCreateState("pending");
     const payload = {
       title: cleanedTitle,
       description: description.trim(),
       owner_agent_id: ownerAgentId.trim() || undefined,
     };
-    if (isWorkItem) {
-      await workbench.createWorkItem({
-        ...payload,
-        ...(approvalRequired && { approval_required: true }),
-      });
-    } else {
-      await workbench.createGoal(payload);
+    try {
+      if (isWorkItem) {
+        await workbench.createWorkItem({
+          ...payload,
+          ...(approvalRequired && { approval_required: true }),
+        });
+      } else {
+        await workbench.createGoal(payload);
+      }
+    } catch (error) {
+      const rejected = error instanceof ApiClientError && error.status >= 400 && error.status < 500 && error.status !== 408;
+      updateCreateState(rejected ? "rejected" : "unconfirmed");
+      return;
     }
-    setTitle("");
-    setDescription("");
-    setOwnerAgentId(defaultOwner);
-    setApprovalRequired(false);
+    toast.success(t(isWorkItem ? "workCreated" : "goalCreated"));
+    resetDraft();
     setOpen(false);
   }
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={changeOpen}>
       <DialogTrigger asChild>
-        <Button variant="outline" size="xs" disabled={isWorkItem && !workbench.activeGoalId}>
+        <Button variant="outline" size="xs" disabled={cannotCreate}>
           <Plus className="size-3.5" />
           {dialogTitle}
         </Button>
       </DialogTrigger>
-      <DialogContent>
+      <DialogContent showCloseButton={!isCreating}>
         <DialogHeader>
           <DialogTitle>{dialogTitle}</DialogTitle>
         </DialogHeader>
@@ -377,6 +410,7 @@ function CreateGoalOrWorkItemDialog({
               id={`${fieldPrefix}-title`}
               value={title}
               onChange={(event) => setTitle(event.target.value)}
+              disabled={draftLocked}
               required
             />
           </div>
@@ -388,6 +422,7 @@ function CreateGoalOrWorkItemDialog({
               id={`${fieldPrefix}-description`}
               value={description}
               onChange={(event) => setDescription(event.target.value)}
+              disabled={draftLocked}
               rows={3}
             />
           </div>
@@ -397,6 +432,7 @@ function CreateGoalOrWorkItemDialog({
               id={`${fieldPrefix}-owner`}
               value={ownerAgentId}
               onChange={(event) => setOwnerAgentId(event.target.value)}
+              disabled={draftLocked}
             />
           </div>
           {isWorkItem && (
@@ -406,12 +442,18 @@ function CreateGoalOrWorkItemDialog({
                 type="checkbox"
                 checked={approvalRequired}
                 onChange={(event) => setApprovalRequired(event.target.checked)}
+                disabled={draftLocked}
               />
               {tExecutionPolicy("approvalRequired")}
             </label>
           )}
+          {(createState === "rejected" || createState === "unconfirmed") && (
+            <p role="alert" className="text-sm text-destructive">
+              {t(createState === "rejected" ? "createRejected" : "createUnconfirmed")}
+            </p>
+          )}
           <DialogFooter>
-            <Button type="submit" disabled={isCreating || !title.trim()}>
+            <Button type="submit" disabled={draftLocked || !cleanedTitle}>
               {isCreating ? (
                 <Loader2 className="size-4 animate-spin" />
               ) : (
@@ -1916,7 +1958,7 @@ export function ControlPlaneWorkbenchPage() {
                   ])}
                   workbench={workbench}
                 />
-                <CreateGoalOrWorkItemDialog kind="work" workbench={workbench} />
+                <CreateGoalOrWorkItemDialog key={workbench.activeGoalId} kind="work" workbench={workbench} />
               </div>
             }
           >

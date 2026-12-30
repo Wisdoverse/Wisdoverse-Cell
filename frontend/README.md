@@ -296,7 +296,10 @@ operator-focused rather than marketing-oriented.
 ## Creating goals, work and budgets in Workflow Desk
 
 The [creation dialogs](src/widgets/control-plane-workbench/ui/control-plane-workbench-page.tsx) keep separate drafts while the page stays open.
-Closing a dialog preserves its draft. A successful creation restores its defaults.
+Closing a dialog before submission preserves its draft. A successful creation restores its defaults.
+Selecting a different goal clears the work draft.
+If a goal or work request lacks confirmation, closing the dialog discards that draft.
+[Check the result](../docs/runbooks/product-governance.md#confirm-a-new-goal-or-work-item) before you submit another request.
 Select a goal before you create work. If you leave the approval box clear, the form omits `approval_required`.
 Choose a budget scope and period when you create a policy. Editing the policy leaves both unchanged.
 

@@ -224,6 +224,7 @@ function buildWorkbenchState(): ControlPlaneWorkbenchState {
     activeWorkItemId: "work_alpha",
     activeRunId: "run_alpha",
     selectedRunId: undefined,
+    pinActiveGoal: vi.fn(),
     selectGoal: vi.fn(),
     selectWorkItem: vi.fn(),
     selectRun: vi.fn(),
@@ -552,6 +553,8 @@ describe("ControlPlaneWorkbenchPage", () => {
     render(<ControlPlaneWorkbenchPage />, englishMessages);
 
     await user.click(screen.getByRole("button", { name: "New Work" }));
+    expect(state.pinActiveGoal).toHaveBeenCalledTimes(1);
+    expect(state.selectGoal).not.toHaveBeenCalled();
     const label = "Require human approval for all executions";
     const checkbox = screen.getByRole("checkbox", { name: label });
     expect(checkbox).not.toBeChecked();
@@ -567,6 +570,178 @@ describe("ControlPlaneWorkbenchPage", () => {
     });
     await user.click(screen.getByRole("button", { name: "New Work" }));
     expect(screen.getByRole("checkbox", { name: label })).not.toBeChecked();
+  });
+
+  describe("create dialogs", () => {
+    const dialogs = [
+      { kind: "goal", name: "newGoal", titleLabel: "goalTitle", action: "createGoal", owner: "pjm-agent" },
+      { kind: "work item", name: "newWorkItem", titleLabel: "workItemTitle", action: "createWorkItem", owner: "dev-agent" },
+    ] as const;
+
+    async function openDialog(user: ReturnType<typeof userEvent.setup>, name: string) {
+      await user.click(screen.getByRole("button", { name }));
+      return within(screen.getByRole("dialog", { name }));
+    }
+
+    it("waits for the selected goal before allowing new work", () => {
+      const state = buildWorkbenchState();
+      useControlPlaneWorkbenchMock.mockReturnValue({ ...state, activeGoalId: "pending", selectedGoal: undefined });
+      render(<ControlPlaneWorkbenchPage />);
+      expect(screen.getByRole("button", { name: "newWorkItem" })).toBeDisabled();
+    });
+
+    it.each(dialogs)("keeps the $kind draft after rejection and clears it after a successful retry", async ({ name, titleLabel, action, owner }) => {
+      const state = buildWorkbenchState();
+      vi.mocked(toast.success).mockClear();
+      const request = vi.mocked(state[action]);
+      const detail = "private validation detail";
+      request.mockRejectedValueOnce(new ApiClientError(422, detail));
+      useControlPlaneWorkbenchMock.mockReturnValue(state);
+      const user = userEvent.setup();
+      render(<ControlPlaneWorkbenchPage />);
+
+      const dialog = await openDialog(user, name);
+      const title = dialog.getByLabelText(titleLabel);
+      const description = dialog.getByLabelText("description");
+      const agent = dialog.getByLabelText("ownerAgent");
+      const approval = dialog.queryByRole("checkbox", { name: "approvalRequired" });
+      if (approval) await user.click(approval);
+      fireEvent.change(title, { target: { value: " Draft title " } });
+      fireEvent.change(description, { target: { value: " Draft details " } });
+      fireEvent.change(agent, { target: { value: " qa-agent " } });
+      const create = dialog.getByRole("button", { name: "create" });
+      await user.click(create);
+
+      expect(dialog.getByRole("alert")).toHaveTextContent(/^createRejected$/);
+      expect(toast.success).not.toHaveBeenCalled();
+      expect(document.body).not.toHaveTextContent(detail);
+      expect(title).toHaveValue(" Draft title ");
+      expect(description).toHaveValue(" Draft details ");
+      expect(agent).toHaveValue(" qa-agent ");
+      if (action === "createWorkItem") expect(approval).toBeChecked();
+
+      await user.click(create);
+      const payload = {
+        title: "Draft title",
+        description: "Draft details",
+        owner_agent_id: "qa-agent",
+        ...(action === "createWorkItem" && { approval_required: true }),
+      };
+      expect(request.mock.calls).toStrictEqual([[payload], [payload]]);
+      expect(toast.success).toHaveBeenCalledExactlyOnceWith(action === "createWorkItem" ? "workCreated" : "goalCreated");
+      expect(screen.queryByRole("dialog")).toBeNull();
+
+      const reopened = await openDialog(user, name);
+      expect(reopened.getByLabelText(titleLabel)).toHaveValue("");
+      expect(reopened.getByLabelText("description")).toHaveValue("");
+      expect(reopened.getByLabelText("ownerAgent")).toHaveValue(owner);
+      expect(reopened.queryByRole("alert")).toBeNull();
+      if (action === "createWorkItem") {
+        expect(reopened.getByRole("checkbox", { name: "approvalRequired" })).not.toBeChecked();
+      }
+    });
+
+    it.each([
+      ...dialogs.map((dialog) => ({ ...dialog, failure: "a network error", error: new TypeError("Failed to fetch") })),
+      { ...dialogs[0], failure: "a timeout", error: new ApiClientError(408, "Request timeout") },
+      { ...dialogs[1], failure: "a gateway error", error: new ApiClientError(503, "Service unavailable") },
+      { ...dialogs[0], failure: "an invalid success body", error: new ApiClientError(201, "Invalid JSON response") },
+      { ...dialogs[1], failure: "an invalid receipt", error: new Error("Unconfirmed work item receipt") },
+    ])("keeps the $kind draft and blocks resubmission after $failure", async ({ name, titleLabel, action, error }) => {
+      const state = buildWorkbenchState();
+      const request = vi.mocked(state[action]);
+      request.mockRejectedValueOnce(error);
+      useControlPlaneWorkbenchMock.mockReturnValue(state);
+      const user = userEvent.setup();
+      render(<ControlPlaneWorkbenchPage />);
+
+      const dialog = await openDialog(user, name);
+      const title = dialog.getByLabelText(titleLabel);
+      const approval = dialog.queryByRole("checkbox", { name: "approvalRequired" });
+      if (approval) await user.click(approval);
+      fireEvent.change(title, { target: { value: "Draft title" } });
+      const create = dialog.getByRole<HTMLButtonElement>("button", { name: "create" });
+      await user.click(create);
+
+      expect(dialog.getByRole("alert")).toHaveTextContent(/^createUnconfirmed$/);
+      expect(title).toBeDisabled();
+      expect(dialog.getByLabelText("description")).toBeDisabled();
+      expect(dialog.getByLabelText("ownerAgent")).toBeDisabled();
+      if (approval) expect(approval).toBeDisabled();
+      expect(document.body).not.toHaveTextContent(error.message);
+      expect(title).toHaveValue("Draft title");
+      if (approval) expect(approval).toBeChecked();
+      expect(create).toBeDisabled();
+      await user.click(create);
+      await act(async () => { create.form!.requestSubmit(); });
+      expect(request).toHaveBeenCalledTimes(1);
+
+      await user.click(dialog.getByRole("button", { name: "Close" }));
+      const reopened = await openDialog(user, name);
+      expect(reopened.getByLabelText(titleLabel)).toHaveValue("");
+      expect(reopened.queryByRole("alert")).toBeNull();
+      if (approval) expect(reopened.getByRole("checkbox", { name: "approvalRequired" })).not.toBeChecked();
+    });
+
+    it.each(dialogs)("locks the $kind draft and submits once while creation is pending", async ({ name, titleLabel, action }) => {
+      const state = buildWorkbenchState();
+      const request = vi.mocked(state[action]);
+      const pending = Promise.withResolvers<void>();
+      request.mockReturnValue(pending.promise);
+      useControlPlaneWorkbenchMock.mockReturnValue(state);
+      const user = userEvent.setup();
+      render(<ControlPlaneWorkbenchPage />);
+
+      const dialog = await openDialog(user, name);
+      const title = dialog.getByLabelText(titleLabel);
+      fireEvent.change(title, { target: { value: "Draft title" } });
+      const create = dialog.getByRole<HTMLButtonElement>("button", { name: "create" });
+      act(() => {
+        fireEvent.submit(create.form!);
+        fireEvent.submit(create.form!);
+      });
+
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(create).toBeDisabled();
+      expect(title).toBeDisabled();
+      expect(dialog.getByLabelText("description")).toBeDisabled();
+      expect(dialog.getByLabelText("ownerAgent")).toBeDisabled();
+      if (action === "createWorkItem") {
+        expect(dialog.getByRole("checkbox", { name: "approvalRequired" })).toBeDisabled();
+      }
+      expect(dialog.queryByRole("button", { name: "Close" })).toBeNull();
+      await user.keyboard("{Escape}");
+      expect(screen.getByRole("dialog", { name })).toBeVisible();
+      await act(async () => pending.resolve(undefined));
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    it("clears a closed work item draft when the selected goal changes", async () => {
+      const state = buildWorkbenchState();
+      const user = userEvent.setup();
+      useControlPlaneWorkbenchMock.mockReturnValue(state);
+      const { rerender } = render(<ControlPlaneWorkbenchPage />);
+
+      const dialog = await openDialog(user, "newWorkItem");
+      fireEvent.change(dialog.getByLabelText("workItemTitle"), { target: { value: "Work for Goal Alpha" } });
+      await user.click(dialog.getByRole("checkbox", { name: "approvalRequired" }));
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("dialog")).toBeNull();
+
+      const sameGoal = await openDialog(user, "newWorkItem");
+      expect(sameGoal.getByLabelText("workItemTitle")).toHaveValue("Work for Goal Alpha");
+      expect(sameGoal.getByRole("checkbox", { name: "approvalRequired" })).toBeChecked();
+      await user.keyboard("{Escape}");
+
+      const goal = { ...state.goals[0], goal_id: "goal_beta", title: "Goal Beta" };
+      useControlPlaneWorkbenchMock.mockReturnValue({ ...state, goals: [...state.goals, goal], activeGoalId: goal.goal_id, selectedGoal: goal });
+      rerender(<ControlPlaneWorkbenchPage />);
+
+      const reopened = await openDialog(user, "newWorkItem");
+      expect(reopened.getByLabelText("workItemTitle")).toHaveValue("");
+      expect(reopened.getByRole("checkbox", { name: "approvalRequired" })).not.toBeChecked();
+      expect(state.createWorkItem).not.toHaveBeenCalled();
+    });
   });
 
   it("keeps Save disabled when an existing agent is cleared", async () => {
