@@ -1039,12 +1039,8 @@ function GoalList({ workbench }: { workbench: Workbench }) {
   const t = useTranslations("controlPlane");
   const locale = useLocale();
 
-  if (workbench.isLoading) {
-    return <ListSkeleton />;
-  }
-
   if (workbench.goals.length === 0) {
-    return <EmptyState message={t("noGoals")} />;
+    return workbench.isLoading ? <ListSkeleton /> : <EmptyState message={t("noGoals")} />;
   }
 
   const formatUpdatedAt = createDateFormatter(locale);
