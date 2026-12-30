@@ -27,6 +27,7 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient, MockTransport, Request, Response
 from sqlalchemy import event, select, text
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.sql import Select, visitors
 
@@ -359,6 +360,111 @@ async def test_guarded_dispatch_requires_work_and_governance(
                 actor_id="operator", idempotency_key="guard", require_open_work_item=True,
             )
         assert missing.value.status_code == 404
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scheduled_heartbeat", [False, True], ids=["work-item", "heartbeat"])
+async def test_approval_required_rolls_back_when_denial_audit_fails(
+    execution_session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    scheduled_heartbeat: bool,
+) -> None:
+    company_id, agent_id = CompanyId("cmp_approval_atomic"), AgentRoleId("review-runner")
+    async with execution_session_factory() as session:
+        agent, work = await _seed_agent(
+            session, company_id=company_id, agent_id=agent_id,
+            command=["unused"], approval_required=not scheduled_heartbeat,
+        )
+        if scheduled_heartbeat:
+            agent = await ControlPlaneStores(session).agent_registry.update_agent_role(
+                company_id=company_id,
+                agent_id=agent_id,
+                values={
+                    "adapter_config": {
+                        **agent.adapter_config,
+                        "heartbeat_enabled": True,
+                        "heartbeat_interval_seconds": 60,
+                    },
+                    "escalation_policy": {"approval_required": True},
+                },
+            )
+            key, payload = heartbeat_slot(agent_id, 60, datetime.now(UTC))
+        else:
+            key, payload = "work-approval", {
+                "work_item": {"owner_agent_id": agent_id, "owner_user_id": None},
+            }
+        assert agent is not None
+        await session.execute(text("""
+            CREATE TRIGGER reject_denial_audit
+            BEFORE INSERT ON control_plane_audit_events
+            WHEN NEW.action = 'execution.denied'
+            BEGIN
+                SELECT RAISE(ABORT, 'denial audit unavailable');
+            END
+        """))
+        await session.commit()
+
+    async def unexpected_dispatch(*args, **kwargs):
+        pytest.fail("A refused execution dispatched an adapter")
+
+    monkeypatch.setattr(ControlPlaneAgentRunner, "_execute_adapter", unexpected_dispatch)
+    work_id = work.work_item_id if work is not None else None
+    wake_args = {
+        "input_payload": payload,
+        "work_item_id": work_id,
+        "trigger": SCHEDULED_HEARTBEAT if scheduled_heartbeat else "work_item_run",
+        "idempotency_key": key,
+        "scheduled_heartbeat": scheduled_heartbeat,
+        "require_open_work_item": not scheduled_heartbeat,
+    }
+
+    async def assert_not_dispatched(session):
+        for table in (AgentRunTable, ExecutionLeaseTable, ExecutionReservationTable):
+            assert await session.scalar(select(table)) is None
+
+    async with execution_session_factory() as session:
+        with pytest.raises(IntegrityError, match="denial audit unavailable"):
+            await ControlPlaneAgentRunner(ControlPlaneStores(session).agent_operations).wake(
+                agent, **wake_args,
+            )
+        await session.rollback()
+
+    async with execution_session_factory() as reader:
+        stores = ControlPlaneStores(reader)
+        assert await stores.approvals.list_approvals(company_id=company_id) == []
+        assert await stores.audit_events.list_audit_events(company_id=company_id) == []
+        assert (await reader.get(AgentRoleTable, agent.role_id)).heartbeat_approval_id is None
+        if work_id is not None:
+            assert (await reader.get(WorkItemTable, work_id)).status == WorkItemStatus.READY
+        await assert_not_dispatched(reader)
+        await reader.execute(text("DROP TRIGGER reject_denial_audit"))
+        await reader.commit()
+
+    async with execution_session_factory() as session:
+        with pytest.raises(AgentWakeupError, match="execution_approval_required") as refusal:
+            await ControlPlaneAgentRunner(ControlPlaneStores(session).agent_operations).wake(
+                agent, **wake_args,
+            )
+        assert refusal.value.status_code == 403
+
+    async with execution_session_factory() as reader:
+        stores = ControlPlaneStores(reader)
+        (approval,) = await stores.approvals.list_approvals(company_id=company_id)
+        assert (approval.status, approval.work_item_id, approval.run_id) == (
+            ApprovalStatus.PENDING, work_id, None,
+        )
+        assert approval.metadata["execution_key"] == key
+        assert (await reader.get(AgentRoleTable, agent.role_id)).heartbeat_approval_id == (
+            approval.approval_id if scheduled_heartbeat else None
+        )
+        if work_id is not None:
+            assert (await reader.get(WorkItemTable, work_id)).status == WorkItemStatus.AWAITING_APPROVAL
+        audits = await stores.audit_events.list_audit_events(company_id=company_id)
+        assert sorted(audit.action for audit in audits) == [
+            "execution.approval_required", "execution.denied",
+            *([EventTypes.WORK_ITEM_UPDATED] if work_id is not None else []),
+        ]
+        await assert_not_dispatched(reader)
 
 
 @pytest.mark.asyncio
