@@ -212,6 +212,7 @@ company operations as well as software delivery.
   The same check applies when closing work with a historical acceptance.
   Eight open-work histories check that only adjacent reviews with the same reviewer, verdict and trimmed reason share a receipt.
   Each distinct decision keeps its own audit entry, even when an earlier decision recurs.
+  The first-success CLI requires open work at the execution claim, including when a failed close races the run lookup.
   After a failed or cancelled close, the operator can still inspect evidence and replay the last matching decision.
   The [review model](../../proofs/Review.lean) requires replay for closed work.
   The [conformance checks](../../tests/lean_conformance.py) compare 320 executor review cases across all eight work item states.

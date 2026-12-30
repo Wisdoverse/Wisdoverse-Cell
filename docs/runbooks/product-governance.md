@@ -847,6 +847,12 @@ Repeat the original command without a review reason to check a recorded run.
 | `awaiting_closure` | The service recorded acceptance. Closure remains pending. | Check the acceptance ID. Repeat the reviewed command to close the work. |
 | `completed` | The service confirms the same acceptance and completed work. | Keep the checkpoint for later checks. |
 
+Upgrade the Control Plane before you rely on the CLI to stop a concurrent retry.
+Older servers ignore the `require_open_work_item` field.
+When the CLI finds no matching run, it sends this field with `true`.
+If another operator closes the work as failed before the execution claim, the service refuses the new run.
+Check the closure reason before you decide whether to retry.
+
 The CLI checks the work item again after verifying the output and charge.
 It stops if the work item has failed or someone cancelled it.
 An earlier checkpoint can still describe a pending review or closure.
