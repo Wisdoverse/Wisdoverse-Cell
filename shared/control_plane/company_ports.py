@@ -31,6 +31,9 @@ class ControlPlaneCompanyStore(ControlPlaneCompanySetupStore, Protocol):
     async def insert_company_if_absent(self, company: CompanyContext) -> bool:
         """Insert a company and return whether its ID was available."""
 
+    async def has_company_name(self, name: str) -> bool:
+        """Check for a company name after trimming whitespace and folding case."""
+
     async def list_companies(
         self,
         *,

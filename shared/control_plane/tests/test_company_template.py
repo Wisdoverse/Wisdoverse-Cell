@@ -475,8 +475,11 @@ async def test_export_preserves_persisted_role_keys_and_playbook_semantics() -> 
             self.roles = []
             self.budgets = []
 
-        async def list_companies(self, **_kwargs):
-            return []
+        async def has_company_name(self, name):
+            return (
+                self.company is not None
+                and self.company.name.strip().casefold() == name.strip().casefold()
+            )
 
         async def create_company(self, company):
             self.company = company

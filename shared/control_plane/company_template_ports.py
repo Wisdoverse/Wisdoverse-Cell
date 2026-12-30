@@ -14,7 +14,8 @@ class ControlPlaneCompanyTemplateStore(Protocol):
 
     async def get_company(self, company_id: CompanyId) -> CompanyContext | None: ...
 
-    async def list_companies(self, *, search: str, limit: int) -> list[CompanyContext]: ...
+    async def has_company_name(self, name: str) -> bool:
+        """Check for a company name after trimming whitespace and folding case."""
 
     async def list_goals(self, *, company_id: CompanyId, limit: int) -> list[Goal]: ...
 

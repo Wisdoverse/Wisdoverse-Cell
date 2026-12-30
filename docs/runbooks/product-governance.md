@@ -982,6 +982,11 @@ Import stores the playbooks as company metadata. It grants no permissions and st
 9. Verify the step order within each playbook.
 
 Editing the JSON clears the review checkbox. A name conflict requires a new name and another review.
+Import checks existing company names after trimming whitespace and folding case.
+For example, `Straße` and `STRASSE` conflict. A matching mission alone does not block import.
+The check can read every company name, even when the matching company falls outside the first search page.
+Concurrent template imports reserve the same normalized name only once.
+Ordinary company creation does not take this reservation. Avoid creating a company with that name during import.
 Imported roles and budgets remain paused. Requested permissions stay in metadata.
 Obtain separate human approval before enabling roles, granting permissions or authorizing spending.
 For older imports, compare the stored links with the original draft before activation.

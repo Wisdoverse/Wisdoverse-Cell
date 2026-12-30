@@ -111,9 +111,7 @@ async def import_company_template(
             "company_template_permissions_review_required"
         )
 
-    possible_collisions = await store.list_companies(search=template.company.name, limit=500)
-    normalized_name = template.company.name.casefold()
-    if any(company.name.casefold() == normalized_name for company in possible_collisions):
+    if await store.has_company_name(template.company.name):
         raise CompanyTemplateNameCollisionError("company_template_name_collision")
 
     company_id = generate_id(IDPrefix.COMPANY)

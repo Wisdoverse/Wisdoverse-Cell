@@ -2,12 +2,13 @@
 
 from collections.abc import AsyncGenerator
 from copy import deepcopy
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import func, select
+from sqlalchemy import func, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.control_plane.api_routes.company_templates import create_company_template_router
@@ -29,6 +30,13 @@ from shared.control_plane.tables import (
 )
 from shared.control_plane.unit_of_work import ControlPlaneUnitOfWork
 from tests.control_plane.test_execution_governance import _postgres_schema_factory
+
+_TEMPLATE_ROW_COUNTS = select(
+    *(
+        select(func.count()).select_from(table).scalar_subquery()
+        for table in (CompanyContextTable, CompanyTemplateNameTable, GoalTable, AgentRoleTable, BudgetPolicyTable)
+    )
+)
 
 
 def _app(db_session: AsyncSession) -> FastAPI:
@@ -377,6 +385,74 @@ async def test_postgres_template_import_preserves_expanded_name_keys() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stored_name", "import_name", "newer_matches", "expected_status"),
+    [
+        pytest.param("Portable Target", "  PORTABLE TARGET  ", 499, 409, id="inside-search-limit"),
+        pytest.param("Portable Target", "  PORTABLE TARGET  ", 500, 409, id="past-search-limit"),
+        pytest.param("Straße Reporting", "  STRASSE REPORTING  ", 0, 409, id="unicode-casefold"),
+        pytest.param("Portable Target Inc", "Portable Target", 541, 201, id="distinct-name"),
+        pytest.param("Portable Target", "Portable Target", 541, 409, id="late-exact-name"),
+    ],
+)
+async def test_template_import_checks_the_full_company_name(
+    db_session: AsyncSession, stored_name: str, import_name: str, newer_matches: int,
+    expected_status: int,
+) -> None:
+    source = await _seed_export_company(db_session)
+    created_at = datetime(2026, 1, 1, tzinfo=UTC)
+    if newer_matches:
+        newer = created_at + timedelta(days=1)
+        await db_session.execute(
+            insert(CompanyContextTable),
+            [
+                {
+                    "company_id": f"cmp_related_{index:03d}",
+                    "name": f"Reporting partner {index}",
+                    "mission": f"Prepare reports for {import_name.strip()}",
+                    "created_at": newer,
+                    "updated_at": newer,
+                }
+                for index in range(newer_matches)
+            ],
+        )
+    await ControlPlaneStores(db_session).companies.create_company(
+        CompanyContext(
+            company_id="cmp_existing_target", name=stored_name,
+            created_at=created_at, updated_at=created_at,
+        )
+    )
+    normalized_name = import_name.strip().casefold()
+    assert await db_session.get(CompanyTemplateNameTable, normalized_name) is None
+    before = (await db_session.execute(_TEMPLATE_ROW_COUNTS)).one()
+    await db_session.commit()
+
+    async with AsyncClient(
+        transport=ASGITransport(app=_app(db_session)), base_url="http://test"
+    ) as client:
+        exported = await client.get(f"/companies/{source.company_id}/template")
+        assert exported.status_code == 200
+        template = exported.json()
+        template["company"]["name"] = import_name
+        response = await client.post(
+            "/company-templates/import", json={"template": template, "permissions_reviewed": True}
+        )
+
+    assert not db_session.in_transaction()
+    after = (await db_session.execute(_TEMPLATE_ROW_COUNTS)).one()
+    assert response.status_code == expected_status
+    reservation = await db_session.get(CompanyTemplateNameTable, normalized_name)
+    if expected_status == 409:
+        assert after == before
+        assert reservation is None
+        assert response.json() == {"detail": "company_template_name_collision"}
+    else:
+        assert tuple(a - b for a, b in zip(after, before, strict=True)) == (1, 1, 1, 2, 1)
+        assert reservation is not None
+        assert reservation.company_id == response.json()["company_id"]
+
+
+@pytest.mark.asyncio
 async def test_template_import_rejects_invalid_refs_and_unsupported_top_level_input(
     db_session: AsyncSession,
 ) -> None:
@@ -448,17 +524,7 @@ async def test_template_import_rejects_blank_values_without_writes(
     references: tuple[tuple[str | int, ...], ...],
 ) -> None:
     source = await _seed_export_company(db_session)
-    tables = (
-        CompanyContextTable,
-        CompanyTemplateNameTable,
-        GoalTable,
-        AgentRoleTable,
-        BudgetPolicyTable,
-    )
-    counts = select(
-        *(select(func.count()).select_from(table).scalar_subquery() for table in tables)
-    )
-    before = (await db_session.execute(counts)).one()
+    before = (await db_session.execute(_TEMPLATE_ROW_COUNTS)).one()
     await db_session.commit()
 
     async with AsyncClient(
@@ -485,7 +551,7 @@ async def test_template_import_rejects_blank_values_without_writes(
         )
 
         assert not db_session.in_transaction()
-        after = (await db_session.execute(counts)).one()
+        after = (await db_session.execute(_TEMPLATE_ROW_COUNTS)).one()
         assert (rejected.status_code, after) == (422, before)
         assert rejected.json() == {"detail": "invalid_company_template"}
         await db_session.rollback()
