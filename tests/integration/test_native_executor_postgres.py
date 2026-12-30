@@ -283,3 +283,55 @@ async def test_postgres_native_terminal_receipt_retention(owner, action, state, 
         assert redelivery.status == next_state
         assert redelivery.output["executor_receipt"] == result.output["executor_receipt"]
         assert len(effects) == 2
+
+
+@pytest.mark.parametrize("owner,action", OWNERS)
+@pytest.mark.parametrize(("state", "native_result"), [
+    ("recorded", {"status": "ok", "items": ["result"]}),
+    ("failed", {"status": "failed", "error": "native failure"}),
+])
+async def test_postgres_native_terminal_receipt_survives_lost_completion_ack(
+    owner, action, state, native_result, monkeypatch,
+):
+    async with _ledger(owner) as (ledger, sessions, table):
+        command = _command(action)
+        effects = []
+        committed_responses = []
+
+        async def handler(native):
+            effects.append(native["action"])
+            return native_result
+
+        original_complete = ledger.complete
+
+        async def complete_then_lose_ack(run_id, request_hash, response: ExecutorResponse):
+            await original_complete(run_id, request_hash, response)
+            committed_responses.append(response.model_dump(mode="json"))
+            raise OSError("Simulated lost completion acknowledgement")
+
+        monkeypatch.setattr(ledger, "complete", complete_then_lose_ack)
+        with pytest.raises(NativeExecutorError, match="executor_effects_uncertain") as exc:
+            await _use_case(ledger, handler, action).execute(command, command.run_id)
+        assert exc.value.status_code == 503
+
+        committed, = committed_responses
+        assert committed["status"] == state
+        async with sessions() as session:
+            receipt = (await session.execute(select(table))).mappings().one()
+        assert (receipt["state"], receipt["request_hash"], receipt["response"]) == (
+            state, request_digest(command), committed,
+        )
+
+        fresh = SqlAlchemyNativeExecutorLedger(sessions, table)
+        use_case = _use_case(fresh, handler, action)
+        replay = await use_case.execute(command, command.run_id)
+        assert replay.model_dump(mode="json") == committed
+        changed = command.model_copy(update={"input": {"action": action, "different": True}})
+        with pytest.raises(NativeExecutorError, match="executor_request_conflict") as exc:
+            await use_case.execute(changed, command.run_id)
+        assert exc.value.status_code == 409
+        replay = await use_case.execute(command, command.run_id)
+        assert replay.model_dump(mode="json") == committed
+        assert effects == [action]
+        async with sessions() as session:
+            assert (await session.execute(select(table))).mappings().one() == receipt
