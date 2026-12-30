@@ -15,37 +15,6 @@ const review = {
 };
 
 describe("selectWorkItemExecutionReview", () => {
-  it.each([key, undefined])("ignores a manual wakeup approval with execution key %s", (execution_key) => {
-    const metadata = { execution_key, execution_work_owner: owner, execution_namespace: "manual_wakeup" };
-    const result = selectWorkItemExecutionReview(item, [{ ...review, metadata }]);
-    expect(result.approvedExecutionKey).toBeUndefined();
-    expect(result.approvedWithoutKey).toBe(false);
-    expect(result.blockedExecutionKeys.size).toBe(0);
-  });
-
-  it.each([
-    { status: "rejected", consumed: false },
-    { status: "approved", consumed: true },
-  ] as const)("keeps a work-item approval when a newer manual wakeup review shares its key ($status, consumed $consumed)", ({ status, consumed }) => {
-    const workItemRun = { ...review, metadata: { ...review.metadata, execution_namespace: "work_item_run" } };
-    const manualWakeup = {
-      ...review,
-      status,
-      created_at: "2026-05-01T10:12:00.000002Z",
-      metadata: {
-        ...review.metadata,
-        execution_namespace: "manual_wakeup",
-        ...(consumed ? { consumed_execution_id: "used" } : {}),
-      },
-    };
-    for (const rows of [[workItemRun, manualWakeup], [manualWakeup, workItemRun]]) {
-      const result = selectWorkItemExecutionReview(item, rows);
-      expect(result.approvedExecutionKey).toBe(key);
-      expect(result.approvedWithoutKey).toBe(false);
-      expect(result.blockedExecutionKeys.has(key)).toBe(false);
-    }
-  });
-
   it("requires the current owner to be the executor and match the reviewed owner pair", () => {
     const explicit = { ...review, source_agent_id: "other-executor" };
     expect(selectWorkItemExecutionReview(item, [review]).approvedExecutionKey).toBe(key);
@@ -185,6 +154,37 @@ describe("selectWorkItemExecutionReview", () => {
     }
     const unrelated = { ...invalid, work_item_id: "other-work" };
     expect(selectWorkItemExecutionReview(item, [review, unrelated]).approvedExecutionKey).toBe(key);
+  });
+
+  it.each([key, undefined])("ignores a manual wakeup approval with execution key %s", (execution_key) => {
+    const metadata = { execution_key, execution_work_owner: owner, execution_namespace: "manual_wakeup" };
+    const result = selectWorkItemExecutionReview(item, [{ ...review, metadata }]);
+    expect(result.approvedExecutionKey).toBeUndefined();
+    expect(result.approvedWithoutKey).toBe(false);
+    expect(result.blockedExecutionKeys.size).toBe(0);
+  });
+
+  it.each([
+    { status: "rejected", consumed: false },
+    { status: "approved", consumed: true },
+  ] as const)("keeps a work-item approval when a newer manual wakeup review shares its key ($status, consumed $consumed)", ({ status, consumed }) => {
+    const workItemRun = { ...review, metadata: { ...review.metadata, execution_namespace: "work_item_run" } };
+    const manualWakeup = {
+      ...review,
+      status,
+      created_at: "2026-05-01T10:12:00.000002Z",
+      metadata: {
+        ...review.metadata,
+        execution_namespace: "manual_wakeup",
+        ...(consumed ? { consumed_execution_id: "used" } : {}),
+      },
+    };
+    for (const rows of [[workItemRun, manualWakeup], [manualWakeup, workItemRun]]) {
+      const result = selectWorkItemExecutionReview(item, rows);
+      expect(result.approvedExecutionKey).toBe(key);
+      expect(result.approvedWithoutKey).toBe(false);
+      expect(result.blockedExecutionKeys.has(key)).toBe(false);
+    }
   });
 
   it("checks consumption across executors within the work scope", () => {
