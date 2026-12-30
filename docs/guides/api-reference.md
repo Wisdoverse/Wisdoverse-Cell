@@ -295,7 +295,7 @@ while an execution is running or awaiting recovery. The status and assignment st
 [Check the run before retrying](../runbooks/product-governance.md#check-a-previous-work-item-execution).
 
 On `/run` and `/retry`, `agent_id` selects the executor for that attempt.
-Omit it to use the assigned agent. Supply it when the item has no agent owner.
+Omit it to use the assigned agent. Supply it to choose another executor or when no agent owner is assigned.
 Success and failure both preserve the agent and user owners.
 Use `/reassign` to change the assignment.
 
