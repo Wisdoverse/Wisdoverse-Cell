@@ -1,6 +1,7 @@
 """Static checks for Docker runtime dependency contracts."""
 
 import ast
+import re
 import shlex
 import shutil
 import subprocess
@@ -9,6 +10,8 @@ from runpy import run_path
 
 import pytest
 import yaml
+from packaging.requirements import Requirement
+from packaging.specifiers import SpecifierSet
 
 RUNTIME_REQUIREMENTS = {
     Path("agents/requirement_manager"): Path("agents/requirement_manager/requirements.txt"),
@@ -80,6 +83,51 @@ def test_unified_runtime_litellm_pins_are_consistent() -> None:
     assert len(pins) == 1, f"Unified runtime has conflicting LiteLLM pins: {pins}"
 
 
+def _async_database_specs(path: Path) -> dict[str, SpecifierSet]:
+    names = {"sqlalchemy", "asyncpg"}
+    specs = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        declaration = line.partition("#")[0].strip()
+        match = re.match(r"[a-zA-Z0-9_.-]+", declaration)
+        if match is None or match[0].lower() not in names:
+            continue
+
+        name = match[0].lower()
+        requirement = Requirement(declaration)
+        assert name not in specs, f"{path} declares {name} more than once"
+        assert requirement.marker is None and requirement.specifier, (
+            f"{path} must declare version bounds for {name} without a marker"
+        )
+        if name == "sqlalchemy":
+            assert "asyncio" in {extra.lower() for extra in requirement.extras}, (
+                f"{path} must declare the SQLAlchemy asyncio extra"
+            )
+        specs[name] = requirement.specifier
+
+    missing = names - specs.keys()
+    assert not missing, f"{path} is missing {sorted(missing)}"
+    return specs
+
+
+def test_pr_393_async_database_requirements_match_lock() -> None:
+    lock = Path("requirements-lock.txt")
+    expected = _async_database_specs(lock)
+    for path in (
+        "requirements.txt",
+        "docker/requirements/agent-base.txt",
+        "agents/chat_agent/requirements.txt",
+        "agents/dev_agent/requirements.txt",
+        "agents/pjm_agent/requirements.txt",
+        "agents/qa_agent/requirements.txt",
+        "services/gateways/user_interaction/requirements.txt",
+        "shared/capabilities/analysis/requirements.txt",
+        "shared/capabilities/sync/requirements.txt",
+    ):
+        assert _async_database_specs(Path(path)) == expected, (
+            f"{path} must match the async database version bounds in {lock}"
+        )
+
+
 def test_docker_runtime_units_that_use_llm_gateway_install_litellm() -> None:
     """Per-package requirements files must include LiteLLM when their runtime uses LLMGateway."""
     for root, requirements_path in RUNTIME_REQUIREMENTS.items():
@@ -140,8 +188,11 @@ def test_unified_agents_image_dispatches_every_role() -> None:
 
 @pytest.fixture
 def docker_smoke_services() -> dict:
-    compose = Path("docker-compose.test.yml").read_text(encoding="utf-8")
-    return yaml.safe_load(compose)["services"]
+    compose = yaml.safe_load(Path("docker-compose.test.yml").read_text(encoding="utf-8"))
+    assert isinstance(compose, dict)
+    services = compose["services"]
+    assert isinstance(services, dict)
+    return services
 
 
 def test_docker_smoke_uses_final_agents_stage(docker_smoke_services: dict) -> None:

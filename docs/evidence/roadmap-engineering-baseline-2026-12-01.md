@@ -415,12 +415,12 @@ These finite checks cover one chat turn and two-event publication histories. The
 
 ### Check the public inventory
 
-The [repair map](historical-fixes.tsv) records 289 behaviors across 156 revisions through #650 at `a708b7744883a7412f55e8801090f775f64de81a`.
-The pinned history contains 516 non-merge commits. Of those, 106 subjects start with `fix` or `bugfix` followed by `(`, `:` or `!`, ignoring case.
+The [repair map](historical-fixes.tsv) records 291 behaviors across 157 revisions through #652 at `5d446fa51e3df07cfa8d096e2c06230339997b44`.
+The pinned history contains 518 non-merge commits. Of those, 107 subjects start with `fix` or `bugfix` followed by `(`, `:` or `!`, ignoring case.
 Every matching commit has a row. The other 50 mapped revisions cover selected changes with different titles.
 
 Count each revision once if any row cites an enumeration, schedule or proof.
-By this measure 149 revisions have at least one such check and 7 have none.
+By this measure 154 revisions have at least one such check and 3 have none.
 This includes existing checks identified during review. A single check may cover only one behavior in a larger change.
 
 Each row names one source reference, the behavior it checks and a limit.
@@ -429,12 +429,24 @@ The map cannot establish how many defects went unreported or whether every impli
 
 | Evidence | Rows | Interpretation |
 |---|---:|---|
-| `example` | 93 | Selected inputs, including parameterized examples. |
-| `enumeration` | 110 | Finite combinations, generated histories or comparisons with an independent model. |
+| `example` | 92 | Selected inputs, including parameterized examples. |
+| `enumeration` | 115 | Finite combinations, generated histories or comparisons with an independent model. |
 | `schedule` | 75 | Specified interleavings, interruptions or competing writes. |
 | `proof` | 4 | A named Lean theorem within the stated model. |
-| `static` | 6 | A configuration, lockfile, checker or fixture path. |
-| `retired` | 1 | The Go gateway was removed. Its replacement cannot verify the old dependency update. |
+| `static` | 3 | A configuration, lockfile, checker or fixture path. |
+| `retired` | 2 | The Go gateway and the transformer's direct protobufjs dependency were removed. |
+
+Two retired dependency changes and the lockfile refresh in `4ddfb591` lack a behavioral check under this measure.
+The [override test](../../frontend/src/test/dependency-overrides.test.ts) checks current selectors. It cannot verify earlier dependency releases.
+
+The [database check](../../tests/unit/test_docker_contracts.py) compares the driver bounds in nine consumer manifests with the shared lockfile.
+All ten files must declare SQLAlchemy's asyncio extra.
+The [gateway checks](../../tests/unit/test_rust_gateway_contracts.py) check that CI uses the repository toolchain and Docker selects the same release.
+They also check package names, imports and binary paths in CI, Docker, the Makefile, the Rust entry point and the log privacy test.
+The [instruction checks](../../tests/unit/test_repository_instructions.py) relocate each of four symlinks independently and replace the target file atomically.
+The old check accepted absolute links to the original checkout. The current check requires relative targets.
+Local checks rejected 40 driver edits, seven toolchain edits, seven gateway name changes and eight link substitutions.
+These checks cover the current declaration formats. Actual builds, migrations and tool behavior require separate verification.
 
 The [heartbeat test](../../tests/unit/test_control_plane_worker.py) crosses three base URL settings and two API key settings with 125 response histories.
 A final request reveals the cursor after the third response. Each failed page must preserve the previous health record.
@@ -503,7 +515,7 @@ Run these commands at the repository root. The second requires a full clone.
 
 ```sh
 python -m pytest -q tests/unit/test_historical_evidence.py
-python tests/unit/test_historical_evidence.py a708b7744883a7412f55e8801090f775f64de81a
+python tests/unit/test_historical_evidence.py 5d446fa51e3df07cfa8d096e2c06230339997b44
 ```
 
 The [source check](../../tests/unit/test_historical_evidence.py) validates distinct revision and behavior pairs, source paths and selectors.
