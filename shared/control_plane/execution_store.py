@@ -527,7 +527,7 @@ class SqlAlchemyExecutionGovernanceStore:
                     )
                     if scheduled_heartbeat:
                         row.heartbeat_approval_id = requested.approval_id
-                if work:
+                if work and (needs_review or not manual_wakeup):
                     await self._transition_work(work, "awaiting_approval", actor_id)
                 await self._audit(
                     agent.company_id,

@@ -37,8 +37,14 @@ class ApprovalDecision:
 class ApprovalGate:
     """Creates and enforces SPEC approval requests."""
 
-    def __init__(self, store: ControlPlaneApprovalStore):
+    def __init__(
+        self,
+        store: ControlPlaneApprovalStore,
+        *,
+        allow_manual_wakeup_resolution: bool = True,
+    ) -> None:
         self._store = store
+        self._allow_manual_wakeup_resolution = allow_manual_wakeup_resolution
 
     async def request_approval(
         self,
@@ -89,9 +95,7 @@ class ApprovalGate:
         reviewed_intent_hash: str | None = None,
     ) -> ApprovalDecision:
         approval_identifier = ApprovalRequestId(approval_id)
-        existing = await self._store.get_approval(approval_identifier)
-        if existing is None:
-            raise ApprovalRequiredError(f"approval_not_found: {approval_id}")
+        existing = await self._require_approval(approval_identifier, resolving=True)
         expiry = existing.expires_at
         if (
             NATIVE_WBS_REVIEW not in existing.metadata
@@ -141,9 +145,7 @@ class ApprovalGate:
 
     async def reject(self, approval_id: str, *, resolved_by: str) -> ApprovalDecision:
         approval_identifier = ApprovalRequestId(approval_id)
-        existing = await self._store.get_approval(approval_identifier)
-        if existing is None:
-            raise ApprovalRequiredError(f"approval_not_found: {approval_id}")
+        existing = await self._require_approval(approval_identifier, resolving=True)
         aggregate = ApprovalRequestAggregate.from_record(existing)
         aggregate.transition_to(ApprovalStatus.REJECTED)
         domain_events = aggregate.pull_events()
@@ -179,15 +181,7 @@ class ApprovalGate:
         )
 
     async def ensure_approved(self, approval_id: str) -> ApprovalDecision:
-        row = await self._store.get_approval(ApprovalRequestId(approval_id))
-        if row is None:
-            raise ApprovalRequiredError(f"approval_not_found: {approval_id}")
-        if NATIVE_WBS_REVIEW in row.metadata:
-            raise ApprovalRequiredError("native_wbs_approval_is_scoped")
-        if is_scheduled_heartbeat_approval(row.metadata):
-            raise ApprovalRequiredError("scheduled_heartbeat_approval_is_scoped")
-        if row.metadata.get("execution_namespace") == MANUAL_WAKEUP:
-            raise ApprovalRequiredError("manual_wakeup_approval_is_scoped")
+        row = await self._require_approval(ApprovalRequestId(approval_id), resolving=False)
         aggregate = ApprovalRequestAggregate.from_record(row)
         if not aggregate.is_approved:
             raise ApprovalRequiredError(f"approval_required: {approval_id} status={row.status}")
@@ -196,6 +190,24 @@ class ApprovalGate:
             status=row.status,
             approved=True,
         )
+
+    async def _require_approval(
+        self, approval_id: ApprovalRequestId, *, resolving: bool
+    ) -> ApprovalRequest:
+        row = await self._store.get_approval(approval_id)
+        if row is None:
+            raise ApprovalRequiredError(f"approval_not_found: {approval_id}")
+        if not resolving:
+            if NATIVE_WBS_REVIEW in row.metadata:
+                raise ApprovalRequiredError("native_wbs_approval_is_scoped")
+            if is_scheduled_heartbeat_approval(row.metadata):
+                raise ApprovalRequiredError("scheduled_heartbeat_approval_is_scoped")
+        if (
+            (not resolving or not self._allow_manual_wakeup_resolution)
+            and row.metadata.get("execution_namespace") == MANUAL_WAKEUP
+        ):
+            raise ApprovalRequiredError("manual_wakeup_approval_is_scoped")
+        return row
 
 
 SessionProvider = Callable[[], AbstractAsyncContextManager[AsyncSession]]
@@ -342,7 +354,10 @@ class ApprovalGateService:
                 raise ApprovalRequiredError("control_plane_approval_required")
             return None
         async with self._resolve_session_provider()() as session:
-            gate = ApprovalGate(SqlAlchemyControlPlaneApprovalStore(session))
+            gate = ApprovalGate(
+                SqlAlchemyControlPlaneApprovalStore(session),
+                allow_manual_wakeup_resolution=False,
+            )
             return await gate.approve(approval_id, resolved_by=resolved_by)
 
     async def reject_for_sensitive_action(
@@ -358,7 +373,10 @@ class ApprovalGateService:
                 raise ApprovalRequiredError("control_plane_approval_required")
             return None
         async with self._resolve_session_provider()() as session:
-            gate = ApprovalGate(SqlAlchemyControlPlaneApprovalStore(session))
+            gate = ApprovalGate(
+                SqlAlchemyControlPlaneApprovalStore(session),
+                allow_manual_wakeup_resolution=False,
+            )
             return await gate.reject(approval_id, resolved_by=resolved_by)
 
     async def ensure_approved_for_sensitive_action(
