@@ -1,8 +1,37 @@
+import asyncio
 import json
+from contextlib import asynccontextmanager, nullcontext
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import FastAPI
 
+import scripts
+from scripts import measure_operator_mix as runner
 from scripts.measure_operator_mix import _samples
+
+
+@pytest.mark.asyncio
+async def test_failed_fixture_cleanup_discards_measurements(monkeypatch, capsys):
+    @asynccontextmanager
+    async def lifespan(app):
+        yield
+        raise RuntimeError("Fixture cleanup failed")
+
+    async def browser(*args):
+        for _ in range(4):
+            await asyncio.create_subprocess_exec("synthetic-executor")
+        return [{"kind": "operator_mix_summary"}]
+
+    fixture = SimpleNamespace(app=FastAPI(lifespan=lifespan), sessions=nullcontext)
+    monkeypatch.setattr(scripts, "roadmap_acceptance_server", fixture, raising=False)
+    monkeypatch.setattr(runner, "create_subprocess_exec", AsyncMock())
+    monkeypatch.setattr(runner, "_browser", browser)
+    monkeypatch.setattr(runner, "verify", AsyncMock())
+    with pytest.raises(RuntimeError, match="Fixture cleanup failed"):
+        await runner.main(wide=False, smoke=True)
+    assert not capsys.readouterr().out
 
 
 @pytest.fixture
