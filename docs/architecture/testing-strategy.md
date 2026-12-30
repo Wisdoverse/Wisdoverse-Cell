@@ -125,6 +125,11 @@ Each phase varies only these fields on the original artifact, leaving the eviden
 Only a PJM walkthrough passes delivery lookup, first acceptance, identical replay and closure.
 For each invalid pair, the tests compare saved work, review records and audit identifiers before and after the request.
 
+The [execution tests](../../tests/control_plane/test_execution_governance.py) make SQLite reject the final `execution.denied` audit.
+The failed transaction must leave no pending approval, heartbeat review link, work status change, audit or pending event.
+On retry, the runner raises `AgentWakeupError` with status code 403 and records one approval and both execution audits.
+Neither attempt may start an executor or reserve budget.
+
 ### 2.4 API Contract Tests
 
 - Location: `tests/contract/http/<runtime>/`.

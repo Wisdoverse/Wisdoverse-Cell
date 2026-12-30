@@ -536,7 +536,6 @@ class SqlAlchemyExecutionGovernanceStore:
                     actor_id,
                     {"intent_hash": digest},
                 )
-                await self.checkpoint()
                 raise ExecutionDenied("execution_approval_required", 403)
         if (
             work_owner is not None
