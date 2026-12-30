@@ -11,15 +11,19 @@ export function WorkItemApprovalDetails({ approval }: { approval: ControlPlaneAp
   const review = readWorkItemApprovalDetails(approval);
   if (!review) return null;
 
-  const { owners, expiresAt } = review;
+  const { isManualWake, workItemId, goalId, owners, expiresAt } = review;
+  const showWork = !isManualWake || Boolean(workItemId);
   const unassigned = t("workItemReviewUnassigned");
   const fields = [
     ["approvalId", review.approvalId],
     ["workItemCompany", review.companyId],
-    ["workItemId", review.workItemId],
+    ...(showWork ? [["workItemId", workItemId]] as const : []),
+    ...(goalId ? [["wbsGoal", goalId]] as const : []),
     ["workItemReviewExecutor", review.executorId],
-    ["workItemReviewAgentOwner", owners && (owners.agentId ?? unassigned)],
-    ["workItemReviewUserOwner", owners && (owners.userId ?? unassigned)],
+    ...(showWork ? [
+      ["workItemReviewAgentOwner", owners && (owners.agentId ?? unassigned)],
+      ["workItemReviewUserOwner", owners && (owners.userId ?? unassigned)],
+    ] as const : []),
     ["workItemReviewAdapter", review.adapter],
     ["workItemReviewCeiling", review.ceiling ? `${review.ceiling} (USD)` : undefined],
     ["workItemReviewExpiry", expiresAt && (
@@ -39,13 +43,16 @@ export function WorkItemApprovalDetails({ approval }: { approval: ControlPlaneAp
   ] as const;
 
   return (
-    <dl className="grid gap-x-3 gap-y-2 rounded-md border bg-muted/30 p-3 text-xs sm:grid-cols-2">
-      {fields.map(([label, value]) => (
-        <div key={label} className="min-w-0">
-          <dt className="text-muted-foreground">{t(label)}</dt>
-          <dd className="font-medium tabular-nums wrap-anywhere">{value ?? t("workItemReviewUnavailable")}</dd>
-        </div>
-      ))}
-    </dl>
+    <>
+      {isManualWake && <p className="mb-2 text-sm text-muted-foreground">{t("manualWakeReviewNotice")}</p>}
+      <dl className="grid gap-x-3 gap-y-2 rounded-md border bg-muted/30 p-3 text-xs sm:grid-cols-2">
+        {fields.map(([label, value]) => (
+          <div key={label} className="min-w-0">
+            <dt className="text-muted-foreground">{t(label)}</dt>
+            <dd className="font-medium tabular-nums wrap-anywhere">{value ?? t("workItemReviewUnavailable")}</dd>
+          </div>
+        ))}
+      </dl>
+    </>
   );
 }

@@ -684,6 +684,7 @@
     "urgentSummary": "Urgent",
     "readySummary": "Shown in current view",
     "wakeupTitle": "Scheduled wakeup review",
+    "manualWakeReviewNotice": "Manual wake. Check the original request before approving. This summary omits the input.",
     "approvalId": "Approval ID",
     "workItemCompany": "Company ID",
     "workItemId": "Work item ID",

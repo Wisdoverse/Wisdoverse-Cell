@@ -684,6 +684,7 @@
     "urgentSummary": "紧急",
     "readySummary": "当前视图",
     "wakeupTitle": "定时唤醒审核",
+    "manualWakeReviewNotice": "手动唤醒。批准前请核对原始请求。此摘要不含输入内容。",
     "approvalId": "审批 ID",
     "workItemCompany": "公司 ID",
     "workItemId": "工作项 ID",

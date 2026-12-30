@@ -1,5 +1,6 @@
 import {
   approveControlPlaneApproval,
+  isPendingExecutionApproval,
   isPendingWorkItemApproval,
   rejectControlPlaneApproval,
   type ControlPlaneApproval,
@@ -8,7 +9,8 @@ import { ApiClientError } from "@/lib/api/client";
 
 export function isWorkItemApprovalOwnerConflict(approval: ControlPlaneApproval | undefined, error: unknown) {
   return error instanceof ApiClientError && error.status === 409 && error.detail === "work_item_owner_changed" &&
-    approval !== undefined && isPendingWorkItemApproval(approval);
+    approval !== undefined && isPendingExecutionApproval(approval) &&
+    (Boolean(approval.work_item_id) || isPendingWorkItemApproval(approval));
 }
 
 export function resolveApproval(

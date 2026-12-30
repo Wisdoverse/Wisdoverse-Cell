@@ -6,7 +6,7 @@ export { readScheduledWakeupReview, type ScheduledWakeupReview } from "./model/s
 export { ScheduledWakeupReviewCard } from "./ui/scheduled-wakeup-review-card";
 export { inspectParentDelivery, ParentDeliveryCommandUnconfirmed, type ParentDelivery, type ParentDeliveryScope } from "./api/parent-delivery";
 export { readNativeWbsReview, type NativeWbsReview } from "./model/native-wbs-review";
-export { isPendingWorkItemApproval, selectWorkItemExecutionReview } from "./model/work-item-execution-review";
+export { isPendingExecutionApproval, isPendingWorkItemApproval, selectWorkItemExecutionReview } from "./model/work-item-execution-review";
 export { WorkItemApprovalDetails } from "./ui/work-item-approval-details";
 export { NativeWbsReviewCard } from "./ui/native-wbs-review-card";
 export { inspectArtifactOutcome, isWorkItemClosedForOutcome } from "./model/artifact-outcome";

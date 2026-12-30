@@ -27,7 +27,7 @@ import {
 import {
   ExecutorEvidenceCard,
   inspectArtifactOutcome,
-  isPendingWorkItemApproval,
+  isPendingExecutionApproval,
   isWorkItemClosedForOutcome,
   NativeWbsReviewCard,
   readNativeWbsReview,
@@ -1632,7 +1632,7 @@ function ApprovalItem({
   const tc = useTranslations("common");
   const ta = useTranslations("approvals");
   const isPending = approval.status === "pending";
-  const workItemReview = isPendingWorkItemApproval(approval);
+  const executionReview = isPendingExecutionApproval(approval);
   const approve = () => void onApprove(approval.approval_id).catch((error: unknown) => toast.error(
     isWorkItemApprovalOwnerConflict(approval, error) ? ta("workItemOwnerChanged") : tc("error"),
   ));
@@ -1671,7 +1671,7 @@ function ApprovalItem({
       </div>
 
       <div className="mt-3 grid gap-2 text-xs text-muted-foreground sm:grid-cols-2">
-        {workItemReview ? (
+        {executionReview ? (
           <div className="sm:col-span-2">
             <WorkItemApprovalDetails approval={approval} />
           </div>

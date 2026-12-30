@@ -11,7 +11,7 @@ import { ApprovalFilters } from "./approval-filters";
 import { ApprovalList, type ApprovalListItem } from "./approval-list";
 import { PageHeader } from "@/shared/ui/page-header";
 import {
-  isPendingWorkItemApproval,
+  isPendingExecutionApproval,
   listControlPlaneApprovals,
   readNativeWbsReview,
   readScheduledWakeupReview,
@@ -43,7 +43,7 @@ function toApprovalListItem(approval: ControlPlaneApproval): ApprovalListItem {
     risk: approval.risk,
     rollback_note: approval.rollback_note,
     affected_resources: approval.affected_resources,
-    context_link: nativeReview === undefined && wakeupReview === undefined && !isPendingWorkItemApproval(approval)
+    context_link: nativeReview === undefined && wakeupReview === undefined && !isPendingExecutionApproval(approval)
       ? approval.artifact_links[0] : undefined,
     urgency: approvalUrgency(approval),
     status: "pending",
