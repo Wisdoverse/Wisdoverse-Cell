@@ -185,6 +185,12 @@ The server renders the localized home title. The browser then selects a greeting
 The command center waits for all four reads before it shows metrics or recommends an action.
 If a read fails, navigation stays available and the data area shows an error.
 
+**Pending Approvals** counts requests. One work item can have several requests.
+If work still awaits approval after the inbox clears, check the workflow desk for the latest decision.
+**Need Attention** adds open work items and pending requests from the loaded lists.
+For approvals, `200+` means another page is available. An older server that returns a full page
+without pagination information shows `≥200`. The same limit applies to the requests in **Need Attention**.
+
 The [focus tests](e2e/focus.spec.ts) exercise mobile navigation and keyboard dismissal.
 Selecting a destination closes the mobile sidebar, including the current destination.
 Escape returns focus to the sidebar toggle.

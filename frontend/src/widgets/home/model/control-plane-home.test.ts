@@ -307,15 +307,34 @@ describe("summarizeHomeCommandCenter", () => {
       href: "/workflows",
     });
 
-    const approvalSummary = summarizeHomeCommandCenter({
+    const waiting = workItem("awaiting_approval");
+    const otherWaiting = { ...waiting, work_item_id: "work_other_waiting" };
+    const pending = { ...approval("pending"), work_item_id: waiting.work_item_id };
+    const secondRequest = { ...pending, approval_id: "approval_second" };
+    for (const approvals of [[pending], [pending, secondRequest]]) {
+      const approvalSummary = summarizeHomeCommandCenter({
+        agents: [agent("active")],
+        runs: [],
+        workItems: [waiting, otherWaiting],
+        approvals,
+      });
+      expect.soft(selectHomeOperatorFocus(approvalSummary)).toMatchObject({
+        kind: "reviewApprovals",
+        count: approvals.length,
+        href: "/approvals",
+      });
+    }
+
+    const waitingSummary = summarizeHomeCommandCenter({
       agents: [agent("active")],
       runs: [],
-      workItems: [workItem("awaiting_approval")],
-      approvals: [approval("pending")],
+      workItems: [waiting, otherWaiting, { ...workItem("ready"), work_item_id: "work_ready" }],
+      approvals: [{ ...approval("approved"), work_item_id: waiting.work_item_id }],
     });
-    expect(selectHomeOperatorFocus(approvalSummary)).toMatchObject({
-      kind: "reviewApprovals",
-      href: "/approvals",
+    expect.soft(selectHomeOperatorFocus(waitingSummary)).toMatchObject({
+      kind: "checkWaitingWork",
+      count: 2,
+      href: "/workflows",
     });
 
     const readySummary = summarizeHomeCommandCenter({

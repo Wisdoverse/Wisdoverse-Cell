@@ -1,4 +1,5 @@
 import { render, screen, waitFor } from "@testing-library/react";
+import * as intl from "next-intl";
 import { renderToString } from "react-dom/server";
 import { SWRConfig } from "swr";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -9,7 +10,9 @@ import type {
   ControlPlaneApproval,
   ControlPlaneWorkItem,
 } from "@/entities/control-plane";
+import messages from "@/messages/en.json";
 import { CommandCenter } from "./command-center";
+import { PendingApprovals } from "./pending-approvals";
 
 vi.mock("@/entities/agent/api/control-plane-agents", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/entities/agent/api/control-plane-agents")>();
@@ -142,7 +145,7 @@ function makeApproval(): ControlPlaneApproval {
 }
 
 function readMetric(label: string): string | null {
-  const labelEl = screen.getByText(label);
+  const labelEl = screen.getByText(label, { selector: "p" });
   return labelEl.closest("div")?.querySelector(".text-3xl")?.textContent ?? null;
 }
 
@@ -218,6 +221,53 @@ describe("CommandCenter", () => {
     );
     expect(screen.getByText("commandCenter.priorityTitle")).toBeInTheDocument();
     expect(screen.getByText("Review customer-risk deployment")).toBeInTheDocument();
+  });
+
+  it.each([
+    { page: { next_cursor: "older-page" }, pending: "200+", attention: "201+" },
+    { page: {}, pending: "≥200", attention: "≥201" },
+    { page: { next_cursor: null }, pending: "200", attention: "201" },
+  ])("shows $pending pending requests and $attention attention signals", async ({
+    page, pending, attention,
+  }) => {
+    const work = makeWorkItem("awaiting_approval");
+    const approval = { ...makeApproval(), work_item_id: work.work_item_id };
+    vi.mocked(listControlPlaneAgents).mockResolvedValue({ agents: [], total: 0 });
+    vi.mocked(listControlPlaneRuns).mockResolvedValue({ runs: [] });
+    vi.mocked(listControlPlaneWorkItems).mockResolvedValue({ work_items: [work], total: 1 });
+    vi.mocked(listControlPlaneApprovals).mockResolvedValue({
+      approvals: Array.from({ length: 200 }, (_, index) => ({
+        ...approval,
+        approval_id: `approval_${index}`,
+      })),
+      ...page,
+    });
+
+    const { NextIntlClientProvider, useTranslations } = await vi.importActual<typeof intl>("next-intl");
+    const translation = vi.spyOn(intl, "useTranslations").mockImplementation(useTranslations);
+    try {
+      render(
+        <SWRConfig value={{ provider: () => new Map() }}>
+          <NextIntlClientProvider locale="en" messages={messages} timeZone="UTC">
+            <CommandCenter />
+            <PendingApprovals />
+          </NextIntlClientProvider>
+        </SWRConfig>,
+      );
+
+      await screen.findByText(messages.home.stats.attention);
+      expect(readMetric(messages.home.stats.pendingApprovals)).toBe(pending);
+      expect(readMetric(messages.home.stats.attention)).toBe(attention);
+      expect(listControlPlaneApprovals).toHaveBeenCalledTimes(1);
+      expect(listControlPlaneApprovals).toHaveBeenCalledWith({ status: "pending", limit: 200 });
+      const badge = messages.home.commandCenter.focus.reviewApprovals.badge.replace("{count}", pending);
+      expect(screen.getByText(badge)).toBeVisible();
+      expect(screen.getByRole("heading", {
+        name: (name) => name.startsWith(messages.home.pendingApprovals) && name.endsWith(`(${pending})`),
+      })).toBeVisible();
+    } finally {
+      translation.mockRestore();
+    }
   });
 
   it("keeps the home heading and navigation while a read is pending or fails", async () => {

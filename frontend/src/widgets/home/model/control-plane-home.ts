@@ -1,3 +1,5 @@
+import useSWR from "swr";
+
 import type {
   AgentStatus,
   AgentRuntimeStatus,
@@ -6,10 +8,13 @@ import type {
 import type {
   ControlPlaneAgentRun,
   ControlPlaneApproval,
+  ControlPlaneApprovalListResponse,
   ControlPlaneWorkItem,
 } from "@/entities/control-plane";
 import { mapControlPlaneLifecycleStatus } from "@/entities/agent";
+import { listControlPlaneApprovals } from "@/entities/control-plane";
 
+const HOME_APPROVAL_PAGE_LIMIT = 200;
 const RUNNING_RUN_STATUSES = new Set(["pending", "running"]);
 const FAILED_RUN_STATUSES = new Set(["failed", "timed_out"]);
 const OPEN_WORK_STATUSES = new Set(["queued", "ready", "running", "blocked", "awaiting_approval"]);
@@ -50,6 +55,7 @@ export interface HomeCommandCenterSummary {
 export type HomeOperatorFocusKind =
   | "resolveBlockers"
   | "reviewApprovals"
+  | "checkWaitingWork"
   | "assignWork"
   | "monitorRuns"
   | "startWork";
@@ -59,6 +65,19 @@ export interface HomeOperatorFocus {
   count: number;
   href: "/workflows" | "/approvals" | "/activity" | "/ingest";
   tone: "rose" | "amber" | "sky" | "emerald" | "slate";
+}
+
+export function useHomePendingApprovals() {
+  return useSWR(["home-control-plane-approvals", "pending"], () =>
+    listControlPlaneApprovals({ status: "pending", limit: HOME_APPROVAL_PAGE_LIMIT }),
+  );
+}
+
+export function formatHomeApprovalCount(count: number, page: ControlPlaneApprovalListResponse) {
+  const cursor = page.next_cursor;
+  if (typeof cursor === "string" && cursor.trim()) return `${count}+`;
+  if (cursor !== null && page.approvals.length >= HOME_APPROVAL_PAGE_LIMIT) return `≥${count}`;
+  return count;
 }
 
 function latestRun(runs: ControlPlaneAgentRun[]): ControlPlaneAgentRun | undefined {
@@ -180,12 +199,20 @@ export function selectHomeOperatorFocus(summary: HomeCommandCenterSummary): Home
     };
   }
 
-  const approvalCount = summary.pendingApprovalCount + summary.approvalWorkCount;
-  if (approvalCount > 0) {
+  if (summary.pendingApprovalCount > 0) {
     return {
       kind: "reviewApprovals",
-      count: approvalCount,
+      count: summary.pendingApprovalCount,
       href: "/approvals",
+      tone: "amber",
+    };
+  }
+
+  if (summary.approvalWorkCount > 0) {
+    return {
+      kind: "checkWaitingWork",
+      count: summary.approvalWorkCount,
+      href: "/workflows",
       tone: "amber",
     };
   }

@@ -594,6 +594,12 @@
           "description": "智能体正在等待人工决策才能继续。审批前先查看请求内容、风险说明和回滚方式。",
           "cta": "打开审批中心"
         },
+        "checkWaitingWork": {
+          "badge": "等待审批的工作（{count} 项）",
+          "title": "检查等待审批的工作",
+          "description": "打开工作流工作台，查看负责人和最近的审批决定。",
+          "cta": "打开工作流"
+        },
         "assignWork": {
           "badge": "{count} 个事项可推进",
           "title": "分配下一项工作",
