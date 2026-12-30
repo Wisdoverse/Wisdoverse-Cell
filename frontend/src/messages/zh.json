@@ -678,6 +678,10 @@
   "approvals": {
     "title": "审批中心",
     "description": "先核对请求内容、风险、回滚方案和影响范围，再做审批决定。",
+    "pendingRequests": "待审批请求",
+    "approvedWorkHistory": "已批准的工作记录",
+    "approvedWorkHistoryDescription": "查看已批准运行请求对应的工作项。",
+    "noApprovedWork": "当前页没有已批准的工作项",
     "all": "全部",
     "finance": "财务",
     "legal": "法务",
@@ -695,6 +699,7 @@
     "wakeupTitle": "定时唤醒审核",
     "manualWakeReviewNotice": "手动唤醒。批准前请核对原始请求。此摘要不含输入内容。",
     "approvalId": "审批 ID",
+    "goalId": "目标 ID",
     "workItemCompany": "公司 ID",
     "workItemId": "工作项 ID",
     "workItemReviewExecutor": "执行智能体 ID",

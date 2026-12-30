@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useMemo, useRef, useState } from "react";
+import type { Dispatch, ReactNode, SetStateAction } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { toast } from "sonner";
 import useSWR, { SWRConfig } from "swr";
@@ -23,6 +24,8 @@ import {
 } from "@/entities/control-plane";
 import { isWorkItemApprovalOwnerConflict, resolveApproval } from "@/features/control-plane-operations";
 import type { ApprovalRequest } from "@/lib/api/types";
+
+type InboxStatus = "pending" | "approved";
 
 function approvalUrgency(
   approval: ControlPlaneApproval,
@@ -90,43 +93,117 @@ function SummaryTile({
   );
 }
 
-export function ApprovalsPageWidget() {
-  const [activeType, setActiveType] = useState<string>();
-  const [cursor, setCursor] = useState<string>();
+function ApprovedWorkLink({ target, children }: { target: ApprovedWork; children: ReactNode }) {
+  const t = useTranslations("approvals");
+  const locale = useLocale();
+  const { goalId, workItemId, approvalId } = target;
+  const query = new URLSearchParams({ goal_id: goalId, work_item_id: workItemId, approval_id: approvalId });
+  const descriptionId = `decision-${approvalId}`;
 
   return (
-    <SWRConfig key={cursor ?? ""} value={{ provider: () => new Map() }}>
-      <ApprovalInboxPage
-        cursor={cursor}
-        activeType={activeType}
-        onPageChange={setCursor}
-        onTypeChange={setActiveType}
+    <p className="flex flex-wrap items-center gap-2 text-sm">
+      <span id={descriptionId} className="break-all">{children}</span>
+      <a className="font-medium underline" aria-describedby={descriptionId} href={`/${locale}/workflows?${query}`}>
+        {t("viewWorkItem")}
+      </a>
+    </p>
+  );
+}
+
+function ApprovedWorkHistory({ approvals }: { approvals: ControlPlaneApproval[] }) {
+  const t = useTranslations("approvals");
+  const targets = approvals.flatMap((approval) => {
+    if (approval?.status !== "approved" || approval.metadata?.execution_namespace !== "work_item_run") return [];
+    const target = readApprovedWork(approval.goal_id, approval.work_item_id, approval.approval_id);
+    return target ? [target] : [];
+  });
+
+  if (!targets.length) {
+    return (
+      <div className="flex items-center justify-center py-16 text-muted-foreground">
+        {t("noApprovedWork")}
+      </div>
+    );
+  }
+
+  return (
+    <ul className="space-y-2">
+      {targets.map((target) => (
+        <li key={target.approvalId} className="rounded-lg border bg-card p-4">
+          <ApprovedWorkLink target={target}>
+            {t("workItemId")} {target.workItemId} · {t("goalId")} {target.goalId} · {t("approvalId")} {target.approvalId}
+          </ApprovedWorkLink>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export function ApprovalsPageWidget() {
+  const t = useTranslations("approvals");
+  const [{ status, cursor }, setPage] = useState<{ status: InboxStatus; cursor?: string }>({ status: "pending" });
+  const [activeType, setActiveType] = useState<string>();
+  const [actionIds, setActionIds] = useState<ReadonlySet<string>>(() => new Set());
+  const history = status === "approved";
+
+  return (
+    <div className="space-y-4">
+      <PageHeader
+        title={t(history ? "approvedWorkHistory" : "title")}
+        description={t(history ? "approvedWorkHistoryDescription" : "description")}
+        actions={
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={actionIds.size > 0}
+            onClick={() => setPage({ status: history ? "pending" : "approved" })}
+          >
+            {t(history ? "pendingRequests" : "approvedWorkHistory")}
+          </Button>
+        }
       />
-    </SWRConfig>
+      <SWRConfig key={`${status}:${cursor ?? ""}`} value={{ provider: () => new Map() }}>
+        <ApprovalInboxPage
+          status={status}
+          cursor={cursor}
+          activeType={activeType}
+          actionIds={actionIds}
+          setActionIds={setActionIds}
+          onPageChange={(cursor) => setPage({ status, cursor })}
+          onTypeChange={setActiveType}
+        />
+      </SWRConfig>
+    </div>
   );
 }
 
 function ApprovalInboxPage({
+  status,
   cursor,
   activeType,
+  actionIds,
+  setActionIds,
   onPageChange,
   onTypeChange,
 }: {
+  status: InboxStatus;
   cursor: string | undefined;
   activeType: string | undefined;
+  actionIds: ReadonlySet<string>;
+  setActionIds: Dispatch<SetStateAction<ReadonlySet<string>>>;
   onPageChange: (cursor: string | undefined) => void;
   onTypeChange: (type: string | undefined) => void;
 }) {
   const t = useTranslations("approvals");
   const tc = useTranslations("common");
-  const locale = useLocale();
   const [approvedWork, setApprovedWork] = useState<ApprovedWork[]>([]);
   const inboxRef = useRef<HTMLDivElement>(null);
-  const [actionIds, setActionIds] = useState<ReadonlySet<string>>(() => new Set());
+  const history = status === "approved";
   const { data, error, isLoading, mutate } = useSWR(
     "approval-inbox",
-    () => listControlPlaneApprovals({ status: "pending", limit: 200, cursor }),
-    { refreshInterval: 15000, dedupingInterval: 0 },
+    () => listControlPlaneApprovals({ status, limit: 200, cursor }),
+    { refreshInterval: history ? 0 : 15000, dedupingInterval: 0 },
   );
   const page = error || isLoading ? undefined : data;
   const nextCursor = page?.next_cursor;
@@ -135,8 +212,8 @@ function ApprovalInboxPage({
     : undefined;
   const hasPagination = Boolean(cursor || olderCursor);
   const approvals = useMemo(
-    () => (page?.approvals ?? []).map(toApprovalListItem),
-    [page?.approvals],
+    () => history ? [] : (page?.approvals ?? []).map(toApprovalListItem),
+    [history, page?.approvals],
   );
 
   const filtered = useMemo(
@@ -189,53 +266,51 @@ function ApprovalInboxPage({
         });
       }
     },
-    [actionIds, page?.approvals, mutate, t, tc],
+    [actionIds, page?.approvals, mutate, setActionIds, t, tc],
   );
 
   return (
     <div ref={inboxRef} className="space-y-4">
-      <PageHeader title={t("title")} description={t("description")} />
-      <div role="status" className="space-y-2 empty:hidden">
-        {approvedWork.map(({ goalId, workItemId, approvalId }) => {
-          const query = new URLSearchParams({ goal_id: goalId, work_item_id: workItemId, approval_id: approvalId });
-          return (
-            <p key={approvalId} className="flex flex-wrap items-center gap-2 text-sm">
-              <span id={`decision-${approvalId}`} className="break-all">{t("approved")} · {workItemId} · {approvalId}</span>
-              <a className="font-medium underline" aria-describedby={`decision-${approvalId}`}
-                href={`/${locale}/workflows?${query}`}>{t("viewWorkItem")}</a>
-            </p>
-          );
-        })}
-      </div>
-      <div className="grid gap-3 md:grid-cols-3">
-        <SummaryTile
-          label={t("waitingSummary")}
-          value={approvals.length}
-          icon={Clock3}
-          tone="amber"
-        />
-        <SummaryTile
-          label={t("urgentSummary")}
-          value={urgentCount}
-          icon={AlertTriangle}
-          tone="rose"
-        />
-        <SummaryTile
-          label={t("readySummary")}
-          value={filtered.length}
-          icon={ShieldCheck}
-          tone="emerald"
-        />
-      </div>
-      <ApprovalFilters
-        activeType={activeType}
-        onTypeChange={onTypeChange}
-        counts={counts}
-      />
+      {!history && (
+        <>
+          <div role="status" className="space-y-2 empty:hidden">
+            {approvedWork.map((target) => (
+              <ApprovedWorkLink key={target.approvalId} target={target}>
+                {t("approved")} · {target.workItemId} · {target.approvalId}
+              </ApprovedWorkLink>
+            ))}
+          </div>
+          <div className="grid gap-3 md:grid-cols-3">
+            <SummaryTile
+              label={t("waitingSummary")}
+              value={approvals.length}
+              icon={Clock3}
+              tone="amber"
+            />
+            <SummaryTile
+              label={t("urgentSummary")}
+              value={urgentCount}
+              icon={AlertTriangle}
+              tone="rose"
+            />
+            <SummaryTile
+              label={t("readySummary")}
+              value={filtered.length}
+              icon={ShieldCheck}
+              tone="emerald"
+            />
+          </div>
+          <ApprovalFilters
+            activeType={activeType}
+            onTypeChange={onTypeChange}
+            counts={counts}
+          />
+        </>
+      )}
       {hasPagination && (
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="text-sm text-muted-foreground">{t("pageScope")}</p>
-          <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {!history && <p className="text-sm text-muted-foreground">{t("pageScope")}</p>}
+          <div className="ml-auto flex flex-wrap gap-2">
             {cursor && (
               <Button type="button" size="sm" variant="outline" disabled={actionIds.size > 0} onClick={() => onPageChange(undefined)}>
                 {t("latestRequests")}
@@ -257,6 +332,8 @@ function ApprovalInboxPage({
         <div className="flex items-center justify-center py-16 text-destructive">
           {tc("error")}
         </div>
+      ) : history ? (
+        <ApprovedWorkHistory approvals={page?.approvals ?? []} />
       ) : (
         <ApprovalList
           approvals={filtered}

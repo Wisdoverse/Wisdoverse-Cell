@@ -76,6 +76,11 @@ Verify the assignment manually if the request predates this check or either owne
 If the service detects a handoff, the request stays pending. Review the handoff and reject the stale request.
 To request a new review, confirm the owners and return the item to Ready if needed.
 For a `work_item_run` approval, select **View work item** next to the confirmation in the inbox.
+If you closed the inbox or lost the approval reply, open **Approved work history**.
+The history lists approved run requests by work item, goal and approval ID.
+It filters each page of approved requests. Select **Older requests** even if a page has no matching work.
+Select **Pending requests** to return to the latest inbox page.
+
 Check the work item, owner and approval ID. Opening the link does not start a run.
 Select **Run work** to submit the approved request. Use the original client for custom inputs or native intake.
 The link selects only the named approval. If another approval page exists for this item, the desk
