@@ -30,7 +30,6 @@ def validate_outcome(
     if verdict not in {"accepted", "rejected"} or not reason.strip():
         raise ExecutionDenied("acceptance_reason_and_verdict_required", 400)
     closed = not replay and is_work_item_close_status(work.status)
-    # Keep evidence errors ahead of the closure denial for failed work.
     if closed and work.status != WorkItemStatus.FAILED:
         raise ExecutionDenied("work_item_closed")
     if (
