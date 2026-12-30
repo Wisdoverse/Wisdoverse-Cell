@@ -300,8 +300,23 @@ Closing a dialog before submission preserves its draft. A successful creation re
 Selecting a different goal clears the work draft.
 If a goal or work request lacks confirmation, closing the dialog discards that draft.
 [Check the result](../docs/runbooks/product-governance.md#confirm-a-new-goal-or-work-item) before you submit another request.
-Select a goal before you create work. If you leave the approval box clear, the form omits `approval_required`.
-Choose a budget scope and period when you create a policy. Editing the policy leaves both unchanged.
+Select a goal before you create work.
+If **Require human approval for all executions** stays unchecked, the form omits `approval_required`.
+
+Choose a budget scope and period when you create a policy.
+Editing the policy leaves both unchanged.
+The budget editor sends only the fields you change.
+For example, a limit change leaves a paused policy paused.
+A refresh updates untouched fields and preserves your edits.
+The editor accepts fractional dollar limits and warning thresholds such as 0.835.
+While saving an existing policy, the editor locks its inputs and stays open.
+If the service rejects the update, the editor keeps your draft.
+A successful update can close the editor even when the next refresh fails.
+If you see a loading error or lose the response, refresh and check the stored policy before trying again.
+Closing the editor discards unsaved changes to an existing policy.
+
+If two operators change the same field, the last successful write sets its value.
+Check that field again before you save.
 
 ## Execution recovery in Workflow Desk
 
