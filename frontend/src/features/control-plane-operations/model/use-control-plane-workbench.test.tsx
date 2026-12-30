@@ -207,6 +207,8 @@ function activityFor(work: ControlPlaneWorkItem, action = "work_item.created") {
   return { work_item: work, activity, total: 1 };
 }
 
+const workActivityCost = { run_count: 2, cost_usd: 0.12, estimated_run_count: 1, unmetered_run_count: 0 };
+
 async function startReview() {
   const { result } = renderWorkbench();
   await waitFor(() => expect(result.current.artifacts).toEqual([artifactA]));
@@ -460,7 +462,7 @@ describe("useControlPlaneWorkbench", () => {
   it("loads read-only work activity on demand", async () => {
     const workItem = { ...workA, work_item_id: "work_a#review" };
     const path = "/control-plane/work-items/work_a%23review/activity";
-    const response = activityFor(workItem);
+    const response = { ...activityFor(workItem), cost_summary: workActivityCost };
     const pending = Promise.withResolvers<typeof response>();
     const get = vi.mocked(apiClient.get);
     const defaultGet = get.getMockImplementation()!;
@@ -475,43 +477,52 @@ describe("useControlPlaneWorkbench", () => {
     await waitFor(() => expect(result.current.selectedWorkItem).toEqual(workItem));
     expect(readActivity).not.toHaveBeenCalled();
     expect(result.current.workActivity).toEqual([]);
+    expect(result.current.workActivityCost).toBeUndefined();
     expect(result.current.isWorkActivityLoading).toBe(false);
     expect(result.current.workActivityError).toBeFalsy();
 
     rerender(true);
     await waitFor(() => expect(get).toHaveBeenCalledWith(path, { company_id: workItem.company_id, limit: 100 }));
     expect(result.current.workActivity).toEqual([]);
+    expect(result.current.workActivityCost).toBeUndefined();
     expect(result.current.isWorkActivityLoading).toBe(true);
 
     await act(async () => pending.resolve(response));
     expect(result.current.workActivity).toEqual(response.activity);
+    expect(result.current.workActivityCost).toEqual(response.cost_summary);
     expect(result.current.isWorkActivityLoading).toBe(false);
     expect(result.current.workActivityError).toBeFalsy();
 
     rerender(false);
     expect(result.current.workActivity).toEqual([]);
+    expect(result.current.workActivityCost).toBeUndefined();
     expect(readActivity).toHaveBeenCalledTimes(1);
     expect(apiClient.post).not.toHaveBeenCalled();
   });
 
   it("keeps activity on the selected work across delayed reads and run changes", async () => {
-    const pending = Promise.withResolvers<ReturnType<typeof activityFor>>();
-    const second = activityFor(workB);
+    const first = { ...activityFor(workA), cost_summary: workActivityCost };
+    const second = { ...activityFor(workB), cost_summary: { ...workActivityCost, cost_usd: 0.37 } };
+    const pending = Promise.withResolvers<typeof first>();
     readActivity.mockReturnValueOnce(pending.promise).mockResolvedValue(second);
     const { result } = renderWorkbench(true);
     await waitFor(() => expect(readActivity).toHaveBeenCalledWith("/control-plane/work-items/work_a/activity"));
 
     act(() => result.current.selectWorkItem(workB.work_item_id));
     await waitFor(() => expect(result.current.workActivity).toEqual(second.activity));
-    await act(async () => pending.resolve(activityFor(workA)));
+    expect(result.current.workActivityCost).toEqual(second.cost_summary);
+    await act(async () => pending.resolve(first));
     expect(result.current.workActivity).toEqual(second.activity);
+    expect(result.current.workActivityCost).toEqual(second.cost_summary);
     await waitFor(() => expect(result.current.activeRunId).toBe(latestRunB.run_id));
     act(() => result.current.selectRun(runB.run_id));
     await waitFor(() => expect(result.current.activeRunId).toBe(runB.run_id));
     expect(result.current.workActivity).toEqual(second.activity);
+    expect(result.current.workActivityCost).toEqual(second.cost_summary);
 
     act(() => result.current.selectWorkItem("work_missing"));
     expect(result.current.workActivity).toEqual([]);
+    expect(result.current.workActivityCost).toBeUndefined();
     expect(readActivity).toHaveBeenCalledTimes(2);
   });
 
@@ -522,16 +533,18 @@ describe("useControlPlaneWorkbench", () => {
     ["a foreign row", { ...activityFor(workB), work_item: workA }],
     ["more than 100 entries", { ...activityFor(workA), activity: Array(101).fill(activityFor(workA).activity[0]) }],
   ] as const)("hides stale work activity after %s", async (_, replacement) => {
-    const response = activityFor(workA);
+    const response = { ...activityFor(workA), cost_summary: workActivityCost };
     readActivity.mockResolvedValueOnce(response);
     if (replacement) readActivity.mockResolvedValue(replacement);
     else readActivity.mockRejectedValue(new Error("Work activity read failed"));
 
     const { result } = renderWorkbench(true);
     await waitFor(() => expect(result.current.workActivity).toEqual(response.activity));
+    expect(result.current.workActivityCost).toEqual(response.cost_summary);
     act(() => result.current.refresh());
     await waitFor(() => expect(result.current.workActivityError).toBeTruthy());
     expect(result.current.workActivity).toEqual([]);
+    expect(result.current.workActivityCost).toBeUndefined();
     expect(result.current.isWorkActivityLoading).toBe(false);
   });
 
