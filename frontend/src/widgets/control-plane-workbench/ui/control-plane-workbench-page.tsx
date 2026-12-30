@@ -489,14 +489,10 @@ function UpdateWorkItemDialog({ workbench }: { workbench: Workbench }) {
   const t = useTranslations("controlPlane");
   const [open, setOpen] = useState(false);
   const [saveState, setSaveState] = useState<"saving" | "failed">();
-  const [status, setStatus] = useState<WorkItemStatus>(
-    workbench.selectedWorkItem?.status ?? "ready",
-  );
-  const [ownerAgentId, setOwnerAgentId] = useState(
-    workbench.selectedWorkItem?.owner_agent_id ?? "",
-  );
   const selectedWorkItem = workbench.selectedWorkItem;
   const currentStatus = selectedWorkItem?.status ?? "ready";
+  const [status, setStatus] = useState<WorkItemStatus>(currentStatus);
+  const [ownerAgentId, setOwnerAgentId] = useState(selectedWorkItem?.owner_agent_id ?? "");
   const allowedTargets = workbench.workItemStatusTransitions?.[currentStatus] ?? workItemStatuses;
   const statusOptions = workItemStatuses.filter(
     (option) => option === currentStatus || (option !== "completed" && allowedTargets.includes(option)),
