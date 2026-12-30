@@ -2765,6 +2765,84 @@ async def approval_review_client(
         yield client
 
 
+@pytest.mark.asyncio
+async def test_approval_inbox_cursor_preserves_order_and_scope(
+    approval_review_client: AsyncClient, db_session: AsyncSession,
+) -> None:
+    client = approval_review_client
+    stores = ControlPlaneStores(db_session)
+    foreign_company = "cmp_foreign_inbox"
+    await stores.companies.create_company(
+        CompanyContext(company_id=foreign_company, name="Foreign inbox")
+    )
+    trace_id = "trace-inbox"
+    created_at = datetime(2026, 1, 1, tzinfo=UTC)
+    anchor = "apr_b".ljust(48, "b")
+    approval = ApprovalRequest(
+        company_id=_REVIEW_COMPANY,
+        category=ApprovalCategory.TECHNICAL,
+        requested_by="agent:dev",
+        source_agent_id="dev",
+        proposed_action="Run workflow",
+        reason="Review the workflow",
+        risk="External effects",
+        rollback_note="Cancel the workflow",
+        affected_resources=["workflow"],
+        trace_id=trace_id,
+        created_at=created_at,
+    )
+    for fields in (
+        {"approval_id": "apr_a"},
+        {"approval_id": "apr_c"},
+        {"approval_id": anchor},
+        {"approval_id": "apr_z", "created_at": created_at - timedelta(seconds=1)},
+        {"approval_id": "apr_foreign", "company_id": foreign_company},
+        {"approval_id": "apr_other_trace", "trace_id": "trace-other"},
+    ):
+        await stores.approvals.request_approval(approval.model_copy(update=fields))
+    await db_session.commit()
+
+    params = {"status": "pending", "trace_id": trace_id, "limit": 2}
+    first = (await client.get("approvals", params=params)).raise_for_status().json()
+    assert [row["approval_id"] for row in first["approvals"]] == ["apr_c", anchor]
+    assert first["next_cursor"] == anchor
+
+    rejected = await client.post(f"approvals/{anchor}/reject", json={})
+    assert rejected.raise_for_status().json()["approved"] is False
+    await stores.approvals.request_approval(approval.model_copy(update={
+        "approval_id": "apr_0", "created_at": created_at + timedelta(seconds=1),
+    }))
+    await db_session.commit()
+
+    last = (await client.get("approvals", params={
+        **params, "cursor": first["next_cursor"],
+    })).raise_for_status().json()
+    assert [row["approval_id"] for row in last["approvals"]] == ["apr_a", "apr_z"]
+    assert last["next_cursor"] is None
+
+    empty = await client.get("approvals", params={**params, "cursor": "apr_z", "limit": 1})
+    assert empty.raise_for_status().json() == {"approvals": [], "next_cursor": None}
+
+    for cursor in ("apr_unknown", "apr_foreign", "apr_other_trace"):
+        invalid = await client.get("approvals", params={**params, "cursor": cursor})
+        assert invalid.status_code == 400, cursor
+        assert invalid.json() == {"detail": "approval_cursor_invalid"}
+        assert invalid.headers[ERROR_CODE_HEADER] == "control_plane.approval_cursor_invalid"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "params",
+    [{"limit": 0}, {"limit": 201}, {"cursor": ""}, {"cursor": "x" * 49}, {"cursor": "a\x00b"}],
+    ids=["limit-below-minimum", "limit-above-maximum", "empty-cursor", "oversized-cursor", "nul-in-cursor"],
+)
+async def test_approval_inbox_pagination_validates_bounds(
+    approval_review_client: AsyncClient, params: dict,
+) -> None:
+    response = await approval_review_client.get("approvals", params=params)
+    assert response.status_code == 422
+
+
 @pytest_asyncio.fixture
 async def closed_claim_runner(
     approval_review_client: AsyncClient, db_session: AsyncSession,
