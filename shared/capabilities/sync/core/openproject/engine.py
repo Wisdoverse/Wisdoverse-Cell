@@ -5,7 +5,7 @@ from typing import Any, Callable
 
 from shared.core import EventPublisher, OpenProjectWorkPackageCollectionPort
 from shared.core.integration_ports import BitableCreateRejected, BitableProjectionPort
-from shared.core.openproject_records import openproject_assignee_user_id
+from shared.core.openproject_records import OpenProjectWorkPackage, openproject_assignee_user_id
 from shared.schemas.event import Event, EventTypes
 from shared.utils.logger import get_logger
 
@@ -94,12 +94,12 @@ class OpenProjectSyncEngine:
         try:
             work_packages = await self._op.get_all_work_packages(project_id=project_id)
         except Exception as exc:
-            error = "openproject_read_failed"
-            logger.error(error, error_type=type(exc).__name__)
+            read_error = "openproject_read_failed"
+            logger.error(read_error, error_type=type(exc).__name__)
             op.transition_to(SyncOperationStatus.FAILED)
             async with self._sync_store.transaction() as store:
-                await store.complete_log(log_id, 0, error, status="failed")
-            return {"status": "failed", "processed": 0, "error": error}
+                await store.complete_log(log_id, 0, read_error, status="failed")
+            return {"status": "failed", "processed": 0, "error": read_error}
 
         logger.info("sync_wp_found", count=len(work_packages))
         member_map = await self._load_member_map()
@@ -146,8 +146,8 @@ class OpenProjectSyncEngine:
                 if completion is not None or decompose_event is not None:
                     async with self._sync_store.transaction() as store:
                         if completion is not None:
-                            reservation_id, record_id = completion
-                            await store.complete_create(reservation_id, record_id, decision.title)
+                            reservation_id, created_id = completion
+                            await store.complete_create(reservation_id, created_id, decision.title)
                         if decompose_event is not None:
                             await store.stage_event(decompose_event)
             except Exception as exc:
@@ -171,7 +171,7 @@ class OpenProjectSyncEngine:
 
         result = {"status": "success", "processed": processed, "errors": errors}
         status = SyncOperationStatus.SUCCEEDED
-        error = None
+        error: str | None = None
         if failed:
             status = SyncOperationStatus.PARTIAL_FAILURE if processed else SyncOperationStatus.FAILED
             if failed > len(errors):
@@ -255,7 +255,7 @@ class OpenProjectSyncEngine:
 
     def _decompose_event(
         self,
-        wp: dict,
+        wp: OpenProjectWorkPackage,
         wp_data: WorkPackageData,
         parent_ids: set[int],
         trace_id: str | None,
@@ -271,7 +271,7 @@ class OpenProjectSyncEngine:
 
         if not (needs_decompose or needs_refinement):
             return None
-        if not self._decompose_filter(wp_data.project_id):
+        if wp_data.project_id is None or not self._decompose_filter(wp_data.project_id):
             return None
 
         project_name = wp.get("_links", {}).get("project", {}).get("title", "")
