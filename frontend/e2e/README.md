@@ -97,9 +97,10 @@ Run these commands from the repository root.
   npm run build
   cp -R .next/static .next/standalone/.next/
   cp -R public .next/standalone/
+  cd ..
+  python -m scripts.measure_operator_mix --size tiny --smoke
+  python -m scripts.measure_operator_mix --size wide --smoke
 )
-python -m scripts.measure_operator_mix --size tiny --smoke
-python -m scripts.measure_operator_mix --size wide --smoke
 ```
 
 The [runner](../../scripts/measure_operator_mix.py) starts the API and the standalone console on loopback.
