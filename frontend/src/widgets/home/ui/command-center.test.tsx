@@ -1,4 +1,5 @@
 import { render, screen, waitFor } from "@testing-library/react";
+import { renderToString } from "react-dom/server";
 import { SWRConfig } from "swr";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -217,5 +218,37 @@ describe("CommandCenter", () => {
     );
     expect(screen.getByText("commandCenter.priorityTitle")).toBeInTheDocument();
     expect(screen.getByText("Review customer-risk deployment")).toBeInTheDocument();
+  });
+
+  it("keeps the home heading and navigation while a read is pending or fails", async () => {
+    const runs = Promise.withResolvers<Awaited<ReturnType<typeof listControlPlaneRuns>>>();
+    vi.mocked(listControlPlaneAgents).mockResolvedValue({ agents: [], total: 0 });
+    vi.mocked(listControlPlaneApprovals).mockResolvedValue({ approvals: [] });
+    vi.mocked(listControlPlaneRuns).mockReturnValue(runs.promise);
+    vi.mocked(listControlPlaneWorkItems).mockResolvedValue({ work_items: [], total: 0 });
+    const page = (
+      <SWRConfig value={{ provider: () => new Map(), shouldRetryOnError: false }}>
+        <CommandCenter />
+      </SWRConfig>
+    );
+    const container = document.body.appendChild(document.createElement("div"));
+    container.innerHTML = renderToString(page);
+    const heading = screen.getByRole("heading", { level: 1, name: "title" });
+    const link = screen.getByRole("link", { name: "commandCenter.actions.workflows" });
+    expect(link).toHaveAttribute("href", "/en/workflows");
+
+    render(page, { container, hydrate: true });
+    expect(heading).toHaveTextContent(/^greeting\.(morning|afternoon|evening)$/);
+    expect(screen.getByRole("status")).toBeInTheDocument();
+    expect(screen.queryByText("stats.running")).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /focus\./ })).not.toBeInTheDocument();
+
+    await waitFor(() => expect(listControlPlaneRuns).toHaveBeenCalled());
+    runs.reject(new Error("Run data unavailable"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("error");
+    expect(heading).toBeVisible();
+    expect(link).toBeVisible();
+    expect(screen.queryByText("stats.running")).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /focus\./ })).not.toBeInTheDocument();
   });
 });

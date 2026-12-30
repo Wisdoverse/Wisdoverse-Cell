@@ -180,6 +180,11 @@ npm run test:e2e
 
 ### Navigation and review
 
+The [home checks](src/widgets/home/ui/command-center.test.tsx) cover the page heading and links while data loads.
+The server renders the localized home title. The browser then selects a greeting using local time.
+The command center waits for all four reads before it shows metrics or recommends an action.
+If a read fails, navigation stays available and the data area shows an error.
+
 The [focus tests](e2e/focus.spec.ts) exercise mobile navigation and keyboard dismissal.
 Selecting a destination closes the mobile sidebar, including the current destination.
 Escape returns focus to the sidebar toggle.

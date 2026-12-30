@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useLocale, useTranslations } from "next-intl";
-import { useMemo } from "react";
+import { useSyncExternalStore } from "react";
 import useSWR from "swr";
 import {
   Activity,
@@ -35,6 +35,8 @@ import {
   summarizeHomeCommandCenter,
   type HomeOperatorFocus,
 } from "../model/control-plane-home";
+
+const subscribeToGreeting = () => () => {};
 
 function getGreetingKey(): "morning" | "afternoon" | "evening" {
   const hour = new Date().getHours();
@@ -259,75 +261,10 @@ function PriorityWorkItem({ workItem }: { workItem: ControlPlaneWorkItem | undef
   );
 }
 
-function LoadingState() {
-  return (
-    <div className="bg-muted/20 -mx-6 border-y px-6 py-5">
-      <div className="space-y-5">
-        <Skeleton className="h-20 w-full" />
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {Array.from({ length: 4 }).map((_, index) => (
-            <Skeleton key={index} className="h-24 w-full rounded-lg" />
-          ))}
-        </div>
-        <div className="grid gap-4 lg:grid-cols-3">
-          {Array.from({ length: 3 }).map((_, index) => (
-            <Skeleton key={index} className="h-48 w-full rounded-lg" />
-          ))}
-        </div>
-      </div>
-    </div>
-  );
-}
-
 export function CommandCenter() {
   const t = useTranslations("home");
-  const tc = useTranslations("common");
   const locale = useLocale();
-  const agentsQuery = useControlPlaneAgents({ limit: 500 });
-  const approvalsQuery = useSWR(["home-control-plane-approvals", "pending"], () =>
-    listControlPlaneApprovals({ status: "pending", limit: 200 }),
-  );
-  const runsQuery = useSWR(["home-control-plane-runs", 200], () =>
-    listControlPlaneRuns({ limit: 200 }),
-  );
-  const workItemsQuery = useSWR(["home-control-plane-work-items", 500], () =>
-    listControlPlaneWorkItems({ limit: 500 }),
-  );
-
-  const agents = useMemo(() => agentsQuery.data?.agents ?? [], [agentsQuery.data?.agents]);
-  const approvals = useMemo(
-    () => approvalsQuery.data?.approvals ?? [],
-    [approvalsQuery.data?.approvals],
-  );
-  const runs = useMemo(() => runsQuery.data?.runs ?? [], [runsQuery.data?.runs]);
-  const workItems = useMemo(
-    () => workItemsQuery.data?.work_items ?? [],
-    [workItemsQuery.data?.work_items],
-  );
-  const isLoading =
-    agentsQuery.isLoading ||
-    approvalsQuery.isLoading ||
-    runsQuery.isLoading ||
-    workItemsQuery.isLoading;
-  const hasError =
-    agentsQuery.error || approvalsQuery.error || runsQuery.error || workItemsQuery.error;
-  const summary = useMemo(
-    () =>
-      summarizeHomeCommandCenter({
-        agents,
-        approvals,
-        runs,
-        workItems,
-      }),
-    [agents, approvals, runs, workItems],
-  );
-  const focus = useMemo(() => selectHomeOperatorFocus(summary), [summary]);
-  const goalCoverage =
-    summary.openWorkCount > 0
-      ? Math.round((summary.goalLinkedWorkCount / summary.openWorkCount) * 100)
-      : 100;
-
-  if (isLoading) return <LoadingState />;
+  const greetingKey = useSyncExternalStore(subscribeToGreeting, getGreetingKey, () => null);
 
   return (
     <section className="bg-muted/20 -mx-6 border-y px-6 py-5">
@@ -338,7 +275,7 @@ export function CommandCenter() {
               {t("commandCenter.badge")}
             </Badge>
             <h1 className="mt-3 text-2xl font-semibold tracking-normal">
-              {t(`greeting.${getGreetingKey()}`)}
+              {greetingKey ? t(`greeting.${greetingKey}`) : t("title")}
             </h1>
             <p className="text-muted-foreground mt-2 max-w-2xl text-sm">
               {t("commandCenter.description")}
@@ -365,127 +302,183 @@ export function CommandCenter() {
             </Button>
           </div>
         </div>
+        <CommandCenterData />
+      </div>
+    </section>
+  );
+}
 
-        {hasError ? (
-          <div className="border-destructive/30 bg-destructive/10 text-destructive rounded-lg border p-4 text-sm">
-            {tc("error")}
-          </div>
-        ) : null}
+function CommandCenterData() {
+  const t = useTranslations("home");
+  const tc = useTranslations("common");
+  const locale = useLocale();
+  const agentsQuery = useControlPlaneAgents({ limit: 500 });
+  const approvalsQuery = useSWR(["home-control-plane-approvals", "pending"], () =>
+    listControlPlaneApprovals({ status: "pending", limit: 200 }),
+  );
+  const runsQuery = useSWR(["home-control-plane-runs", 200], () =>
+    listControlPlaneRuns({ limit: 200 }),
+  );
+  const workItemsQuery = useSWR(["home-control-plane-work-items", 500], () =>
+    listControlPlaneWorkItems({ limit: 500 }),
+  );
 
+  if (agentsQuery.error || approvalsQuery.error || runsQuery.error || workItemsQuery.error) {
+    return (
+      <div
+        role="alert"
+        className="border-destructive/30 bg-destructive/10 text-destructive rounded-lg border p-4 text-sm"
+      >
+        {tc("error")}
+      </div>
+    );
+  }
+
+  const agents = agentsQuery.data?.agents;
+  const approvals = approvalsQuery.data?.approvals;
+  const runs = runsQuery.data?.runs;
+  const workItems = workItemsQuery.data?.work_items;
+
+  if (!agents || !approvals || !runs || !workItems) {
+    return (
+      <div role="status" className="space-y-5">
+        <span className="sr-only">{tc("loading")}</span>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <MetricCell label={t("stats.running")} value={summary.runningCount} tone="emerald" />
-          <MetricCell label={t("stats.attention")} value={summary.attentionCount} tone="amber" />
-          <MetricCell label={t("stats.errors")} value={summary.errorCount} tone="rose" />
-          <MetricCell
-            label={t("stats.pendingApprovals")}
-            value={summary.pendingApprovalCount}
-            tone="indigo"
-          />
+          {Array.from({ length: 4 }).map((_, index) => (
+            <Skeleton key={index} className="h-24 w-full rounded-lg" />
+          ))}
+        </div>
+        <div className="grid gap-4 lg:grid-cols-3">
+          {Array.from({ length: 3 }).map((_, index) => (
+            <Skeleton key={index} className="h-48 w-full rounded-lg" />
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  const summary = summarizeHomeCommandCenter({ agents, approvals, runs, workItems });
+  const focus = selectHomeOperatorFocus(summary);
+  const goalCoverage =
+    summary.openWorkCount > 0
+      ? Math.round((summary.goalLinkedWorkCount / summary.openWorkCount) * 100)
+      : 100;
+
+  return (
+    <>
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <MetricCell label={t("stats.running")} value={summary.runningCount} tone="emerald" />
+        <MetricCell label={t("stats.attention")} value={summary.attentionCount} tone="amber" />
+        <MetricCell label={t("stats.errors")} value={summary.errorCount} tone="rose" />
+        <MetricCell
+          label={t("stats.pendingApprovals")}
+          value={summary.pendingApprovalCount}
+          tone="indigo"
+        />
+      </div>
+
+      <OperatorFocusPanel focus={focus} />
+
+      <div className="grid gap-4 lg:grid-cols-[1.15fr_0.9fr_0.95fr]">
+        <div className="bg-background/80 rounded-lg border p-4">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold">{t("commandCenter.workflowTitle")}</h2>
+              <p className="text-muted-foreground mt-1 text-xs">
+                {t("commandCenter.workflowDescription", {
+                  count: summary.openWorkCount,
+                })}
+              </p>
+            </div>
+            <ClipboardList className="text-muted-foreground size-4" />
+          </div>
+          <div className="mt-5 space-y-4">
+            <PipelineBar
+              label={t("commandCenter.runningWork")}
+              value={summary.runningWorkCount}
+              total={summary.openWorkCount}
+              className="bg-emerald-500"
+            />
+            <PipelineBar
+              label={t("commandCenter.readyWork")}
+              value={summary.readyWorkCount}
+              total={summary.openWorkCount}
+              className="bg-sky-500"
+            />
+            <PipelineBar
+              label={t("commandCenter.approvalWork")}
+              value={summary.approvalWorkCount}
+              total={summary.openWorkCount}
+              className="bg-amber-500"
+            />
+            <PipelineBar
+              label={t("commandCenter.blockedWork")}
+              value={summary.blockedWorkCount}
+              total={Math.max(summary.openWorkCount, summary.blockedWorkCount)}
+              className="bg-rose-500"
+            />
+          </div>
         </div>
 
-        <OperatorFocusPanel focus={focus} />
-
-        <div className="grid gap-4 lg:grid-cols-[1.15fr_0.9fr_0.95fr]">
-          <div className="bg-background/80 rounded-lg border p-4">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <h2 className="text-sm font-semibold">{t("commandCenter.workflowTitle")}</h2>
-                <p className="text-muted-foreground mt-1 text-xs">
-                  {t("commandCenter.workflowDescription", {
-                    count: summary.openWorkCount,
-                  })}
-                </p>
-              </div>
-              <ClipboardList className="text-muted-foreground size-4" />
+        <div className="bg-background/80 rounded-lg border p-4">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold">{t("commandCenter.priorityTitle")}</h2>
+              <p className="text-muted-foreground mt-1 text-xs">
+                {t("commandCenter.priorityDescription")}
+              </p>
             </div>
-            <div className="mt-5 space-y-4">
-              <PipelineBar
-                label={t("commandCenter.runningWork")}
-                value={summary.runningWorkCount}
-                total={summary.openWorkCount}
-                className="bg-emerald-500"
-              />
-              <PipelineBar
-                label={t("commandCenter.readyWork")}
-                value={summary.readyWorkCount}
-                total={summary.openWorkCount}
-                className="bg-sky-500"
-              />
-              <PipelineBar
-                label={t("commandCenter.approvalWork")}
-                value={summary.approvalWorkCount}
-                total={summary.openWorkCount}
-                className="bg-amber-500"
-              />
-              <PipelineBar
-                label={t("commandCenter.blockedWork")}
-                value={summary.blockedWorkCount}
-                total={Math.max(summary.openWorkCount, summary.blockedWorkCount)}
-                className="bg-rose-500"
-              />
-            </div>
+            <ArrowRight className="text-muted-foreground size-4" />
           </div>
-
-          <div className="bg-background/80 rounded-lg border p-4">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <h2 className="text-sm font-semibold">{t("commandCenter.priorityTitle")}</h2>
-                <p className="text-muted-foreground mt-1 text-xs">
-                  {t("commandCenter.priorityDescription")}
-                </p>
-              </div>
-              <ArrowRight className="text-muted-foreground size-4" />
-            </div>
-            <div className="mt-4">
-              <PriorityWorkItem workItem={summary.priorityWorkItem} />
-            </div>
+          <div className="mt-4">
+            <PriorityWorkItem workItem={summary.priorityWorkItem} />
           </div>
+        </div>
 
-          <div className="bg-background/80 rounded-lg border p-4">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <h2 className="text-sm font-semibold">{t("commandCenter.evidenceTitle")}</h2>
-                <p className="text-muted-foreground mt-1 text-xs">
-                  {t("commandCenter.evidenceDescription")}
-                </p>
-              </div>
-              <GitBranch className="text-muted-foreground size-4" />
+        <div className="bg-background/80 rounded-lg border p-4">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold">{t("commandCenter.evidenceTitle")}</h2>
+              <p className="text-muted-foreground mt-1 text-xs">
+                {t("commandCenter.evidenceDescription")}
+              </p>
             </div>
-            <div className="mt-5 space-y-3">
-              <DetailRow label={t("commandCenter.activeAgents")} value={`${summary.agentCount}`} />
-              <DetailRow label={t("commandCenter.goalCoverage")} value={`${goalCoverage}%`} />
-              <DetailRow
-                label={t("commandCenter.latestRun")}
-                value={formatRunLabel(summary.latestRun)}
-              />
-              <DetailRow
-                label={t("commandCenter.runCost")}
-                value={formatCurrency(locale, summary.runCostUsd)}
-              />
-              <DetailRow
-                label={t("commandCenter.tokens")}
-                value={formatNumber(locale, summary.tokenCount)}
-              />
+            <GitBranch className="text-muted-foreground size-4" />
+          </div>
+          <div className="mt-5 space-y-3">
+            <DetailRow label={t("commandCenter.activeAgents")} value={`${summary.agentCount}`} />
+            <DetailRow label={t("commandCenter.goalCoverage")} value={`${goalCoverage}%`} />
+            <DetailRow
+              label={t("commandCenter.latestRun")}
+              value={formatRunLabel(summary.latestRun)}
+            />
+            <DetailRow
+              label={t("commandCenter.runCost")}
+              value={formatCurrency(locale, summary.runCostUsd)}
+            />
+            <DetailRow
+              label={t("commandCenter.tokens")}
+              value={formatNumber(locale, summary.tokenCount)}
+            />
+          </div>
+          <div className="mt-5 grid grid-cols-2 gap-2">
+            <div className="bg-muted/60 rounded-lg p-3">
+              <CheckCircle2 className="mb-2 size-4 text-emerald-600" />
+              <div className="text-lg font-semibold tabular-nums">
+                {summary.completedRunCount}
+              </div>
+              <p className="text-muted-foreground text-xs">{t("commandCenter.completedRuns")}</p>
             </div>
-            <div className="mt-5 grid grid-cols-2 gap-2">
-              <div className="bg-muted/60 rounded-lg p-3">
-                <CheckCircle2 className="mb-2 size-4 text-emerald-600" />
-                <div className="text-lg font-semibold tabular-nums">
-                  {summary.completedRunCount}
-                </div>
-                <p className="text-muted-foreground text-xs">{t("commandCenter.completedRuns")}</p>
+            <div className="bg-muted/60 rounded-lg p-3">
+              <CircleDollarSign className="text-muted-foreground mb-2 size-4" />
+              <div className="text-lg font-semibold tabular-nums">
+                {summary.unassignedWorkCount}
               </div>
-              <div className="bg-muted/60 rounded-lg p-3">
-                <CircleDollarSign className="text-muted-foreground mb-2 size-4" />
-                <div className="text-lg font-semibold tabular-nums">
-                  {summary.unassignedWorkCount}
-                </div>
-                <p className="text-muted-foreground text-xs">{t("commandCenter.unassignedWork")}</p>
-              </div>
+              <p className="text-muted-foreground text-xs">{t("commandCenter.unassignedWork")}</p>
             </div>
           </div>
         </div>
       </div>
-    </section>
+    </>
   );
 }
