@@ -167,3 +167,30 @@ for key in "AB":
     accepted = sum(int(r["accepted"]) for r in rows if r["arm"] == key)
     print(key, accepted * 3.6e12 / elapsed)
 ```
+
+## Check the waiting time after a run
+
+A separate timing check on B asked whether waiting for the evolution list delayed acceptance.
+It failed calibration. The median of five paired ratios was 1.1542, outside the preset range of 0.90 to 1.10.
+We kept the refresh behavior and drew no latency conclusion from the delay trials.
+
+Each block ran the five variants once, with a fresh schema for each variant.
+C used the original timer. M added browser and API timing marks.
+The other variants added the same marks and delayed one read by 250 ms.
+E delayed the evolution list after a successful run or replay.
+A delayed the run's artifact list. N delayed the evolution list after acceptance as a control.
+These letters label variants of B in this check only.
+
+| Block order | C median (ms) | M median (ms) | M ÷ C |
+|-------------|--------------:|--------------:|------:|
+| CMNEA | 2515.7355 | 4434.4156 | 1.7627 |
+| MECAN | 1898.0011 | 1992.8681 | 1.0500 |
+| EAMNC | 1864.3713 | 2366.2196 | 1.2692 |
+| ANECM | 1854.5342 | 1854.3996 | 0.9999 |
+| NCAME | 1572.1729 | 1814.5969 | 1.1542 |
+
+Each median covers six ordinary acceptances and six acceptances after a lost reply.
+The 25 batches closed 300 accepted items and verified 450 refusals after warmup.
+The accepted items used 300 fixture processes and incurred $6 in synthetic charges.
+The diagnostic timing marks and delays were local to this check.
+The table supports recomputing calibration. The published Playwright case measures the original workflow.
