@@ -19,6 +19,7 @@ from .domain.agent_wakeup_adapter import is_scheduled_heartbeat_approval
 from .domain.approval_request import NATIVE_WBS_REVIEW
 from .domain.approval_request import ApprovalRequest as ApprovalRequestAggregate
 from .domain.approval_request import ApprovalRequiredError as ApprovalRequiredError
+from .domain.execution_policy import MANUAL_WAKEUP
 from .domain_event_audit import (
     DomainEventAuditContext,
     append_control_plane_domain_event_audits,
@@ -185,6 +186,8 @@ class ApprovalGate:
             raise ApprovalRequiredError("native_wbs_approval_is_scoped")
         if is_scheduled_heartbeat_approval(row.metadata):
             raise ApprovalRequiredError("scheduled_heartbeat_approval_is_scoped")
+        if row.metadata.get("execution_namespace") == MANUAL_WAKEUP:
+            raise ApprovalRequiredError("manual_wakeup_approval_is_scoped")
         aggregate = ApprovalRequestAggregate.from_record(row)
         if not aggregate.is_approved:
             raise ApprovalRequiredError(f"approval_required: {approval_id} status={row.status}")

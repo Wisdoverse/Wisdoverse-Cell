@@ -14,7 +14,9 @@ from shared.schemas.native_delivery import NativeWbsReview
 from ..models import ApprovalCategory, ApprovalStatus
 from ..models import ApprovalRequest as ApprovalRequestRecord
 from .agent_wakeup_adapter import is_scheduled_heartbeat_approval
+from .audit_retention import audit_detail_for_storage
 from .events import ControlPlaneDomainEvent
+from .execution_policy import MANUAL_WAKEUP
 from .state_machine import ControlPlaneStateMachine
 
 
@@ -26,6 +28,7 @@ HEARTBEAT_REVIEW_MISMATCH = "heartbeat_review_mismatch"
 NATIVE_WBS_REVIEW = "native_wbs_review"
 NATIVE_WBS_REVIEW_MISMATCH = "native_wbs_review_mismatch"
 WORK_ITEM_EXECUTION_REVIEW = "work_item_run"
+WORK_OWNER_REVIEW_NAMESPACES = (WORK_ITEM_EXECUTION_REVIEW, MANUAL_WAKEUP)
 
 
 class ApprovalReviewMismatchError(ApprovalRequiredError):
@@ -37,7 +40,8 @@ class HeartbeatReviewMismatchError(ApprovalReviewMismatchError):
 
 
 def reviewed_execution_work_owner(metadata: Mapping[str, Any]) -> tuple[str | None, str | None] | None:
-    if metadata.get("execution_namespace") != WORK_ITEM_EXECUTION_REVIEW:
+    namespace = metadata.get("execution_namespace")
+    if namespace not in WORK_OWNER_REVIEW_NAMESPACES:
         return None
     owner = metadata.get("execution_work_owner")
     if not isinstance(owner, dict) or set(owner) != {"owner_agent_id", "owner_user_id"}:
@@ -45,12 +49,18 @@ def reviewed_execution_work_owner(metadata: Mapping[str, Any]) -> tuple[str | No
     agent_id, user_id = owner["owner_agent_id"], owner["owner_user_id"]
     if any(value is not None and not isinstance(value, str) for value in (agent_id, user_id)):
         return None
+    if namespace == MANUAL_WAKEUP and audit_detail_for_storage(owner) != owner:
+        return None
     return agent_id, user_id
 
 
 def is_scoped_approval(metadata: Mapping[str, Any]) -> bool:
     """Identify approvals reserved for their owning workflow."""
-    return NATIVE_WBS_REVIEW in metadata or is_scheduled_heartbeat_approval(metadata)
+    return (
+        NATIVE_WBS_REVIEW in metadata
+        or is_scheduled_heartbeat_approval(metadata)
+        or metadata.get("execution_namespace") == MANUAL_WAKEUP
+    )
 
 
 def native_wbs_review_hash(
@@ -221,6 +231,7 @@ __all__ = [
     "TERMINAL_STATUSES",
     "VALID_TRANSITIONS",
     "WORK_ITEM_EXECUTION_REVIEW",
+    "WORK_OWNER_REVIEW_NAMESPACES",
     "approval_status",
     "approval_status_is_approved",
     "is_scoped_approval",

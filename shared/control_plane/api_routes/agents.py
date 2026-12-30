@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Header, Query
 from fastapi import status as http_status
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -407,7 +407,15 @@ def create_agent_router(
         agent_id: str,
         body: AgentWakeupRequest,
         uow: ControlPlaneUnitOfWork = Depends(get_uow),
+        idempotency_key: str | None = Header(
+            default=None, alias="Idempotency-Key", min_length=1, max_length=128, pattern=r"^[!-~]+$",
+        ),
     ):
+        if idempotency_key is not None and any(
+            link is not None and (not link or link != link.strip())
+            for link in (body.goal_id, body.work_item_id)
+        ):
+            raise_control_plane_api_error(status_code=422, detail="invalid_wakeup_link")
         stores = uow.stores
         try:
             result, _ = await wake_agent_with_work_item_status(
@@ -420,6 +428,7 @@ def create_agent_router(
                 trace_id=body.trace_id,
                 goal_id=body.goal_id,
                 work_item_id=body.work_item_id,
+                idempotency_key=idempotency_key,
             )
         except AgentDefinitionNotFoundError:
             raise_control_plane_api_error(status_code=404, detail="agent_not_found")

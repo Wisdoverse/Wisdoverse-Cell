@@ -3203,6 +3203,104 @@ async def test_keyed_manual_wake_replays_review_and_run(
 
 
 @pytest.mark.asyncio
+async def test_keyed_manual_wake_replays_unlinked_role_approval(
+    closed_claim_runner: tuple[AsyncClient, Path], db_session: AsyncSession,
+) -> None:
+    client, marker = closed_claim_runner
+    agent_path = "agents/closed-claim-runner"
+    role = (await client.get(agent_path)).raise_for_status().json()
+    role["escalation_policy"] = {"approval_required": True}
+    (await client.put(agent_path, json=role)).raise_for_status()
+    wake_path = f"{agent_path}/wake"
+    headers = {"Idempotency-Key": "unlinked-role-review"}
+    request = {"input": {"task": "Check unlinked review"}}
+
+    for _ in range(2):
+        denied = await client.post(wake_path, headers=headers, json=request)
+        assert (denied.status_code, denied.json()["detail"]) == (403, "execution_approval_required")
+    review, = (await client.get("approvals")).raise_for_status().json()["approvals"]
+    assert review["status"] == "pending"
+    assert review["work_item_id"] is None and review["goal_id"] is None
+    assert not marker.exists()
+    approved = await client.post(f"approvals/{review['approval_id']}/approve", json={})
+    assert approved.raise_for_status().json()["status"] == "approved"
+
+    with pytest.raises(ApprovalRequiredError, match="manual_wakeup_approval_is_scoped"):
+        await ApprovalGate(ControlPlaneStores(db_session).approvals).ensure_approved(review["approval_id"])
+
+    original = (await client.post(wake_path, headers=headers, json=request)).raise_for_status().json()
+    replay = (await client.post(wake_path, headers=headers, json=request)).raise_for_status().json()
+    assert original["run"]["status"] == "succeeded"
+    assert replay == original
+    assert (await client.get("runs")).raise_for_status().json()["runs"] == [original["run"]]
+    assert marker.read_text(encoding="utf-8").splitlines() == ["dispatch"]
+
+
+@pytest.mark.asyncio
+async def test_keyed_manual_wake_preserves_independent_legacy_requests(
+    closed_claim_runner: tuple[AsyncClient, Path],
+) -> None:
+    client, marker = closed_claim_runner
+    wake_path = "agents/closed-claim-runner/wake"
+    first = (await client.post(wake_path, json={})).raise_for_status().json()["run"]
+    second = (await client.post(wake_path, json={})).raise_for_status().json()["run"]
+    assert first["status"] == second["status"] == "succeeded"
+    assert first["run_id"] != second["run_id"]
+    assert marker.read_text(encoding="utf-8").splitlines() == ["dispatch", "dispatch"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("approve_first", ["manual_wakeup", "work_item_run"])
+async def test_keyed_manual_wake_isolates_work_item_run(
+    closed_claim_runner: tuple[AsyncClient, Path], approve_first: str,
+) -> None:
+    client, marker = closed_claim_runner
+    agent_id = "closed-claim-runner"
+    work = (await client.post("work-items", json={
+        "title": "Review a shared key", "status": "ready",
+        "owner_agent_id": agent_id, "approval_required": True,
+    })).raise_for_status().json()
+    work_item_id = work["work_item_id"]
+    work_path = f"work-items/{work_item_id}/run"
+    wake_path = f"agents/{agent_id}/wake"
+    key = "shared-execution-key"
+    work_request = {"json": {"idempotency_key": key}}
+    pending = {"status": "pending"}
+
+    denied = await client.post(work_path, **work_request)
+    assert (denied.status_code, denied.json()["detail"]) == (403, "execution_approval_required")
+    work_review, = (await client.get("approvals", params=pending)).raise_for_status().json()["approvals"]
+    wake_request = {
+        "headers": {"Idempotency-Key": key},
+        "json": {"work_item_id": work_item_id, "input": work_review["metadata"]["reviewed_parameters"]},
+    }
+    denied = await client.post(wake_path, **wake_request)
+    assert (denied.status_code, denied.json()["detail"]) == (403, "execution_approval_required")
+    reviews = (await client.get("approvals", params=pending)).raise_for_status().json()["approvals"]
+    wake_review, = [review for review in reviews if review["approval_id"] != work_review["approval_id"]]
+    executions = {
+        "manual_wakeup": (wake_path, wake_request, wake_review["approval_id"]),
+        "work_item_run": (work_path, work_request, work_review["approval_id"]),
+    }
+    first_path, first_request, first_review_id = executions.pop(approve_first)
+    (second_trigger, (second_path, second_request, second_review_id)), = executions.items()
+
+    (await client.post(f"approvals/{first_review_id}/approve", json={})).raise_for_status()
+    denied = await client.post(second_path, **second_request)
+    assert (denied.status_code, denied.json()["detail"]) == (403, "execution_approval_required")
+    assert not marker.exists()
+    first = (await client.post(first_path, **first_request)).raise_for_status().json()["run"]
+    (await client.post(f"approvals/{second_review_id}/approve", json={})).raise_for_status()
+    second = (await client.post(second_path, **second_request)).raise_for_status().json()["run"]
+
+    assert first["status"] == second["status"] == "succeeded"
+    assert first["input_event"]["payload"]["trigger"] == approve_first
+    assert second["input_event"]["payload"]["trigger"] == second_trigger
+    assert first["run_id"] != second["run_id"]
+    assert marker.read_text(encoding="utf-8").splitlines() == ["dispatch", "dispatch"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("reassign_at", ["before_approval", "before_claim"])
 async def test_keyed_manual_wake_requires_review_of_current_owners(
     closed_claim_runner: tuple[AsyncClient, Path], db_session: AsyncSession,
@@ -3254,6 +3352,112 @@ async def test_keyed_manual_wake_requires_review_of_current_owners(
     result = await client.post(wake_path, **request)
     assert result.raise_for_status().json()["run"]["status"] == "succeeded"
     assert marker.read_text(encoding="utf-8").splitlines() == ["dispatch"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("approved_before_conflict", [False, True], ids=["pending", "approved"])
+async def test_keyed_manual_wake_review_reserves_key_before_dispatch(
+    closed_claim_runner: tuple[AsyncClient, Path], approved_before_conflict: bool,
+) -> None:
+    client, marker = closed_claim_runner
+    agent_id = "closed-claim-runner"
+    reviewed = await _work_for_approval(client, agent_id, None)
+    direct = (await client.post("work-items", json={
+        "title": "Direct execution", "status": "ready", "owner_agent_id": agent_id,
+    })).raise_for_status().json()
+    wake_path = f"agents/{agent_id}/wake"
+    headers = {"Idempotency-Key": "reviewed-wake"}
+    reviewed_request = {"work_item_id": reviewed["work_item_id"]}
+    denied = await client.post(wake_path, headers=headers, json=reviewed_request)
+    assert (denied.status_code, denied.json()["detail"]) == (403, "execution_approval_required")
+    review, = (await client.get("approvals")).raise_for_status().json()["approvals"]
+    approve_path = f"approvals/{review['approval_id']}/approve"
+    if approved_before_conflict:
+        (await client.post(approve_path, json={})).raise_for_status()
+    approvals = (await client.get("approvals")).raise_for_status().json()
+
+    conflict = await client.post(wake_path, headers=headers, json={"work_item_id": direct["work_item_id"]})
+
+    assert conflict.status_code == 409, conflict.text
+    assert conflict.json()["detail"] == "idempotency_key_conflict"
+    assert (await client.get("approvals")).raise_for_status().json() == approvals
+    assert not marker.exists()
+    if not approved_before_conflict:
+        (await client.post(approve_path, json={})).raise_for_status()
+    result = (await client.post(wake_path, headers=headers, json=reviewed_request)).raise_for_status().json()
+    replay = (await client.post(wake_path, headers=headers, json=reviewed_request)).raise_for_status().json()
+    assert result["run"]["status"] == "succeeded"
+    assert replay == result
+    assert marker.read_text(encoding="utf-8").splitlines() == ["dispatch"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decision", ["rejected", "expired", "approved_then_expired"])
+async def test_keyed_manual_wake_releases_unused_key_after_review_ends(
+    closed_claim_runner: tuple[AsyncClient, Path], db_session: AsyncSession, decision: str,
+) -> None:
+    client, marker = closed_claim_runner
+    work = await _work_for_approval(client, "closed-claim-runner", None)
+    path = "agents/closed-claim-runner/wake"
+    headers = {"Idempotency-Key": "unused-wake"}
+    body = {"work_item_id": work["work_item_id"]}
+    assert (await client.post(path, headers=headers, json=body)).status_code == 403
+    review, = (await client.get("approvals")).raise_for_status().json()["approvals"]
+    approval_id = review["approval_id"]
+    if decision == "rejected":
+        (await client.post(f"approvals/{approval_id}/reject", json={})).raise_for_status()
+    else:
+        if decision == "approved_then_expired":
+            (await client.post(f"approvals/{approval_id}/approve", json={})).raise_for_status()
+        row = await db_session.get(ApprovalRequestTable, approval_id)
+        assert row is not None
+        row.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        await db_session.commit()
+
+    direct = (await client.post(path, headers=headers, json={})).raise_for_status().json()
+    assert direct["run"]["work_item_id"] is None
+    conflict = await client.post(path, headers=headers, json=body)
+    assert (conflict.status_code, conflict.json()["detail"]) == (409, "idempotency_key_conflict")
+    assert marker.read_text(encoding="utf-8").splitlines() == ["dispatch"]
+
+
+@pytest.mark.asyncio
+async def test_keyed_manual_wake_refuses_unreviewable_owner(
+    closed_claim_runner: tuple[AsyncClient, Path],
+) -> None:
+    client, marker = closed_claim_runner
+    work = await _work_for_approval(client, "closed-claim-runner", "password=synthetic-fixture")
+    work_id = work["work_item_id"]
+    before = (await client.get(f"work-items/{work_id}")).raise_for_status().json()
+    response = await client.post(
+        "agents/closed-claim-runner/wake",
+        headers={"Idempotency-Key": "check-owner"},
+        json={"work_item_id": work_id},
+    )
+    assert (response.status_code, response.json()["detail"]) == (409, "work_item_owner_unreviewable")
+    assert (await client.get(f"work-items/{work_id}")).raise_for_status().json() == before
+    assert (await client.get("approvals")).raise_for_status().json()["approvals"] == []
+    assert not marker.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("id_field", ["goal_id", "work_item_id"])
+@pytest.mark.parametrize("value", ["", " ", " {} "], ids=["empty", "blank", "padded"])
+async def test_keyed_manual_wake_rejects_noncanonical_links(
+    closed_claim_runner: tuple[AsyncClient, Path], id_field: str, value: str,
+) -> None:
+    client, marker = closed_claim_runner
+    agent_id = "closed-claim-runner"
+    work = await _work_for_approval(client, agent_id, None)
+    body = {"work_item_id": work["work_item_id"], "goal_id": work["goal_id"]}
+    body[id_field] = value.format(work[id_field])
+
+    denied = await client.post(f"agents/{agent_id}/wake", headers={"Idempotency-Key": "invalid-link"}, json=body)
+
+    assert denied.status_code == 422, denied.text
+    assert (await client.get("approvals")).raise_for_status().json()["approvals"] == []
+    assert (await client.get("runs")).raise_for_status().json()["runs"] == []
+    assert not marker.exists()
 
 
 @pytest.mark.asyncio

@@ -105,6 +105,7 @@ class ControlPlaneAgentRunner:
         work_item_id: str | None = None,
         trigger: str = "manual_wakeup",
         idempotency_key: str | None = None,
+        namespace: str = "",
         scheduled_heartbeat: bool = False,
         require_open_work_item: bool = False,
     ) -> AgentWakeupResult:
@@ -126,7 +127,7 @@ class ControlPlaneAgentRunner:
                 status_code=409,
                 error_category="execution_denied",
             )
-        if require_open_work_item and self._governance is None:
+        if (require_open_work_item or namespace) and self._governance is None:
             raise AgentWakeupError(
                 "execution_governance_unavailable",
                 status_code=503,
@@ -157,6 +158,7 @@ class ControlPlaneAgentRunner:
                     goal_id=goal_id,
                     actor_id=actor_id,
                     idempotency_key=idempotency_key or run_id,
+                    namespace=namespace,
                     scheduled_heartbeat=scheduled_heartbeat,
                     work_owner=work_owner,
                     require_open_work_item=require_open_work_item,
