@@ -588,6 +588,27 @@ describe("ControlPlaneWorkbenchPage", () => {
     expect(state.reassignWorkItem).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["blocked", ["ready", "completed"], "ready"],
+    ["completed", ["ready"], "ready"],
+    ["cancelled", [], undefined],
+  ] as const)("shows the current status and API choices for %s work", async (status, targets, option) => {
+    const user = userEvent.setup();
+    const state = buildWorkbenchState();
+    state.selectedWorkItem!.status = status;
+    Object.assign(state, { workItemStatusTransitions: { [status]: targets } });
+    useControlPlaneWorkbenchMock.mockReturnValue(state);
+    render(<ControlPlaneWorkbenchPage />);
+
+    await user.click(screen.getByRole("button", { name: "editWorkItem" }));
+    const select = screen.getByRole("combobox", { name: "workStatus" });
+    expect(select).toHaveTextContent(`statusLabels.${status}`);
+    fireEvent.keyDown(select, { key: "Enter" });
+    expect(screen.getAllByRole("option")).toHaveLength(option ? 2 : 1);
+    expect(screen.getByRole("option", { name: `statusLabels.${status}` })).toBeVisible();
+    if (option) expect(screen.getByRole("option", { name: `statusLabels.${option}` })).toBeVisible();
+  });
+
   it("saves the status and agent in one update without copying the user owner", async () => {
     const user = userEvent.setup();
     const state = buildWorkbenchState();
@@ -616,7 +637,8 @@ describe("ControlPlaneWorkbenchPage", () => {
   ] as const)("keeps the draft and allows retry after rejecting %s", async (_label, changeStatus) => {
     const user = userEvent.setup();
     const state = buildWorkbenchState();
-    state.selectedWorkItem!.status = "failed";
+    state.selectedWorkItem!.status = changeStatus ? "blocked" : "cancelled";
+    Object.assign(state, { workItemStatusTransitions: { blocked: ["ready"], cancelled: [] } });
     const pending = Promise.withResolvers<never>();
     const saveRequest = vi.mocked(changeStatus ? state.updateWorkItemStatus : state.reassignWorkItem);
     saveRequest.mockReturnValueOnce(pending.promise);
@@ -643,7 +665,7 @@ describe("ControlPlaneWorkbenchPage", () => {
     expect(document.body).not.toHaveTextContent("private API error detail");
     expect(owner).toHaveValue("qa-agent");
     expect(dialog.getByRole("combobox", { name: "workStatus" })).toHaveTextContent(
-      changeStatus ? "statusLabels.ready" : "statusLabels.failed",
+      changeStatus ? "statusLabels.ready" : "statusLabels.cancelled",
     );
     expect(save).toBeEnabled();
 
