@@ -441,7 +441,8 @@ The [override test](../../frontend/src/test/dependency-overrides.test.ts) checks
 
 The [database check](../../tests/unit/test_docker_contracts.py) compares the driver bounds in nine consumer manifests with the shared lockfile.
 All ten files must declare SQLAlchemy's asyncio extra.
-The [gateway checks](../../tests/unit/test_rust_gateway_contracts.py) compare toolchain selection, package names, imports and binary paths across their current consumers.
+The [gateway checks](../../tests/unit/test_rust_gateway_contracts.py) check that CI uses the repository toolchain and Docker selects the same release.
+They also check package names, imports and binary paths in CI, Docker, the Makefile, the Rust entry point and the log privacy test.
 The [instruction checks](../../tests/unit/test_repository_instructions.py) relocate each of four symlinks independently and replace the target file atomically.
 The old check accepted absolute links to the original checkout. The current check requires relative targets.
 Local checks rejected 40 driver edits, seven toolchain edits, seven gateway name changes and eight link substitutions.
