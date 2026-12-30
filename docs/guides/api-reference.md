@@ -294,6 +294,11 @@ The `block` and `reassign` commands return HTTP 409 with `execution_control_or_r
 while an execution is running or awaiting recovery. The status and assignment stay unchanged.
 [Check the run before retrying](../runbooks/product-governance.md#check-a-previous-work-item-execution).
 
+On `/run` and `/retry`, `agent_id` selects the executor for that attempt.
+Omit it to use the assigned agent. Supply it when the item has no agent owner.
+Success and failure both preserve the agent and user owners.
+Use `/reassign` to change the assignment.
+
 Set the top-level JSON field `require_open_work_item` to `true` on `/run` or `/retry` to refuse a new execution after a failed close.
 The service checks the work item under the company lock before requesting approval or reserving funds.
 It returns HTTP 409 with `work_item_closed` and records a denial without launching the executor.
