@@ -281,6 +281,19 @@ describe("ApprovalsPageWidget", () => {
     },
   );
 
+  it("reports a completed approval when the operator leaves during submission", async () => {
+    const { unmount } = renderInbox();
+    fireEvent.click(await screen.findByRole("checkbox"));
+    const reply = Promise.withResolvers<Response>();
+    fetchMock.mockReturnValueOnce(reply.promise);
+    fireEvent.click(approveButton());
+    expect(decisionRequests()).toHaveLength(1);
+    unmount();
+    await act(async () => reply.resolve(Response.json({})));
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(toast.success).toHaveBeenCalledWith(messages.approvals.approved);
+    expect(approvalQueries()).toHaveLength(1);
+  });
   it("offers a return to the latest requests after an older page fails", async () => {
     mockOlderPage(() => Response.json({ detail: "Page unavailable" }, { status: 404 }));
     renderInbox();
