@@ -1056,6 +1056,31 @@ describe("ControlPlaneWorkbenchPage", () => {
     expect(screen.queryAllByRole("button", reviewButtons)).toHaveLength(0);
   });
 
+  it.each([
+    ["failed", false],
+    ["failed", true],
+    ["cancelled", false],
+    ["cancelled", true],
+  ] as const)("keeps evidence read-only for %s work (prior receipt %s)", async (status, hasReceipt) => {
+    const state = reportState();
+    const [artifact] = state.artifacts;
+    state.selectedWorkItem!.status = status;
+    if (hasReceipt) {
+      state.selectedWorkItem!.metadata = {
+        acceptance_id: "acc_79c5cc16c3914a97872cef667326717a",
+        accepted_artifact_id: artifact.artifact_id,
+      };
+    }
+    await openArtifacts(state);
+
+    expect(screen.getByText(artifact.title)).toBeVisible();
+    expect(screen.getByRole("region", reportRegion)).toBeVisible();
+    expect(screen.queryAllByRole("button", { name: "Retry failed run" })).toHaveLength(status === "failed" ? 1 : 0);
+    expect.soft(screen.queryAllByRole("button", reviewButtons)).toHaveLength(0);
+    expect.soft(screen.queryByRole("textbox", { name: "Reviewer reason" })).not.toBeInTheDocument();
+    expect.soft(screen.queryByRole("button", { name: "Close accepted work" })).not.toBeInTheDocument();
+  });
+
   it("keeps the failed run diagnostic inspectable without review", async () => {
     const state = buildWorkbenchState();
     const run = state.runs[0];

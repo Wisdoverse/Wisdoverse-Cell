@@ -840,6 +840,50 @@ async def test_close_replay_preserves_timestamp_and_audit(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("verdict", ["accepted", "rejected"])
+@pytest.mark.parametrize(
+    ("status", "prior_verdict"),
+    [
+        pytest.param(WorkItemStatus.FAILED, None, id="failed-unreviewed"),
+        pytest.param(WorkItemStatus.FAILED, "accepted", id="failed-accepted"),
+        pytest.param(WorkItemStatus.FAILED, "rejected", id="failed-rejected"),
+        pytest.param(WorkItemStatus.CANCELLED, None, id="cancelled-unreviewed"),
+        pytest.param(WorkItemStatus.CANCELLED, "accepted", id="cancelled-accepted"),
+        pytest.param(WorkItemStatus.CANCELLED, "rejected", id="cancelled-rejected"),
+        pytest.param(WorkItemStatus.COMPLETED, "accepted", id="completed-accepted"),
+    ],
+)
+async def test_closed_work_rejects_new_outcome_decisions(
+    db_session: AsyncSession, status: WorkItemStatus, prior_verdict: str | None, verdict: str
+) -> None:
+    work, _, artifact = await _seed_reviewable(db_session, output={"report": "ready"})
+    stores = ControlPlaneStores(db_session)
+    scope = dict(company_id=work.company_id, work_item_id=work.work_item_id)
+    decision = dict(**scope, artifact_id=artifact.artifact_id, actor_id="reviewer")
+    reason = "Reviewed the report."
+    original = None
+    if prior_verdict is not None:
+        original = await stores.outcomes.review(**decision, verdict=prior_verdict, reason=reason)
+
+    closed = await close_work_item(stores.work_items, **scope, status=status, actor_id="closer")
+    assert closed.status == status
+    await db_session.commit()
+    before = await _outcome_state(db_session, work.work_item_id)
+
+    if original is not None:
+        replay = await stores.outcomes.review(**decision, verdict=prior_verdict, reason=reason)
+        assert replay["acceptance"] == original["acceptance"]
+        assert replay["work_item"]["status"] == status.value
+        assert await _outcome_state(db_session, work.work_item_id) == before
+
+    new_reason = "Checked the source data." if verdict == prior_verdict else reason
+    with pytest.raises(ExecutionDenied) as denied:
+        await stores.outcomes.review(**decision, verdict=verdict, reason=new_reason)
+    assert (denied.value.reason, denied.value.status_code) == ("work_item_closed", 409)
+    assert await _outcome_state(db_session, work.work_item_id) == before
+
+
+@pytest.mark.asyncio
 async def test_postgres_concurrent_review_and_close_have_one_effect():
     async with _postgres_schema_factory("review_replay") as factory:
         async with factory.begin() as session:

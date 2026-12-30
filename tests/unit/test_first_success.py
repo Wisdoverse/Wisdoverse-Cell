@@ -351,6 +351,64 @@ def test_plain_resume_reports_existing_acceptance_without_closing(tmp_path: Path
     assert api.post_counts == counts
 
 
+@pytest.mark.parametrize("closed_status", ("failed", "cancelled"))
+@pytest.mark.parametrize("review_reason", (None, REVIEW_REASON), ids=("plain", "review"))
+@pytest.mark.parametrize("already_accepted", (False, True), ids=("unreviewed", "accepted"))
+@pytest.mark.parametrize("close_during_resume", (False, True), ids=("closed-before", "closed-during"))
+def test_resume_rejects_failed_or_cancelled_work(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    closed_status: str,
+    review_reason: str | None,
+    already_accepted: bool,
+    close_during_resume: bool,
+) -> None:
+    api = FakeControlPlaneApi()
+    options = _options(tmp_path, review_reason=review_reason)
+    initial = first_success.run_first_success(_options(tmp_path), api)
+    if already_accepted:
+        api.post(ACCEPT_PATH, {"artifact_id": initial["artifact_id"], "verdict": "accepted"})
+    assert api.work_item is not None
+    closed_work = {**api.work_item, "status": closed_status}
+    counts = dict(api.post_counts)
+    checkpoint = options.checkpoint.read_bytes()
+
+    if close_during_resume:
+        get = api.get
+
+        def close_after_work_lookup(
+            path: str, *, params: dict[str, str] | None = None
+        ) -> dict[str, Any]:
+            row = get(path, params=params)
+            if path == f"/runs/{initial['run_id']}":
+                api.work_item = closed_work
+            return row
+
+        monkeypatch.setattr(api, "get", close_after_work_lookup)
+    else:
+        api.work_item = closed_work
+
+    with pytest.raises(first_success.FirstSuccessError):
+        first_success.run_first_success(options, api)
+
+    assert api.post_counts == counts
+    assert options.checkpoint.read_bytes() == checkpoint
+
+
+def test_resume_preserves_failed_run_error_on_failed_work(tmp_path: Path) -> None:
+    api = FakeControlPlaneApi()
+    options = _options(tmp_path, review_reason=REVIEW_REASON)
+    first_success.run_first_success(_options(tmp_path), api)
+    assert api.run is not None and api.work_item is not None
+    api.run["status"] = api.work_item["status"] = "failed"
+    counts = dict(api.post_counts)
+
+    with pytest.raises(first_success.FirstSuccessError, match="prior run is incomplete or failed"):
+        first_success.run_first_success(options, api)
+
+    assert api.post_counts == counts
+
+
 @pytest.mark.parametrize("review_reason", (None, REVIEW_REASON))
 @pytest.mark.parametrize("verdict", ("accepted", "rejected"))
 def test_orphaned_prior_review_refuses_without_mutation(
