@@ -72,3 +72,29 @@ override those identifiers. Use a disposable isolated database. The test
 verifies both run IDs, the successful artifact and cost, the close gate,
 and both review hashes after browser reload. Provider-platform, QA-agent,
 backend restart and staging acceptance remain separate checks.
+
+## Measure operator outcomes
+
+Use [the five-case benchmark](control-plane-operator-mix.spec.ts) with a fresh, isolated copy of the real API fixture above.
+Keep its default company, goal and agent IDs.
+Use a production build of the console.
+Run this benchmark separately from the other browser checks.
+The cases create work, resolve approvals and spend synthetic budget.
+
+```bash
+REAL_OPERATOR_MIX_E2E=1 \
+PLAYWRIGHT_BASE_URL=http://localhost:3200 \
+PLAYWRIGHT_SKIP_WEB_SERVER=1 \
+npm run test:e2e -- e2e/control-plane-operator-mix.spec.ts --project=chromium --workers=1 --retries=0 --reporter=line
+```
+
+Each round covers acceptance, a lost reply and replay, a rejected approval, a budget refusal and a company scope refusal.
+Only the lost reply case intercepts a request.
+It reads the successful upstream response before simulating a browser timeout.
+The operator resends the original request.
+
+The first round warms up the services.
+Six measured rounds emit 30 JSON records and one summary.
+Set `REAL_OPERATOR_MIX_SMOKE=1` for one measured round.
+If any batch fails, retain the failure record and stop the comparison.
+See the [paired browser results](../../docs/evidence/operator-mix.md) for the timing boundaries and the independent checks.

@@ -53,8 +53,8 @@ records the measured scheduler scope and remaining pilot gates.
 
 Removing [unused private components](../evidence/roadmap-engineering-baseline-2026-12-01.md#private-frontend-components) saved 959 lines.
 Retiring the unserved dashboard saved 1,138 more.
-At #684 the [implementation count](../evidence/roadmap-engineering-baseline-2026-12-01.md#workflow-latency-and-source-size)
-was 159,643 lines, still 85,312 above the half-size target.
+At #720 the [implementation count](../evidence/roadmap-engineering-baseline-2026-12-01.md#workflow-latency-and-source-size)
+was 159,551 lines, still 85,220 above the half-size target.
 
 The [matched command comparison](../evidence/control-plane-command-connections.md#matched-product-comparison-on-2026-12-28)
 uses the same calibrated driver on both product revisions.
@@ -70,6 +70,11 @@ to round-trip. The M3 PostgreSQL case also recovers a canary whose receiver
 committed before the acknowledgement was lost, then restores the frozen
 baseline after a regression. The [December maintenance results](../evidence/roadmap-engineering-baseline-2026-12-01.md#december-maintenance-results)
 record the scope of the performance, size and invariant checks.
+
+The [mixed browser benchmark](../evidence/operator-mix.md) compared #670 with #720.
+Each revision closed 48 accepted items and refused 72 requests as expected.
+Median time through the acceptance response rose from 2.11 to 2.42 seconds.
+The p95 rose from 3.64 to 4.23 seconds. Both revisions recorded $0.02 in synthetic charges per accepted outcome.
 
 October baseline: `c387877` (2026-10-01). [PR #393](https://github.com/Wisdoverse/Wisdoverse-Cell/pull/393)
 merged a tree identical to tested head `0be83da`: all six
