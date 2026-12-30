@@ -148,3 +148,35 @@ for width in ("wide", "tiny"):
 pressure = [value for row in batches for value in row["cpu"]]
 print(f"CPU pressure {min(pressure):.2f}% to {max(pressure):.2f}%")
 ```
+
+## Follow-up decision on metrics counts
+
+The count formatter candidate failed the tiny-list win gate and was reverted.
+Its tiny paired median ratio was 0.8967, with four wins in six pairs.
+
+This pilot used the date pilot's B build as its control A.
+Candidate B created one integer formatter on the first finite count in each metrics panel render.
+It shared that formatter across 17 count fields.
+Both builds used the same backend, synthetic workload, timers, batch order and fresh schemas described above.
+
+The pilot timed 720 cases across 12 pairs.
+All 52 metrics Vitest tests passed.
+The separate browser check for exact count output and preservation of stale and invalid states was not run after the timing gate failed.
+
+| Preset gate | Wide limit | Wide observed | Tiny limit | Tiny observed |
+|-------------|-----------:|--------------:|-----------:|--------------:|
+| Paired median pooled p50 ratio | ≤ 1.05 | 0.9246 | ≤ 0.90 | 0.8967 |
+| Pairs with lower pooled p50 on B | | 5 of 6 | ≥ 5 of 6 | **4 of 6 (failed)** |
+| Pooled p95 ratio | ≤ 1.00 | 0.8759 | ≤ 1.00 | 0.9922 |
+| Normal and lost-reply p50 ratios | Both ≤ 1.05 | 0.8152 and 0.8410 | Both ≤ 1.05 | 0.8971 and 0.9621 |
+| Verified acceptance throughput ratio | ≥ 0.95 | 1.1946 | ≥ 0.95 | 1.0315 |
+
+Latency and throughput ratios divide B by A.
+The pooled p50 rose in block 2 on wide (1.1811) and blocks 3 and 4 on tiny (1.0981 and 1.0597).
+Block IDs start at zero.
+At both widths, aggregate p50 and p95 fell for both acceptance paths, pooled acceptance and the full workflow.
+The shared host recorded 16.89% to 57.88% CPU pressure at batch boundaries.
+The timing includes browser work, backend work and host scheduling for this synthetic workload.
+
+To recalculate the count results, use `docs/evidence/workbench-metric-counts-2026-12-30.json` in the Python code above.
+The [count sample file](workbench-metric-counts-2026-12-30.json) uses the same fields, units and run order.
