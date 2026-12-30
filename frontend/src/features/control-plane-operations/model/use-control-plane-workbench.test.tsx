@@ -188,8 +188,8 @@ const reviewReply = {
   },
 } satisfies ReviewResult;
 
-function renderWorkbench(showWorkActivity?: boolean) {
-  return renderHook((showActivity) => useControlPlaneWorkbench(showActivity), {
+function renderWorkbench(showWorkActivity?: boolean, target?: Parameters<typeof useControlPlaneWorkbench>[1]) {
+  return renderHook((showActivity) => useControlPlaneWorkbench(showActivity, target), {
     initialProps: showWorkActivity,
     wrapper: ({ children }) => (
       <SWRConfig value={{ provider: () => new Map(), revalidateOnFocus: false, shouldRetryOnError: false }}>
@@ -259,6 +259,112 @@ describe("useControlPlaneWorkbench", () => {
       if (!listResponses.has(path)) throw new Error(`Unexpected GET ${path}`);
       return listResponses.get(path);
     });
+  });
+
+  it("loads the requested work and its goal beyond both lists without dispatching", async () => {
+    const get = vi.mocked(apiClient.get);
+    const defaultGet = get.getMockImplementation()!;
+    const target = { goalId: createdGoal.goal_id, workItemId: createdWork.work_item_id, approvalId: "chosen" };
+    const work = { ...createdWork, goal_id: target.goalId };
+    get.mockImplementation(async (path, filters) => {
+      if (path === `/control-plane/goals/${target.goalId}`) return createdGoal;
+      if (path === `/control-plane/work-items/${target.workItemId}`) return work;
+      return defaultGet(path, filters);
+    });
+    const { result } = renderWorkbench(false, target);
+    expect(result.current.activeWorkItemId).toBe(target.workItemId);
+    await waitFor(() => expect(result.current.selectedWorkItem).toEqual(work));
+    expect(result.current.selectedGoal).toEqual(createdGoal);
+    expect(result.current.workItems).toContainEqual(work);
+    expect(result.current.goals).toContainEqual(createdGoal);
+    expect(result.current.approvedWork).toEqual(target);
+    expect(apiClient.post).not.toHaveBeenCalled();
+    act(() => result.current.selectGoal(goal.goal_id));
+    await waitFor(() => expect(result.current.selectedWorkItem).toEqual(workA));
+    expect(result.current.approvedWork).toBeUndefined();
+  });
+
+  it.each([
+    { work_item_id: "elsewhere" }, { company_id: "another" }, { goal_id: "another" }, null,
+  ])("never substitutes another item for an unavailable link (%j)", async (change) => {
+    const get = vi.mocked(apiClient.get);
+    const defaultGet = get.getMockImplementation()!;
+    const target = { goalId: goal.goal_id, workItemId: createdWork.work_item_id, approvalId: "chosen" };
+    get.mockImplementation(async (path, filters) => {
+      if (path !== `/control-plane/work-items/${target.workItemId}`) return defaultGet(path, filters);
+      if (!change) throw new ApiClientError(404, "work_item_not_found");
+      return { ...createdWork, ...change };
+    });
+    const { result } = renderWorkbench(false, target);
+    await waitFor(() => expect(result.current.error).toBeTruthy());
+    expect(result.current.activeWorkItemId).toBe(target.workItemId);
+    expect(result.current.selectedWorkItem).toBeUndefined();
+    expect(apiClient.post).not.toHaveBeenCalled();
+  });
+
+  it("binds dispatch to the named approval only after the history is complete", async () => {
+    const target = { goalId: goal.goal_id, workItemId: workA.work_item_id, approvalId: "chosen" };
+    const review = {
+      approval_id: target.approvalId, company_id: companyId, goal_id: target.goalId, work_item_id: target.workItemId,
+      source_agent_id: workA.owner_agent_id, created_at: createdAt, status: "approved",
+      metadata: { execution_namespace: "work_item_run", execution_key: "chosen-key" },
+    };
+    const others = Array.from({ length: 199 }, (_, i) => ({
+      ...review, approval_id: `other-${i}`, metadata: { ...review.metadata, execution_key: `key-${i}` },
+    }));
+    let consumed = false;
+    let page: { next_cursor?: string | null } = {};
+    const get = vi.mocked(apiClient.get);
+    const defaultGet = get.getMockImplementation()!;
+    const item = { ...workA, status: "awaiting_approval", approval_required: true };
+    get.mockImplementation(async (path, filters) => {
+      if (path === "/control-plane/work-items") return { work_items: [item] };
+      if (path === "/control-plane/approvals") {
+        const latest = consumed ? { ...review, metadata: { ...review.metadata, consumed_execution_id: "settled" } } : review;
+        return { approvals: [...others, latest], ...page };
+      }
+      return defaultGet(path, filters);
+    });
+    const { result } = renderWorkbench(false, target);
+    const payload = { company_id: companyId, actor_id: "human:operator" };
+    const start = (key?: string) => result.current.runWorkItem(target.workItemId, payload, key);
+    await waitFor(() => expect(result.current.approvals).toHaveLength(200));
+    expect(get).toHaveBeenCalledWith("/control-plane/approvals", {
+      company_id: companyId, work_item_id: target.workItemId, limit: 200,
+    });
+    expect(result.current.approvedWorkCanRun).toBe(false);
+    await expect(start()).rejects.toThrow();
+    page = { next_cursor: "older" };
+    await act(async () => { result.current.refresh(); });
+    expect(result.current.approvedWorkCanRun).toBe(false);
+    await expect(start("chosen-key")).rejects.toThrow();
+    page = { next_cursor: null };
+    await act(async () => { result.current.refresh(); });
+    await waitFor(() => expect(result.current.approvedWorkCanRun).toBe(true));
+    act(() => result.current.selectGoal(target.goalId));
+    expect(result.current.activeWorkItemId).toBe(target.workItemId);
+    expect(result.current.approvedWork).toEqual(target);
+    await expect(start("key-0")).rejects.toThrow();
+    await expect(result.current.retryWorkItem(target.workItemId, payload)).rejects.toThrow();
+    expect(apiClient.post).not.toHaveBeenCalled();
+    const post = vi.mocked(apiClient.post)
+      .mockImplementationOnce(async () => {
+        consumed = true;
+        throw new TypeError("Lost reply");
+      })
+      .mockResolvedValueOnce({ work_item: workA, run: runA });
+    await act(async () => { await expect(start()).rejects.toThrow("Lost reply"); });
+    expect(result.current.unconfirmedWorkRequest).toBe("run");
+    await act(async () => { await start(); });
+    expect(post).toHaveBeenCalledTimes(2);
+    expect(post.mock.calls[0]).toEqual(post.mock.calls[1]);
+    expect(post).toHaveBeenCalledWith(`/control-plane/work-items/${target.workItemId}/run`, {
+      ...payload, idempotency_key: "chosen-key",
+    });
+    expect(result.current.unconfirmedWorkRequest).toBeUndefined();
+    expect(result.current.approvedWorkCanRun).toBe(false);
+    await expect(start()).rejects.toThrow();
+    expect(post).toHaveBeenCalledTimes(2);
   });
 
   it.each(creationCases)("$create keeps the saved selection when its list refresh fails", async ({

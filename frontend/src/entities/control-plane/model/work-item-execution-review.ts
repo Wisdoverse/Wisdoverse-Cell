@@ -1,8 +1,22 @@
 import type { ControlPlaneApproval, ControlPlaneWorkItem } from "./types";
 import { readUtcTimestamp } from "./utc-timestamp";
 
-type WorkScope = Pick<ControlPlaneWorkItem, "company_id" | "work_item_id" | "owner_agent_id" | "owner_user_id">;
-type Review = Pick<ControlPlaneApproval, "company_id" | "work_item_id" | "source_agent_id" | "status" | "metadata" | "created_at">;
+type WorkScope = Pick<ControlPlaneWorkItem, "company_id" | "work_item_id" | "owner_agent_id" | "owner_user_id"> &
+  Partial<Pick<ControlPlaneWorkItem, "goal_id">>;
+type Review = Pick<ControlPlaneApproval, "company_id" | "work_item_id" | "source_agent_id" | "status" | "metadata" | "created_at"> &
+  Partial<Pick<ControlPlaneApproval, "approval_id" | "goal_id">>;
+
+export type ApprovedWork = { goalId: string; workItemId: string; approvalId: string };
+
+function isApprovedWorkId(value: unknown): value is string {
+  return typeof value === "string" && /^[a-zA-Z0-9_-]{1,48}$/.test(value);
+}
+
+export function readApprovedWork(goalId: unknown, workItemId: unknown, approvalId: unknown): ApprovedWork | undefined {
+  if (isApprovedWorkId(goalId) && isApprovedWorkId(workItemId) && isApprovedWorkId(approvalId)) {
+    return { goalId, workItemId, approvalId };
+  }
+}
 
 function readRecord(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -47,7 +61,16 @@ function reviewTime(value: string): string | undefined {
 export function selectWorkItemExecutionReview(
   item: WorkScope,
   approvals: readonly Review[],
+  approvedWork?: ApprovedWork,
+  unconfirmedKey?: string,
 ) {
+  const matchesTarget = (review: Review) => !approvedWork || (
+    item.work_item_id === approvedWork.workItemId &&
+    (item.goal_id === undefined || item.goal_id === approvedWork.goalId) &&
+    review.approval_id === approvedWork.approvalId &&
+    review.goal_id === approvedWork.goalId &&
+    review.metadata.execution_namespace === "work_item_run"
+  );
   const blockedExecutionKeys = new Set<string>();
   const latestReviews = new Map<string, { review: Review; time: string; tied: boolean }>();
   let approvedWithoutKey = false;
@@ -59,11 +82,14 @@ export function selectWorkItemExecutionReview(
     const key = metadata.execution_key;
     const consumed = Object.hasOwn(metadata, "consumed_execution_id");
     if (typeof key !== "string" || !key) {
-      approvedWithoutKey ||= review.status === "approved" && !consumed && matchesOwnerAndExecutor(review, item);
+      approvedWithoutKey ||= review.status === "approved" && !consumed &&
+        matchesTarget(review) && matchesOwnerAndExecutor(review, item);
       continue;
     }
     const time = reviewTime(review.created_at);
-    if (consumed || !time) blockedExecutionKeys.add(key);
+    const replay = approvedWork && key === unconfirmedKey && matchesTarget(review) &&
+      readIdentifier(metadata.consumed_execution_id);
+    if ((consumed && !replay) || !time) blockedExecutionKeys.add(key);
     if (!time) continue;
     const latest = latestReviews.get(key);
     if (!latest || time > latest.time) {
@@ -77,7 +103,7 @@ export function selectWorkItemExecutionReview(
   for (const [key, { review, tied }] of latestReviews) {
     if (tied || review.status !== "approved" || !matchesOwnerAndExecutor(review, item)) {
       blockedExecutionKeys.add(key);
-    } else if (!blockedExecutionKeys.has(key)) {
+    } else if (!blockedExecutionKeys.has(key) && matchesTarget(review) && (!approvedWork || readIdentifier(key))) {
       approvedExecutionKey ??= key;
     }
   }

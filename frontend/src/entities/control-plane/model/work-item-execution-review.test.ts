@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { selectWorkItemExecutionReview, type ControlPlaneApproval } from "@/entities/control-plane";
+import { readApprovedWork, selectWorkItemExecutionReview, type ControlPlaneApproval } from "@/entities/control-plane";
 
 const scope = { company_id: "company", work_item_id: "work" };
 const owner = { owner_agent_id: "owner-agent", owner_user_id: "current-user" };
@@ -14,7 +14,44 @@ const review = {
   metadata: { execution_key: key, execution_work_owner: owner },
 };
 
+it("rejects ambiguous or invalid link segments before a work lookup", () => {
+  const valid = "a".repeat(48);
+  expect(readApprovedWork("goal-1", "work_1", valid)).toEqual({ goalId: "goal-1", workItemId: "work_1", approvalId: valid });
+  for (const bad of [undefined, "", " ", "a/b", "..", "a?", [valid], [valid, valid], valid + "a"]) {
+    expect(readApprovedWork(bad, valid, valid)).toBeUndefined();
+    expect(readApprovedWork(valid, bad, valid)).toBeUndefined();
+    expect(readApprovedWork(valid, valid, bad)).toBeUndefined();
+  }
+});
+
 describe("selectWorkItemExecutionReview", () => {
+  it("uses only the approval named by the inbox after checking the whole history", () => {
+    const target = { goalId: "goal", workItemId: scope.work_item_id, approvalId: "chosen" };
+    const chosen = {
+      ...review,
+      approval_id: target.approvalId,
+      goal_id: target.goalId,
+      metadata: { ...review.metadata, execution_namespace: "work_item_run" },
+    };
+    const other = { ...chosen, approval_id: "other", metadata: { ...chosen.metadata, execution_key: "other-key" } };
+    const newer = { ...chosen, approval_id: "newer", created_at: "2026-05-01T10:12:01Z" };
+    const selected = (...rows: typeof chosen[]) => selectWorkItemExecutionReview(item, rows, target).approvedExecutionKey;
+    expect(selected(other, chosen)).toBe(key);
+    expect(selected(chosen, other)).toBe(key);
+    expect(selected(other)).toBeUndefined();
+    for (const invalid of [
+      { ...chosen, goal_id: "elsewhere" },
+      { ...chosen, company_id: "different" },
+      { ...chosen, source_agent_id: "former-owner" },
+      { ...chosen, metadata: { ...chosen.metadata, execution_namespace: "manual_wakeup" } },
+      { ...chosen, metadata: { ...chosen.metadata, consumed_execution_id: "done" } },
+    ]) expect(selected(other, invalid)).toBeUndefined();
+    for (const conflict of [newer, { ...chosen, approval_id: "tie" }]) {
+      expect(selected(chosen, conflict, other)).toBeUndefined();
+      expect(selected(other, conflict, chosen)).toBeUndefined();
+    }
+  });
+
   it("requires the current owner to be the executor and match the reviewed owner pair", () => {
     const explicit = { ...review, source_agent_id: "other-executor" };
     expect(selectWorkItemExecutionReview(item, [review]).approvedExecutionKey).toBe(key);

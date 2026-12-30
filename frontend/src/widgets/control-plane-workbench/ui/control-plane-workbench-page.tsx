@@ -1,6 +1,7 @@
 "use client";
 
 import { useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { notFound, useSearchParams } from "next/navigation";
 import { useLocale, useTranslations } from "next-intl";
 import { toast } from "sonner";
 import {
@@ -33,7 +34,9 @@ import {
   readNativeWbsReview,
   readScheduledWakeupReview,
   ScheduledWakeupReviewCard,
+  readApprovedWork,
   selectWorkItemExecutionReview,
+  type ApprovedWork,
   SyntheticOperatingReportCard,
   type ControlPlaneAgentRun,
   type ControlPlaneApproval,
@@ -1216,7 +1219,7 @@ function WorkItemActions({ workbench, openDeliveryEvidence }: { workbench: Workb
   if (!item) return null;
   const busy = workbench.workItemAction === item.work_item_id;
   const { approvedExecutionKey, approvedWithoutKey, blockedExecutionKeys } =
-    selectWorkItemExecutionReview(item, workbench.approvals);
+    selectWorkItemExecutionReview(item, workbench.approvals, workbench.approvedWork);
   const approvalPending = item.status === "awaiting_approval";
   const canRun = item.status === "ready" || item.status === "queued" || (approvalPending && Boolean(approvedExecutionKey));
   const canRetry = item.status === "failed";
@@ -1236,10 +1239,14 @@ function WorkItemActions({ workbench, openDeliveryEvidence }: { workbench: Workb
     ? { ...nativeScope, intake_run_id: intakeRunId, parent_wp_id: parentWpId } : undefined;
   const showIntake = Boolean(nativeScope && item.owner_agent_id === "requirement-manager" && !parentScope);
   const recoveryAction = workbench.unconfirmedWorkRequest;
+  const unavailable = workbench.approvedWork && (
+    !workbench.approvedWorkCanRun || showIntake || parentScope || (canRetry && !recoveryAction)
+  );
   const needsApproval = approvalPending || workbench.workItemError === "execution_approval_required";
   const canRecover = item.status !== "completed" && item.status !== "cancelled" &&
-    workbench.workItemError !== "work_item_owner_changed" && (!needsApproval || Boolean(approvedExecutionKey));
-  const showWorkAction = !showIntake && !parentScope && (recoveryAction ? canRecover : canRun || canRetry);
+    workbench.workItemError !== "work_item_owner_changed" &&
+    (!needsApproval || Boolean(approvedExecutionKey) || workbench.approvedWorkCanRun);
+  const showWorkAction = !unavailable && !showIntake && !parentScope && (recoveryAction ? canRecover : canRun || canRetry);
   const isRetry = recoveryAction ? recoveryAction === "retry" : canRetry;
   const WorkActionIcon = recoveryAction ? RefreshCw : Play;
 
@@ -1284,10 +1291,11 @@ function WorkItemActions({ workbench, openDeliveryEvidence }: { workbench: Workb
         <p id={recoveryNoticeId} role="status" className="text-sm text-muted-foreground">{t("recoverWorkRequestNotice")}</p>
       )}
       {canBlock && <Input aria-label={t("actionReason")} value={reason} onChange={(event) => setReason(event.target.value)} placeholder={t("blockReasonPlaceholder")} />}
-      {approvalPending && <p role="status" className="text-sm text-amber-700">{approvedExecutionKey ? t("approvedExecutionBound") : approvedWithoutKey ? t("approvedExecutionKeyMissing") : t("approvalRequiredState")}</p>}
-      {parentScope && <ParentDeliveryReview key={[parentScope.work_item_id, parentScope.intake_run_id, parentScope.parent_wp_id].join(":")}
+      {unavailable && !workbench.isEvidenceLoading && <p role="status" className="text-sm text-amber-700">{t("linkedApprovalUnavailable")}</p>}
+      {!unavailable && approvalPending && <p role="status" className="text-sm text-amber-700">{approvedExecutionKey ? t("approvedExecutionBound") : approvedWithoutKey ? t("approvedExecutionKeyMissing") : t("approvalRequiredState")}</p>}
+      {parentScope && !unavailable && <ParentDeliveryReview key={[parentScope.work_item_id, parentScope.intake_run_id, parentScope.parent_wp_id].join(":")}
         scope={parentScope} onSelectEvidence={openDeliveryEvidence} />}
-      {nativeScope && showIntake && (
+      {nativeScope && showIntake && !unavailable && (
         <NativeRequirementIntake
           key={JSON.stringify([nativeScope.company_id, nativeScope.goal_id, nativeScope.work_item_id, item.owner_agent_id, item.owner_user_id])}
           scope={nativeScope}
@@ -1961,9 +1969,21 @@ function WorkbenchError({ onRetry }: { onRetry: () => void }) {
 }
 
 export function ControlPlaneWorkbenchPage() {
+  const search = useSearchParams();
+  if (!search.has("approval_id") && !search.has("goal_id") && !search.has("work_item_id")) {
+    return <WorkbenchContent />;
+  }
+  const single = (key: string) => search.getAll(key).length === 1 ? search.get(key) : undefined;
+  const target = readApprovedWork(single("goal_id"), single("work_item_id"), single("approval_id"));
+  if (!target) notFound();
+  return <WorkbenchContent key={JSON.stringify(target)} approvedWork={target} />;
+}
+
+function WorkbenchContent({ approvedWork }: { approvedWork?: ApprovedWork }) {
   const [evidenceTab, setEvidenceTab] = useState("timeline");
   const t = useTranslations("controlPlane");
-  const workbench = useControlPlaneWorkbench(evidenceTab === "activity");
+  const locale = useLocale();
+  const workbench = useControlPlaneWorkbench(evidenceTab === "activity", approvedWork);
   const selectedWorkItem = workbench.selectedWorkItem;
 
   const summary = useMemo(
@@ -1999,6 +2019,16 @@ export function ControlPlaneWorkbenchPage() {
     [t, workbench.summary],
   );
 
+  const recentWork = workbench.approvedWork && <a className="text-sm underline" href={`/${locale}/workflows`}>{t("allWork")}</a>;
+  if (workbench.approvedWork && (!workbench.selectedGoal || !selectedWorkItem)) {
+    return (
+      <div className="space-y-4">
+        {recentWork}
+        {workbench.isLoading ? <ListSkeleton /> : <WorkbenchError onRetry={workbench.refresh} />}
+      </div>
+    );
+  }
+
   return (
     <div className="-m-6 min-h-[calc(100vh-4rem)] bg-zinc-50 px-4 py-5 sm:px-6 lg:px-8 dark:bg-zinc-950">
       <div className="mx-auto max-w-[1800px] space-y-5">
@@ -2015,6 +2045,7 @@ export function ControlPlaneWorkbenchPage() {
               <p className="mt-2 max-w-3xl text-sm text-muted-foreground">
                 {t("operatorDescription")}
               </p>
+              {recentWork}
             </div>
             <div className="flex flex-wrap items-center gap-2">
               {workbench.activeRunId && (

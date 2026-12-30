@@ -735,6 +735,7 @@
     "ask": "Ask",
     "noApprovals": "No pending approvals",
     "noMatchingApprovals": "No matching approvals on this page",
+    "viewWorkItem": "View work item",
     "approved": "Approved successfully",
     "rejected": "Rejected successfully"
   },
@@ -925,6 +926,8 @@
     "createUnconfirmed": "We could not confirm creation. Closing this dialog clears the draft. Refresh the list and check for the new entry. If you are unsure, do not submit again.",
     "workItemSaveFailed": "Could not confirm the save. Check the current work item status and owner before you try again.",
     "approvalRequiredState": "This work item is waiting for required human approval.",
+    "allWork": "Back to recent work",
+    "linkedApprovalUnavailable": "This approval can’t start a run. Check the approval history before requesting another run.",
     "approvedExecutionBound": "Approval is bound to this execution intent. Resubmission will reuse its execution key.",
     "approvedExecutionKeyMissing": "Approval is recorded, but it has no reusable execution key. Do not submit with a new execution key.",
     "builtinRecordedOnly": "The builtin executor records a run; it does not deliver the work.",

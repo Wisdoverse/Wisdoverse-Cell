@@ -75,10 +75,17 @@ After approval, resubmit the original wakeup with its key through the API.
 Verify the assignment manually if the request predates this check or either owner value is missing or redacted.
 If the service detects a handoff, the request stays pending. Review the handoff and reject the stale request.
 To request a new review, confirm the owners and return the item to Ready if needed.
-For a `work_item_run` approval, return to the work item and select Run work to submit the approved request.
+For a `work_item_run` approval, select **View work item** next to the confirmation in the inbox.
+Check the work item, owner and approval ID. Opening the link does not start a run.
+Select **Run work** to submit the approved request. Use the original client for custom inputs or native intake.
+The link selects only the named approval. If another approval page exists for this item, the desk
+cannot check its complete history. The same limit applies when an older server returns 200 records
+without a cursor. Inspect the history before taking another action.
 An executor configuration change can require a replacement review for the same key.
 Check the latest request before resubmitting.
-The workbench excludes approvals already used by an execution.
+The workbench excludes approvals already used by an execution from new requests.
+If you lose the response, keep the same page open. **Resend original request** reuses the saved request and key.
+After a reload, check the execution history before requesting another run.
 
 **Edit Work** shows the saved status and the changes available from that status.
 You can change the owner of cancelled work without changing its status.

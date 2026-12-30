@@ -256,6 +256,10 @@ export function listControlPlaneGoals(
   );
 }
 
+export function getControlPlaneGoal(goalId: string): Promise<ControlPlaneGoalListResponse["goals"][number]> {
+  return apiClient.get(`/control-plane/goals/${encodeURIComponent(goalId)}`);
+}
+
 export function createControlPlaneGoal(
   payload: ControlPlaneGoalCreateRequest,
 ): Promise<ControlPlaneGoalListResponse["goals"][number]> {
@@ -272,6 +276,10 @@ export function listControlPlaneWorkItems(
     "/control-plane/work-items",
     filters,
   );
+}
+
+export function getControlPlaneWorkItem(workItemId: string): Promise<ControlPlaneWorkItemListResponse["work_items"][number]> {
+  return apiClient.get(`/control-plane/work-items/${encodeURIComponent(workItemId)}`);
 }
 
 export function createControlPlaneWorkItem(

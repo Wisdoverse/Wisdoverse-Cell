@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useMemo, useRef, useState } from "react";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import { toast } from "sonner";
 import useSWR, { SWRConfig } from "swr";
 import { AlertTriangle, Clock3, ShieldCheck } from "lucide-react";
@@ -13,9 +13,12 @@ import { Button } from "@/shared/ui/button";
 import { PageHeader } from "@/shared/ui/page-header";
 import {
   isPendingExecutionApproval,
+  isPendingWorkItemApproval,
   listControlPlaneApprovals,
+  readApprovedWork,
   readNativeWbsReview,
   readScheduledWakeupReview,
+  type ApprovedWork,
   type ControlPlaneApproval,
 } from "@/entities/control-plane";
 import { isWorkItemApprovalOwnerConflict, resolveApproval } from "@/features/control-plane-operations";
@@ -116,6 +119,8 @@ function ApprovalInboxPage({
 }) {
   const t = useTranslations("approvals");
   const tc = useTranslations("common");
+  const locale = useLocale();
+  const [approvedWork, setApprovedWork] = useState<ApprovedWork[]>([]);
   const inboxRef = useRef<HTMLDivElement>(null);
   const [actionIds, setActionIds] = useState<ReadonlySet<string>>(() => new Set());
   const { data, error, isLoading, mutate } = useSWR(
@@ -159,15 +164,20 @@ function ApprovalInboxPage({
     async (id: string, decision: "approve" | "reject", reviewedIntentHash?: string) => {
       if (actionIds.has(id)) return;
       setActionIds((current) => new Set(current).add(id));
+      const approval = page?.approvals.find((record) => record.approval_id === id);
       try {
         try {
-          await resolveApproval(id, decision, reviewedIntentHash);
+          const receipt = await resolveApproval(id, decision, reviewedIntentHash);
+          if (decision === "approve" && approval && isPendingWorkItemApproval(approval) &&
+              receipt?.approval_id === id && receipt.status === "approved" && receipt.approved === true) {
+            const target = readApprovedWork(approval.goal_id, approval.work_item_id, id);
+            if (target) setApprovedWork((items) => [target, ...items.filter((item) => item.approvalId !== id)]);
+          }
         } finally {
           if (inboxRef.current) await mutate();
         }
         toast.success(t(decision === "approve" ? "approved" : "rejected"));
       } catch (error) {
-        const approval = page?.approvals.find((record) => record.approval_id === id);
         toast.error(decision === "approve" && isWorkItemApprovalOwnerConflict(approval, error)
           ? t("workItemOwnerChanged")
           : tc("error"));
@@ -185,6 +195,18 @@ function ApprovalInboxPage({
   return (
     <div ref={inboxRef} className="space-y-4">
       <PageHeader title={t("title")} description={t("description")} />
+      <div role="status" className="space-y-2 empty:hidden">
+        {approvedWork.map(({ goalId, workItemId, approvalId }) => {
+          const query = new URLSearchParams({ goal_id: goalId, work_item_id: workItemId, approval_id: approvalId });
+          return (
+            <p key={approvalId} className="flex flex-wrap items-center gap-2 text-sm">
+              <span id={`decision-${approvalId}`} className="break-all">{t("approved")} · {workItemId} · {approvalId}</span>
+              <a className="font-medium underline" aria-describedby={`decision-${approvalId}`}
+                href={`/${locale}/workflows?${query}`}>{t("viewWorkItem")}</a>
+            </p>
+          );
+        })}
+      </div>
       <div className="grid gap-3 md:grid-cols-3">
         <SummaryTile
           label={t("waitingSummary")}

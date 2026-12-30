@@ -206,6 +206,13 @@ Each visit loads a fresh page before you can approve or reject a request.
 It pauses navigation while a decision and its refresh finish.
 Servers without approval pagination show only the first page.
 
+After you approve a work item run, **View work item** opens that request in Workflow Desk.
+Each confirmed decision keeps its own link until you leave the inbox page.
+The link contains the goal, work item and approval IDs. It carries no execution key or input.
+When either list omits the requested record, Workflow Desk reads it by ID and checks its company and goal.
+The link can add one entry to each list of 100 recent records.
+Before you select **Run work**, [check the approval and execution history](../docs/runbooks/product-governance.md).
+
 The [requirement checks](e2e/requirements.spec.ts) verify the dashboard link and the first filtered request.
 The list accepts a single `pending`, `confirmed` or `rejected` status and ignores unknown or repeated values.
 Clearing the filter removes it from the URL.

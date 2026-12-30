@@ -25,6 +25,7 @@ import {
   selectWorkItemExecutionReview,
   updateControlPlaneBudgetPolicy,
   updateControlPlaneWorkItemStatus,
+  type ApprovedWork,
   type ControlPlaneBudgetPolicyCreateRequest,
   type ControlPlaneBudgetPolicyUpdateRequest,
   type ControlPlaneGoalCreateRequest,
@@ -67,6 +68,8 @@ const OPEN_WORK_STATUSES: WorkItemStatus[] = [
   "failed",
 ];
 const BUDGET_USAGE_LIMIT = 50;
+const APPROVAL_HISTORY_LIMIT = 200;
+const APPROVED_WORK_UNAVAILABLE = new Error("Approved work is unavailable");
 const CREATION_UNCONFIRMED = "Creation unconfirmed";
 // Match BudgetAmount's precision across the full range of finite USD charges.
 const BudgetDecimal = Decimal.clone({ precision: 660 });
@@ -101,6 +104,7 @@ type ReviewedAcceptance = { acceptanceId: string; artifactId: string };
 type WorkRequestCommand = "run" | "retry";
 type WorkRequest = {
   command: WorkRequestCommand;
+  approvalId?: string;
   workItem: ControlPlaneWorkItem;
   body: ControlPlaneWorkItemRunRequest;
   unconfirmed: boolean;
@@ -215,9 +219,9 @@ export function summarizeControlPlaneWorkbench(input: {
   };
 }
 
-export function useControlPlaneWorkbench(showWorkActivity = false) {
-  const [selectedGoalId, setSelectedGoalId] = useState<string>();
-  const [selectedWorkItemId, setSelectedWorkItemId] = useState<string>();
+export function useControlPlaneWorkbench(showWorkActivity = false, target?: ApprovedWork) {
+  const [selectedGoalId, setSelectedGoalId] = useState(target?.goalId);
+  const [selectedWorkItemId, setSelectedWorkItemId] = useState(target?.workItemId);
   const [selectedRunId, setSelectedRunId] = useState<string>();
   const [approvalActionId, setApprovalActionId] = useState<string>();
   const [goalActionId, setGoalActionId] = useState<string>();
@@ -252,27 +256,30 @@ export function useControlPlaneWorkbench(showWorkActivity = false) {
     if (request && !matchesWorkRequest(request, item)) recordWorkRequest(scope);
   }, [recordWorkRequest]);
 
-  const goalsQuery = useControlPlaneGoals({ limit: 100 });
+  const pinnedGoal = target && target.goalId === selectedGoalId ? target : undefined;
+  const goalsQuery = useControlPlaneGoals({ limit: 100 }, pinnedGoal?.goalId);
   const goals = useMemo(() => goalsQuery.data?.goals ?? [], [goalsQuery.data]);
   const defaultCompanyId = goals[0]?.company_id;
   const activeGoalId = selectedGoalId ?? goals[0]?.goal_id;
   const selectedGoal = goals.find((goal) => goal.goal_id === activeGoalId);
 
-  const workItemsQuery = useControlPlaneWorkItems({
-    goal_id: activeGoalId,
-    limit: 100,
-  });
+  const workItemsQuery = useControlPlaneWorkItems(
+    { goal_id: activeGoalId, limit: 100 },
+    pinnedGoal ? {
+      workItemId: pinnedGoal.workItemId,
+      companyId: goalsQuery.error ? undefined : selectedGoal?.company_id,
+    } : undefined,
+  );
   const workItems = useMemo(
-    () => workItemsQuery.data?.work_items ?? [],
-    [workItemsQuery.data],
+    () => pinnedGoal && workItemsQuery.error ? [] : workItemsQuery.data?.work_items ?? [],
+    [pinnedGoal, workItemsQuery.data, workItemsQuery.error],
   );
   useEffect(() => {
     for (const item of workItems) discardChangedWorkRequest(item);
   }, [discardChangedWorkRequest, workItems]);
   const activeWorkItemId = selectedWorkItemId ?? workItems[0]?.work_item_id;
-  const selectedWorkItem = workItems.find(
-    (workItem) => workItem.work_item_id === activeWorkItemId,
-  );
+  const approvedWork = pinnedGoal && pinnedGoal.workItemId === activeWorkItemId ? pinnedGoal : undefined;
+  const selectedWorkItem = workItems.find((workItem) => workItem.work_item_id === activeWorkItemId);
   const reviewedAcceptance = selectedWorkItem
     ? workItemReviews.get(JSON.stringify([selectedWorkItem.company_id, selectedWorkItem.work_item_id]))?.receipt
     : undefined;
@@ -326,14 +333,38 @@ export function useControlPlaneWorkbench(showWorkActivity = false) {
   );
 
   const approvalsQuery = useSWR<ControlPlaneApprovalListResponse>(
-    activeWorkItemId ? ["control-plane-approvals", selectedWorkItem?.company_id, activeWorkItemId] : null,
-    () => listControlPlaneApprovals({ company_id: selectedWorkItem?.company_id, work_item_id: activeWorkItemId, limit: 50 }),
+    activeWorkItemId
+      ? approvedWork
+        ? ["control-plane-approvals", selectedWorkItem?.company_id, activeWorkItemId, APPROVAL_HISTORY_LIMIT]
+        : ["control-plane-approvals", selectedWorkItem?.company_id, activeWorkItemId]
+      : null,
+    () => listControlPlaneApprovals({
+      company_id: selectedWorkItem?.company_id,
+      work_item_id: activeWorkItemId,
+      limit: approvedWork ? APPROVAL_HISTORY_LIMIT : 50,
+    }),
+  );
+  const approvalPage = approvalsQuery.data;
+  const completeApprovalHistory = approvalPage && (
+    approvalPage.next_cursor === null ||
+    (approvalPage.next_cursor === undefined && approvalPage.approvals.length < APPROVAL_HISTORY_LIMIT)
   );
   const selectedRequest = selectedWorkItem && workRequests.get(workRequestScope(selectedWorkItem));
-  const unconfirmedWorkRequest = selectedWorkItem && selectedRequest?.unconfirmed && matchesWorkRequest(
+  const unconfirmedKey = approvedWork && selectedWorkItem && selectedRequest?.unconfirmed &&
+    selectedRequest.approvalId === approvedWork.approvalId && matchesWorkRequest(selectedRequest, selectedWorkItem)
+    ? selectedRequest.body.idempotency_key
+    : undefined;
+  const linkedApprovalKey = approvedWork && selectedWorkItem && completeApprovalHistory &&
+    !goalsQuery.error && !goalsQuery.isValidating && !workItemsQuery.error && !workItemsQuery.isValidating &&
+    !approvalsQuery.error && !approvalsQuery.isValidating
+    ? selectWorkItemExecutionReview(selectedWorkItem, approvalPage.approvals, approvedWork, unconfirmedKey).approvedExecutionKey
+    : undefined;
+  const unconfirmedWorkRequest = selectedWorkItem && selectedRequest?.unconfirmed &&
+    (!approvedWork || linkedApprovalKey) && matchesWorkRequest(
     selectedRequest,
     selectedWorkItem,
-    selectWorkItemExecutionReview(selectedWorkItem, approvalsQuery.data?.approvals ?? []).approvedExecutionKey,
+    approvedWork ? linkedApprovalKey
+      : selectWorkItemExecutionReview(selectedWorkItem, approvalsQuery.data?.approvals ?? []).approvedExecutionKey,
   ) ? selectedRequest.command : undefined;
 
   const budgetUsageQuery = useSWR<ControlPlaneBudgetUsageListResponse>(
@@ -442,7 +473,7 @@ export function useControlPlaneWorkbench(showWorkActivity = false) {
             const { company_id, work_item_id } = approval;
             await Promise.allSettled([
               refreshWorkItems(),
-              mutateCache(
+              approvedWork ? refreshApprovals() : mutateCache(
                 ["control-plane-approvals", company_id, work_item_id],
                 listControlPlaneApprovals({ company_id, work_item_id, limit: 50 }),
                 { revalidate: false },
@@ -464,6 +495,7 @@ export function useControlPlaneWorkbench(showWorkActivity = false) {
       }
     },
     [
+      approvedWork,
       approvalsQuery.data?.approvals,
       mutateCache,
       refreshAll,
@@ -603,21 +635,35 @@ export function useControlPlaneWorkbench(showWorkActivity = false) {
   ) => {
     const send = command === "run" ? runControlPlaneWorkItem : retryControlPlaneWorkItem;
     const workItem = workItems.find((item) => item.work_item_id === id && item.company_id === payload.company_id);
+    if (approvedWork && (
+      command !== "run" || !linkedApprovalKey || id !== approvedWork.workItemId ||
+      !workItem || !payload.actor_id ||
+      (approvedKey !== undefined && approvedKey !== linkedApprovalKey) ||
+      payload.idempotency_key !== undefined || payload.agent_id !== undefined ||
+      payload.input !== undefined || payload.trace_id !== undefined
+    )) {
+      return Promise.reject(APPROVED_WORK_UNAVAILABLE);
+    }
+    const executionKey = approvedWork ? linkedApprovalKey : approvedKey;
     if (!workItem || !payload.actor_id || payload.idempotency_key !== undefined ||
         payload.agent_id !== undefined || payload.input !== undefined || payload.trace_id !== undefined) {
-      return withWorkItemAction(id, () => send(id, withIdempotencyKey(payload, approvedKey)));
+      return withWorkItemAction(id, () => send(id, withIdempotencyKey(payload, executionKey)));
     }
 
     const scope = workRequestScope(workItem);
     const existing = currentWorkRequests.current.get(scope);
-    const compatibleKey = approvedKey ?? selectWorkItemExecutionReview(
+    const compatibleKey = executionKey ?? selectWorkItemExecutionReview(
       workItem, approvalsQuery.data?.approvals ?? [],
     ).approvedExecutionKey;
     const canReplay = existing && existing.command === command && existing.body.actor_id === payload.actor_id &&
       matchesWorkRequest(existing, workItem, compatibleKey);
+    if (unconfirmedKey && (!canReplay || existing.approvalId !== approvedWork?.approvalId)) {
+      return Promise.reject(APPROVED_WORK_UNAVAILABLE);
+    }
     if (canReplay && existing.pending) return existing.pending;
     const entry: WorkRequest = canReplay ? existing : {
-      command, workItem, body: withIdempotencyKey(payload, approvedKey), unconfirmed: false,
+      command, workItem, approvalId: approvedWork?.approvalId,
+      body: withIdempotencyKey(payload, executionKey), unconfirmed: false,
     };
 
     let showError = true;
@@ -645,7 +691,7 @@ export function useControlPlaneWorkbench(showWorkActivity = false) {
     }, () => showError);
     recordWorkRequest(scope, { ...entry, pending });
     return pending;
-  }, [approvalsQuery.data?.approvals, recordWorkRequest, refreshAll, withWorkItemAction, workItems]);
+  }, [approvedWork, approvalsQuery.data?.approvals, linkedApprovalKey, recordWorkRequest, refreshAll, unconfirmedKey, withWorkItemAction, workItems]);
   const runWorkItem = useCallback((id: string, payload: ControlPlaneWorkItemRunRequest, approvedKey?: string) =>
     executeWorkItem("run", id, payload, approvedKey), [executeWorkItem]);
   const retryWorkItem = useCallback((id: string, payload: ControlPlaneWorkItemRunRequest) =>
@@ -748,6 +794,8 @@ export function useControlPlaneWorkbench(showWorkActivity = false) {
     workActivityError: Boolean(workActivityKey && workActivityQuery.error),
     selectedGoal,
     selectedWorkItem,
+    approvedWork,
+    approvedWorkCanRun: approvedWork ? Boolean(linkedApprovalKey) : undefined,
     reviewedAcceptance,
     activeRun,
     activeGoalId,
