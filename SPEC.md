@@ -402,6 +402,7 @@ The implemented route contracts include:
 
 | Route | Contract |
 |-------|----------|
+| `GET /approvals` | Read [scoped approval pages](docs/guides/api-reference.md#page-through-approval-requests) in descending creation time and ID order. A decision on the last request leaves its cursor usable. |
 | `GET /work-items/{work_item_id}/delivery`, `POST .../delivery/start`, `POST .../delivery/complete` | Inspect an intake-bound PJM roster, reserve a separate parent run before release, and settle the reserved ceiling against current QA evidence for every released child. Review uses the artifact ID recorded by that run. |
 | `POST /work-items/{work_item_id}/accept` | Accepts a successful run's linked artifact with a non-empty artifact hash and explicit reviewer reason. An identical retry by the same reviewer returns the same decision while it is current. Changing the verdict or reason creates a new decision on open work. Closing and retrying a close both validate the accepted artifact against the latest run. One close transition creates one audit event. |
 | `GET /companies/{company_id}/template`, `POST /company-templates/import` | Exports portable company structure with secret scrubbing and imports roles paused for explicit review. |

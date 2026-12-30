@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from shared.core.identifiers import CompanyId
+from shared.core.identifiers import ApprovalRequestId, CompanyId
 
 from .approval_gate import ApprovalDecision, ApprovalGate
 from .approval_ports import ControlPlaneApprovalStore
@@ -17,6 +17,7 @@ async def list_approvals(
     run_id: str | None = None,
     trace_id: str | None = None,
     work_item_id: str | None = None,
+    cursor: str | None = None,
     limit: int = 50,
 ) -> list[ApprovalRequest]:
     """List approval requests for one company."""
@@ -26,6 +27,7 @@ async def list_approvals(
         run_id=run_id,
         trace_id=trace_id,
         work_item_id=work_item_id,
+        cursor=ApprovalRequestId(cursor) if cursor is not None else None,
         limit=limit,
     )
 

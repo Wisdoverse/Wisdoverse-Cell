@@ -8,6 +8,10 @@ from shared.core.identifiers import ApprovalRequestId, CompanyId
 from .models import ApprovalRequest, ApprovalStatus, AuditEvent
 
 
+class ApprovalCursorError(ValueError):
+    """The cursor does not identify an approval in the requested scope."""
+
+
 class ControlPlaneApprovalStore(Protocol):
     """Persistence operations required by approval-gate use cases.
 
@@ -33,9 +37,10 @@ class ControlPlaneApprovalStore(Protocol):
         run_id: str | None = None,
         trace_id: str | None = None,
         work_item_id: str | None = None,
+        cursor: ApprovalRequestId | None = None,
         limit: int = 50,
     ) -> list[ApprovalRequest]:
-        """Return approval requests scoped to one typed CompanyId."""
+        """Return scoped approvals in descending creation and identifier order."""
 
     async def resolve_approval(
         self,

@@ -5,8 +5,8 @@ from pydantic import BaseModel, Field
 
 from shared.api import raise_control_plane_api_error
 
-from ..api_serialization import row_to_dict
 from ..approval_gate import ApprovalRequiredError
+from ..approval_ports import ApprovalCursorError
 from ..approval_use_cases import list_approvals as list_approvals_from_store
 from ..approval_use_cases import resolve_approval
 from ..domain.approval_request import (
@@ -14,6 +14,7 @@ from ..domain.approval_request import (
     InvalidApprovalTransitionError,
 )
 from ..evolution_proposal_use_cases import apply_approval_resolution_to_linked_proposal
+from ..models import ApprovalRequest
 from ..operator_auth import OperatorPrincipal, require_operator
 from ..store_factory import ControlPlaneStores
 from ..unit_of_work import ControlPlaneUnitOfWork
@@ -23,6 +24,11 @@ from .dependencies import CompanyResolver, StoresDependency, UnitOfWorkDependenc
 class ApprovalActionRequest(BaseModel):
     resolved_by: str = Field(default="api", min_length=1, max_length=128)
     reviewed_intent_hash: str | None = None
+
+
+class ApprovalListResponse(BaseModel):
+    approvals: list[ApprovalRequest]
+    next_cursor: str | None
 
 
 def create_approval_router(
@@ -40,20 +46,28 @@ def create_approval_router(
         run_id: str | None = None,
         trace_id: str | None = None,
         work_item_id: str | None = None,
+        cursor: str | None = Query(default=None, min_length=1, max_length=48, pattern=r"^[^\x00]+$"),
         limit: int = Query(default=50, ge=1, le=200),
         stores: ControlPlaneStores = Depends(get_stores),
-    ):
-        store = stores.approvals
-        rows = await list_approvals_from_store(
-            store,
-            company_id=resolve_company(company_id),
-            status=status,
-            run_id=run_id,
-            trace_id=trace_id,
-            work_item_id=work_item_id,
-            limit=limit,
+    ) -> ApprovalListResponse:
+        try:
+            rows = await list_approvals_from_store(
+                stores.approvals,
+                company_id=resolve_company(company_id),
+                status=status,
+                run_id=run_id,
+                trace_id=trace_id,
+                work_item_id=work_item_id,
+                cursor=cursor,
+                limit=limit + 1,
+            )
+        except ApprovalCursorError as exc:
+            raise_control_plane_api_error(status_code=400, detail=str(exc))
+        page = rows[:limit]
+        return ApprovalListResponse(
+            approvals=page,
+            next_cursor=page[-1].approval_id if len(rows) > limit else None,
         )
-        return {"approvals": [row_to_dict(row) for row in rows]}
 
     @router.post(
         "/approvals/{approval_id}/approve",
