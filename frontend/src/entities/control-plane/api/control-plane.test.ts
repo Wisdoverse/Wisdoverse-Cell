@@ -181,6 +181,7 @@ describe("control-plane API client", () => {
     ["a run count string", { ...costSummary, run_count: "3" }],
     ["more estimated runs than runs", { ...costSummary, estimated_run_count: 4 }],
     ["a fractional estimate count", { ...costSummary, estimated_run_count: 1.5 }],
+    ["positive cost with every run unmetered", { ...costSummary, unmetered_run_count: 3 }],
     ["more unmetered runs than runs", { ...costSummary, unmetered_run_count: 4 }],
     ["a negative unmetered count", { ...costSummary, unmetered_run_count: -1 }],
   ])("preserves activity when the cost summary has %s", async (_, summary) => {

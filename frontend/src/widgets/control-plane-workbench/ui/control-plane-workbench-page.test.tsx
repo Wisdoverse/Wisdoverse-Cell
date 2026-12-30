@@ -455,12 +455,16 @@ describe("ControlPlaneWorkbenchPage", () => {
     }
   });
 
-  it.each([0, 2])("distinguishes zero recorded cost with %s unmetered runs", async (unmeteredRunCount) => {
+  it.each([
+    [0, 0, "$0.00"],
+    [0, 2, "Unknown"],
+    [0.0000001, 1, "<$0.000001"],
+  ] as const)("shows %s recorded cost with %s unmetered runs", async (amount, unmeteredRunCount, display) => {
     const user = userEvent.setup();
     const state = buildWorkbenchState();
     state.workActivityCost = {
       run_count: 2,
-      cost_usd: 0,
+      cost_usd: amount,
       estimated_run_count: 0,
       unmetered_run_count: unmeteredRunCount,
     };
@@ -470,12 +474,9 @@ describe("ControlPlaneWorkbenchPage", () => {
     await user.click(screen.getByRole("tab", { name: "Work activity" }));
 
     const panel = screen.getByRole("tabpanel", { name: "Work activity" });
-    if (unmeteredRunCount === 0) {
-      expect(panel).toHaveTextContent("$0.00");
-    } else {
-      expect(panel).toHaveTextContent(/Runs without cost evidence\s*2/);
-      expect(panel).not.toHaveTextContent("$0.00");
-    }
+    expect(panel).toHaveTextContent(display);
+    expect(panel).toHaveTextContent(new RegExp(`Runs without cost evidence\\s*${unmeteredRunCount}`));
+    if (amount === 0 && unmeteredRunCount > 0) expect(panel).not.toHaveTextContent("$0.00");
   });
 
   it("shows a newly created work item before the first run without displaying private audit fields", async () => {
