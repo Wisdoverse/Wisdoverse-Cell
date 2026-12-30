@@ -1,6 +1,8 @@
 """HTTP adapter contract tests for the control-plane agent runner."""
 
 import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
 from unittest.mock import MagicMock, patch
 
 import httpx
@@ -31,8 +33,10 @@ def _response(body: dict | None = None, *, content: bytes | None = None, status:
     )
 
 
-def _config(*, contract_version: str | None = None) -> AgentWakeupAdapterConfig:
-    config = {"base_url": "http://agent.test"}
+def _config(
+    *, contract_version: str | None = None, base_url: str = "http://agent.test",
+) -> AgentWakeupAdapterConfig:
+    config = {"base_url": base_url}
     if contract_version is not None:
         config["contract_version"] = contract_version
     return AgentWakeupAdapterConfig(
@@ -191,20 +195,62 @@ async def test_http_v1_failed_result_is_an_explicit_execution_failure() -> None:
     assert failure.value.error_category == "wakeup_error"
 
 
+@pytest.mark.parametrize("contract_version", [None, "1.0"], ids=["legacy", "v1"])
+@pytest.mark.parametrize(
+    ("fault", "detail"),
+    [
+        ("malformed", "executor_contract_invalid"),
+        ("parser-limit", "executor_contract_invalid"),
+        ("encoding", "executor_effects_uncertain"),
+    ],
+)
 @pytest.mark.asyncio
-async def test_http_invalid_json_is_uncertain_and_not_retried() -> None:
+async def test_http_invalid_json_is_uncertain_and_not_retried(
+    contract_version: str | None, fault: str, detail: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    requests: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers["Content-Length"]))
+            requests.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            if fault == "encoding":
+                self.send_header("Content-Encoding", "gzip")
+            self.end_headers()
+            self.wfile.write(b"{invalid json" if fault == "malformed" else b"{}")
+
+        def log_message(self, *_: object) -> None:
+            pass
+
     runner = ControlPlaneAgentRunner(repo=object())
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
     with (
+        ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server,
         patch("shared.control_plane.agent_runner.settings") as mock_settings,
-        _stream_patch(_response(content=b"{invalid json")) as mock_stream,
+        patch("shared.control_plane.agent_runner.json", wraps=json) as reader,
     ):
-        mock_settings.control_plane_http_adapter_allowlist = "http://agent.test"
-        with pytest.raises(AgentWakeupError, match="executor_contract_invalid") as failure:
-            await runner._execute_http(
-                _config(contract_version="1.0"), {"run_id": "run-invalid-json", "action": "wakeup"}
-            )
+        base_url = f"http://127.0.0.1:{server.server_port}"
+        mock_settings.control_plane_http_adapter_allowlist = base_url
+        mock_settings.internal_service_key = ""
+        if fault == "parser-limit":
+            reader.loads.side_effect = RecursionError("JSON nesting limit exceeded")
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+        try:
+            with pytest.raises(AgentWakeupError, match=detail) as failure:
+                await runner._execute_http(
+                    _config(contract_version=contract_version, base_url=base_url),
+                    {"run_id": "run-invalid-json", "action": "wakeup"},
+                )
+        finally:
+            server.shutdown()
+            thread.join(timeout=2)
+    assert failure.value.status_code == 409
     assert failure.value.error_category == "uncertain_effects"
-    assert mock_stream.call_count == 1
+    assert requests == ["/agent/request"]
 
 
 @pytest.mark.asyncio

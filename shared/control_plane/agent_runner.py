@@ -455,13 +455,13 @@ class ControlPlaneAgentRunner:
                             if "application/json" in response.headers.get("content-type", "")
                             else {"text": content.decode(errors="replace")}
                         )
-                    except ValueError as exc:
+                    except (ValueError, RecursionError) as exc:
                         raise AgentWakeupError(
                             "executor_contract_invalid",
                             status_code=409,
                             error_category="uncertain_effects",
                         ) from exc
-        except httpx.TransportError as exc:
+        except (httpx.TransportError, httpx.DecodingError) as exc:
             raise AgentWakeupError(
                 "executor_effects_uncertain", status_code=409, error_category="uncertain_effects"
             ) from exc
