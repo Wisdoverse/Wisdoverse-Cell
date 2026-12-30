@@ -123,9 +123,20 @@ Their run ID and request hash are identical, so replay cannot distinguish the
 two without retaining their outcome and response. Under v1, keep the claim and
 the complete terminal response for as long as that run ID can be retried.
 
+The [Lean model](../../proofs/Delivery.lean) counts dispatch permissions for one owner and run ID.
+`nativeMissingResponseBlocksReplay` covers a matching request with no saved response.
+`nativeRowLossAllowsSecondAcquisition` gives a trace with two permissions when the row disappears between attempts.
+The [SQLite check](../../tests/lean_conformance.py) compares five model decisions with the receiver.
+
 The [PostgreSQL cases](../../tests/integration/test_native_executor_postgres.py)
 exercise all four owners with both recorded and failed results.
-Each case retries a run after three changes in an isolated test schema.
+If the database commits completion but the adapter loses the acknowledgement,
+the first call can return 503 with `executor_effects_uncertain`. The update to
+`uncertain` applies only to a `running` row. The terminal receipt survives.
+Retrying the same request returns that receipt. Changing the input returns
+409 with `executor_request_conflict`. Both paths leave the handler count at one.
+
+The retention tests also retry a run after three changes in an isolated schema.
 
 | Stored data | Result on retry | Total handler calls |
 |---|---|---:|

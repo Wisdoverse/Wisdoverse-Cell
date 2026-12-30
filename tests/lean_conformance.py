@@ -13,11 +13,13 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy import null
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from agents.chat_agent.core.domain.conversation import ConversationTranscript
 from agents.qa_agent.tests.unit import test_acceptance_run_aggregate as qa
 from agents.requirement_manager.adapters.delivery_context import HttpDeliveryContextVerifier
+from shared.app.native_executor import NativeExecutorUseCase
 from shared.control_plane.budget_guard import BudgetExceededError, BudgetGuard, BudgetHoldConflict
 from shared.control_plane.budget_guard_store import SqlAlchemyControlPlaneBudgetGuardStore
 from shared.control_plane.budget_store import SqlAlchemyControlPlaneBudgetStore
@@ -44,8 +46,11 @@ from shared.control_plane.tables import (
 )
 from shared.control_plane.tests import test_agent_run_aggregate as agent
 from shared.control_plane.tests import test_approval_request_aggregate as approval
+from shared.core.native_executor import NativeExecutorError, request_digest
 from shared.evolution.trace_collector import trace_input_owned_by
+from shared.infra.native_executor_store import SqlAlchemyNativeExecutorLedger, executor_ledger_table
 from shared.integrations.feishu.client import _response_succeeded
+from shared.protocols.executor import ExecutorRequest
 from tests.control_plane import test_audit_event_store as audit
 from tests.control_plane import test_outcome_acceptance as outcome
 from tests.unit.test_delivery_handoff import _command
@@ -549,6 +554,80 @@ async def ledger_cases():
         await engine.dispose()
 
 
+async def native_receipt_cases():
+    engine = create_async_engine("sqlite+aiosqlite://")
+    sessions = async_sessionmaker(engine)
+    table = executor_ledger_table("executor_requests")
+    ledger = SqlAlchemyNativeExecutorLedger(sessions, table)
+    command = ExecutorRequest(
+        schema_version="1.0", company_id="1", agent_id="probe", run_id="1",
+        action="ingest", input={}, max_cost_usd=0,
+    )
+    changed = command.model_copy(update={"input": {"revision": 2}})
+    digests = {request_digest(command): 1, request_digest(changed): 2}
+    assert len(digests) == 2
+    invocation_count = 0
+    first_response_json = None
+    cases = []
+
+    async def handler(_):
+        nonlocal invocation_count
+        invocation_count += 1
+        return {"invocation": invocation_count}
+
+    receiver = NativeExecutorUseCase(
+        ledger, handler, runtime_id="probe", company_id="1", allowed_actions=frozenset({"ingest"}),
+    )
+
+    async def compare(request, row):
+        nonlocal first_response_json
+        before = invocation_count
+        digest = digests[request_digest(request)]
+        try:
+            response = await receiver.execute(request, command.run_id)
+        except NativeExecutorError as error:
+            observed = {
+                ("executor_effects_uncertain", 503): ".effectsUncertain",
+                ("executor_request_conflict", 409): ".conflictingReceipt",
+                ("executor_request_conflict", 503): ".conflictingIntent",
+            }[error.code, error.status_code]
+        else:
+            response_json = json.dumps(response.model_dump(mode="json"), sort_keys=True)
+            if invocation_count > before:
+                marker = response.output["native_result"]["invocation"]
+                assert type(marker) is int and marker == invocation_count
+                if first_response_json is None:
+                    first_response_json = response_json
+                observed = ".eligible"
+            else:
+                assert response_json == first_response_json
+                observed = ".replay 1"
+        assert invocation_count - before == int(observed == ".eligible")
+        cases.append(
+            f"open Cell.Delivery in example : nativeAdmission 1 1 1 ⟨1, {digest}⟩ {row} "
+            f"= {observed} := by decide"
+        )
+
+    try:
+        await ledger.initialize()
+        await compare(command, "none")
+        await compare(command, "(some ⟨⟨1, 1⟩, .completed (some 1)⟩)")
+        row = table.c.run_id == command.run_id
+        async with sessions.begin() as session:
+            await session.execute(table.update().where(row).values(response=null()))
+        missing_response = "(some ⟨⟨1, 1⟩, .completed none⟩)"
+        await compare(command, missing_response)
+        await compare(changed, missing_response)
+        assert invocation_count == 1
+        async with sessions.begin() as session:
+            await session.execute(table.delete().where(row))
+        await compare(command, "none")
+        assert invocation_count == 2
+        return cases
+    finally:
+        await engine.dispose()
+
+
 async def budget_cases():
     scenarios = [
         ((0.1, 0.1), 0.4, (("a", 0.2), ("a", 0.01), ("b", 0.01))),
@@ -677,7 +756,7 @@ def check(module, cases):
 if __name__ == "__main__":
     pages, receipts = asyncio.run(ledger_cases())
     check("Evidence", pages)
-    check("Delivery", [*receipts, *feishu_response_cases()])
+    check("Delivery", [*receipts, *feishu_response_cases(), *asyncio.run(native_receipt_cases())])
     check("DeliveryContext", asyncio.run(delivery_context_cases()))
     check("Transcript", list(transcript_cases()))
     check("Evaluation", [*ownership_cases(), *asyncio.run(budget_cases())])

@@ -4,6 +4,7 @@ import asyncio
 import os
 from contextlib import asynccontextmanager
 from importlib import import_module
+from itertools import product
 from uuid import uuid4
 
 import pytest
@@ -154,13 +155,18 @@ async def test_postgres_native_terminal_receipt_preserves_canonical_request(stat
     owner, action = OWNERS[0]
     async with _ledger(owner) as (ledger, sessions, table):
         parts = [{"title": "first", "metadata": {"a": 1, "b": 2}}, {"title": "second"}]
-        reordered = [{"metadata": {"b": 2, "a": 1}, "title": "first"}, parts[1]]
-        command = _command(action).model_copy(update={
-            "input": {"action": action, "context": {"parts": parts, "locale": "en"}},
-        })
-        equivalent = command.model_copy(update={
-            "input": {"context": {"locale": "en", "parts": reordered}, "action": action},
-        })
+        base = _command(action)
+
+        def ordered(fields, reverse):
+            return dict(reversed(fields)) if reverse else dict(fields)
+
+        def request_with_parts(request_parts, reverse_input=False, reverse_context=False):
+            context = ordered((("parts", request_parts), ("locale", "en")), reverse_context)
+            return base.model_copy(update={
+                "input": ordered((("action", action), ("context", context)), reverse_input),
+            })
+
+        command = request_with_parts(parts)
         effects = []
 
         async def handler(native):
@@ -174,19 +180,13 @@ async def test_postgres_native_terminal_receipt_preserves_canonical_request(stat
         assert payload["output"]["native_result"] == native_result
         assert payload["output"]["executor_receipt"]["request_hash"] == digest
 
-        for retry, conflict in (
-            (equivalent, False),
-            (command.model_copy(update={
-                "input": {"action": action, "context": {"parts": parts[::-1], "locale": "en"}},
-            }), True),
-            (command, False),
-            (command.model_copy(update={
-                "input": {"action": action, "context": {
-                    "parts": [parts[0], {"title": "changed"}], "locale": "en",
-                }},
-            }), True),
-            (equivalent, False),
-        ):
+        async def assert_receipt():
+            async with sessions() as session:
+                row = (await session.execute(select(table))).mappings().one()
+            assert (row["request_hash"], row["state"], row["response"]) == (digest, state, payload)
+            assert effects == [parts]
+
+        async def check_retry(retry, *, conflict=False):
             fresh = SqlAlchemyNativeExecutorLedger(sessions, table)
             use_case = _use_case(fresh, handler, action)
             if conflict:
@@ -196,11 +196,29 @@ async def test_postgres_native_terminal_receipt_preserves_canonical_request(stat
             else:
                 replay = await use_case.execute(retry, command.run_id)
                 assert replay.model_dump(mode="json") == payload
+            await assert_receipt()
 
-            async with sessions() as session:
-                row = (await session.execute(select(table))).mappings().one()
-            assert (row["request_hash"], row["state"], row["response"]) == (digest, state, payload)
-            assert effects == [parts]
+        await assert_receipt()
+        for reverse_input, reverse_context, reverse_part, reverse_metadata in product(
+            (False, True), repeat=4,
+        ):
+            metadata = ordered(tuple(parts[0]["metadata"].items()), reverse_metadata)
+            first = ordered((("title", parts[0]["title"]), ("metadata", metadata)), reverse_part)
+            reordered = [first, parts[1]]
+            equivalent = request_with_parts(reordered, reverse_input, reverse_context)
+            await check_retry(equivalent)
+            await check_retry(
+                request_with_parts(reordered[::-1], reverse_input, reverse_context), conflict=True,
+            )
+            await check_retry(command)
+            await check_retry(
+                request_with_parts([first, {"title": "changed"}], reverse_input, reverse_context),
+                conflict=True,
+            )
+            await check_retry(equivalent)
+
+        typed_drift = [{"title": "first", "metadata": {"a": True, "b": 2}}, parts[1]]
+        await check_retry(request_with_parts(typed_drift), conflict=True)
 
 
 @pytest.mark.parametrize("owner,action", OWNERS)
@@ -265,3 +283,55 @@ async def test_postgres_native_terminal_receipt_retention(owner, action, state, 
         assert redelivery.status == next_state
         assert redelivery.output["executor_receipt"] == result.output["executor_receipt"]
         assert len(effects) == 2
+
+
+@pytest.mark.parametrize("owner,action", OWNERS)
+@pytest.mark.parametrize(("state", "native_result"), [
+    ("recorded", {"status": "ok", "items": ["result"]}),
+    ("failed", {"status": "failed", "error": "native failure"}),
+])
+async def test_postgres_native_terminal_receipt_survives_lost_completion_ack(
+    owner, action, state, native_result, monkeypatch,
+):
+    async with _ledger(owner) as (ledger, sessions, table):
+        command = _command(action)
+        effects = []
+        committed_responses = []
+
+        async def handler(native):
+            effects.append(native["action"])
+            return native_result
+
+        original_complete = ledger.complete
+
+        async def complete_then_lose_ack(run_id, request_hash, response: ExecutorResponse):
+            await original_complete(run_id, request_hash, response)
+            committed_responses.append(response.model_dump(mode="json"))
+            raise OSError("Simulated lost completion acknowledgement")
+
+        monkeypatch.setattr(ledger, "complete", complete_then_lose_ack)
+        with pytest.raises(NativeExecutorError, match="executor_effects_uncertain") as exc:
+            await _use_case(ledger, handler, action).execute(command, command.run_id)
+        assert exc.value.status_code == 503
+
+        committed, = committed_responses
+        assert committed["status"] == state
+        async with sessions() as session:
+            receipt = (await session.execute(select(table))).mappings().one()
+        assert (receipt["state"], receipt["request_hash"], receipt["response"]) == (
+            state, request_digest(command), committed,
+        )
+
+        fresh = SqlAlchemyNativeExecutorLedger(sessions, table)
+        use_case = _use_case(fresh, handler, action)
+        replay = await use_case.execute(command, command.run_id)
+        assert replay.model_dump(mode="json") == committed
+        changed = command.model_copy(update={"input": {"action": action, "different": True}})
+        with pytest.raises(NativeExecutorError, match="executor_request_conflict") as exc:
+            await use_case.execute(changed, command.run_id)
+        assert exc.value.status_code == 409
+        replay = await use_case.execute(command, command.run_id)
+        assert replay.model_dump(mode="json") == committed
+        assert effects == [action]
+        async with sessions() as session:
+            assert (await session.execute(select(table))).mappings().one() == receipt

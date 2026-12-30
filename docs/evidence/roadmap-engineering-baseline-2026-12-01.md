@@ -143,15 +143,17 @@ Rollback removes both. Only the company store exposes company listing and update
 
 ## Invariant seed and current evidence
 
-The table identifies five invariants with existing regression cases. Each row describes the inputs those cases cover.
+The five checks below separate the model from the code that runs in Cell.
+[Lean conformance](../../proofs/README.md) compares selected Python results with the models.
+The theorems hold under the assumptions in each model. The comparisons exercise selected inputs.
 
-| Product invariant | Existing evidence at this revision | Coverage class and gap |
+| Invariant | Executable evidence | Proof or limit |
 |---|---|---|
-| A QA run starts only from `requested` and completes only from `running`. Completion raises one event. | [Aggregate](../../agents/qa_agent/core/domain/acceptance_run.py) and [lifecycle histories](../../agents/qa_agent/tests/unit/test_acceptance_run_aggregate.py) | [729 three-action histories](#qa-completion-and-retry) cover rejected transitions and event construction. |
-| An approval cannot move from `approved` back to `rejected`, or from `rejected` to `approved`. | `shared/control_plane/tests/test_approval_request_aggregate.py:39-71,104-119` | Finite enum and counterexample cases; the test does not enumerate every status-pair transition. |
-| A native executor replays an identical durable request once; changed or uncertain work cannot dispatch again automatically. | `tests/integration/test_native_executor_postgres.py:78-145` | PostgreSQL integration examples across four named owners, with a synthetic handler; runs skip without `TEST_DATABASE_URL`. This is not arbitrary-payload property coverage. |
-| A delivery handoff rejects an unconfirmed or changed requirement and a foreign, mismatched, or completed work context before queueing. | `tests/unit/test_delivery_handoff.py:98-159,228-256` | Finite in-memory and mocked-HTTP counterexamples; no live Control Plane acceptance is shown here. |
-| Chat history trimming removes orphaned tool results and respects configured message or serialized-size limits. | `agents/chat_agent/tests/test_conversation_aggregate.py:24-118` | Finite examples, including an oversized single message; no arbitrary transcript generator. |
+| A QA run starts from `requested` and completes from `running`. It raises at most one completion event. | The [QA tests](../../agents/qa_agent/tests/unit/test_acceptance_run_aggregate.py) exercise [729 three-action histories](#qa-completion-and-retry), including failed event preparation. | The [review model](../../proofs/Review.lean) bounds the event count for finite histories and permits a retry after preparation fails. |
+| An approval cannot leave a resolved state. | The [approval tests](../../shared/control_plane/tests/test_approval_request_aggregate.py) cover all 25 status pairs. Each pair has five possible follow-up commands, for 125 histories. | The [review model](../../proofs/Review.lean) proves terminal states persist and a history emits at most one transition event. |
+| A retained native claim permits at most one dispatch. | The [PostgreSQL cases](../../tests/integration/test_native_executor_postgres.py) exercise four owners with synthetic handlers. A missing stored response blocks replay. Deleting the row permits a second invocation. | The [delivery model](../../proofs/Delivery.lean) counts permissions to dispatch. It includes a row-loss counterexample. It does not guarantee a single external effect. |
+| A new handoff requires the confirmed snapshot and matching company, goal and work item IDs in an eligible state. | [Handoff tests](../../tests/unit/test_delivery_handoff.py) cover changed snapshots, 72 status and relationship combinations and 14 invalid replies. A rejected request leaves no receipt or event. | The [scope model](../../proofs/DeliveryContext.lean) accepts at most one ID triple for two replies. The verifier matches 320 cases with string fields. Two HTTP reads can observe different database states. |
+| Trimming keeps a suffix and removes leading orphaned messages. | The [transcript tests](../../agents/chat_agent/tests/test_conversation_aggregate.py) enumerate 341 histories of up to four messages and compare UTF-8 suffix sizes at the byte limits. | The [transcript model](../../proofs/Transcript.lean) proves the message bound and the byte bound for results with at least two messages. It gives a counterexample for a single oversized message. |
 
 No Hypothesis, Proptest, or QuickCheck import, macro, or `@given` decorator was found. Reproduce the scan with `git grep -n -I -E '(^|[[:space:]])(from hypothesis|import hypothesis|proptest!|use proptest|quickcheck!)|@given' a6a653e`. The repository strategy targets transition and contract coverage, not line coverage (`docs/architecture/testing-strategy.md:165-202`). The migration plan reports 22/22 DDD remediation rows closed at code-architecture level (`docs/architecture/migration-plan.md:56`). That count does not establish property-based coverage for every invariant.
 
@@ -429,8 +431,8 @@ The map cannot establish how many defects went unreported or whether every impli
 
 | Evidence | Rows | Interpretation |
 |---|---:|---|
-| `example` | 92 | Selected inputs, including parameterized examples. |
-| `enumeration` | 115 | Finite combinations, generated histories or comparisons with an independent model. |
+| `example` | 91 | Selected inputs, including parameterized examples. |
+| `enumeration` | 116 | Finite combinations, generated histories or comparisons with an independent model. |
 | `schedule` | 75 | Specified interleavings, interruptions or competing writes. |
 | `proof` | 4 | A named Lean theorem within the stated model. |
 | `static` | 3 | A configuration, lockfile, checker or fixture path. |
@@ -447,6 +449,13 @@ The [instruction checks](../../tests/unit/test_repository_instructions.py) reloc
 The old check accepted absolute links to the original checkout. The current check requires relative targets.
 Local checks rejected 40 driver edits, seven toolchain edits, seven gateway name changes and eight link substitutions.
 These checks cover the current declaration formats. Actual builds, migrations and tool behavior require separate verification.
+
+The [native executor test](../../tests/integration/test_native_executor_postgres.py) checks one owner after a `recorded` or `failed` result.
+It varies key order independently in four objects. Each of the 16 combinations includes three replays and two conflicts.
+The use case reports status 409 for a reversed list or a changed title.
+One more retry replaces the integer `1` with the boolean `true` in the original order.
+For each terminal state, 48 replays and 33 conflicts leave the stored response unchanged.
+After each operation, the test checks the PostgreSQL receipt and confirms that the handler ran only once.
 
 The [heartbeat test](../../tests/unit/test_control_plane_worker.py) crosses three base URL settings and two API key settings with 125 response histories.
 A final request reveals the cursor after the third response. Each failed page must preserve the previous health record.
