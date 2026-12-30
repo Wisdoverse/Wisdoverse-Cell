@@ -190,16 +190,24 @@ function parseModelAllowlist(value: string): string[] {
     .filter(Boolean);
 }
 
+function createDateFormatter(locale: string) {
+  let formatter: Intl.DateTimeFormat | undefined;
+  return (value: string | null | undefined): string => {
+    if (!value) return "-";
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return value;
+    formatter ??= new Intl.DateTimeFormat(locale, {
+      month: "short",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+    return formatter.format(date);
+  };
+}
+
 function formatDate(value: string | null | undefined, locale: string): string {
-  if (!value) return "-";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat(locale, {
-    month: "short",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(date);
+  return createDateFormatter(locale)(value);
 }
 
 function StatusBadge({ value }: { value: string }) {
@@ -1036,6 +1044,8 @@ function GoalList({ workbench }: { workbench: Workbench }) {
     return <EmptyState message={t("noGoals")} />;
   }
 
+  const formatUpdatedAt = createDateFormatter(locale);
+
   return (
     <div className="space-y-2">
       {workbench.goals.map((goal) => {
@@ -1070,7 +1080,7 @@ function GoalList({ workbench }: { workbench: Workbench }) {
               <StatusBadge value={goal.status} />
             </div>
             <div className="mt-3 flex items-center justify-between text-xs text-muted-foreground">
-              <span>{formatDate(goal.updated_at, locale)}</span>
+              <span>{formatUpdatedAt(goal.updated_at)}</span>
               <span className="tabular-nums">
                 {goal.current_value ?? 0}/{goal.target_value ?? "-"}
               </span>
@@ -1101,6 +1111,8 @@ function WorkQueue({ workbench }: { workbench: Workbench }) {
   if (workbench.workItems.length === 0) {
     return <EmptyState message={t("noWorkItems")} />;
   }
+
+  const formatUpdatedAt = createDateFormatter(locale);
 
   return (
     <div className="space-y-2">
@@ -1142,7 +1154,7 @@ function WorkQueue({ workbench }: { workbench: Workbench }) {
                 )}
               </div>
               <span className="whitespace-nowrap">
-                {formatDate(workItem.updated_at, locale)}
+                {formatUpdatedAt(workItem.updated_at)}
               </span>
             </div>
           </button>
