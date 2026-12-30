@@ -415,12 +415,12 @@ These finite checks cover one chat turn and two-event publication histories. The
 
 ### Check the public inventory
 
-The [repair map](historical-fixes.tsv) records 285 behaviors across 154 revisions through #648 at `d704a32540926f26969aa2acee3c0ff59001b9a5`.
-The pinned history contains 514 non-merge commits. Of those, 105 subjects start with `fix` or `bugfix` followed by `(`, `:` or `!`, ignoring case.
-Every matching commit has a row. The other 49 mapped revisions cover selected changes with different titles.
+The [repair map](historical-fixes.tsv) records 289 behaviors across 156 revisions through #650 at `a708b7744883a7412f55e8801090f775f64de81a`.
+The pinned history contains 516 non-merge commits. Of those, 106 subjects start with `fix` or `bugfix` followed by `(`, `:` or `!`, ignoring case.
+Every matching commit has a row. The other 50 mapped revisions cover selected changes with different titles.
 
 Count each revision once if any row cites an enumeration, schedule or proof.
-By this measure 146 revisions have at least one such check and 8 have none.
+By this measure 149 revisions have at least one such check and 7 have none.
 This includes existing checks identified during review. A single check may cover only one behavior in a larger change.
 
 Each row names one source reference, the behavior it checks and a limit.
@@ -430,10 +430,10 @@ The map cannot establish how many defects went unreported or whether every impli
 | Evidence | Rows | Interpretation |
 |---|---:|---|
 | `example` | 93 | Selected inputs, including parameterized examples. |
-| `enumeration` | 109 | Finite combinations, generated histories or comparisons with an independent model. |
-| `schedule` | 71 | Specified interleavings, interruptions or competing writes. |
+| `enumeration` | 110 | Finite combinations, generated histories or comparisons with an independent model. |
+| `schedule` | 75 | Specified interleavings, interruptions or competing writes. |
 | `proof` | 4 | A named Lean theorem within the stated model. |
-| `static` | 7 | A configuration, lockfile, checker or fixture path. |
+| `static` | 6 | A configuration, lockfile, checker or fixture path. |
 | `retired` | 1 | The Go gateway was removed. Its replacement cannot verify the old dependency update. |
 
 The [heartbeat test](../../tests/unit/test_control_plane_worker.py) crosses three base URL settings and two API key settings with 125 response histories.
@@ -503,7 +503,7 @@ Run these commands at the repository root. The second requires a full clone.
 
 ```sh
 python -m pytest -q tests/unit/test_historical_evidence.py
-python tests/unit/test_historical_evidence.py d704a32540926f26969aa2acee3c0ff59001b9a5
+python tests/unit/test_historical_evidence.py a708b7744883a7412f55e8801090f775f64de81a
 ```
 
 The [source check](../../tests/unit/test_historical_evidence.py) validates distinct revision and behavior pairs, source paths and selectors.

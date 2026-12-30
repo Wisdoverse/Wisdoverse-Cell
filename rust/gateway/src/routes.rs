@@ -1574,6 +1574,7 @@ mod tests {
         RequirementClient,
     };
     use crate::state::{dedup_key, session_key, GatewayStateStore, InMemoryStateStore};
+    use crate::test_fixture_id;
     use crate::wecom::{decode_encoding_aes_key, WecomCrypto};
     use crate::wecom_outbound::{WecomError, WecomMessenger};
     use aes::Aes256;
@@ -1587,10 +1588,7 @@ mod tests {
     use serde_json::Value;
     use std::{
         net::SocketAddr,
-        sync::{
-            atomic::{AtomicU64, Ordering},
-            Arc, Mutex,
-        },
+        sync::{Arc, Mutex},
         time::{Duration, Instant, SystemTime, UNIX_EPOCH},
     };
     use tokio::{
@@ -2194,7 +2192,7 @@ mod tests {
         for path in FEISHU_PATHS {
             for command in ["/confirm req_review", "/reject req_review", "/list"] {
                 for &(sign, kind, actor) in cases {
-                    let id = test_nonce();
+                    let id = test_fixture_id();
                     let mut callback = feishu_chat_event(&id, command);
                     let sender = &mut callback["event"]["sender"];
                     sender["sender_id"] = serde_json::json!({"user_id": "untrusted_user_id"});
@@ -2691,7 +2689,7 @@ mod tests {
     fn bitable_callback(action: &str, operator: &str) -> Value {
         serde_json::json!({
             "header": {
-                "event_id": test_nonce(),
+                "event_id": test_fixture_id(),
                 "event_type": "card.action.trigger"
             },
             "event": {
@@ -2883,7 +2881,7 @@ mod tests {
     async fn feishu_accepts_valid_signature() {
         let body = br#"{"type":"event_callback"}"#;
         let timestamp = "1704067200";
-        let nonce = test_nonce();
+        let nonce = test_fixture_id();
         let encrypt_key = "test-encrypt-key";
         let signature = signature_for(timestamp, &nonce, encrypt_key, body);
         assert!(verify_signature(
@@ -2924,7 +2922,7 @@ mod tests {
     async fn wecom_get_verifies_url() {
         let crypt = WecomCrypto::new(WECOM_TOKEN, WECOM_KEY, WECOM_CORP_ID).unwrap();
         let encrypted = encrypt_wecom_for_test("echo-ok", WECOM_KEY, WECOM_CORP_ID);
-        let nonce = test_nonce();
+        let nonce = test_fixture_id();
         let signature = crypt.generate_signature("1704067200", &nonce, &encrypted);
         let app = router(wecom_test_config());
 
@@ -2954,7 +2952,7 @@ mod tests {
         let plain =
             "<xml><MsgType><![CDATA[text]]></MsgType><Content><![CDATA[hello]]></Content></xml>";
         let encrypted = encrypt_wecom_for_test(plain, WECOM_KEY, WECOM_CORP_ID);
-        let nonce = test_nonce();
+        let nonce = test_fixture_id();
         let signature = crypt.generate_signature("1704067200", &nonce, &encrypted);
         let xml = format!(
             "<xml><ToUserName><![CDATA[{WECOM_CORP_ID}]]></ToUserName><Encrypt><![CDATA[{encrypted}]]></Encrypt><AgentID>1</AgentID></xml>"
@@ -2989,7 +2987,7 @@ mod tests {
         let crypt = WecomCrypto::new(WECOM_TOKEN, WECOM_KEY, WECOM_CORP_ID).unwrap();
         let plain = "<xml><FromUserName><![CDATA[wecom_user_1]]></FromUserName><MsgType><![CDATA[text]]></MsgType><Content><![CDATA[/confirm req_wecom_1]]></Content><MsgId>777</MsgId></xml>";
         let encrypted = encrypt_wecom_for_test(plain, WECOM_KEY, WECOM_CORP_ID);
-        let nonce = test_nonce();
+        let nonce = test_fixture_id();
         let signature = crypt.generate_signature("1704067200", &nonce, &encrypted);
         let xml = format!(
             "<xml><ToUserName><![CDATA[{WECOM_CORP_ID}]]></ToUserName><Encrypt><![CDATA[{encrypted}]]></Encrypt><AgentID>1</AgentID></xml>"
@@ -3045,7 +3043,7 @@ mod tests {
         let crypt = WecomCrypto::new(WECOM_TOKEN, WECOM_KEY, WECOM_CORP_ID).unwrap();
         let plain = "<xml><FromUserName><![CDATA[wecom_user_2]]></FromUserName><MsgType><![CDATA[event]]></MsgType><Event><![CDATA[click]]></Event><EventKey><![CDATA[list_requirements]]></EventKey><MsgId>778</MsgId></xml>";
         let encrypted = encrypt_wecom_for_test(plain, WECOM_KEY, WECOM_CORP_ID);
-        let nonce = test_nonce();
+        let nonce = test_fixture_id();
         let signature = crypt.generate_signature("1704067200", &nonce, &encrypted);
         let xml = format!(
             "<xml><ToUserName><![CDATA[{WECOM_CORP_ID}]]></ToUserName><Encrypt><![CDATA[{encrypted}]]></Encrypt><AgentID>1</AgentID></xml>"
@@ -3090,7 +3088,7 @@ mod tests {
         let crypt = WecomCrypto::new(WECOM_TOKEN, WECOM_KEY, WECOM_CORP_ID).unwrap();
         let plain = r#"<xml><FromUserName><![CDATA[wecom_user_3]]></FromUserName><MsgType><![CDATA[event]]></MsgType><Event><![CDATA[template_card_event]]></Event><EventKey><![CDATA[confirm:{"req_id":"req_wecom_card_1"}]]></EventKey><ResponseCode><![CDATA[resp_card_1]]></ResponseCode><TaskId><![CDATA[task_card_1]]></TaskId><MsgId>779</MsgId></xml>"#;
         let encrypted = encrypt_wecom_for_test(plain, WECOM_KEY, WECOM_CORP_ID);
-        let nonce = test_nonce();
+        let nonce = test_fixture_id();
         let signature = crypt.generate_signature("1704067200", &nonce, &encrypted);
         let xml = format!(
             "<xml><ToUserName><![CDATA[{WECOM_CORP_ID}]]></ToUserName><Encrypt><![CDATA[{encrypted}]]></Encrypt><AgentID>1</AgentID></xml>"
@@ -3165,16 +3163,6 @@ mod tests {
         hasher.update(encrypt_key.as_bytes());
         hasher.update(body);
         hex::encode(hasher.finalize())
-    }
-
-    fn test_nonce() -> String {
-        static NONCE_COUNTER: AtomicU64 = AtomicU64::new(1);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let counter = NONCE_COUNTER.fetch_add(1, Ordering::Relaxed);
-        format!("{nanos:x}{counter:x}")
     }
 
     fn wecom_test_config() -> GatewayConfig {
@@ -3452,7 +3440,7 @@ mod tests {
             .header("content-type", "application/json");
         if sign {
             let timestamp = "1704067200";
-            let nonce = test_nonce();
+            let nonce = test_fixture_id();
             let signature = signature_for(timestamp, &nonce, FEISHU_ENCRYPT_KEY, body.as_bytes());
             request = request
                 .header("x-lark-request-timestamp", timestamp)
@@ -3504,7 +3492,7 @@ mod tests {
         } else {
             serde_json::json!({
                 "header": {
-                    "event_id": test_nonce(),
+                    "event_id": test_fixture_id(),
                     "event_type": "card.action.trigger"
                 },
                 "event": {"operator": operator, "action": action}
