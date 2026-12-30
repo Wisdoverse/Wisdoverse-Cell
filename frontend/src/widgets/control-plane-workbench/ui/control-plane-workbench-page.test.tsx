@@ -621,6 +621,43 @@ describe("ControlPlaneWorkbenchPage", () => {
     if (option) expect(screen.getByRole("option", { name: `statusLabels.${option}` })).toBeVisible();
   });
 
+  it("blocks a status draft removed by a list refresh", async () => {
+    const user = userEvent.setup();
+    const state = buildWorkbenchState();
+    state.selectedWorkItem!.status = "cancelled";
+    useControlPlaneWorkbenchMock.mockReturnValue(state);
+    const { rerender } = render(<ControlPlaneWorkbenchPage />);
+
+    await user.click(screen.getByRole("button", { name: "editWorkItem" }));
+    selectReadyWorkStatus();
+    const owner = screen.getByLabelText("ownerAgent");
+    fireEvent.change(owner, { target: { value: "qa-agent" } });
+    const save = screen.getByRole<HTMLButtonElement>("button", { name: "save" });
+    expect(save).toBeEnabled();
+
+    useControlPlaneWorkbenchMock.mockReturnValue({ ...state, workItemStatusTransitions });
+    rerender(<ControlPlaneWorkbenchPage />);
+
+    expect(owner).toHaveValue("qa-agent");
+    expect(save).toBeDisabled();
+    fireEvent.submit(save.form!);
+    expect(state.updateWorkItemStatus).not.toHaveBeenCalled();
+    expect(state.reassignWorkItem).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "workStatus" }), { key: "Enter" });
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+    fireEvent.keyDown(screen.getByRole("option", { name: "statusLabels.cancelled" }), { key: "Enter" });
+    expect(save).toBeEnabled();
+    await user.click(save);
+
+    expect(state.reassignWorkItem).toHaveBeenCalledExactlyOnceWith("work_alpha", {
+      company_id: "company_1",
+      owner_agent_id: "qa-agent",
+      actor_id: "human:operator",
+    });
+    expect(state.updateWorkItemStatus).not.toHaveBeenCalled();
+  });
+
   it("saves the status and agent in one update without copying the user owner", async () => {
     const user = userEvent.setup();
     const state = buildWorkbenchState();

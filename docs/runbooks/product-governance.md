@@ -62,6 +62,7 @@ The workbench excludes approvals already used by an execution.
 You can change the owner of cancelled work without changing its status.
 To complete work, review the evidence and select **Close accepted work**.
 An older server can omit the list of transitions. In that case the dialog retains its earlier choices and the server validates the change on save.
+If a refresh removes your draft status, choose an available status to enable **Save** again. The dialog keeps your draft owner.
 
 If a run or retry returns `work_item_owner_changed`, reload the work item and check its reassignment history.
 The denied request did not start an executor or use the approval.

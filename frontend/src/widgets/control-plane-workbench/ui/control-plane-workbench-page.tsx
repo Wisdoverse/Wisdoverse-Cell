@@ -505,6 +505,7 @@ function UpdateWorkItemDialog({ workbench }: { workbench: Workbench }) {
       workbench.workItemAction === selectedWorkItem.work_item_id
     )
   );
+  const isSaveDisabled = !selectedWorkItem || isSaving || isClearingOwner || !statusOptions.includes(status);
 
   function resetForm(workItem: ControlPlaneWorkItem | undefined) {
     setSaveState(undefined);
@@ -514,7 +515,7 @@ function UpdateWorkItemDialog({ workbench }: { workbench: Workbench }) {
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!selectedWorkItem || isSaving || isClearingOwner) return;
+    if (isSaveDisabled) return;
     const newOwner = ownerAgent !== selectedWorkItem.owner_agent_id ? ownerAgent : "";
     setSaveState("saving");
     try {
@@ -583,7 +584,7 @@ function UpdateWorkItemDialog({ workbench }: { workbench: Workbench }) {
             <p role="alert" className="text-sm text-destructive">{t("workItemSaveFailed")}</p>
           )}
           <DialogFooter>
-            <Button type="submit" disabled={isSaving || isClearingOwner || !selectedWorkItem}>
+            <Button type="submit" disabled={isSaveDisabled}>
               {isSaving ? (
                 <Loader2 className="size-4 animate-spin" />
               ) : (
