@@ -40,6 +40,7 @@ async def run_work_item_with_agent(
     actor_id: str = "api",
     trace_id: str | None = None,
     idempotency_key: str | None = None,
+    require_open_work_item: bool = False,
 ) -> WorkItemExecutionResult:
     """Run a work item through its owner agent or an explicitly supplied agent."""
     work_item = await get_work_item(work_items, company_id=company_id, work_item_id=work_item_id)
@@ -60,6 +61,7 @@ async def run_work_item_with_agent(
             work_item_id=work_item.work_item_id,
             idempotency_key=idempotency_key,
             trigger="work_item_run",
+            require_open_work_item=require_open_work_item,
         )
     except AgentWakeupError as exc:
         if exc.replay or exc.error_category in {"execution_denied", "uncertain_effects"}:

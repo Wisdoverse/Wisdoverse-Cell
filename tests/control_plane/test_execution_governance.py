@@ -87,7 +87,7 @@ from shared.control_plane.tables import (
     control_plane_metadata,
 )
 from shared.control_plane.work_item_execution_use_cases import run_work_item_with_agent
-from shared.control_plane.work_item_operation_use_cases import reassign_work_item
+from shared.control_plane.work_item_operation_use_cases import close_work_item, reassign_work_item
 from shared.control_plane.work_item_use_cases import (
     WorkItemDependencyNotFoundError,
     create_work_item_with_audit,
@@ -326,8 +326,31 @@ def _append_marker_command(marker: str) -> list[str]:
 
 
 @pytest.mark.asyncio
+async def test_guarded_dispatch_requires_work_and_governance(
+    execution_session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with execution_session_factory() as session:
+        agent, _ = await _seed_agent(
+            session, company_id="cmp_guard", agent_id="guard", command=["unused"],
+        )
+        with pytest.raises(AgentWakeupError, match="execution_governance_unavailable") as absent:
+            await ControlPlaneAgentRunner(repo=object()).wake(
+                agent, work_item_id="work", require_open_work_item=True,
+            )
+        assert absent.value.status_code == 503
+        with pytest.raises(ExecutionDenied, match="work_item_not_found") as missing:
+            await SqlAlchemyExecutionGovernanceStore(session).claim(
+                agent, run_id="run", payload={}, work_item_id=None, goal_id=None,
+                actor_id="operator", idempotency_key="guard", require_open_work_item=True,
+            )
+        assert missing.value.status_code == 404
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("require_open", [False, True])
 async def test_bound_approval_survives_session_restart_and_allows_same_intent(
     execution_session_factory: async_sessionmaker[AsyncSession],
+    require_open: bool,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -351,6 +374,7 @@ async def test_bound_approval_survives_session_restart_and_allows_same_intent(
                 input_payload={"task": "publish report"},
                 actor_id="human:operator",
                 work_item_id=work.work_item_id,
+                require_open_work_item=require_open,
                 idempotency_key="approval-restart-key",
             )
 
@@ -379,6 +403,7 @@ async def test_bound_approval_survives_session_restart_and_allows_same_intent(
             input_payload={"task": "publish report"},
             actor_id="human:operator",
             work_item_id=work.work_item_id,
+            require_open_work_item=require_open,
             idempotency_key="approval-restart-key",
         )
         assert result.output["status"] == "ok"
@@ -3215,6 +3240,61 @@ async def test_postgres_work_item_dependency_errors_preserve_input_order_and_den
             except (Exception, pytest.fail.Exception) as error:
                 error.add_note(f"Dependencies: {dependencies!r}")
                 raise
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("commit", [True, False], ids=["commit", "rollback"])
+async def test_postgres_guarded_claim_rechecks_failed_close_after_waiting(commit: bool) -> None:
+    company_id = "cmp_guarded_claim"
+    async with _postgres_schema_factory("test_guarded_claim") as factory:
+        async with factory.begin() as session:
+            agent, _ = await _seed_agent(
+                session, company_id=company_id, agent_id="guard", command=[]
+            )
+            work = await ControlPlaneStores(session).work_items.create_work_item(
+                WorkItem(company_id=company_id, title="Pending dispatch", owner_agent_id=agent.agent_id)
+            )
+
+        async with factory() as closer, factory() as claimant:
+            cached = await claimant.get(WorkItemTable, work.work_item_id)
+            assert cached is not None and cached.status == WorkItemStatus.QUEUED
+            writer_pid = await closer.scalar(text("SELECT pg_backend_pid()"))
+            waiting_pid = await claimant.scalar(text("SELECT pg_backend_pid()"))
+            await close_work_item(
+                ControlPlaneStores(closer).work_items,
+                company_id=company_id,
+                work_item_id=work.work_item_id,
+                status=WorkItemStatus.FAILED,
+                actor_id="closer",
+                reason="Operator stopped work before dispatch",
+            )
+            claim = asyncio.create_task(
+                SqlAlchemyExecutionGovernanceStore(claimant).claim(
+                    agent,
+                    run_id="run_guarded_claim",
+                    payload={},
+                    work_item_id=work.work_item_id,
+                    goal_id=None,
+                    actor_id="operator",
+                    idempotency_key="guarded-claim",
+                    require_open_work_item=True,
+                )
+            )
+            try:
+                await _wait_for_transaction_lock(closer, writer_pid, waiting_pid)
+                if commit:
+                    await closer.commit()
+                    with pytest.raises(ExecutionDenied, match="work_item_closed"):
+                        await claim
+                    assert cached.status == WorkItemStatus.FAILED
+                    assert await claimant.scalar(select(ExecutionLeaseTable.execution_id)) is None
+                else:
+                    await closer.rollback()
+                    assert not (await claim).replay
+                    assert cached.status == WorkItemStatus.RUNNING
+            finally:
+                claim.cancel()
+                await asyncio.gather(claim, return_exceptions=True)
 
 
 async def test_postgres_work_item_claim_reads_current_dependency_status() -> None:

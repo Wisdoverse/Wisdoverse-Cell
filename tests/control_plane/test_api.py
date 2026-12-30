@@ -2257,6 +2257,12 @@ async def test_control_plane_api_terminal_work_item_replay_preserves_current_out
         failed_work = await client.get(path, params=company)
         failed_work.raise_for_status()
         assert failed_work.json()["status"] == "failed"
+        failed_replay = await client.post(
+            f"{path}/run", json={**first_request, "require_open_work_item": True},
+        )
+        assert (failed_replay.status_code, failed_replay.json()["detail"]) == (
+            409, "previous_attempt_failed",
+        )
         retry = await client.post(f"{path}/retry", json=retry_request)
         retry.raise_for_status()
         original = retry.json()
@@ -2661,6 +2667,111 @@ async def approval_review_client(
         },
     ) as client:
         yield client
+
+
+@pytest_asyncio.fixture
+async def closed_claim_runner(
+    approval_review_client: AsyncClient, db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> tuple[AsyncClient, Path]:
+    client = approval_review_client
+    agent_id = "closed-claim-runner"
+    marker = tmp_path / "dispatch.txt"
+    monkeypatch.setattr(settings, "control_plane_local_adapter_enabled", True)
+    monkeypatch.setattr(settings, "control_plane_local_adapter_allowlist", f"process:{agent_id}")
+    await ControlPlaneStores(db_session).budgets.create_budget_policy(BudgetPolicy(
+        company_id=_REVIEW_COMPANY, scope=BudgetScope.COMPANY, period=BudgetPeriod.DAILY, limit_usd=1,
+    ))
+    (await client.post("agents", json={
+        "agent_id": agent_id,
+        "display_name": "Closed claim runner",
+        "adapter_type": "process",
+        "permissions": ["work.execute", "adapter:process", "tool:wakeup"],
+        "adapter_config": {
+            "command": [
+                sys.executable, "-c",
+                "from pathlib import Path; import sys; Path(sys.argv[1]).touch()",
+                str(marker),
+            ],
+            "timeout_sec": 10,
+            "max_cost_usd": 0.1,
+        },
+    })).raise_for_status()
+    return client, marker
+
+
+async def _close_work_before_claim(client: AsyncClient, *, approval_required: bool = False) -> dict:
+    work = (await client.post("work-items", json={
+        "title": "Close before claim",
+        "status": "ready",
+        "owner_agent_id": "closed-claim-runner",
+        "approval_required": approval_required,
+    })).raise_for_status().json()
+    work_item_id = work["work_item_id"]
+    runs = await client.get("runs", params={"work_item_id": work_item_id})
+    assert runs.raise_for_status().json()["runs"] == []
+    closed = await client.post(f"work-items/{work_item_id}/close", json={"status": "failed"})
+    assert closed.raise_for_status().json()["status"] == "failed"
+    return closed.json()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["run", "retry"])
+@pytest.mark.parametrize("approval_required", [False, True], ids=["direct", "approval-required"])
+async def test_guard_rejects_claim_after_failed_close(
+    closed_claim_runner: tuple[AsyncClient, Path], db_session: AsyncSession,
+    endpoint: str, approval_required: bool,
+) -> None:
+    client, marker = closed_claim_runner
+    closed = await _close_work_before_claim(client, approval_required=approval_required)
+    work_item_id = closed["work_item_id"]
+    path = f"work-items/{work_item_id}"
+    before = (await client.get(path)).raise_for_status().json()
+    denied = await client.post(f"{path}/{endpoint}", json={"require_open_work_item": True})
+
+    assert (denied.status_code, denied.json().get("detail")) == (409, "work_item_closed")
+    assert not marker.exists()
+    assert (await client.get(path)).raise_for_status().json() == before
+    for column in (
+        ApprovalRequestTable.approval_id, AgentRunTable.run_id, ExecutionLeaseTable.execution_id,
+        BudgetUsageTable.usage_id, ExecutionReservationTable.execution_id, ArtifactTable.artifact_id,
+    ):
+        assert await db_session.scalar(select(column)) is None
+    audits = await client.get("audit-events", params={"target_type": "execution"})
+    audit, = audits.raise_for_status().json()["audit_events"]
+    assert audit["action"] == "execution.denied"
+    assert audit["target_id"] == f"work:{work_item_id}"
+    assert audit["detail"] == {"reason": "work_item_closed", "external_dispatch": False}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["run", "retry"])
+@pytest.mark.parametrize("guard", [{}, {"require_open_work_item": False}], ids=["omitted", "false"])
+async def test_manual_execution_can_restart_failed_work(
+    closed_claim_runner: tuple[AsyncClient, Path], endpoint: str, guard: dict,
+) -> None:
+    client, marker = closed_claim_runner
+    closed = await _close_work_before_claim(client)
+    response = await client.post(f"work-items/{closed['work_item_id']}/{endpoint}", json=guard)
+
+    assert response.raise_for_status().json()["run"]["status"] == "succeeded"
+    assert marker.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["run", "retry"])
+@pytest.mark.parametrize("value", ["false", 1, None])
+async def test_open_work_guard_requires_boolean(
+    closed_claim_runner: tuple[AsyncClient, Path], endpoint: str, value: object,
+) -> None:
+    client, marker = closed_claim_runner
+    closed = await _close_work_before_claim(client)
+    response = await client.post(
+        f"work-items/{closed['work_item_id']}/{endpoint}", json={"require_open_work_item": value},
+    )
+
+    assert response.status_code == 422
+    assert not marker.exists()
 
 
 @pytest_asyncio.fixture

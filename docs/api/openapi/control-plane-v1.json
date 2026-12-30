@@ -706,6 +706,7 @@
         "type": "string"
       },
       "BudgetHold": {
+        "description": "Immutable snapshot of a persisted budget hold.",
         "properties": {
           "attempt_id": {
             "title": "Attempt Id",
@@ -2795,6 +2796,11 @@
             "title": "Input",
             "type": "object"
           },
+          "require_open_work_item": {
+            "default": false,
+            "title": "Require Open Work Item",
+            "type": "boolean"
+          },
           "trace_id": {
             "anyOf": [
               {
@@ -2862,6 +2868,11 @@
             "additionalProperties": true,
             "title": "Input",
             "type": "object"
+          },
+          "require_open_work_item": {
+            "default": false,
+            "title": "Require Open Work Item",
+            "type": "boolean"
           },
           "trace_id": {
             "anyOf": [

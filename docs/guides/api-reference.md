@@ -288,6 +288,14 @@ The `block` and `reassign` commands return HTTP 409 with `execution_control_or_r
 while an execution is running or awaiting recovery. The status and assignment stay unchanged.
 [Check the run before retrying](../runbooks/product-governance.md#check-a-previous-work-item-execution).
 
+Set the top-level JSON field `require_open_work_item` to `true` on `/run` or `/retry` to refuse a new execution after a failed close.
+The service checks the work item under the company lock before requesting approval or reserving funds.
+It returns HTTP 409 with `work_item_closed` and records a denial without launching the executor.
+Omit the field or send `false` to allow a deliberate retry of failed work.
+Both routes require a JSON boolean when you supply the field.
+Completed and cancelled work always block new executions.
+This condition does not change the execution input or the identity of a matching terminal replay.
+
 Use the same `idempotency_key` to check a work item execution after losing a response.
 Keep the actor and execution inputs unchanged.
 For a matching terminal claim, `/run` and `/retry` preserve the current work item and its review history.

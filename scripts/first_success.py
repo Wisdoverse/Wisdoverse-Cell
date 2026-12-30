@@ -769,6 +769,7 @@ def _ensure_run_and_evidence(
                 "agent_id": agent_id,
                 "actor_id": ACTOR_ID,
                 "idempotency_key": f"first-success:{run_key}:run",
+                "require_open_work_item": True,
                 "input": {"first_success_run_key": run_key, "fixture": fixture},
             },
         )
