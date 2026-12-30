@@ -623,7 +623,7 @@ async def test_control_plane_api_manages_goals_and_work_items(
     transitions = listed_work.json()["status_transitions"]
     assert set(transitions) == {status.value for status in WorkItemStatus}
     for status in WorkItemStatus:
-        assert sorted(transitions[status.value]) == sorted(
+        assert transitions[status.value] == sorted(
             target.value for target in WORK_ITEM_STATE_MACHINE.allowed_targets(status)
         )
     assert fetched_work.status_code == 200

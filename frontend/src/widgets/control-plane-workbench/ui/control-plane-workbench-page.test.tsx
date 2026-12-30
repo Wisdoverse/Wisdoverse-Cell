@@ -68,6 +68,17 @@ function selectReadyWorkStatus() {
   fireEvent.keyDown(screen.getByRole("option", { name: "statusLabels.ready" }), { key: "Enter" });
 }
 
+const workItemStatusTransitions: NonNullable<ControlPlaneWorkbenchState["workItemStatusTransitions"]> = {
+  queued: [],
+  ready: [],
+  running: [],
+  blocked: ["ready", "completed"],
+  awaiting_approval: [],
+  completed: ["ready"],
+  failed: [],
+  cancelled: [],
+};
+
 function buildWorkbenchState(): ControlPlaneWorkbenchState {
   const goal = {
     goal_id: "goal_alpha",
@@ -207,6 +218,7 @@ function buildWorkbenchState(): ControlPlaneWorkbenchState {
     ],
     selectedGoal: goal,
     selectedWorkItem: workItem,
+    workItemStatusTransitions: undefined,
     activeRun: run,
     activeGoalId: "goal_alpha",
     activeWorkItemId: "work_alpha",
@@ -589,14 +601,14 @@ describe("ControlPlaneWorkbenchPage", () => {
   });
 
   it.each([
-    ["blocked", ["ready", "completed"], "ready"],
-    ["completed", ["ready"], "ready"],
-    ["cancelled", [], undefined],
-  ] as const)("shows the current status and API choices for %s work", async (status, targets, option) => {
+    ["blocked", "ready"],
+    ["completed", "ready"],
+    ["cancelled", undefined],
+  ] as const)("shows the current status and API choices for %s work", async (status, option) => {
     const user = userEvent.setup();
     const state = buildWorkbenchState();
     state.selectedWorkItem!.status = status;
-    Object.assign(state, { workItemStatusTransitions: { [status]: targets } });
+    state.workItemStatusTransitions = workItemStatusTransitions;
     useControlPlaneWorkbenchMock.mockReturnValue(state);
     render(<ControlPlaneWorkbenchPage />);
 
@@ -638,7 +650,7 @@ describe("ControlPlaneWorkbenchPage", () => {
     const user = userEvent.setup();
     const state = buildWorkbenchState();
     state.selectedWorkItem!.status = changeStatus ? "blocked" : "cancelled";
-    Object.assign(state, { workItemStatusTransitions: { blocked: ["ready"], cancelled: [] } });
+    state.workItemStatusTransitions = workItemStatusTransitions;
     const pending = Promise.withResolvers<never>();
     const saveRequest = vi.mocked(changeStatus ? state.updateWorkItemStatus : state.reassignWorkItem);
     saveRequest.mockReturnValueOnce(pending.promise);

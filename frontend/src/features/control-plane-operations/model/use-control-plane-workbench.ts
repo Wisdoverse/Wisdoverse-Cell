@@ -676,6 +676,7 @@ export function useControlPlaneWorkbench(showWorkActivity = false) {
   return {
     goals,
     workItems,
+    workItemStatusTransitions: workItemsQuery.data?.status_transitions,
     runs,
     decisions: decisionsQuery.data?.decisions ?? [],
     artifacts: artifactsQuery.data?.artifacts ?? [],

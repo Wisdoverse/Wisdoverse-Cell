@@ -109,6 +109,7 @@ export interface ControlPlaneWorkItem {
 export interface ControlPlaneWorkItemListResponse {
   work_items: ControlPlaneWorkItem[];
   total: number;
+  status_transitions?: Record<WorkItemStatus, WorkItemStatus[]>;
 }
 
 export interface ControlPlaneAgentRun {

@@ -160,6 +160,7 @@ const workItemStatuses: WorkItemStatus[] = [
   "running",
   "blocked",
   "awaiting_approval",
+  "completed",
   "failed",
   "cancelled",
 ];
@@ -495,6 +496,11 @@ function UpdateWorkItemDialog({ workbench }: { workbench: Workbench }) {
     workbench.selectedWorkItem?.owner_agent_id ?? "",
   );
   const selectedWorkItem = workbench.selectedWorkItem;
+  const currentStatus = selectedWorkItem?.status ?? "ready";
+  const allowedTargets = workbench.workItemStatusTransitions?.[currentStatus] ?? workItemStatuses;
+  const statusOptions = workItemStatuses.filter(
+    (option) => option === currentStatus || (option !== "completed" && allowedTargets.includes(option)),
+  );
   const ownerAgent = ownerAgentId.trim();
   const isClearingOwner = Boolean(selectedWorkItem?.owner_agent_id && !ownerAgent);
   const isSaving = saveState === "saving" || (
@@ -561,7 +567,7 @@ function UpdateWorkItemDialog({ workbench }: { workbench: Workbench }) {
             <PolicySelect
               id="control-plane-work-status"
               value={status}
-              values={workItemStatuses}
+              values={statusOptions}
               onChange={setStatus}
               labelForValue={(value) => t(`statusLabels.${value}`)}
             />
