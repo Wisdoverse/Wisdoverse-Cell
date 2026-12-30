@@ -152,6 +152,11 @@ When the scheduler finds an expired heartbeat lease, it reports
 `execution_recovery_required` and the run ID. Use that run ID for operator
 reconciliation. Budget stays reserved until settlement.
 
+A successful HTTP status alone cannot confirm execution.
+If response decoding fails or the JSON reader reaches its nesting limit, the service returns HTTP 409.
+It keeps the reservation until you reconcile the run.
+For older failures of these types, check the receiver before you authorize another attempt.
+
 Use `GET /api/v1/control-plane/executions/unresolved?company_id=...` if you lack the run ID.
 The operator needs `control-plane:read` for the company.
 The list includes leases marked `recovery_required` and expired `running` leases.
