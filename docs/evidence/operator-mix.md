@@ -196,3 +196,24 @@ The 25 batches closed 300 accepted items and verified 450 refusals after warmup.
 The accepted items used 300 fixture processes and incurred $6 in synthetic charges.
 The diagnostic timing marks and delays were local to this check.
 The table supports recomputing calibration. The published Playwright case measures the original workflow.
+
+## Keep the linked evidence reads after approval
+
+An approval can succeed while the selected work item still has no run.
+In that interval another operator can attach a decision or an artifact to the work item.
+Skipping those two reads left both tabs empty after a successful approval.
+
+To repeat the check on #726, use the same local operator setup as the benchmark.
+
+1. Request a run that needs approval. Check that the selected work item has no decisions, artifacts or runs.
+2. Approve the request in the UI. Hold the successful HTTP response after the service commits the approval.
+3. In a separate request for each record, create a decision and an artifact for the same company, goal and work item.
+   Omit the run ID. Check that both requests return HTTP 201.
+4. Release the approval response. When **Run work** becomes available, inspect **Decisions** and **Artifacts** before and after **Refresh**.
+5. Repeat with a build that skips the two reads on a successful work item run approval when no run is active.
+
+We ran the original and modified builds in ABBA order with a fresh schema each time.
+Both original runs fetched and showed both records before manual refresh.
+Both modified runs fetched neither record and showed empty tabs until manual refresh.
+All four checks ended with one approved request, both linked records and zero runs.
+We kept both reads and stopped before timing this change.
