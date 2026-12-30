@@ -243,6 +243,10 @@ The [edit tests](src/features/agent-definition/ui/agent-edit-dialog.test.tsx) ch
 The [configuration tests](src/widgets/agent-detail/ui/agent-config.test.tsx) cover empty lists, translated labels and unfamiliar identifiers.
 The [catalog test](src/entities/agent/model/registry.test.ts) checks each registered role against the available choices.
 
+Switching between process and HTTP clears adapter fields and keeps the current cost and heartbeat settings.
+Switching back restores the saved adapter configuration. A field cleared after that stays out of the update.
+These checks cover the edit request. They do not run the adapter.
+
 ### Knowledge review
 
 The company panel loads reader roles on request through the existing agent list.
