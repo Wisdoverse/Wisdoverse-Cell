@@ -248,23 +248,38 @@ describe("ApprovalsPageWidget", () => {
     expect(await screen.findByText(scheduledApproval.approval_id)).toBeVisible();
   });
 
-  it("hides stale requests until the latest page loads again", async () => {
-    mockOlderPage(() => Response.json({ approvals: [], next_cursor: null }));
-    renderInbox();
+  it.each([false, true])(
+    "reloads the latest page without stale actions (refresh in progress: %s)",
+    async (refreshing) => {
+      mockOlderPage(() => Response.json({ approvals: [], next_cursor: null }));
+      renderInbox();
+      const older = await screen.findByRole("button", { name: "Older requests" });
+      const slow = Promise.withResolvers<Response>();
+      if (refreshing) {
+        fetchMock.mockReturnValueOnce(slow.promise);
+        fireEvent.focus(window);
+        await waitFor(() => expect(approvalQueries()).toHaveLength(2));
+      }
+      fireEvent.click(older);
+      expect(await screen.findByText("No matching approvals on this page")).toBeVisible();
 
-    fireEvent.click(await screen.findByRole("button", { name: "Older requests" }));
-    expect(await screen.findByText("No matching approvals on this page")).toBeVisible();
-
-    const refreshed = Promise.withResolvers<Response>();
-    fetchMock.mockReturnValueOnce(refreshed.promise);
-    fireEvent.click(screen.getByRole("button", { name: "Latest requests" }));
-    expect(screen.queryByText(scheduledApproval.approval_id)).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Older requests" })).not.toBeInTheDocument();
-    await act(async () => refreshed.resolve(Response.json({ approvals: [], next_cursor: null })));
-    expect(await screen.findByText(messages.approvals.noApprovals)).toBeVisible();
-    const newest = { status: "pending", limit: "200" };
-    expect(approvalQueries()).toEqual([newest, { ...newest, cursor: olderCursor }, newest]);
-  });
+      const latest = Promise.withResolvers<Response>();
+      fetchMock.mockReturnValueOnce(latest.promise);
+      fireEvent.click(screen.getByRole("button", { name: "Latest requests" }));
+      expect(screen.queryByText(scheduledApproval.approval_id)).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Older requests" })).not.toBeInTheDocument();
+      const fresh = { ...scheduledApproval, approval_id: "apr_fresh" };
+      await act(async () => latest.resolve(Response.json({ approvals: [fresh], next_cursor: null })));
+      expect(await screen.findByText(fresh.approval_id)).toBeVisible();
+      if (refreshing) {
+        await act(async () => slow.resolve(Response.json({ approvals: pending, next_cursor: olderCursor })));
+        expect(screen.getByText(fresh.approval_id)).toBeVisible();
+        expect(screen.queryByText(scheduledApproval.approval_id)).not.toBeInTheDocument();
+      }
+      const newest = { status: "pending", limit: "200" };
+      expect(approvalQueries().slice(-2)).toEqual([{ ...newest, cursor: olderCursor }, newest]);
+    },
+  );
 
   it("offers a return to the latest requests after an older page fails", async () => {
     mockOlderPage(() => Response.json({ detail: "Page unavailable" }, { status: 404 }));
