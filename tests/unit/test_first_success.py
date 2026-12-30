@@ -997,12 +997,18 @@ def test_recovery_does_not_invent_workflow_duration(tmp_path: Path, recovery: st
 
 
 @pytest.mark.parametrize("record", ("stored_report", "acceptance_id"))
+@pytest.mark.parametrize("lost_review", (False, True), ids=("direct", "confirmed"))
 @pytest.mark.parametrize("close_persisted", (False, True), ids=("before-persist", "after-persist"))
 def test_interrupted_close_revalidates_report_and_acceptance(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, record: str, close_persisted: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, record: str, close_persisted: bool, lost_review: bool
 ) -> None:
-    api = FakeControlPlaneApi()
     options = _options(tmp_path, review_reason=REVIEW_REASON)
+    if lost_review:
+        api, _ = _interrupt_acceptance(tmp_path, monkeypatch, "accepted")
+        first_attempt = _options(tmp_path, review_reason=REVIEW_REASON, confirm_acceptance_id="acc_1")
+    else:
+        api = FakeControlPlaneApi()
+        first_attempt = options
     post = api.post
 
     def interrupt_close(path: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -1015,7 +1021,7 @@ def test_interrupted_close_revalidates_report_and_acceptance(
     with monkeypatch.context() as patch:
         patch.setattr(api, "post", interrupt_close)
         with pytest.raises(first_success.FirstSuccessError, match="Close interrupted"):
-            first_success.run_first_success(options, api)
+            first_success.run_first_success(first_attempt, api)
 
     checkpoint_text = options.checkpoint.read_text(encoding="utf-8")
     checkpoint = json.loads(checkpoint_text)
@@ -1027,6 +1033,11 @@ def test_interrupted_close_revalidates_report_and_acceptance(
     counts = dict(api.post_counts)
     assert counts[ACCEPT_PATH] == 1
     assert counts.get(CLOSE_PATH, 0) == int(close_persisted)
+    if lost_review:
+        with pytest.raises(first_success.FirstSuccessError, match="requires an unconfirmed review"):
+            first_success.run_first_success(first_attempt, api)
+        assert api.post_counts == counts
+        assert options.checkpoint.read_text(encoding="utf-8") == checkpoint_text
     if record == "acceptance_id":
         target, key = api.work_item["metadata"], "acceptance_id"
         error = "unexpected acceptance_id"
