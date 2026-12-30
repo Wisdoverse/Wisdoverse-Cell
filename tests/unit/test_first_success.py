@@ -395,6 +395,26 @@ def test_resume_rejects_failed_or_cancelled_work(
     assert options.checkpoint.read_bytes() == checkpoint
 
 
+@pytest.mark.parametrize("closed_status", ("failed", "cancelled"))
+def test_closed_work_without_prior_run_does_not_start_replacement(
+    tmp_path: Path, closed_status: str
+) -> None:
+    api = FakeControlPlaneApi()
+    options = _options(tmp_path)
+    first_success.run_first_success(options, api)
+    options.checkpoint.unlink()
+    api.run = None
+    assert api.work_item is not None
+    api.work_item["status"] = closed_status
+    counts = dict(api.post_counts)
+
+    try:
+        with pytest.raises(first_success.FirstSuccessError):
+            first_success.run_first_success(options, api)
+    finally:
+        assert api.post_counts == counts
+
+
 def test_resume_preserves_failed_run_error_on_failed_work(tmp_path: Path) -> None:
     api = FakeControlPlaneApi()
     options = _options(tmp_path, review_reason=REVIEW_REASON)

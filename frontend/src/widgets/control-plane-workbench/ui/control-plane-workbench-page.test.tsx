@@ -1079,6 +1079,8 @@ describe("ControlPlaneWorkbenchPage", () => {
     expect.soft(screen.queryAllByRole("button", reviewButtons)).toHaveLength(0);
     expect.soft(screen.queryByRole("textbox", { name: "Reviewer reason" })).not.toBeInTheDocument();
     expect.soft(screen.queryByRole("button", { name: "Close accepted work" })).not.toBeInTheDocument();
+    expect.soft(screen.queryByRole("button", { name: "Block work" })).not.toBeInTheDocument();
+    expect.soft(screen.queryByRole("textbox", { name: "Reason for blocking" })).not.toBeInTheDocument();
   });
 
   it("keeps the failed run diagnostic inspectable without review", async () => {
