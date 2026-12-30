@@ -2698,7 +2698,11 @@ async def closed_claim_runner(
         "adapter_config": {
             "command": [
                 sys.executable, "-c",
-                "from pathlib import Path; import sys; Path(sys.argv[1]).touch()",
+                "import json, sys\n"
+                "from pathlib import Path\n"
+                "with Path(sys.argv[1]).open('a', encoding='utf-8') as marker:\n"
+                "    print('dispatch', file=marker)\n"
+                "sys.exit(json.load(sys.stdin)['input'].get('fail', False))",
                 str(marker),
             ],
             "timeout_sec": 10,
@@ -2764,6 +2768,60 @@ async def test_manual_execution_can_restart_failed_work(
 
     assert response.raise_for_status().json()["run"]["status"] == "succeeded"
     assert marker.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["run", "retry"])
+@pytest.mark.parametrize("fail", [False, True], ids=["succeeded", "failed"])
+@pytest.mark.parametrize(
+    "owner_agent_id,owner_user_id",
+    [("other-owner", "work-owner"), (None, None), ("closed-claim-runner", "work-owner")],
+    ids=["other-owner", "unassigned", "executor-owned"],
+)
+async def test_manual_execution_preserves_work_owner(
+    closed_claim_runner: tuple[AsyncClient, Path], endpoint: str, fail: bool,
+    owner_agent_id: str | None, owner_user_id: str | None,
+) -> None:
+    client, marker = closed_claim_runner
+    agent_id = "closed-claim-runner"
+    owners = {"owner_agent_id": owner_agent_id, "owner_user_id": owner_user_id}
+    created = await client.post("work-items", json={"title": "Run assigned work", **owners})
+    work = created.raise_for_status().json()
+    path = f"work-items/{work['work_item_id']}"
+    runs_params = {"work_item_id": work["work_item_id"]}
+    body = {"agent_id": agent_id, "input": {"fail": fail}, "idempotency_key": "execute-work"}
+
+    first = await client.post(f"{path}/{endpoint}", json=body)
+    assert first.status_code == (502 if fail else 200)
+    if fail:
+        assert first.json()["detail"] == "local_adapter_failed"
+    else:
+        assert first.json()["evidence_artifact_id"]
+    settled = (await client.get(path)).raise_for_status().json()
+    assert settled["status"] == ("failed" if fail else "blocked")
+    run, = (await client.get("runs", params=runs_params)).raise_for_status().json()["runs"]
+    assert run["agent_id"] == agent_id
+    assert run["status"] == ("failed" if fail else "succeeded")
+
+    replay = await client.post(f"{path}/{endpoint}", json=body)
+    expected_replay = (409, "previous_attempt_failed") if fail else (200, None)
+    assert (
+        (replay.status_code, replay.json().get("detail")),
+        {field: settled[field] for field in owners},
+    ) == (expected_replay, owners)
+    if not fail:
+        original_receipt, replayed = first.json(), replay.json()
+        for field in ("run", "output", "evidence_artifact_id"):
+            assert replayed[field] == original_receipt[field]
+        assert replayed["work_item"] == settled
+    assert (await client.get(path)).raise_for_status().json() == settled
+
+    reassigned = await client.post(f"{path}/reassign", json={"owner_agent_id": "next-owner"})
+    assert reassigned.raise_for_status().json()["owner_agent_id"] == "next-owner"
+    conflict = await client.post(f"{path}/{endpoint}", json=body)
+    assert (conflict.status_code, conflict.json()["detail"]) == (409, "idempotency_key_conflict")
+    assert (await client.get("runs", params=runs_params)).raise_for_status().json()["runs"] == [run]
+    assert marker.read_text(encoding="utf-8").splitlines() == ["dispatch"]
 
 
 @pytest.mark.asyncio

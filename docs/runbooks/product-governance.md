@@ -94,7 +94,9 @@ API clients should repeat the same request with the original idempotency key aft
 A matching success returns the original output and current work item.
 An earlier failure can coexist with a later successful retry.
 For an older run without a linked proof ID, inspect the artifacts and audit trail for that run.
-Check changed inputs and review metadata after `idempotency_key_conflict`.
+After `idempotency_key_conflict`, check both owners, the selected executor, the inputs and the review metadata.
+Earlier versions could replace the assigned agent with the executor when an attempt ended.
+The upgrade preserves existing assignments. Verify the intended owner against the work history before you reassign the item.
 Reconcile `execution_recovery_required` before authorizing another attempt.
 Use a new key only for an intentional new execution.
 

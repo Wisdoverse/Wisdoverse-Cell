@@ -71,7 +71,7 @@ async def run_work_item_with_agent(
             company_id=company_id,
             work_item_id=work_item_id,
             status=WorkItemStatus.CANCELLED if exc.error_category == "cancelled" else WorkItemStatus.FAILED,
-            owner_agent_id=resolved_agent_id,
+            owner_agent_id=None,
             owner_user_id=None,
             actor_id=actor_id,
         )
@@ -87,7 +87,7 @@ async def run_work_item_with_agent(
         company_id=company_id,
         work_item_id=work_item_id,
         status=final_status,
-        owner_agent_id=resolved_agent_id,
+        owner_agent_id=None,
         owner_user_id=None,
         actor_id=actor_id,
     )
