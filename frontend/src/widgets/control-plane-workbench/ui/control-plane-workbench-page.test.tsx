@@ -1839,7 +1839,7 @@ describe("ControlPlaneWorkbenchPage", () => {
   ])("blocks budget saves with $name", async ({ limits }) => {
     const state = buildWorkbenchState();
     useControlPlaneWorkbenchMock.mockReturnValue(state);
-    render(<ControlPlaneWorkbenchPage />);
+    const { rerender } = render(<ControlPlaneWorkbenchPage />);
 
     fireEvent.click(screen.getByRole("button", { name: "edit" }));
     const edit = within(screen.getByRole("dialog", { name: "editBudgetPolicy" }));
@@ -1847,6 +1847,15 @@ describe("ControlPlaneWorkbenchPage", () => {
     for (const value of limits) {
       fireEvent.change(limit, { target: { value } });
     }
+    fireEvent.change(edit.getByLabelText("modelAllowlist"), { target: { value: " gpt-5.2, " } });
+    useControlPlaneWorkbenchMock.mockReturnValue({
+      ...state,
+      budgetPolicies: [{ ...state.budgetPolicies[0], limit_usd: 20, model_allowlist: ["gpt-5.4"] }],
+    });
+    rerender(<ControlPlaneWorkbenchPage />);
+
+    expect(limit).toHaveValue(limits.at(-1) === "" ? null : 20);
+    expect(edit.getByLabelText("modelAllowlist")).toHaveValue("gpt-5.4");
     await act(async () => { fireEvent.submit(limit.closest("form")!); });
     expect(state.updateBudgetPolicy).not.toHaveBeenCalled();
     expect(edit.getByRole("button", { name: "save" })).toBeDisabled();
