@@ -105,6 +105,7 @@ class FakeControlPlaneApi:
             self.work_item = {**body, "work_item_id": "work_1"}
             return self.work_item
         if path == RUN_PATH:
+            assert body.get("require_open_work_item") is True
             output = {
                 "status": "ok",
                 "adapter": "process",
