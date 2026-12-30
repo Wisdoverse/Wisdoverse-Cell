@@ -6,7 +6,6 @@ from typing import TYPE_CHECKING
 from shared.config import settings
 from shared.control_plane import ApprovalGateService
 from shared.core import EventPublisher
-from shared.core.identifiers import DevTaskId
 from shared.infra.event_bus import EventBus, event_bus
 from shared.infra.event_publisher import EventBusEventPublisher
 from shared.infra.llm_gateway import LLMGateway
@@ -44,7 +43,7 @@ from ..db.unit_of_work import (
     SqlAlchemyDevSessionUnitOfWorkFactory,
     SqlAlchemyDevUnitOfWorkFactory,
 )
-from ..models.schemas import RiskLevel, SanitizedTask
+from ..models.schemas import SanitizedTask
 from .config_factory import build_dev_core_config
 from .notifier_factory import build_dev_notifier
 
@@ -213,40 +212,6 @@ class DevAgent(BaseAgent):
             self._outbox_store = SqlAlchemyDevEventOutboxStore(self._db_manager)
         return self._outbox_store
 
-    async def _process_single_task(
-        self,
-        sanitized: SanitizedTask,
-        risk: RiskLevel,
-        repo: DevTaskRepositoryPort,
-        log_repo: DevWorkflowLogRepositoryPort,
-        trace_id: str | None = None,
-    ) -> list[Event]:
-        return await self._application.process_single_task(
-            sanitized,
-            risk,
-            repo,
-            log_repo,
-            trace_id=trace_id,
-        )
-
-    async def _plan_and_execute(
-        self,
-        sanitized,
-        task_record,
-        repo,
-        log_repo,
-        risk,
-        trace_id: str | None = None,
-    ) -> list[Event]:
-        return await self._application.plan_and_execute(
-            sanitized,
-            task_record,
-            repo,
-            log_repo,
-            risk,
-            trace_id=trace_id,
-        )
-
     async def plan_and_execute_existing_task(
         self,
         *,
@@ -265,19 +230,6 @@ class DevAgent(BaseAgent):
             log_repo,
             risk,
             trace_id=trace_id,
-        )
-
-    async def _request_workflow_approval(
-        self,
-        *,
-        sanitized: SanitizedTask,
-        task_id: str,
-        plan_json: dict,
-    ) -> str | None:
-        return await self._application.request_workflow_approval(
-            sanitized=sanitized,
-            task_id=DevTaskId(str(task_id)),
-            plan_json=plan_json,
         )
 
     async def execute_workflow(
