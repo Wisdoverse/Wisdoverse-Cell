@@ -180,3 +180,54 @@ The timing includes browser work, backend work and host scheduling for this synt
 
 To recalculate the count results, use `docs/evidence/workbench-metric-counts-2026-12-30.json` in the Python code above.
 The [count sample file](workbench-metric-counts-2026-12-30.json) uses the same fields, units and run order.
+
+## Follow-up decision on status and priority badges
+
+The badge candidate failed the acceptance gates and was rejected.
+Control A used the date pilot's B build.
+Candidate B wrapped only `StatusBadge` and `WorkPriorityBadge` in `React.memo`.
+For each declaration, use `const Name = memo(function Name(...){...});` with the original signature, body and default comparison.
+Add `memo` before `useId` in the React import.
+The SHA-256 of the resulting workbench page was `0bf32a310a110c59d6dc4ac801e3b57a6c7f709970a589a6362c026c17f2c20c`.
+
+### Browser rendering screen
+
+The screen used authenticated Chromium production builds with mocked reads.
+Wide lists had 100 goals and 100 work items. Tiny lists had one goal and eight work items.
+Each browser warmed up with eight tab changes per width. It then measured six groups of 24 changes between **Decisions** and **Artifacts**.
+The screen checked tab selection after each change. Each measured browser also compared its English output with the control.
+Two smoke checks matched 12 snapshots across three locales after list updates and a shrink.
+The snapshots covered badge labels, classes, selection and approval indicators.
+
+The timer measured renderer thread CPU time with Chromium's `TaskDuration` in `threadTicks` mode.
+The [screen sample file](workbench-list-badge-screen-2026-12-30.json) records six group times in integer microseconds for each width and browser.
+Each browser contributed its median group time per width.
+The first two browsers form the calibration pair. The calibration ratio divides the second A median by the first A median.
+The next 12 browsers form six adjacent pairs. The trial statistic takes the median of their B/A ratios.
+
+| Preset gate | Wide limit | Wide observed | Tiny limit | Tiny observed |
+|-------------|-----------:|--------------:|-----------:|--------------:|
+| A/A calibration ratio | 0.90 to 1.10 | 1.0044 | 0.85 to 1.15 | 0.9626 |
+| Paired median B/A ratio | ≤ 0.90 | 0.8174 | ≤ 1.05 | 0.9848 |
+| Pairs with lower renderer time on B | ≥ 5 of 6 | 6 of 6 | | 3 of 6 |
+
+### Acceptance results
+
+Both builds used the backend, synthetic workload, timers, batch order and fresh schemas from the date pilot.
+All 24 batches passed the correctness checks. They covered 720 measured cases, with 288 verified acceptances and 432 refusals.
+
+| Preset gate | Wide limit | Wide observed | Tiny limit | Tiny observed |
+|-------------|-----------:|--------------:|-----------:|--------------:|
+| Paired median pooled p50 ratio | ≤ 0.90 | **0.9607 (failed)** | ≤ 1.05 | 1.0045 |
+| Pairs with lower pooled p50 on B | ≥ 5 of 6 | **4 of 6 (failed)** | | 3 of 6 |
+| Pooled p95 ratio | ≤ 1.05 | 0.6737 | ≤ 1.10 | **1.2925 (failed)** |
+| Normal and lost-reply p50 ratios | Both ≤ 1.05 | 1.0248 and 0.9768 | | 1.0437 and 0.9713 |
+| Verified acceptance throughput ratio | ≥ 0.95 | 1.1334 | ≥ 0.95 | **0.9373 (failed)** |
+
+Latency and throughput ratios divide B by A. The pair ratios ranged from 0.6004 to 1.0366 on wide and 0.8971 to 1.5963 on tiny.
+Tiny pooled p95 rose 29.25%, from 2,959.31 to 3,824.81 ms. Tiny throughput fell from 726.24 to 680.69 verified acceptances per hour.
+The shared host recorded 15.64% to 69.11% CPU pressure at batch boundaries.
+The acceptance timer includes browser work, backend work and host scheduling for this synthetic workload.
+
+To recalculate the acceptance results, use `docs/evidence/workbench-list-badges-2026-12-30.json` in the Python code above.
+The [badge sample file](workbench-list-badges-2026-12-30.json) uses the same fields, units and run order.
