@@ -312,6 +312,95 @@ describe("EvolutionEvaluationReleasePanel", () => {
   });
 
   it.each([
+    { proof: "the original binding", deploymentId: shadowReceipt.deployment_id, reportId: report.evaluation_report_id, accepted: true },
+    { proof: "another report", deploymentId: shadowReceipt.deployment_id, reportId: newerReport.evaluation_report_id, accepted: false },
+    { proof: "another deployment", deploymentId: "dep-2", reportId: report.evaluation_report_id, accepted: false },
+  ])("keeps the shadow release binding when canary reconciliation returns $proof", async ({ deploymentId, reportId, accepted }) => {
+    const selectedReport = { ...newerReport, evaluation_report_id: report.evaluation_report_id };
+    const shadowPayload = {
+      ...releaseMetadata, company_id: proposal.company_id, evaluation_report_id: selectedReport.evaluation_report_id, action: "shadow",
+    };
+    const canaryReceipt = { deployment_id: deploymentId, state: "canary", version: 2, experiment_id: deploymentId };
+    const rolledBackReceipt = { ...rollbackReceipt, version: 3, experiment_id: shadowReceipt.deployment_id };
+    const pendingError = "evolution_release_pending_reconciliation";
+    api.listEvolutionEvaluations.mockResolvedValue({ ...sameVersionReports, evaluations: [newerReport, selectedReport] });
+    api.requestEvolutionRelease
+      .mockResolvedValueOnce(shadowReceipt)
+      .mockRejectedValueOnce(new ApiClientError(502, pendingError))
+      .mockResolvedValueOnce(rolledBackReceipt);
+    api.reconcileEvolutionRelease.mockResolvedValueOnce(canaryReceipt);
+    getProposal.mockResolvedValueOnce({
+      ...releasedProposal, rollout_state: "canary",
+      metadata: {
+        ...releasedProposal.metadata, deployment_id: deploymentId, evaluation_report_id: reportId, experiment_id: deploymentId,
+      },
+    });
+    render(<EvolutionEvaluationReleasePanel proposal={proposal} />);
+    fillReleaseDraft();
+    const selector = screen.getByRole("combobox", { name: "evaluationReport" });
+    await waitFor(() => expect(selector).toHaveValue(newerReport.evaluation_report_id));
+    fireEvent.change(selector, { target: { value: selectedReport.evaluation_report_id } });
+    fireEvent.click(screen.getByRole("button", { name: "shadow" }));
+    const shadowStatus = await screen.findByRole("status");
+    expect(shadowStatus).toHaveTextContent("receiverAcknowledged");
+    expect(shadowStatus).toHaveTextContent(JSON.stringify(shadowReceipt));
+    expect(api.requestEvolutionRelease).toHaveBeenCalledExactlyOnceWith(proposal.proposal_id, shadowPayload);
+
+    fireEvent.change(selector, { target: { value: newerReport.evaluation_report_id } });
+    expect(selector).toHaveValue(newerReport.evaluation_report_id);
+    expect(screen.getByText(`releaseRequiresEvaluationReport ${selectedReport.evaluation_report_id}`)).toBeVisible();
+    expectReleaseBlocked();
+    expect(api.requestEvolutionRelease).toHaveBeenCalledOnce();
+
+    fireEvent.change(selector, { target: { value: selectedReport.evaluation_report_id } });
+    const canary = screen.getByRole("button", { name: "canary" });
+    expect(canary).toBeEnabled();
+    fireEvent.click(canary);
+    expect(await screen.findByRole("alert")).toHaveTextContent(pendingError);
+    expect(screen.getByText("releasePending")).toBeVisible();
+    expect(selector).toBeDisabled();
+    expect(selector).toHaveValue(selectedReport.evaluation_report_id);
+    expectReleaseDraft(releaseMetadata);
+    expectReleaseBlocked();
+    expect(api.requestEvolutionRelease).toHaveBeenCalledTimes(2);
+    expect(api.requestEvolutionRelease).toHaveBeenNthCalledWith(2, proposal.proposal_id, { ...shadowPayload, action: "canary" });
+    expect(api.reconcileEvolutionRelease).not.toHaveBeenCalled();
+    expect(getProposal).not.toHaveBeenCalled();
+
+    const reconcile = screen.getByRole("button", { name: "reconcileRelease" });
+    fireEvent.click(reconcile);
+    await waitFor(() => expect(reconcile).toBeEnabled());
+    expect(api.reconcileEvolutionRelease).toHaveBeenCalledExactlyOnceWith(proposal.proposal_id, proposal.company_id);
+    expect(api.recoverEvolutionRelease).not.toHaveBeenCalled();
+    expect(getProposal).toHaveBeenCalledTimes(deploymentId === shadowReceipt.deployment_id ? 1 : 0);
+    expect(selector).toHaveValue(selectedReport.evaluation_report_id);
+    expectReleaseDraft(releaseMetadata);
+    expect(api.requestEvolutionRelease).toHaveBeenCalledTimes(2);
+
+    if (!accepted) {
+      expect(screen.getByRole("alert")).toHaveTextContent("releaseRefreshFailed");
+      expect(screen.getByText("releasePending")).toBeVisible();
+      expect(selector).toBeDisabled();
+      expectReleaseBlocked();
+      expect(api.requestEvolutionRelease).toHaveBeenCalledTimes(2);
+      return;
+    }
+
+    expect(screen.getByRole("status")).toHaveTextContent("reconcileCompleted");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByText("releasePending")).not.toBeInTheDocument();
+    expect(selector).toBeEnabled();
+    const rollback = screen.getByRole("button", { name: "rollback" });
+    expect(rollback).toBeEnabled();
+    fireEvent.click(rollback);
+    const rollbackStatus = await screen.findByRole("status");
+    expect(rollbackStatus).toHaveTextContent("receiverAcknowledged");
+    expect(rollbackStatus).toHaveTextContent(JSON.stringify(rolledBackReceipt));
+    expect(api.requestEvolutionRelease).toHaveBeenCalledTimes(3);
+    expect(api.requestEvolutionRelease).toHaveBeenNthCalledWith(3, proposal.proposal_id, { ...shadowPayload, action: "rollback" });
+  });
+
+  it.each([
     { field: "evaluation_report_id", value: report.evaluation_report_id },
     { field: "skill_id", value: "another-skill" },
     { field: "agent_id", value: "another-agent" },
