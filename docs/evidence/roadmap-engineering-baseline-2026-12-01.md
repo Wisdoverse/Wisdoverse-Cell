@@ -439,10 +439,11 @@ The map cannot establish how many defects went unreported or whether every impli
 Two retired dependency changes and the lockfile refresh in `4ddfb591` lack a behavioral check under this measure.
 The [override test](../../frontend/src/test/dependency-overrides.test.ts) checks current selectors. It cannot verify earlier dependency releases.
 
-The [database check](../../tests/unit/test_docker_contracts.py) compares ten manifests with the shared bounds and requires SQLAlchemy's asyncio extra.
+The [database check](../../tests/unit/test_docker_contracts.py) compares the driver bounds in nine consumer manifests with the shared lockfile.
+All ten files must declare SQLAlchemy's asyncio extra.
 The [gateway checks](../../tests/unit/test_rust_gateway_contracts.py) compare toolchain selection, package names, imports and binary paths across their current consumers.
 The [instruction checks](../../tests/unit/test_repository_instructions.py) relocate each of four symlinks independently and replace the target file atomically.
-An absolute link to the original checkout passed the old resolution check and failed after relocation.
+The old check accepted absolute links to the original checkout. The current check requires relative targets.
 Local checks rejected 40 driver edits, seven toolchain edits, seven gateway name changes and eight link substitutions.
 These checks cover the current declaration formats. Actual builds, migrations and tool behavior require separate verification.
 
